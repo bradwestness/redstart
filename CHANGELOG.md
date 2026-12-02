@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Push-to-Talk Voice Input & Streaming Spoken Replies (`android/`):**
+  - Added a prominent hold-to-talk microphone button in the composer backed by Android `SpeechRecognizer` with haptic feedback, live RMS audio level bar, live partial transcript banner, and automatic send on release.
+  - Added streaming sentence-by-sentence `TextToSpeech` voice replies with a TopAppBar speaker toggle (persisted in `SharedPreferences`), Markdown/code-block cleanup so code fences aren't read verbatim, barge-in interruption when pressing push-to-talk, and a `Speaking…` status pill.
 - **Strict ACP Agent Compatibility (`redstart-bridge`):** Cached the ACP `initialize` response per child process lifetime in `AgentHandle` so reconnecting or concurrent clients receive the cached result with their own request ID without re-sending `initialize` to agents that only accept it once per process; automatically clears the cache on child restart.
 - **TUI Conversation Stream & Compact ACP Status Strip (`redstart-protocol`, `redstart-core`, `android/`):**
   - Added full Markdown rendering (`MarkdownText`), monospace code/diff cards with copy buttons, flame-accented `❯` prompt rows, expandable tool-call detail/diff cards, auto-scroll, and a vertical `/` slash-command popup with descriptions.

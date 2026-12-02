@@ -71,10 +71,16 @@ data class RedstartUiState(
     val bannerMessage: String? = null,
     val errorDialogMessage: String? = null,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val voiceRepliesEnabled: Boolean = false,
+    val isListening: Boolean = false,
+    val partialTranscript: String = "",
+    val voiceRmsDb: Float = 0f,
+    val isSpeaking: Boolean = false,
 )
 
 class RedstartViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("redstart_prefs", Context.MODE_PRIVATE)
+    private val voice = VoiceController(application)
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<RedstartUiState> = _state.asStateFlow()
 
@@ -82,6 +88,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var nextLocalId = 1
 
     init {
+        viewModelScope.launch {
+            voice.state.collect { v ->
+                _state.update {
+                    it.copy(
+                        isListening = v.isListening,
+                        partialTranscript = v.partialTranscript,
+                        voiceRmsDb = v.rmsDb,
+                        isSpeaking = v.isSpeaking,
+                    )
+                }
+            }
+        }
         val savedUrl = _state.value.url
         if (savedUrl.isNotBlank()) {
             connect(
@@ -103,6 +121,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedToken = prefs.getString("token", null)
         val savedSession = prefs.getString("session_id", null)
         val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
+        val savedVoiceReplies = prefs.getBoolean("voice_replies_enabled", false)
         return RedstartUiState(
             hostName = savedName,
             url = savedUrl,
@@ -110,7 +129,48 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             token = savedToken,
             sessionId = savedSession,
             themePreference = savedTheme,
+            voiceRepliesEnabled = savedVoiceReplies,
         )
+    }
+
+    fun toggleVoiceReplies() {
+        val next = !_state.value.voiceRepliesEnabled
+        prefs.edit().putBoolean("voice_replies_enabled", next).apply()
+        if (!next) {
+            voice.stopSpeaking()
+        }
+        _state.update { it.copy(voiceRepliesEnabled = next) }
+    }
+
+    fun stopSpeaking() {
+        voice.stopSpeaking()
+    }
+
+    fun startPushToTalk(draftPrefix: String = "", onSent: () -> Unit = {}) {
+        if (_state.value.sessionId == null || !_state.value.isConnected) return
+        voice.startListening(
+            onFinalResult = { spoken ->
+                val combined = if (draftPrefix.isBlank()) spoken else "${draftPrefix.trim()} $spoken"
+                onSent()
+                sendPrompt(combined)
+            },
+            onError = { errMsg ->
+                _state.update { it.copy(bannerMessage = errMsg) }
+            },
+        )
+    }
+
+    fun stopPushToTalk() {
+        voice.stopListening()
+    }
+
+    fun cancelPushToTalk() {
+        voice.cancelListening()
+    }
+
+    override fun onCleared() {
+        voice.release()
+        super.onCleared()
     }
 
     private fun persistConnection(
@@ -315,6 +375,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (trimmed.isEmpty()) return
 
         val msgId = "u-${nextLocalId++}"
+        voice.stopSpeaking()
         _state.update {
             it.copy(
                 isGenerating = true,
@@ -336,6 +397,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            if (_state.value.voiceRepliesEnabled) {
+                voice.flushResponseSpeech()
+            }
             _state.update { it.copy(isGenerating = false, activityLabel = null) }
         }
     }
@@ -353,6 +417,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cancelActiveTurn() {
+        voice.stopSpeaking()
         val activeClient = client ?: return
         val sessionId = _state.value.sessionId ?: return
         viewModelScope.launch(Dispatchers.IO) {
@@ -425,6 +490,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.TextDelta -> {
+                val shouldSpeak = _state.value.isGenerating && _state.value.voiceRepliesEnabled
+                if (shouldSpeak) {
+                    voice.appendResponseChunk(event.text)
+                }
                 _state.update { current ->
                     val list = current.items.toMutableList()
                     val last = list.lastOrNull()

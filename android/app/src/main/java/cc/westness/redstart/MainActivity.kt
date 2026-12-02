@@ -1,18 +1,29 @@
 package cc.westness.redstart
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,14 +34,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.core.content.ContextCompat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -138,6 +158,14 @@ fun RedstartApp(
     val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) {
+            vm.dismissBanner()
+        }
+    }
 
     var urlInput by remember(state.url) { mutableStateOf(state.url) }
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
@@ -339,6 +367,33 @@ fun RedstartApp(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = {
+                                if (state.isSpeaking) {
+                                    vm.stopSpeaking()
+                                } else {
+                                    vm.toggleVoiceReplies()
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (state.voiceRepliesEnabled) {
+                                    Icons.AutoMirrored.Filled.VolumeUp
+                                } else {
+                                    Icons.AutoMirrored.Filled.VolumeOff
+                                },
+                                contentDescription = if (state.voiceRepliesEnabled) {
+                                    "Voice replies enabled (tap to mute)"
+                                } else {
+                                    "Voice replies muted (tap to enable)"
+                                },
+                                tint = if (state.voiceRepliesEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
                         if (!state.isConnected) {
                             IconButton(onClick = onScanQr) {
                                 Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan pairing QR")
@@ -491,7 +546,7 @@ fun RedstartApp(
                 }
 
                 TuiStatusStrip(
-                    activityLabel = state.activityLabel,
+                    activityLabel = state.activityLabel ?: if (state.isSpeaking) "Speaking…" else null,
                     configOptions = state.configOptions,
                     usedTokens = state.usedTokens,
                     maxTokens = state.maxTokens,
@@ -555,6 +610,58 @@ fun RedstartApp(
                     }
                 }
 
+                AnimatedVisibility(visible = state.isListening) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Listening… release to send",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                LinearProgressIndicator(
+                                    progress = { (state.voiceRmsDb / 10f).coerceIn(0.08f, 1f) },
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(width = 48.dp, height = 4.dp),
+                                )
+                            }
+                            if (state.partialTranscript.isNotBlank()) {
+                                Text(
+                                    text = state.partialTranscript,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val canSend = state.sessionId != null && state.isConnected
+                val pttScale by animateFloatAsState(
+                    targetValue = if (state.isListening) 1.14f else 1f,
+                    label = "pttScale",
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -563,22 +670,81 @@ fun RedstartApp(
                     OutlinedTextField(
                         value = promptInput,
                         onValueChange = { promptInput = it },
-                        placeholder = { Text("Send a prompt or /command...") },
+                        placeholder = { Text("Hold mic to talk, or type…") },
                         modifier = Modifier.weight(1f),
                     )
                     if (state.isGenerating) {
-                        FilledIconButton(onClick = vm::cancelActiveTurn) {
+                        FilledIconButton(
+                            onClick = vm::cancelActiveTurn,
+                            modifier = Modifier.size(50.dp),
+                        ) {
                             Icon(Icons.Default.Stop, contentDescription = "Stop turn")
                         }
-                    } else {
+                    } else if (promptInput.isNotBlank()) {
                         FilledIconButton(
-                            enabled = state.sessionId != null && state.isConnected,
+                            enabled = canSend,
                             onClick = {
                                 vm.sendPrompt(promptInput)
                                 promptInput = ""
                             },
+                            modifier = Modifier.size(50.dp),
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (state.isListening) {
+                                MaterialTheme.colorScheme.primary
+                            } else if (canSend) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            tonalElevation = if (state.isListening) 6.dp else 2.dp,
+                            shadowElevation = if (state.isListening) 8.dp else 2.dp,
+                            modifier = Modifier
+                                .size(52.dp)
+                                .scale(pttScale)
+                                .pointerInput(canSend, state.sessionId) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        if (!canSend) return@awaitEachGesture
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (!hasMic) {
+                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            waitForUpOrCancellation()
+                                            return@awaitEachGesture
+                                        }
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        vm.startPushToTalk(
+                                            draftPrefix = promptInput,
+                                            onSent = { promptInput = "" },
+                                        )
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null) {
+                                            vm.stopPushToTalk()
+                                        } else {
+                                            vm.cancelPushToTalk()
+                                        }
+                                    }
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "Hold to talk",
+                                    tint = if (canSend) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
                         }
                     }
                 }

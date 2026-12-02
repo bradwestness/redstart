@@ -19,7 +19,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 - **Live terminal output cards (`terminal/*` capabilities)** — Stream command output cleanly in collapsible terminal blocks with copy/scroll support.
 - **Per-session MCP server profiles (`mcpServers`)** — Attach HTTP/SSE MCP servers from saved mobile profiles when creating or loading a session.
 - **Multi-host tailnet profiles** — Switch between multiple Tailscale workstations/containers with per-host tokens and default working directories.
-- **Push-to-talk voice input (`promptCapabilities.audio` / on-device STT)** — Nextel-style hold-to-talk button in the prompt bar for hands-free prompts.
 
 ## Google Play Store Release Readiness
 
