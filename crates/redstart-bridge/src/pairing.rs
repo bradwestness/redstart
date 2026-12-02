@@ -8,7 +8,7 @@ use qrcode::{Color, EcLevel, QrCode};
 use redstart_protocol::PairingUri;
 use serde_json::Value;
 
-const EMBEDDED_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+const EMBEDDED_EMBLEM_PNG: &[u8] = include_bytes!("../../../assets/qr-emblem.png");
 
 /// Auto-detected Tailscale host identity from `tailscale status --self --json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,8 +124,9 @@ pub fn render_terminal_qr(data: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Renders a crisp vector SVG QR code at Error Correction Level `H` with the Redstart bird logo
-/// embedded cleanly in the center (~19% of QR width, well within EC-H's 30% redundancy).
+/// Renders a crisp vector SVG QR code at Error Correction Level `H` with the transparent
+/// Redstart bird emblem floating cleanly in the center (no box—just the bird silhouette and
+/// a crisp white halo outline, covering well under EC-H's 30% error-correction budget).
 pub fn render_branded_svg_qr(data: &str) -> Result<String> {
     let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::H)
         .context("failed to encode SVG QR code")?;
@@ -133,12 +134,7 @@ pub fn render_branded_svg_qr(data: &str) -> Result<String> {
     let quiet = 4usize;
     let total = modules + quiet * 2;
 
-    // Reserve a centered square ~20% of the module grid for the Redstart emblem.
-    let cutout_modules = (modules / 5).max(5);
-    let cutout_start = quiet + (modules.saturating_sub(cutout_modules)) / 2;
-    let cutout_end = cutout_start + cutout_modules;
-
-    let mut svg = String::with_capacity(16 * 1024);
+    let mut svg = String::with_capacity(24 * 1024);
     let _ = write!(
         svg,
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" width="320" height="320" role="img" aria-label="Redstart pairing QR code">"#
@@ -156,32 +152,20 @@ pub fn render_branded_svg_qr(data: &str) -> Result<String> {
             }
             let gx = x + quiet;
             let gy = y + quiet;
-            if gx >= cutout_start && gx < cutout_end && gy >= cutout_start && gy < cutout_end {
-                continue;
-            }
             let _ = write!(svg, "M{gx},{gy}h1v1h-1z");
         }
     }
     svg.push_str(r#""/>"#);
 
-    let icon_b64 = BASE64_STANDARD.encode(EMBEDDED_ICON_PNG);
-    let badge_pad = 0.45_f64;
+    let emblem_b64 = BASE64_STANDARD.encode(EMBEDDED_EMBLEM_PNG);
     #[allow(clippy::cast_precision_loss)]
-    let bg_x = (cutout_start as f64) - badge_pad;
+    let img_size = (modules as f64) * 0.36;
     #[allow(clippy::cast_precision_loss)]
-    let bg_size = (cutout_modules as f64) + badge_pad * 2.0;
-    #[allow(clippy::cast_precision_loss)]
-    let img_x = cutout_start as f64;
-    #[allow(clippy::cast_precision_loss)]
-    let img_size = cutout_modules as f64;
+    let img_pos = ((total as f64) - img_size) / 2.0;
 
     let _ = write!(
         svg,
-        r##"<rect x="{bg_x:.2}" y="{bg_x:.2}" width="{bg_size:.2}" height="{bg_size:.2}" rx="1.2" fill="#0F172A" stroke="#F8FAFC" stroke-width="0.6"/>"##
-    );
-    let _ = write!(
-        svg,
-        r#"<image x="{img_x:.2}" y="{img_x:.2}" width="{img_size:.2}" height="{img_size:.2}" href="data:image/png;base64,{icon_b64}" preserveAspectRatio="xMidYMid meet"/>"#
+        r#"<image x="{img_pos:.2}" y="{img_pos:.2}" width="{img_size:.2}" height="{img_size:.2}" href="data:image/png;base64,{emblem_b64}" preserveAspectRatio="xMidYMid meet"/>"#
     );
     svg.push_str("</svg>");
     Ok(svg)
