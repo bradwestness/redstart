@@ -38,6 +38,7 @@ pub struct ToolCallUpdate {
     pub title: String,
     pub kind: Option<String>,
     pub status: String,
+    pub detail: Option<String>,
 }
 
 /// An option presented in an agent `session/request_permission` prompt.
@@ -417,13 +418,90 @@ pub fn parse_tool_call_update(notification: &Value) -> Option<ToolCallUpdate> {
         .and_then(Value::as_str)
         .unwrap_or("in_progress")
         .to_owned();
+    let detail = extract_tool_detail(update);
     Some(ToolCallUpdate {
         session_id,
         tool_call_id,
         title,
         kind,
         status,
+        detail,
     })
+}
+
+fn extract_tool_detail(update: &Value) -> Option<String> {
+    let mut sections = Vec::new();
+
+    if let Some(content_arr) = update.get("content").and_then(Value::as_array) {
+        for item in content_arr {
+            let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+            if item_type == "diff" {
+                let path = item.get("path").and_then(Value::as_str).unwrap_or("file");
+                let old_text = item.get("oldText").and_then(Value::as_str).unwrap_or("");
+                let new_text = item.get("newText").and_then(Value::as_str).unwrap_or("");
+                let mut diff = format!("--- {path}\n+++ {path}\n");
+                for line in old_text.lines().take(20) {
+                    diff.push('-');
+                    diff.push_str(line);
+                    diff.push('\n');
+                }
+                for line in new_text.lines().take(20) {
+                    diff.push('+');
+                    diff.push_str(line);
+                    diff.push('\n');
+                }
+                sections.push(diff);
+            } else if let Some(text) = item
+                .get("content")
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .or_else(|| item.get("text").and_then(Value::as_str))
+                && !text.trim().is_empty()
+            {
+                sections.push(truncate_detail(text, 1200));
+            }
+        }
+    }
+
+    if sections.is_empty()
+        && let Some(raw_output) = update.get("rawOutput")
+        && !raw_output.is_null()
+    {
+        let text = raw_output
+            .as_str()
+            .map_or_else(|| raw_output.to_string(), ToOwned::to_owned);
+        if !text.trim().is_empty() {
+            sections.push(truncate_detail(&text, 1200));
+        }
+    }
+
+    if sections.is_empty()
+        && let Some(raw_input) = update.get("rawInput")
+        && !raw_input.is_null()
+    {
+        let text = raw_input
+            .as_str()
+            .map_or_else(|| raw_input.to_string(), ToOwned::to_owned);
+        if !text.trim().is_empty() {
+            sections.push(truncate_detail(&text, 600));
+        }
+    }
+
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n"))
+    }
+}
+
+fn truncate_detail(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max_chars).collect();
+        out.push_str("\n… (truncated)");
+        out
+    }
 }
 
 /// Extracts a `plan` checklist from a `session/update` notification.

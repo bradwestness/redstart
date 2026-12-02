@@ -37,6 +37,7 @@ sealed interface TimelineItem {
         val title: String,
         val kind: String?,
         val status: String,
+        val detail: String? = null,
     ) : TimelineItem
 
     data class Permission(
@@ -448,12 +449,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     val idx = list.indexOfFirst {
                         it is TimelineItem.Tool && it.toolCallId == event.toolCallId
                     }
+                    val existingDetail = (list.getOrNull(idx) as? TimelineItem.Tool)?.detail
+                    val mergedDetail = event.detail ?: existingDetail
                     val toolItem = TimelineItem.Tool(
                         id = "t-${event.toolCallId}",
                         toolCallId = event.toolCallId,
                         title = event.title,
                         kind = event.kind,
                         status = event.status,
+                        detail = mergedDetail,
                     )
                     if (idx >= 0) {
                         list[idx] = toolItem

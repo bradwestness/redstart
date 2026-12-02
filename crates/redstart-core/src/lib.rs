@@ -125,6 +125,7 @@ pub enum RedstartEvent {
         title: String,
         kind: Option<String>,
         status: String,
+        detail: Option<String>,
     },
     PlanUpdate {
         session_id: String,
@@ -507,6 +508,7 @@ async fn handle_inbound_frame(
             title: tool.title,
             kind: tool.kind,
             status: tool.status,
+            detail: tool.detail,
         });
     } else if let Some((session_id, entries)) = parse_plan_update(&value) {
         listener.on_event(RedstartEvent::PlanUpdate {
