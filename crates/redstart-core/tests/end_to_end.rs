@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use redstart_bridge::agent::AgentHandle;
 use redstart_bridge::server::{AppState, build_router};
-use redstart_core::{RedstartClient, RedstartEvent, RedstartEventListener};
+use redstart_core::{RedstartClient, RedstartEvent, RedstartEventListener, parse_pairing_uri};
 use tokio::net::TcpListener;
 
 struct RecordingListener {
@@ -16,9 +16,18 @@ impl RedstartEventListener for RecordingListener {
     }
 }
 
-#[tokio::test]
-async fn client_connects_initializes_and_receives_streaming_deltas() {
-    let mock_acp = r#"
+#[test]
+fn parses_pairing_uri_across_uniffi_export() {
+    let parsed = parse_pairing_uri(
+        "redstart://connect?url=wss%3A%2F%2Fbazzite.ts.net%2Facp&name=bazzite&cwd=%2Frepos",
+    )
+    .expect("valid pairing uri");
+    assert_eq!(parsed.url, "wss://bazzite.ts.net/acp");
+    assert_eq!(parsed.name.as_deref(), Some("bazzite"));
+    assert_eq!(parsed.cwd.as_deref(), Some("/repos"));
+}
+
+const MOCK_ACP_SCRIPT: &str = r#"
 import sys, json
 for line in sys.stdin:
     line = line.strip()
@@ -33,7 +42,15 @@ for line in sys.stdin:
             "id": req_id,
             "result": {
                 "protocolVersion": 1,
-                "agentInfo": {"name": "Mock ACP", "version": "0.1.0"}
+                "agentInfo": {"name": "Mock ACP", "version": "0.2.0"}
+            }
+        }), flush=True)
+    elif method == "session/list":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "sessions": [{"sessionId": "sess-1", "title": "Blog work", "cwd": "/repos"}]
             }
         }), flush=True)
     elif method == "session/new":
@@ -42,6 +59,17 @@ for line in sys.stdin:
             "id": req_id,
             "result": {"sessionId": "sess-42"}
         }), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-42",
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "/plan", "description": "Create a plan"}]
+                }
+            }
+        }), flush=True)
     elif method == "session/prompt":
         print(json.dumps({
             "jsonrpc": "2.0",
@@ -49,8 +77,46 @@ for line in sys.stdin:
             "params": {
                 "sessionId": "sess-42",
                 "update": {
+                    "sessionUpdate": "plan",
+                    "entries": [{"content": "Run tests", "status": "in_progress"}]
+                }
+            }
+        }), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-42",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-1",
+                    "title": "cargo test",
+                    "kind": "execute",
+                    "status": "in_progress"
+                }
+            }
+        }), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 777,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "sess-42",
+                "toolCall": {"title": "Run cargo test"},
+                "options": [{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}]
+            }
+        }), flush=True)
+        perm_reply = json.loads(sys.stdin.readline())
+        assert perm_reply["id"] == 777
+        assert perm_reply["result"]["outcome"]["optionId"] == "allow_once"
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-42",
+                "update": {
                     "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Hello from Redstart!"}
+                    "content": {"type": "text", "text": "All tests passed!"}
                 }
             }
         }), flush=True)
@@ -61,9 +127,11 @@ for line in sys.stdin:
         }), flush=True)
 "#;
 
+#[tokio::test]
+async fn client_handles_sessions_tools_plans_commands_and_permissions() {
     let agent = AgentHandle::spawn(
         "python3".to_owned(),
-        vec!["-u".to_owned(), "-c".to_owned(), mock_acp.to_owned()],
+        vec!["-u".to_owned(), "-c".to_owned(), MOCK_ACP_SCRIPT.to_owned()],
         None,
     );
     let state = AppState {
@@ -91,16 +159,52 @@ for line in sys.stdin:
     client.connect().await.expect("connect");
     client.send_ping().await.expect("ping");
     let _ = client.initialize().await.expect("initialize");
+
+    let sessions = client.list_sessions_parsed().await.expect("list sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "sess-1");
+
     let session_id = client
-        .new_session("/tmp".to_owned())
+        .new_session("/repos".to_owned())
         .await
         .expect("new_session");
     assert_eq!(session_id, "sess-42");
 
-    let _ = client
-        .send_prompt(session_id, "hi".to_owned())
+    // Kick off prompt concurrently and reply to permission request when it arrives.
+    let client_for_prompt = Arc::clone(&client);
+    let prompt_task = tokio::spawn(async move {
+        client_for_prompt
+            .send_prompt(session_id, "run tests".to_owned())
+            .await
+    });
+
+    // Wait briefly for PermissionRequest event, then approve it.
+    let mut approved = false;
+    for _ in 0..40 {
+        let maybe_req_id = {
+            let guard = events.lock().expect("lock");
+            guard.iter().find_map(|e| match e {
+                RedstartEvent::PermissionRequest { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+        };
+        if let Some(req_id) = maybe_req_id {
+            client
+                .respond_permission(req_id, Some("allow_once".to_owned()))
+                .await
+                .expect("respond permission");
+            approved = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(approved, "should have received permission request");
+
+    let _ = prompt_task.await.expect("join").expect("prompt ok");
+    client
+        .cancel_turn("sess-42".to_owned())
         .await
-        .expect("prompt");
+        .expect("cancel");
 
     client.disconnect().await;
     agent.shutdown();
@@ -108,12 +212,21 @@ for line in sys.stdin:
     let recorded = events.lock().expect("events");
     assert!(recorded.iter().any(|e| matches!(
         e,
-        RedstartEvent::AgentInitialized { name, version }
-        if name == "Mock ACP" && version == "0.1.0"
+        RedstartEvent::AvailableCommands { commands, .. }
+        if commands.iter().any(|c| c.name == "/plan")
     )));
     assert!(recorded.iter().any(|e| matches!(
         e,
-        RedstartEvent::TextDelta { session_id, text }
-        if session_id == "sess-42" && text == "Hello from Redstart!"
+        RedstartEvent::PlanUpdate { steps, .. }
+        if steps.len() == 1 && steps[0].content == "Run tests"
+    )));
+    assert!(recorded.iter().any(|e| matches!(
+        e,
+        RedstartEvent::ToolCall { tool_call_id, title, .. }
+        if tool_call_id == "tc-1" && title == "cargo test"
+    )));
+    assert!(recorded.iter().any(|e| matches!(
+        e,
+        RedstartEvent::TextDelta { text, .. } if text == "All tests passed!"
     )));
 }

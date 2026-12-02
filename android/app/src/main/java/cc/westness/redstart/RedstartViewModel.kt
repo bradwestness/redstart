@@ -1,0 +1,473 @@
+package cc.westness.redstart
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import cc.westness.redstart.ui.theme.ThemePreference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import uniffi.redstart_core.ConnectionState
+import uniffi.redstart_core.PermissionOption
+import uniffi.redstart_core.PlanStep
+import uniffi.redstart_core.RedstartClient
+import uniffi.redstart_core.RedstartEvent
+import uniffi.redstart_core.RedstartEventListener
+import uniffi.redstart_core.SessionInfo
+import uniffi.redstart_core.SlashCommandInfo
+import uniffi.redstart_core.parsePairingUri
+
+sealed interface TimelineItem {
+    val id: String
+
+    data class Chat(
+        override val id: String,
+        val sender: String,
+        val body: String,
+        val thought: String = "",
+    ) : TimelineItem
+
+    data class Tool(
+        override val id: String,
+        val toolCallId: String,
+        val title: String,
+        val kind: String?,
+        val status: String,
+    ) : TimelineItem
+
+    data class Permission(
+        override val id: String,
+        val requestId: ULong,
+        val title: String,
+        val options: List<PermissionOption>,
+        val resolvedLabel: String? = null,
+    ) : TimelineItem
+}
+
+data class RedstartUiState(
+    val hostName: String = "Redstart",
+    val url: String = "",
+    val cwd: String = "/home/brad/source/repos",
+    val token: String? = null,
+    val connectionState: String = "Not connected",
+    val isConnected: Boolean = false,
+    val isGenerating: Boolean = false,
+    val sessionId: String? = null,
+    val sessions: List<SessionInfo> = emptyList(),
+    val planSteps: List<PlanStep> = emptyList(),
+    val slashCommands: List<SlashCommandInfo> = emptyList(),
+    val items: List<TimelineItem> = emptyList(),
+    val showConnectionEditor: Boolean = false,
+    val bannerMessage: String? = null,
+    val themePreference: ThemePreference = ThemePreference.SYSTEM,
+)
+
+class RedstartViewModel(application: Application) : AndroidViewModel(application) {
+    private val prefs = application.getSharedPreferences("redstart_prefs", Context.MODE_PRIVATE)
+    private val _state = MutableStateFlow(loadInitialState())
+    val state: StateFlow<RedstartUiState> = _state.asStateFlow()
+
+    private var client: RedstartClient? = null
+    private var nextLocalId = 1
+
+    init {
+        val savedUrl = _state.value.url
+        if (savedUrl.isNotBlank()) {
+            connect(
+                url = savedUrl,
+                cwd = _state.value.cwd,
+                token = _state.value.token,
+                hostName = _state.value.hostName,
+                preferredSessionId = _state.value.sessionId,
+            )
+        } else {
+            _state.update { it.copy(showConnectionEditor = true) }
+        }
+    }
+
+    private fun loadInitialState(): RedstartUiState {
+        val savedUrl = prefs.getString("url", "") ?: ""
+        val savedName = prefs.getString("host_name", "Redstart") ?: "Redstart"
+        val savedCwd = prefs.getString("cwd", "/home/brad/source/repos") ?: "/home/brad/source/repos"
+        val savedToken = prefs.getString("token", null)
+        val savedSession = prefs.getString("session_id", null)
+        val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
+        return RedstartUiState(
+            hostName = savedName,
+            url = savedUrl,
+            cwd = savedCwd,
+            token = savedToken,
+            sessionId = savedSession,
+            themePreference = savedTheme,
+        )
+    }
+
+    private fun persistConnection(
+        url: String,
+        hostName: String,
+        cwd: String,
+        token: String?,
+        sessionId: String?,
+    ) {
+        prefs.edit()
+            .putString("url", url)
+            .putString("host_name", hostName)
+            .putString("cwd", cwd)
+            .putString("token", token)
+            .putString("session_id", sessionId)
+            .apply()
+    }
+
+    fun setThemePreference(preference: ThemePreference) {
+        prefs.edit().putString("theme_preference", preference.name).apply()
+        _state.update { it.copy(themePreference = preference) }
+    }
+
+    fun toggleConnectionEditor() {
+        _state.update { it.copy(showConnectionEditor = !it.showConnectionEditor) }
+    }
+
+    fun dismissBanner() {
+        _state.update { it.copy(bannerMessage = null) }
+    }
+
+    fun applyPairingPayload(raw: String) {
+        val parsed = parsePairingUri(raw)
+        if (parsed == null) {
+            // Fall back to treating a raw ws:// or wss:// QR code as a direct endpoint URL.
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("wss://") || trimmed.startsWith("ws://")) {
+                connect(
+                    url = trimmed,
+                    cwd = _state.value.cwd,
+                    token = _state.value.token,
+                    hostName = "Redstart",
+                    preferredSessionId = null,
+                )
+            } else {
+                _state.update { it.copy(bannerMessage = "Unrecognized QR code payload") }
+            }
+            return
+        }
+
+        val nextName = parsed.name?.takeIf { it.isNotBlank() } ?: "Redstart"
+        val nextCwd = parsed.cwd?.takeIf { it.isNotBlank() } ?: _state.value.cwd
+        connect(
+            url = parsed.url,
+            cwd = nextCwd,
+            token = parsed.token,
+            hostName = nextName,
+            preferredSessionId = null,
+        )
+    }
+
+    fun connect(
+        url: String,
+        cwd: String,
+        token: String? = _state.value.token,
+        hostName: String = _state.value.hostName,
+        preferredSessionId: String? = null,
+    ) {
+        val trimmedUrl = url.trim()
+        if (trimmedUrl.isEmpty()) return
+
+        _state.update {
+            it.copy(
+                url = trimmedUrl,
+                cwd = cwd.trim().ifEmpty { "/home/brad/source/repos" },
+                token = token?.takeIf { t -> t.isNotBlank() },
+                hostName = hostName,
+                showConnectionEditor = false,
+                bannerMessage = null,
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            client?.disconnect()
+            val listener = object : RedstartEventListener {
+                override fun onEvent(event: RedstartEvent) {
+                    handleEvent(event)
+                }
+            }
+            val nextClient = RedstartClient(
+                url = trimmedUrl,
+                token = _state.value.token,
+                listener = listener,
+            )
+            client = nextClient
+            runCatching {
+                nextClient.connect()
+                nextClient.initialize()
+                val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
+                val activeSession = when {
+                    preferredSessionId != null && sessions.any { it.id == preferredSessionId } -> {
+                        nextClient.loadSession(preferredSessionId, _state.value.cwd)
+                        preferredSessionId
+                    }
+                    sessions.isNotEmpty() -> {
+                        val first = sessions.first()
+                        nextClient.loadSession(first.id, first.cwd ?: _state.value.cwd)
+                        first.id
+                    }
+                    else -> nextClient.newSession(_state.value.cwd)
+                }
+
+                persistConnection(
+                    url = trimmedUrl,
+                    hostName = hostName,
+                    cwd = _state.value.cwd,
+                    token = _state.value.token,
+                    sessionId = activeSession,
+                )
+                _state.update {
+                    it.copy(
+                        sessions = sessions,
+                        sessionId = activeSession,
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        connectionState = "Error: ${err.message}",
+                        isConnected = false,
+                        showConnectionEditor = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshSessions() {
+        val activeClient = client ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { activeClient.listSessionsParsed() }
+                .onSuccess { list -> _state.update { it.copy(sessions = list) } }
+        }
+    }
+
+    fun selectSession(session: SessionInfo) {
+        val activeClient = client ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                activeClient.loadSession(session.id, session.cwd ?: _state.value.cwd)
+                persistConnection(
+                    url = _state.value.url,
+                    hostName = _state.value.hostName,
+                    cwd = session.cwd ?: _state.value.cwd,
+                    token = _state.value.token,
+                    sessionId = session.id,
+                )
+                _state.update {
+                    it.copy(
+                        sessionId = session.id,
+                        items = emptyList(),
+                        planSteps = emptyList(),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(bannerMessage = "Failed to load session: ${err.message}") }
+            }
+        }
+    }
+
+    fun startNewSession() {
+        val activeClient = client ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val id = activeClient.newSession(_state.value.cwd)
+                val sessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
+                persistConnection(
+                    url = _state.value.url,
+                    hostName = _state.value.hostName,
+                    cwd = _state.value.cwd,
+                    token = _state.value.token,
+                    sessionId = id,
+                )
+                _state.update {
+                    it.copy(
+                        sessionId = id,
+                        sessions = sessions,
+                        items = emptyList(),
+                        planSteps = emptyList(),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(bannerMessage = "Failed to create session: ${err.message}") }
+            }
+        }
+    }
+
+    fun sendPrompt(text: String) {
+        val activeClient = client ?: return
+        val sessionId = _state.value.sessionId ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+
+        val msgId = "u-${nextLocalId++}"
+        _state.update {
+            it.copy(
+                isGenerating = true,
+                items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = trimmed),
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                activeClient.sendPrompt(sessionId, trimmed)
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        items = it.items + TimelineItem.Chat(
+                            id = "e-${nextLocalId++}",
+                            sender = "Error",
+                            body = err.message ?: "Prompt failed",
+                        ),
+                    )
+                }
+            }
+            _state.update { it.copy(isGenerating = false) }
+        }
+    }
+
+    fun cancelActiveTurn() {
+        val activeClient = client ?: return
+        val sessionId = _state.value.sessionId ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { activeClient.cancelTurn(sessionId) }
+            _state.update { it.copy(isGenerating = false) }
+        }
+    }
+
+    fun respondToPermission(requestId: ULong, option: PermissionOption?) {
+        val activeClient = client ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                activeClient.respondPermission(requestId, option?.optionId)
+            }
+        }
+        val label = option?.name ?: "Denied"
+        _state.update { current ->
+            val updated = current.items.map { item ->
+                if (item is TimelineItem.Permission && item.requestId == requestId) {
+                    item.copy(resolvedLabel = label)
+                } else {
+                    item
+                }
+            }
+            current.copy(items = updated)
+        }
+    }
+
+    private fun handleEvent(event: RedstartEvent) {
+        when (event) {
+            is RedstartEvent.ConnectionChanged -> {
+                val (label, connected) = when (val s = event.state) {
+                    ConnectionState.Disconnected -> "Disconnected" to false
+                    ConnectionState.Connecting -> "Connecting..." to false
+                    ConnectionState.Connected -> "Connected" to true
+                    is ConnectionState.Error -> "Error: ${s.message}" to false
+                }
+                _state.update { it.copy(connectionState = label, isConnected = connected) }
+            }
+            is RedstartEvent.AgentInitialized -> {
+                _state.update {
+                    it.copy(
+                        connectionState = "${event.name} ${event.version}",
+                        isConnected = true,
+                    )
+                }
+            }
+            is RedstartEvent.TextDelta -> {
+                _state.update { current ->
+                    val list = current.items.toMutableList()
+                    val last = list.lastOrNull()
+                    if (last is TimelineItem.Chat && last.sender == "Agent") {
+                        list[list.lastIndex] = last.copy(body = last.body + event.text)
+                    } else {
+                        list.add(
+                            TimelineItem.Chat(
+                                id = "a-${nextLocalId++}",
+                                sender = "Agent",
+                                body = event.text,
+                            ),
+                        )
+                    }
+                    current.copy(items = list)
+                }
+            }
+            is RedstartEvent.ThoughtDelta -> {
+                _state.update { current ->
+                    val list = current.items.toMutableList()
+                    val last = list.lastOrNull()
+                    if (last is TimelineItem.Chat && last.sender == "Agent") {
+                        list[list.lastIndex] = last.copy(thought = last.thought + event.text)
+                    } else {
+                        list.add(
+                            TimelineItem.Chat(
+                                id = "a-${nextLocalId++}",
+                                sender = "Agent",
+                                body = "",
+                                thought = event.text,
+                            ),
+                        )
+                    }
+                    current.copy(items = list)
+                }
+            }
+            is RedstartEvent.ToolCall -> {
+                _state.update { current ->
+                    val list = current.items.toMutableList()
+                    val idx = list.indexOfFirst {
+                        it is TimelineItem.Tool && it.toolCallId == event.toolCallId
+                    }
+                    val toolItem = TimelineItem.Tool(
+                        id = "t-${event.toolCallId}",
+                        toolCallId = event.toolCallId,
+                        title = event.title,
+                        kind = event.kind,
+                        status = event.status,
+                    )
+                    if (idx >= 0) {
+                        list[idx] = toolItem
+                    } else {
+                        list.add(toolItem)
+                    }
+                    current.copy(items = list)
+                }
+            }
+            is RedstartEvent.PlanUpdate -> {
+                _state.update { it.copy(planSteps = event.steps) }
+            }
+            is RedstartEvent.AvailableCommands -> {
+                _state.update { it.copy(slashCommands = event.commands) }
+            }
+            is RedstartEvent.PermissionRequest -> {
+                _state.update { current ->
+                    current.copy(
+                        items = current.items + TimelineItem.Permission(
+                            id = "p-${event.requestId}",
+                            requestId = event.requestId,
+                            title = event.title,
+                            options = event.options,
+                        ),
+                    )
+                }
+            }
+            is RedstartEvent.ProtocolError -> {
+                _state.update { current ->
+                    current.copy(
+                        items = current.items + TimelineItem.Chat(
+                            id = "pe-${nextLocalId++}",
+                            sender = "Protocol",
+                            body = event.message,
+                        ),
+                    )
+                }
+            }
+            is RedstartEvent.RawNotification -> Unit
+        }
+    }
+}

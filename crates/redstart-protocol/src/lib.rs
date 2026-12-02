@@ -16,6 +16,47 @@ pub struct SessionSummary {
     pub cwd: Option<String>,
 }
 
+/// A single step inside an ACP `plan` session update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanEntry {
+    pub content: String,
+    pub status: String,
+}
+
+/// A slash command advertised via `available_commands_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+}
+
+/// A tool-call update emitted via `session/update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallUpdate {
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub title: String,
+    pub kind: Option<String>,
+    pub status: String,
+}
+
+/// An option presented in an agent `session/request_permission` prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionChoice {
+    pub option_id: String,
+    pub name: String,
+    pub kind: Option<String>,
+}
+
+/// An inbound `session/request_permission` request from the ACP agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionPrompt {
+    pub request_id: u64,
+    pub session_id: String,
+    pub title: String,
+    pub options: Vec<PermissionChoice>,
+}
+
 /// Pairing payload encoded in `redstart://connect?...` QR codes and deep links.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingUri {
@@ -222,6 +263,41 @@ pub fn build_ping_request(id: u64) -> String {
     .to_string()
 }
 
+/// Builds a JSON-RPC 2.0 `session/cancel` notification to interrupt an active turn.
+#[must_use]
+pub fn build_cancel_notification(session_id: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "session/cancel",
+        "params": {
+            "sessionId": session_id
+        }
+    })
+    .to_string()
+}
+
+/// Builds a JSON-RPC 2.0 response to an agent `session/request_permission` request.
+#[must_use]
+pub fn build_permission_response(request_id: u64, option_id: Option<&str>) -> String {
+    let outcome = match option_id {
+        Some(selected) => json!({
+            "outcome": "selected",
+            "optionId": selected
+        }),
+        None => json!({
+            "outcome": "cancelled"
+        }),
+    };
+    json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": {
+            "outcome": outcome
+        }
+    })
+    .to_string()
+}
+
 /// If `raw` is a JSON-RPC `$/ping` request with an `id`, returns the serialized pong response.
 #[must_use]
 pub fn try_handle_ping(raw: &str) -> Option<String> {
@@ -279,6 +355,189 @@ pub fn parse_session_text_delta(notification: &Value) -> Option<(String, String)
     }
     let text = update.get("content")?.get("text")?.as_str()?.to_owned();
     Some((session_id, text))
+}
+
+/// Extracts a thought/reasoning text delta from `agent_thought_chunk`.
+#[must_use]
+pub fn parse_session_thought_delta(notification: &Value) -> Option<(String, String)> {
+    if notification.get("method")?.as_str()? != "session/update" {
+        return None;
+    }
+    let params = notification.get("params")?;
+    let session_id = params.get("sessionId")?.as_str()?.to_owned();
+    let update = params.get("update")?;
+    if update.get("sessionUpdate")?.as_str()? != "agent_thought_chunk" {
+        return None;
+    }
+    let text = update.get("content")?.get("text")?.as_str()?.to_owned();
+    Some((session_id, text))
+}
+
+/// Extracts a tool-call event from `tool_call` or `tool_call_update` notifications.
+#[must_use]
+pub fn parse_tool_call_update(notification: &Value) -> Option<ToolCallUpdate> {
+    if notification.get("method")?.as_str()? != "session/update" {
+        return None;
+    }
+    let params = notification.get("params")?;
+    let session_id = params.get("sessionId")?.as_str()?.to_owned();
+    let update = params.get("update")?;
+    let kind_tag = update.get("sessionUpdate")?.as_str()?;
+    if kind_tag != "tool_call" && kind_tag != "tool_call_update" {
+        return None;
+    }
+    let tool_call_id = update.get("toolCallId")?.as_str()?.to_owned();
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Tool call")
+        .to_owned();
+    let kind = update
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let status = update
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("in_progress")
+        .to_owned();
+    Some(ToolCallUpdate {
+        session_id,
+        tool_call_id,
+        title,
+        kind,
+        status,
+    })
+}
+
+/// Extracts a `plan` checklist from a `session/update` notification.
+#[must_use]
+pub fn parse_plan_update(notification: &Value) -> Option<(String, Vec<PlanEntry>)> {
+    if notification.get("method")?.as_str()? != "session/update" {
+        return None;
+    }
+    let params = notification.get("params")?;
+    let session_id = params.get("sessionId")?.as_str()?.to_owned();
+    let update = params.get("update")?;
+    if update.get("sessionUpdate")?.as_str()? != "plan" {
+        return None;
+    }
+    let entries = update
+        .get("entries")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let content = item.get("content")?.as_str()?.to_owned();
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending")
+                .to_owned();
+            Some(PlanEntry { content, status })
+        })
+        .collect();
+    Some((session_id, entries))
+}
+
+/// Extracts advertised slash commands from `available_commands_update`.
+#[must_use]
+pub fn parse_available_commands(notification: &Value) -> Option<(String, Vec<SlashCommand>)> {
+    if notification.get("method")?.as_str()? != "session/update" {
+        return None;
+    }
+    let params = notification.get("params")?;
+    let session_id = params.get("sessionId")?.as_str()?.to_owned();
+    let update = params.get("update")?;
+    if update.get("sessionUpdate")?.as_str()? != "available_commands_update" {
+        return None;
+    }
+    let commands = update
+        .get("availableCommands")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.to_owned();
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            Some(SlashCommand { name, description })
+        })
+        .collect();
+    Some((session_id, commands))
+}
+
+/// Parses an inbound `session/request_permission` JSON-RPC request from the agent.
+#[must_use]
+pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
+    if request.get("method")?.as_str()? != "session/request_permission" {
+        return None;
+    }
+    let request_id = request.get("id")?.as_u64()?;
+    let params = request.get("params")?;
+    let session_id = params.get("sessionId")?.as_str()?.to_owned();
+    let title = params
+        .get("toolCall")
+        .and_then(|tc| tc.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("Permission requested")
+        .to_owned();
+    let options = params
+        .get("options")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(|opt| {
+                    let option_id = opt.get("optionId")?.as_str()?.to_owned();
+                    let name = opt.get("name")?.as_str()?.to_owned();
+                    let kind = opt
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    Some(PermissionChoice {
+                        option_id,
+                        name,
+                        kind,
+                    })
+                })
+                .collect()
+        });
+    Some(PermissionPrompt {
+        request_id,
+        session_id,
+        title,
+        options,
+    })
+}
+
+/// Extracts session summaries from an ACP `session/list` JSON-RPC response.
+#[must_use]
+pub fn parse_session_list(response: &Value) -> Vec<SessionSummary> {
+    response
+        .get("result")
+        .and_then(|r| r.get("sessions"))
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item
+                        .get("sessionId")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)?
+                        .to_owned();
+                    let title = item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    let cwd = item
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    Some(SessionSummary { id, title, cwd })
+                })
+                .collect()
+        })
 }
 
 #[cfg(test)]

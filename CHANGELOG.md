@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Android Onboarding, Sessions, ACP Cards & Design System (`redstart-protocol`, `redstart-core`, `android/`):**
+  - Exported `parse_pairing_uri`, `list_sessions_parsed`, `cancel_turn`, `respond_permission`, and full ACP `session/update` events (`ThoughtDelta`, `ToolCall`, `PlanUpdate`, `AvailableCommands`, `PermissionRequest`) over UniFFI.
+  - Added `redstart://connect` deep-link intent filter, native Google ML Kit QR scanner (`Scan QR`), Tailscale VPN status banner, persistent `SharedPreferences` config, `ModalNavigationDrawer` session switcher, collapsible plan tracker, collapsible thought traces, tool-call & one-tap permission approval cards, dynamic `/` slash command chips, and `session/cancel` Stop button.
+  - Added cohesive Material 3 `RedstartTheme` design system matching the Redstart icon and `/pair` palette with System / Light / Dark mode support (defaulting to system theme).
 - **Pairing URI & Branded QR Onboarding (`redstart-protocol` & `redstart-bridge`):** Added `PairingUri` (`redstart://connect?...`), `redstart-bridge pair` CLI with Tailscale `MagicDNS` auto-detection and cross-platform Unicode half-block terminal QR output (`EcLevel::H`), plus built-in `/pair` and `/pair.svg` endpoints embedding the Redstart bird emblem inside the QR code.
 - **Shared Protocol Crate (`redstart-protocol`):** ACP JSON-RPC 2.0 request builders (`initialize`, `session/new`, `session/load`, `session/list`, `session/prompt`, `$/ping`), `AgentInfo` and `session/update` text-delta parsers, and local ping handling.
 - **Persistent Host Bridge (`redstart-bridge`):** Supervised single-process ACP stdio-to-WebSocket daemon (`Axum` + `Tokio`) with automatic restart, `Sec-WebSocket-Protocol` subprotocol negotiation, local `$/ping` heartbeats, `/healthz` status endpoint, and optional bearer/`?token=` auth.

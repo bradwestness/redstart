@@ -1,9 +1,14 @@
 package cc.westness.redstart
 
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,242 +17,362 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.rememberDrawerState
+import cc.westness.redstart.ui.theme.RedstartTheme
+import cc.westness.redstart.ui.theme.ThemePreference
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.launch
-import uniffi.redstart_core.ConnectionState
-import uniffi.redstart_core.RedstartClient
-import uniffi.redstart_core.RedstartEvent
-import uniffi.redstart_core.RedstartEventListener
 
-data class ChatMessage(
-    val sender: String,
-    val body: String,
-)
+class MainActivity : ComponentActivity() {
+    private val vm: RedstartViewModel by viewModels()
 
-data class RedstartUiState(
-    val url: String = "wss://bazzite.tailc8ba29.ts.net/acp",
-    val cwd: String = "/home/brad/source/repos",
-    val connectionState: String = "Disconnected",
-    val sessionId: String? = null,
-    val messages: List<ChatMessage> = emptyList(),
-)
-
-class RedstartViewModel : ViewModel() {
-    private val _state = MutableStateFlow(RedstartUiState())
-    val state: StateFlow<RedstartUiState> = _state.asStateFlow()
-
-    private var client: RedstartClient? = null
-
-    fun connect(url: String, cwd: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            client?.disconnect()
-            val listener = object : RedstartEventListener {
-                override fun onEvent(event: RedstartEvent) {
-                    handleEvent(event)
-                }
-            }
-            val nextClient = RedstartClient(url = url, token = null, listener = listener)
-            client = nextClient
-            runCatching {
-                nextClient.connect()
-                nextClient.initialize()
-                val sessionId = nextClient.newSession(cwd)
-                _state.update { it.copy(url = url, cwd = cwd, sessionId = sessionId) }
-            }.onFailure { err ->
-                _state.update { it.copy(connectionState = "Error: ${err.message}") }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
+        enableEdgeToEdge()
+        setContent {
+            val state by vm.state.collectAsState()
+            RedstartTheme(preference = state.themePreference) {
+                RedstartApp(
+                    vm = vm,
+                    onScanQr = ::launchQrScanner,
+                )
             }
         }
     }
 
-    fun sendPrompt(text: String) {
-        val activeClient = client ?: return
-        val sessionId = _state.value.sessionId ?: return
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
 
-        _state.update { it.copy(messages = it.messages + ChatMessage("You", trimmed)) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                activeClient.sendPrompt(sessionId, trimmed)
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(messages = it.messages + ChatMessage("Error", err.message ?: "Prompt failed"))
-                }
-            }
+    private fun handleIncomingIntent(intent: Intent?) {
+        val data = intent?.dataString ?: return
+        if (data.startsWith("redstart://connect")) {
+            vm.applyPairingPayload(data)
         }
     }
 
-    private fun handleEvent(event: RedstartEvent) {
-        when (event) {
-            is RedstartEvent.ConnectionChanged -> {
-                val label = when (val s = event.state) {
-                    ConnectionState.Disconnected -> "Disconnected"
-                    ConnectionState.Connecting -> "Connecting..."
-                    ConnectionState.Connected -> "Connected"
-                    is ConnectionState.Error -> "Error: ${s.message}"
-                }
-                _state.update { it.copy(connectionState = label) }
+    private fun launchQrScanner() {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        val scanner = GmsBarcodeScanning.getClient(this, options)
+        scanner.startScan()
+            .addOnSuccessListener { barcode ->
+                barcode.rawValue?.let { vm.applyPairingPayload(it) }
             }
-            is RedstartEvent.AgentInitialized -> {
-                _state.update {
-                    it.copy(connectionState = "Connected (${event.name} ${event.version})")
-                }
-            }
-            is RedstartEvent.TextDelta -> {
-                _state.update { current ->
-                    val msgs = current.messages.toMutableList()
-                    if (msgs.lastOrNull()?.sender == "Agent") {
-                        val last = msgs.removeAt(msgs.lastIndex)
-                        msgs.add(last.copy(body = last.body + event.text))
-                    } else {
-                        msgs.add(ChatMessage("Agent", event.text))
-                    }
-                    current.copy(messages = msgs)
-                }
-            }
-            is RedstartEvent.ProtocolError -> {
-                _state.update {
-                    it.copy(messages = it.messages + ChatMessage("Protocol", event.message))
-                }
-            }
-            is RedstartEvent.RawNotification -> Unit
-        }
     }
 }
 
-private val RedstartColors = darkColorScheme(
-    primary = Color(0xFFE85D3F),
-    secondary = Color(0xFFF28B50),
-    background = Color(0xFF0F172A),
-    surface = Color(0xFF1E293B),
-)
-
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContent {
-            MaterialTheme(colorScheme = RedstartColors) {
-                RedstartApp()
-            }
-        }
-    }
+private fun isVpnActive(context: Context): Boolean {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return false
+    val active = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(active) ?: return false
+    return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RedstartApp(vm: RedstartViewModel = viewModel()) {
+fun RedstartApp(
+    vm: RedstartViewModel,
+    onScanQr: () -> Unit,
+) {
     val state by vm.state.collectAsState()
-    var urlInput by remember { mutableStateOf(state.url) }
+    val context = LocalContext.current
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
+    var urlInput by remember(state.url) { mutableStateOf(state.url) }
+    var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
     var promptInput by remember { mutableStateOf("") }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Redstart")
-                        Text(
-                            text = state.connectionState,
-                            style = MaterialTheme.typography.labelSmall,
+    val showVpnHint = state.url.contains(".ts.net") && !isVpnActive(context)
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Sessions", style = MaterialTheme.typography.titleMedium)
+                    IconButton(
+                        onClick = {
+                            vm.startNewSession()
+                            scope.launch { drawerState.close() }
+                        },
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "New session")
+                    }
+                }
+                HorizontalDivider()
+                if (state.sessions.isEmpty()) {
+                    Text(
+                        text = "No saved sessions yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    state.sessions.forEach { session ->
+                        NavigationDrawerItem(
+                            label = {
+                                Text(session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12))
+                            },
+                            selected = session.id == state.sessionId,
+                            onClick = {
+                                vm.selectSession(session)
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                         )
                     }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    label = { Text("Tailscale ACP URL") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(onClick = { vm.connect(urlInput, state.cwd) }) {
-                    Text("Connect")
                 }
             }
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
+        },
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                vm.refreshSessions()
+                                scope.launch { drawerState.open() }
+                            },
+                        ) {
+                            Icon(Icons.Default.Menu, contentDescription = "Sessions")
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(state.hostName)
+                            Text(
+                                text = state.connectionState,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onScanQr) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan pairing QR")
+                        }
+                        IconButton(onClick = vm::toggleConnectionEditor) {
+                            Icon(Icons.Default.Settings, contentDescription = "Connection settings")
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .imePadding()
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(state.messages) { msg ->
-                    Card(
+                if (showVpnHint) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (msg.sender == "You") {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                        ),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(msg.sender, style = MaterialTheme.typography.labelSmall)
-                            Text(msg.body, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Tailscale VPN doesn't appear active. Turn on Tailscale to reach .ts.net hosts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                state.bannerMessage?.let { msg ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            TextButton(onClick = vm::dismissBanner) { Text("Dismiss") }
                         }
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = promptInput,
-                    onValueChange = { promptInput = it },
-                    placeholder = { Text("Send a prompt...") },
+                if (state.showConnectionEditor) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = urlInput,
+                            onValueChange = { urlInput = it },
+                            label = { Text("Tailscale ACP URL") },
+                            placeholder = { Text("wss://bazzite.tailc8ba29.ts.net:8444/acp") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = cwdInput,
+                            onValueChange = { cwdInput = it },
+                            label = { Text("Workspace Directory") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = { vm.connect(urlInput, cwdInput) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Connect")
+                            }
+                            Button(
+                                onClick = onScanQr,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                ),
+                            ) {
+                                Text("Scan QR")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Theme:", style = MaterialTheme.typography.labelMedium)
+                            ThemePreference.entries.forEach { pref ->
+                                FilterChip(
+                                    selected = state.themePreference == pref,
+                                    onClick = { vm.setThemePreference(pref) },
+                                    label = {
+                                        Text(pref.name.lowercase().replaceFirstChar { it.uppercase() })
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                PlanTrackerBanner(state.planSteps)
+
+                LazyColumn(
                     modifier = Modifier.weight(1f),
-                )
-                Button(
-                    enabled = state.sessionId != null,
-                    onClick = {
-                        vm.sendPrompt(promptInput)
-                        promptInput = ""
-                    },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Send")
+                    items(state.items, key = { it.id }) { item ->
+                        when (item) {
+                            is TimelineItem.Chat -> ChatMessageCard(item)
+                            is TimelineItem.Tool -> ToolCallCard(item)
+                            is TimelineItem.Permission -> PermissionRequestCard(
+                                item = item,
+                                onRespond = vm::respondToPermission,
+                            )
+                        }
+                    }
+                }
+
+                val filteredCommands = remember(promptInput, state.slashCommands) {
+                    if (promptInput.startsWith("/")) {
+                        val query = promptInput.trim().lowercase()
+                        state.slashCommands.filter { it.name.lowercase().startsWith(query) }
+                    } else {
+                        emptyList()
+                    }
+                }
+
+                if (filteredCommands.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(filteredCommands) { cmd ->
+                            AssistChip(
+                                onClick = { promptInput = "${cmd.name} " },
+                                label = { Text(cmd.name) },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = promptInput,
+                        onValueChange = { promptInput = it },
+                        placeholder = { Text("Send a prompt or /command...") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (state.isGenerating) {
+                        FilledIconButton(onClick = vm::cancelActiveTurn) {
+                            Icon(Icons.Default.Stop, contentDescription = "Stop turn")
+                        }
+                    } else {
+                        FilledIconButton(
+                            enabled = state.sessionId != null && state.isConnected,
+                            onClick = {
+                                vm.sendPrompt(promptInput)
+                                promptInput = ""
+                            },
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                        }
+                    }
                 }
             }
         }

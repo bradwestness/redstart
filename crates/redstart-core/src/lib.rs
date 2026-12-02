@@ -4,9 +4,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
-    build_initialize_request, build_list_sessions_request, build_load_session_request,
-    build_new_session_request, build_ping_request, build_prompt_request, parse_agent_info,
-    parse_session_text_delta,
+    PairingUri, build_cancel_notification, build_initialize_request, build_list_sessions_request,
+    build_load_session_request, build_new_session_request, build_permission_response,
+    build_ping_request, build_prompt_request, parse_agent_info, parse_available_commands,
+    parse_permission_request, parse_plan_update, parse_session_list, parse_session_text_delta,
+    parse_session_thought_delta, parse_tool_call_update,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -35,6 +37,57 @@ pub enum RedstartError {
     RequestFailed { reason: String },
 }
 
+/// Decoded `redstart://connect?...` pairing configuration exported to Kotlin.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PairingConfig {
+    pub url: String,
+    pub name: Option<String>,
+    pub cwd: Option<String>,
+    pub token: Option<String>,
+}
+
+/// Parses a `redstart://connect?...` QR or deep-link URI.
+#[uniffi::export]
+#[must_use]
+pub fn parse_pairing_uri(raw: &str) -> Option<PairingConfig> {
+    PairingUri::parse_uri(raw).map(|p| PairingConfig {
+        url: p.url,
+        name: p.name,
+        cwd: p.cwd,
+        token: p.token,
+    })
+}
+
+/// Summary of an existing ACP session returned by `list_sessions_parsed`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SessionInfo {
+    pub id: String,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+}
+
+/// A single step in an ACP execution plan checklist.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PlanStep {
+    pub content: String,
+    pub status: String,
+}
+
+/// A slash command advertised by the connected ACP agent.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SlashCommandInfo {
+    pub name: String,
+    pub description: String,
+}
+
+/// A selectable option on an ACP `session/request_permission` card.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: Option<String>,
+}
+
 /// High-level connection lifecycle state for UI binding.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ConnectionState {
@@ -47,11 +100,48 @@ pub enum ConnectionState {
 /// Streaming events pushed from Rust into the Android Compose layer.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum RedstartEvent {
-    ConnectionChanged { state: ConnectionState },
-    AgentInitialized { name: String, version: String },
-    TextDelta { session_id: String, text: String },
-    RawNotification { json: String },
-    ProtocolError { message: String },
+    ConnectionChanged {
+        state: ConnectionState,
+    },
+    AgentInitialized {
+        name: String,
+        version: String,
+    },
+    TextDelta {
+        session_id: String,
+        text: String,
+    },
+    ThoughtDelta {
+        session_id: String,
+        text: String,
+    },
+    ToolCall {
+        session_id: String,
+        tool_call_id: String,
+        title: String,
+        kind: Option<String>,
+        status: String,
+    },
+    PlanUpdate {
+        session_id: String,
+        steps: Vec<PlanStep>,
+    },
+    AvailableCommands {
+        session_id: String,
+        commands: Vec<SlashCommandInfo>,
+    },
+    PermissionRequest {
+        request_id: u64,
+        session_id: String,
+        title: String,
+        options: Vec<PermissionOption>,
+    },
+    RawNotification {
+        json: String,
+    },
+    ProtocolError {
+        message: String,
+    },
 }
 
 /// Callback implemented in Kotlin (Jetpack Compose `ViewModel`) to observe live ACP events.
@@ -111,7 +201,9 @@ impl RedstartClient {
                     reason: err.to_string(),
                 })?;
 
-        if let Some(tok) = &self.token {
+        if let Some(tok) = &self.token
+            && !tok.is_empty()
+        {
             let header_val = HeaderValue::from_str(&format!("Bearer {tok}")).map_err(|err| {
                 RedstartError::InvalidUrl {
                     reason: format!("invalid token header: {err}"),
@@ -233,6 +325,20 @@ impl RedstartClient {
         Ok(resp.to_string())
     }
 
+    /// Lists available sessions parsed into typed `SessionInfo` records.
+    pub async fn list_sessions_parsed(&self) -> Result<Vec<SessionInfo>, RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let resp = self.call_rpc(id, build_list_sessions_request(id)).await?;
+        Ok(parse_session_list(&resp)
+            .into_iter()
+            .map(|s| SessionInfo {
+                id: s.id,
+                title: s.title,
+                cwd: s.cwd,
+            })
+            .collect())
+    }
+
     /// Creates a new ACP session rooted at `cwd` and returns the session ID.
     pub async fn new_session(&self, cwd: String) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -273,9 +379,39 @@ impl RedstartClient {
             .await?;
         Ok(resp.to_string())
     }
+
+    /// Interrupts the currently running turn in `session_id` via `session/cancel`.
+    pub async fn cancel_turn(&self, session_id: String) -> Result<(), RedstartError> {
+        self.send_raw(build_cancel_notification(&session_id)).await
+    }
+
+    /// Replies to an agent `session/request_permission` prompt (`None` = cancel/deny).
+    pub async fn respond_permission(
+        &self,
+        request_id: u64,
+        option_id: Option<String>,
+    ) -> Result<(), RedstartError> {
+        self.send_raw(build_permission_response(request_id, option_id.as_deref()))
+            .await
+    }
 }
 
 impl RedstartClient {
+    async fn send_raw(&self, payload: String) -> Result<(), RedstartError> {
+        let outbound_tx = {
+            let guard = self.conn.lock().await;
+            guard
+                .as_ref()
+                .ok_or(RedstartError::NotConnected)?
+                .outbound_tx
+                .clone()
+        };
+        outbound_tx
+            .send(payload)
+            .await
+            .map_err(|_| RedstartError::NotConnected)
+    }
+
     async fn call_rpc(&self, id: u64, payload: String) -> Result<Value, RedstartError> {
         let (outbound_tx, pending) = {
             let guard = self.conn.lock().await;
@@ -326,8 +462,59 @@ async fn handle_inbound_frame(
         return;
     }
 
+    // Inbound agent-to-client permission request.
+    if let Some(prompt) = parse_permission_request(&value) {
+        listener.on_event(RedstartEvent::PermissionRequest {
+            request_id: prompt.request_id,
+            session_id: prompt.session_id,
+            title: prompt.title,
+            options: prompt
+                .options
+                .into_iter()
+                .map(|o| PermissionOption {
+                    option_id: o.option_id,
+                    name: o.name,
+                    kind: o.kind,
+                })
+                .collect(),
+        });
+        return;
+    }
+
     if let Some((session_id, text)) = parse_session_text_delta(&value) {
         listener.on_event(RedstartEvent::TextDelta { session_id, text });
+    } else if let Some((session_id, text)) = parse_session_thought_delta(&value) {
+        listener.on_event(RedstartEvent::ThoughtDelta { session_id, text });
+    } else if let Some(tool) = parse_tool_call_update(&value) {
+        listener.on_event(RedstartEvent::ToolCall {
+            session_id: tool.session_id,
+            tool_call_id: tool.tool_call_id,
+            title: tool.title,
+            kind: tool.kind,
+            status: tool.status,
+        });
+    } else if let Some((session_id, entries)) = parse_plan_update(&value) {
+        listener.on_event(RedstartEvent::PlanUpdate {
+            session_id,
+            steps: entries
+                .into_iter()
+                .map(|e| PlanStep {
+                    content: e.content,
+                    status: e.status,
+                })
+                .collect(),
+        });
+    } else if let Some((session_id, commands)) = parse_available_commands(&value) {
+        listener.on_event(RedstartEvent::AvailableCommands {
+            session_id,
+            commands: commands
+                .into_iter()
+                .map(|c| SlashCommandInfo {
+                    name: c.name,
+                    description: c.description,
+                })
+                .collect(),
+        });
     } else {
         listener.on_event(RedstartEvent::RawNotification {
             json: raw.to_owned(),
