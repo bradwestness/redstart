@@ -387,6 +387,24 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            is RedstartEvent.UserTextDelta -> {
+                _state.update { current ->
+                    val list = current.items.toMutableList()
+                    val last = list.lastOrNull()
+                    if (last is TimelineItem.Chat && last.sender == "You") {
+                        list[list.lastIndex] = last.copy(body = last.body + event.text)
+                    } else {
+                        list.add(
+                            TimelineItem.Chat(
+                                id = "u-${nextLocalId++}",
+                                sender = "You",
+                                body = event.text,
+                            ),
+                        )
+                    }
+                    current.copy(items = list)
+                }
+            }
             is RedstartEvent.TextDelta -> {
                 _state.update { current ->
                     val list = current.items.toMutableList()

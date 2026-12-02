@@ -383,18 +383,46 @@ fun RedstartApp(
 
                 PlanTrackerBanner(state.planSteps)
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(state.items, key = { it.id }) { item ->
-                        when (item) {
-                            is TimelineItem.Chat -> ChatMessageCard(item)
-                            is TimelineItem.Tool -> ToolCallCard(item)
-                            is TimelineItem.Permission -> PermissionRequestCard(
-                                item = item,
-                                onRespond = vm::respondToPermission,
-                            )
+                if (state.items.isEmpty() && state.isConnected) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "Connected to ${state.hostName}",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = state.cwd,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        Text(
+                            text = "Send a prompt below or type / for agent commands.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.items, key = { it.id }) { item ->
+                            when (item) {
+                                is TimelineItem.Chat -> ChatMessageCard(item)
+                                is TimelineItem.Tool -> ToolCallCard(item)
+                                is TimelineItem.Permission -> PermissionRequestCard(
+                                    item = item,
+                                    onRespond = vm::respondToPermission,
+                                )
+                            }
                         }
                     }
                 }

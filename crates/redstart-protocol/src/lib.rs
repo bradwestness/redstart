@@ -340,6 +340,22 @@ pub fn parse_agent_info(response: &Value) -> Option<AgentInfo> {
     Some(AgentInfo { name, version })
 }
 
+/// Extracts user prompt text delta from `user_message_chunk` (emitted during `session/load` replay).
+#[must_use]
+pub fn parse_user_text_delta(notification: &Value) -> Option<(String, String)> {
+    if notification.get("method")?.as_str()? != "session/update" {
+        return None;
+    }
+    let params = notification.get("params")?;
+    let session_id = params.get("sessionId")?.as_str()?.to_owned();
+    let update = params.get("update")?;
+    if update.get("sessionUpdate")?.as_str()? != "user_message_chunk" {
+        return None;
+    }
+    let text = update.get("content")?.get("text")?.as_str()?.to_owned();
+    Some((session_id, text))
+}
+
 /// Extracts text delta from a `session/update` ACP notification when present.
 #[must_use]
 pub fn parse_session_text_delta(notification: &Value) -> Option<(String, String)> {

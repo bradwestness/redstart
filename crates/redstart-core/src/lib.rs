@@ -8,7 +8,7 @@ use redstart_protocol::{
     build_load_session_request, build_new_session_request, build_permission_response,
     build_ping_request, build_prompt_request, parse_agent_info, parse_available_commands,
     parse_permission_request, parse_plan_update, parse_session_list, parse_session_text_delta,
-    parse_session_thought_delta, parse_tool_call_update,
+    parse_session_thought_delta, parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -106,6 +106,10 @@ pub enum RedstartEvent {
     AgentInitialized {
         name: String,
         version: String,
+    },
+    UserTextDelta {
+        session_id: String,
+        text: String,
     },
     TextDelta {
         session_id: String,
@@ -492,6 +496,8 @@ async fn handle_inbound_frame(
 
     if let Some((session_id, text)) = parse_session_text_delta(&value) {
         listener.on_event(RedstartEvent::TextDelta { session_id, text });
+    } else if let Some((session_id, text)) = parse_user_text_delta(&value) {
+        listener.on_event(RedstartEvent::UserTextDelta { session_id, text });
     } else if let Some((session_id, text)) = parse_session_thought_delta(&value) {
         listener.on_event(RedstartEvent::ThoughtDelta { session_id, text });
     } else if let Some(tool) = parse_tool_call_update(&value) {
