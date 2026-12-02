@@ -10,8 +10,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Next
 
-- **Dynamic model, mode & effort picker (`configOptions` & `session/set_config_option`)** — Top-bar chips driven directly by the agent's advertised `configOptions` (model selection, Ask/Architect/Code mode, thinking effort) with zero hardcoded model lists.
-- **Rich Markdown & native diff viewer (`diff` blocks)** — Render fenced code blocks, inline code, and ACP `diff` payloads with syntax highlighting before and after approval.
 - **Multimodal image prompts & Android Share Sheet (`promptCapabilities.image` & `embeddedContext`)** — Attach screenshots/camera photos or share images and links from any Android app straight into an active ACP session.
 - **Android foreground service & actionable notifications** — Keep active turns alive in the background and fire local notifications (with inline Approve/Deny actions) when the agent finishes or requests permission.
 - **Podman Containerfile & Quadlet** — Optional rootless Podman sandbox packaging `redstart-bridge` + `agy acp` for isolated phone-driven workspaces.

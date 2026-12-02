@@ -6,9 +6,10 @@ use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
     PairingUri, build_cancel_notification, build_initialize_request, build_list_sessions_request,
     build_load_session_request, build_new_session_request, build_permission_response,
-    build_ping_request, build_prompt_request, parse_agent_info, parse_available_commands,
-    parse_permission_request, parse_plan_update, parse_session_list, parse_session_text_delta,
-    parse_session_thought_delta, parse_tool_call_update, parse_user_text_delta,
+    build_ping_request, build_prompt_request, build_set_config_option_request, parse_agent_info,
+    parse_available_commands, parse_config_options, parse_context_usage, parse_permission_request,
+    parse_plan_update, parse_session_list, parse_session_text_delta, parse_session_thought_delta,
+    parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -80,6 +81,24 @@ pub struct SlashCommandInfo {
     pub description: String,
 }
 
+/// A selectable choice for an ACP session configuration option.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ConfigOptionChoice {
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// A live ACP session configuration option (model, mode, reasoning effort, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ConfigOptionInfo {
+    pub id: String,
+    pub name: String,
+    pub category: Option<String>,
+    pub current_value: String,
+    pub options: Vec<ConfigOptionChoice>,
+}
+
 /// A selectable option on an ACP `session/request_permission` card.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PermissionOption {
@@ -134,6 +153,13 @@ pub enum RedstartEvent {
     AvailableCommands {
         session_id: String,
         commands: Vec<SlashCommandInfo>,
+    },
+    ConfigOptionsUpdated {
+        options: Vec<ConfigOptionInfo>,
+    },
+    UsageUpdated {
+        used_tokens: u64,
+        max_tokens: u64,
     },
     PermissionRequest {
         request_id: u64,
@@ -359,6 +385,11 @@ impl RedstartClient {
         let resp = self
             .call_rpc(id, build_new_session_request(id, &cwd))
             .await?;
+        let opts = map_config_options(&resp);
+        if !opts.is_empty() {
+            self.listener
+                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+        }
         resp.get("result")
             .and_then(|r| r.get("sessionId"))
             .and_then(Value::as_str)
@@ -378,7 +409,34 @@ impl RedstartClient {
         let resp = self
             .call_rpc(id, build_load_session_request(id, &session_id, &cwd))
             .await?;
+        let opts = map_config_options(&resp);
+        if !opts.is_empty() {
+            self.listener
+                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+        }
         Ok(resp.to_string())
+    }
+
+    /// Updates an ACP session config option (e.g., model, mode, or thinking effort).
+    pub async fn set_config_option(
+        &self,
+        session_id: String,
+        config_id: String,
+        value: String,
+    ) -> Result<(), RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let resp = self
+            .call_rpc(
+                id,
+                build_set_config_option_request(id, &session_id, &config_id, &value),
+            )
+            .await?;
+        let opts = map_config_options(&resp);
+        if !opts.is_empty() {
+            self.listener
+                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+        }
+        Ok(())
     }
 
     /// Sends a text prompt to `session_id`; streaming chunks arrive via `RedstartEventListener`.
@@ -391,6 +449,12 @@ impl RedstartClient {
         let resp = self
             .call_rpc(id, build_prompt_request(id, &session_id, &prompt))
             .await?;
+        if let Some(usage) = parse_context_usage(&resp) {
+            self.listener.on_event(RedstartEvent::UsageUpdated {
+                used_tokens: usage.used_tokens,
+                max_tokens: usage.max_tokens,
+            });
+        }
         Ok(resp.to_string())
     }
 
@@ -532,9 +596,40 @@ async fn handle_inbound_frame(
                 })
                 .collect(),
         });
-    } else {
-        listener.on_event(RedstartEvent::RawNotification {
-            json: raw.to_owned(),
+    } else if let Some(usage) = parse_context_usage(&value) {
+        listener.on_event(RedstartEvent::UsageUpdated {
+            used_tokens: usage.used_tokens,
+            max_tokens: usage.max_tokens,
         });
+    } else {
+        let opts = map_config_options(&value);
+        if opts.is_empty() {
+            listener.on_event(RedstartEvent::RawNotification {
+                json: raw.to_owned(),
+            });
+        } else {
+            listener.on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+        }
     }
+}
+
+fn map_config_options(payload: &Value) -> Vec<ConfigOptionInfo> {
+    parse_config_options(payload)
+        .into_iter()
+        .map(|o| ConfigOptionInfo {
+            id: o.id,
+            name: o.name,
+            category: o.category,
+            current_value: o.current_value,
+            options: o
+                .options
+                .into_iter()
+                .map(|c| ConfigOptionChoice {
+                    value: c.value,
+                    name: c.name,
+                    description: c.description,
+                })
+                .collect(),
+        })
+        .collect()
 }

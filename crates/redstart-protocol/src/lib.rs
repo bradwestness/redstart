@@ -49,6 +49,31 @@ pub struct PermissionChoice {
     pub kind: Option<String>,
 }
 
+/// A selectable choice within an ACP `configOption` (model, mode, reasoning effort, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigChoice {
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// An ACP session configuration option (e.g., model, mode, or thinking effort).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionConfigOption {
+    pub id: String,
+    pub name: String,
+    pub category: Option<String>,
+    pub current_value: String,
+    pub options: Vec<ConfigChoice>,
+}
+
+/// Context window / token usage reported by an ACP agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used_tokens: u64,
+    pub max_tokens: u64,
+}
+
 /// An inbound `session/request_permission` request from the ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionPrompt {
@@ -260,6 +285,27 @@ pub fn build_ping_request(id: u64) -> String {
         "jsonrpc": "2.0",
         "id": id,
         "method": "$/ping"
+    })
+    .to_string()
+}
+
+/// Builds a JSON-RPC 2.0 `session/set_config_option` request.
+#[must_use]
+pub fn build_set_config_option_request(
+    id: u64,
+    session_id: &str,
+    config_id: &str,
+    value: &str,
+) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/set_config_option",
+        "params": {
+            "sessionId": session_id,
+            "configId": config_id,
+            "value": value
+        }
     })
     .to_string()
 }
@@ -602,6 +648,172 @@ pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
         session_id,
         title,
         options,
+    })
+}
+
+/// Parses ACP `configOptions` (or legacy `models`/`modes`) from a `session/new`, `session/load`,
+/// `session/set_config_option` response, or `config_option_update` notification.
+#[must_use]
+pub fn parse_config_options(payload: &Value) -> Vec<SessionConfigOption> {
+    let container = payload
+        .get("result")
+        .or_else(|| payload.get("params").and_then(|p| p.get("update")))
+        .unwrap_or(payload);
+
+    if let Some(arr) = container.get("configOptions").and_then(Value::as_array) {
+        let parsed: Vec<SessionConfigOption> = arr
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.to_owned();
+                let name = item.get("name")?.as_str()?.to_owned();
+                let category = item
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let current_value = item.get("currentValue")?.as_str()?.to_owned();
+                let options = item
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map_or_default(|opts| {
+                        opts.iter()
+                            .filter_map(|opt| {
+                                let value = opt.get("value")?.as_str()?.to_owned();
+                                let opt_name = opt.get("name")?.as_str()?.to_owned();
+                                let description = opt
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned);
+                                Some(ConfigChoice {
+                                    value,
+                                    name: opt_name,
+                                    description,
+                                })
+                            })
+                            .collect()
+                    });
+                Some(SessionConfigOption {
+                    id,
+                    name,
+                    category,
+                    current_value,
+                    options,
+                })
+            })
+            .collect();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
+    parse_legacy_models_and_modes(container)
+}
+
+fn parse_legacy_models_and_modes(container: &Value) -> Vec<SessionConfigOption> {
+    let mut synthesized = Vec::new();
+    if let Some(models) = container.get("models")
+        && let Some(current) = models.get("currentModelId").and_then(Value::as_str)
+    {
+        let opts = models
+            .get("availableModels")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let value = m.get("modelId")?.as_str()?.to_owned();
+                        let name = m
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&value)
+                            .to_owned();
+                        let description = m
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        Some(ConfigChoice {
+                            value,
+                            name,
+                            description,
+                        })
+                    })
+                    .collect()
+            });
+        synthesized.push(SessionConfigOption {
+            id: "model".to_owned(),
+            name: "Model".to_owned(),
+            category: Some("model".to_owned()),
+            current_value: current.to_owned(),
+            options: opts,
+        });
+    }
+    if let Some(modes) = container.get("modes")
+        && let Some(current) = modes.get("currentModeId").and_then(Value::as_str)
+    {
+        let opts = modes
+            .get("availableModes")
+            .and_then(Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let value = m.get("id")?.as_str()?.to_owned();
+                        let name = m
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&value)
+                            .to_owned();
+                        let description = m
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        Some(ConfigChoice {
+                            value,
+                            name,
+                            description,
+                        })
+                    })
+                    .collect()
+            });
+        synthesized.push(SessionConfigOption {
+            id: "mode".to_owned(),
+            name: "Mode".to_owned(),
+            category: Some("mode".to_owned()),
+            current_value: current.to_owned(),
+            options: opts,
+        });
+    }
+    synthesized
+}
+
+/// Extracts context token usage from a `usage_update` notification or `session/prompt` result.
+#[must_use]
+pub fn parse_context_usage(payload: &Value) -> Option<ContextUsage> {
+    // 1) `session/update` with `sessionUpdate == "usage_update"` (`used` / `size`)
+    if let Some(update) = payload.get("params").and_then(|p| p.get("update"))
+        && update.get("sessionUpdate").and_then(Value::as_str) == Some("usage_update")
+    {
+        let used = update.get("used").and_then(Value::as_u64)?;
+        let size = update.get("size").and_then(Value::as_u64)?;
+        if size > 0 {
+            return Some(ContextUsage {
+                used_tokens: used,
+                max_tokens: size,
+            });
+        }
+    }
+
+    // 2) `result.usage` on `session/prompt` response (`totalTokens` / `contextWindow` or `inputTokens`)
+    let usage = payload.get("result").and_then(|r| r.get("usage"))?;
+    let used = usage
+        .get("totalTokens")
+        .or_else(|| usage.get("inputTokens"))
+        .and_then(Value::as_u64)?;
+    let max = usage
+        .get("contextWindow")
+        .or_else(|| usage.get("size"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(ContextUsage {
+        used_tokens: used,
+        max_tokens: max,
     })
 }
 

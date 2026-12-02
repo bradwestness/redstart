@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **TUI Conversation Stream & Compact ACP Status Strip (`redstart-protocol`, `redstart-core`, `android/`):**
+  - Added full Markdown rendering (`MarkdownText`), monospace code/diff cards with copy buttons, flame-accented `❯` prompt rows, expandable tool-call detail/diff cards, auto-scroll, and a vertical `/` slash-command popup with descriptions.
+  - Added ACP `configOptions` (plus legacy `models`/`modes`) and `usage_update` / `usage` parsing + `session/set_config_option` support over UniFFI.
+  - Added a compact single-row `TuiStatusStrip` above the prompt bar displaying live activity (`Thinking…`, `Running…`, `Responding…`), tappable Model/Mode/Effort chips backed by a Material 3 `ModalBottomSheet`, and context token usage pills.
 - **Android Onboarding, Sessions, ACP Cards & Design System (`redstart-protocol`, `redstart-core`, `android/`):**
   - Exported `parse_pairing_uri`, `list_sessions_parsed`, `cancel_turn`, `respond_permission`, and full ACP `session/update` events (`ThoughtDelta`, `ToolCall`, `PlanUpdate`, `AvailableCommands`, `PermissionRequest`) over UniFFI.
   - Added `redstart://connect` deep-link intent filter, native Google ML Kit QR scanner (`Scan QR`), Tailscale VPN status banner, persistent `SharedPreferences` config, `ModalNavigationDrawer` session switcher, collapsible plan tracker, collapsible thought traces, tool-call & one-tap permission approval cards, dynamic `/` slash command chips, and `session/cancel` Stop button.

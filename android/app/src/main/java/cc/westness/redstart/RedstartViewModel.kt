@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.ConnectionState
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.PlanStep
@@ -57,6 +58,10 @@ data class RedstartUiState(
     val connectionState: String = "Not connected",
     val isConnected: Boolean = false,
     val isGenerating: Boolean = false,
+    val activityLabel: String? = null,
+    val configOptions: List<ConfigOptionInfo> = emptyList(),
+    val usedTokens: ULong? = null,
+    val maxTokens: ULong? = null,
     val sessionId: String? = null,
     val sessions: List<SessionInfo> = emptyList(),
     val planSteps: List<PlanStep> = emptyList(),
@@ -313,6 +318,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update {
             it.copy(
                 isGenerating = true,
+                activityLabel = "Thinking…",
                 items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = trimmed),
             )
         }
@@ -330,7 +336,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
-            _state.update { it.copy(isGenerating = false) }
+            _state.update { it.copy(isGenerating = false, activityLabel = null) }
+        }
+    }
+
+    fun setConfigOption(configId: String, value: String) {
+        val activeClient = client ?: return
+        val sessionId = _state.value.sessionId ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                activeClient.setConfigOption(sessionId, configId, value)
+            }.onFailure { err ->
+                _state.update { it.copy(bannerMessage = "Failed to update setting: ${err.message}") }
+            }
         }
     }
 
@@ -339,7 +357,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val sessionId = _state.value.sessionId ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { activeClient.cancelTurn(sessionId) }
-            _state.update { it.copy(isGenerating = false) }
+            _state.update { it.copy(isGenerating = false, activityLabel = null) }
         }
     }
 
@@ -421,7 +439,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             ),
                         )
                     }
-                    current.copy(items = list)
+                    current.copy(
+                        items = list,
+                        activityLabel = if (current.isGenerating) "Responding…" else current.activityLabel,
+                    )
                 }
             }
             is RedstartEvent.ThoughtDelta -> {
@@ -440,7 +461,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             ),
                         )
                     }
-                    current.copy(items = list)
+                    current.copy(
+                        items = list,
+                        activityLabel = if (current.isGenerating) "Thinking…" else current.activityLabel,
+                    )
                 }
             }
             is RedstartEvent.ToolCall -> {
@@ -464,7 +488,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     } else {
                         list.add(toolItem)
                     }
-                    current.copy(items = list)
+                    val nextActivity = if (current.isGenerating && (event.status == "in_progress" || event.status == "pending")) {
+                        "Running ${event.title.take(24)}…"
+                    } else {
+                        current.activityLabel
+                    }
+                    current.copy(items = list, activityLabel = nextActivity)
                 }
             }
             is RedstartEvent.PlanUpdate -> {
@@ -472,6 +501,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.AvailableCommands -> {
                 _state.update { it.copy(slashCommands = event.commands) }
+            }
+            is RedstartEvent.ConfigOptionsUpdated -> {
+                _state.update { it.copy(configOptions = event.options) }
+            }
+            is RedstartEvent.UsageUpdated -> {
+                _state.update {
+                    it.copy(
+                        usedTokens = event.usedTokens,
+                        maxTokens = event.maxTokens.takeIf { m -> m > 0u },
+                    )
+                }
             }
             is RedstartEvent.PermissionRequest -> {
                 _state.update { current ->
