@@ -16,7 +16,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, info, warn};
 
 use crate::agent::AgentHandle;
-use crate::pairing::{render_branded_svg_qr, render_pair_html};
+use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -46,7 +46,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/healthz", get(health_handler))
         .route("/pair", get(pair_html_handler))
         .route("/pair.svg", get(pair_svg_handler))
+        .route("/favicon.ico", get(favicon_handler))
         .with_state(state)
+}
+
+async fn favicon_handler() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/png")], EMBEDDED_FAVICON_PNG)
 }
 
 async fn pair_html_handler(State(state): State<AppState>) -> impl IntoResponse {

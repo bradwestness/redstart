@@ -9,6 +9,8 @@ use redstart_protocol::PairingUri;
 use serde_json::Value;
 
 const EMBEDDED_EMBLEM_PNG: &[u8] = include_bytes!("../../../assets/qr-emblem.png");
+/// Embedded 128x128 Redstart icon PNG used for the `/pair` favicon.
+pub const EMBEDDED_FAVICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 
 /// Auto-detected Tailscale host identity from `tailscale status --self --json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +182,7 @@ pub fn render_pair_html(pairing: &PairingUri) -> Result<String> {
     let escaped_endpoint = html_escape(&pairing.url);
     let escaped_pairing_uri = html_escape(&uri);
     let escaped_cwd = html_escape(pairing.cwd.as_deref().unwrap_or("(default)"));
+    let favicon_b64 = BASE64_STANDARD.encode(EMBEDDED_FAVICON_PNG);
 
     Ok(format!(
         r#"<!doctype html>
@@ -187,6 +190,7 @@ pub fn render_pair_html(pairing: &PairingUri) -> Result<String> {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" type="image/png" href="data:image/png;base64,{favicon_b64}" />
   <title>Pair Redstart — {escaped_host}</title>
   <style>
     :root {{ color-scheme: dark; }}
