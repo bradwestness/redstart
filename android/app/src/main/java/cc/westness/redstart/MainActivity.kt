@@ -172,6 +172,7 @@ fun RedstartApp(
     var promptInput by remember { mutableStateOf("") }
     var showAllSessions by remember { mutableStateOf(false) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
+    var showVoiceSettingsSheet by remember { mutableStateOf(false) }
 
     val showVpnHint = state.url.contains(".ts.net") && !isVpnActive(context)
     val isDark = when (state.themePreference) {
@@ -259,6 +260,16 @@ fun RedstartApp(
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null) },
+                    label = { Text("Voice & Speech") },
+                    selected = showVoiceSettingsSheet,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        showVoiceSettingsSheet = true
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
                     label = { Text("Scan Pairing QR") },
@@ -568,6 +579,20 @@ fun RedstartApp(
                         option = opt,
                         onDismiss = { activeConfigSheet = null },
                         onChoose = { value -> vm.setConfigOption(opt.id, value) },
+                    )
+                }
+
+                if (showVoiceSettingsSheet) {
+                    VoiceSettingsBottomSheet(
+                        voices = state.availableVoices,
+                        selectedVoiceName = state.selectedVoiceName,
+                        speechRate = state.speechRate,
+                        speechPitch = state.speechPitch,
+                        onSelectVoice = vm::selectVoice,
+                        onSpeechRateChange = vm::setSpeechRate,
+                        onSpeechPitchChange = vm::setSpeechPitch,
+                        onPreview = vm::previewVoice,
+                        onDismiss = { showVoiceSettingsSheet = false },
                     )
                 }
 

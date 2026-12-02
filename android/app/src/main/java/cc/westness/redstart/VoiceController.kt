@@ -10,6 +10,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,11 +18,20 @@ import kotlinx.coroutines.flow.update
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
+data class TtsVoiceOption(
+    val name: String,
+    val displayName: String,
+    val detail: String,
+    val isOffline: Boolean,
+    val quality: Int,
+)
+
 data class VoiceUiState(
     val isListening: Boolean = false,
     val partialTranscript: String = "",
     val rmsDb: Float = 0f,
     val isSpeaking: Boolean = false,
+    val availableVoices: List<TtsVoiceOption> = emptyList(),
 )
 
 class VoiceController(
@@ -39,6 +49,9 @@ class VoiceController(
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var selectedVoiceName: String? = null
+    private var speechRate: Float = 1.05f
+    private var speechPitch: Float = 1.0f
     private val pendingUtterances = ArrayDeque<String>()
     private val utteranceCounter = AtomicInteger(1)
     private val activeUtterances = AtomicInteger(0)
@@ -53,11 +66,60 @@ class VoiceController(
         initTts()
     }
 
+    fun configureTts(voiceName: String?, rate: Float, pitch: Float) {
+        synchronized(ttsLock) {
+            selectedVoiceName = voiceName
+            speechRate = rate.coerceIn(0.6f, 2.0f)
+            speechPitch = pitch.coerceIn(0.6f, 1.5f)
+            if (ttsReady) {
+                applyTtsSettingsLocked()
+            }
+        }
+    }
+
+    fun setVoice(voiceName: String?, preview: Boolean = true) {
+        synchronized(ttsLock) {
+            selectedVoiceName = voiceName
+            if (ttsReady) {
+                applyTtsSettingsLocked()
+            }
+        }
+        if (preview) {
+            previewVoice()
+        }
+    }
+
+    fun setSpeechRate(rate: Float) {
+        synchronized(ttsLock) {
+            speechRate = rate.coerceIn(0.6f, 2.0f)
+            if (ttsReady) {
+                tts?.setSpeechRate(speechRate)
+            }
+        }
+    }
+
+    fun setSpeechPitch(pitch: Float) {
+        synchronized(ttsLock) {
+            speechPitch = pitch.coerceIn(0.6f, 1.5f)
+            if (ttsReady) {
+                tts?.setPitch(speechPitch)
+            }
+        }
+    }
+
+    fun previewVoice(sample: String = "Redstart is ready on your tailnet.") {
+        stopSpeaking()
+        synchronized(ttsLock) {
+            if (!ttsReady) return
+            val id = "redstart-tts-preview-${utteranceCounter.getAndIncrement()}"
+            tts?.speak(sample, TextToSpeech.QUEUE_FLUSH, null, id)
+        }
+    }
+
     private fun initTts() {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.getDefault()
-                tts?.setSpeechRate(1.05f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         activeUtterances.incrementAndGet()
@@ -86,14 +148,87 @@ class VoiceController(
                         }
                     }
                 })
+                val voices = loadVoiceOptions()
+                _state.update { it.copy(availableVoices = voices) }
                 synchronized(ttsLock) {
                     ttsReady = true
+                    applyTtsSettingsLocked()
                     while (pendingUtterances.isNotEmpty()) {
                         speakCleanedLocked(pendingUtterances.removeFirst())
                     }
                 }
             }
         }
+    }
+
+    private fun applyTtsSettingsLocked() {
+        val engine = tts ?: return
+        engine.setSpeechRate(speechRate)
+        engine.setPitch(speechPitch)
+        val wanted = selectedVoiceName
+        if (wanted.isNullOrBlank()) {
+            engine.language = Locale.getDefault()
+            return
+        }
+        val match = runCatching { engine.voices?.firstOrNull { it.name == wanted } }.getOrNull()
+        if (match != null) {
+            engine.voice = match
+        }
+    }
+
+    private fun loadVoiceOptions(): List<TtsVoiceOption> {
+        val engine = tts ?: return emptyList()
+        val rawVoices = runCatching { engine.voices }.getOrNull().orEmpty()
+        if (rawVoices.isEmpty()) return emptyList()
+
+        val defaultLang = Locale.getDefault().language
+        val sameLang = rawVoices.filter { it.locale?.language.equals(defaultLang, ignoreCase = true) }
+        val pool = if (sameLang.isNotEmpty()) sameLang else rawVoices.toList()
+
+        // Prefer offline / high-quality voices and sort predictably by locale + variant.
+        return pool
+            .sortedWith(
+                compareByDescending<Voice> { !it.isNetworkConnectionRequired }
+                    .thenByDescending { it.quality }
+                    .thenBy { it.locale?.toLanguageTag().orEmpty() }
+                    .thenBy { it.name },
+            )
+            .mapIndexed { idx, voice ->
+                val locale = voice.locale
+                val region = locale?.displayCountry?.takeIf { it.isNotBlank() }
+                val langName = locale?.displayLanguage?.takeIf { it.isNotBlank() } ?: "Voice"
+                val variantCode = extractVoiceVariant(voice.name)
+                val qualityTag = when {
+                    voice.quality >= Voice.QUALITY_VERY_HIGH -> "HD+"
+                    voice.quality >= Voice.QUALITY_HIGH -> "HD"
+                    else -> "Std"
+                }
+                val modeTag = if (voice.isNetworkConnectionRequired) "Network" else "On-device"
+                val title = if (region != null) {
+                    "$langName ($region) · $variantCode"
+                } else {
+                    "$langName · $variantCode"
+                }
+                TtsVoiceOption(
+                    name = voice.name,
+                    displayName = title,
+                    detail = "$modeTag · $qualityTag",
+                    isOffline = !voice.isNetworkConnectionRequired,
+                    quality = voice.quality,
+                )
+            }
+    }
+
+    private fun extractVoiceVariant(rawName: String): String {
+        // Typical Android Google TTS names look like: en-us-x-tpf-local or en-gb-x-gba-network
+        val parts = rawName.split("-", "_").filter { it.isNotBlank() }
+        val filtered = parts.filterNot {
+            it.equals("local", ignoreCase = true) ||
+                it.equals("network", ignoreCase = true) ||
+                it.equals("x", ignoreCase = true) ||
+                it.equals("language", ignoreCase = true)
+        }
+        return filtered.lastOrNull()?.uppercase(Locale.US) ?: rawName
     }
 
     fun startListening(

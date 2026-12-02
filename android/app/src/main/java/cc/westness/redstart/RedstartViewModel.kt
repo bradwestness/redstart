@@ -76,6 +76,10 @@ data class RedstartUiState(
     val partialTranscript: String = "",
     val voiceRmsDb: Float = 0f,
     val isSpeaking: Boolean = false,
+    val availableVoices: List<TtsVoiceOption> = emptyList(),
+    val selectedVoiceName: String? = null,
+    val speechRate: Float = 1.05f,
+    val speechPitch: Float = 1.0f,
 )
 
 class RedstartViewModel(application: Application) : AndroidViewModel(application) {
@@ -88,6 +92,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var nextLocalId = 1
 
     init {
+        val initial = _state.value
+        voice.configureTts(
+            voiceName = initial.selectedVoiceName,
+            rate = initial.speechRate,
+            pitch = initial.speechPitch,
+        )
         viewModelScope.launch {
             voice.state.collect { v ->
                 _state.update {
@@ -96,6 +106,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         partialTranscript = v.partialTranscript,
                         voiceRmsDb = v.rmsDb,
                         isSpeaking = v.isSpeaking,
+                        availableVoices = v.availableVoices,
                     )
                 }
             }
@@ -122,6 +133,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedSession = prefs.getString("session_id", null)
         val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
         val savedVoiceReplies = prefs.getBoolean("voice_replies_enabled", false)
+        val savedVoiceName = prefs.getString("tts_voice_name", null)
+        val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
+        val savedSpeechPitch = prefs.getFloat("tts_speech_pitch", 1.0f)
         return RedstartUiState(
             hostName = savedName,
             url = savedUrl,
@@ -130,7 +144,40 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             sessionId = savedSession,
             themePreference = savedTheme,
             voiceRepliesEnabled = savedVoiceReplies,
+            selectedVoiceName = savedVoiceName,
+            speechRate = savedSpeechRate,
+            speechPitch = savedSpeechPitch,
         )
+    }
+
+    fun selectVoice(voiceName: String?) {
+        val editor = prefs.edit()
+        if (voiceName.isNullOrBlank()) {
+            editor.remove("tts_voice_name")
+        } else {
+            editor.putString("tts_voice_name", voiceName)
+        }
+        editor.apply()
+        _state.update { it.copy(selectedVoiceName = voiceName) }
+        voice.setVoice(voiceName, preview = true)
+    }
+
+    fun setSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.75f, 1.75f)
+        prefs.edit().putFloat("tts_speech_rate", clamped).apply()
+        _state.update { it.copy(speechRate = clamped) }
+        voice.setSpeechRate(clamped)
+    }
+
+    fun setSpeechPitch(pitch: Float) {
+        val clamped = pitch.coerceIn(0.80f, 1.25f)
+        prefs.edit().putFloat("tts_speech_pitch", clamped).apply()
+        _state.update { it.copy(speechPitch = clamped) }
+        voice.setSpeechPitch(clamped)
+    }
+
+    fun previewVoice() {
+        voice.previewVoice()
     }
 
     fun toggleVoiceReplies() {
