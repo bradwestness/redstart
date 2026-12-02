@@ -394,11 +394,6 @@ fun RedstartApp(
                                 },
                             )
                         }
-                        if (!state.isConnected) {
-                            IconButton(onClick = onScanQr) {
-                                Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan pairing QR")
-                            }
-                        }
                     },
                 )
             },
