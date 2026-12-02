@@ -27,6 +27,12 @@ Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdi
 cargo install --path crates/redstart-bridge
 redstart-bridge --bind 127.0.0.1:9123 --cwd ~/source/repos -- agy acp
 tailscale serve --bg --set-path /acp http://127.0.0.1:9123
+
+# Print a cross-platform terminal QR code (auto-detects your Tailscale MagicDNS URL)
+redstart-bridge pair --cwd ~/source/repos
+
+# Or open the built-in branded QR page (with embedded Redstart logo) in your browser:
+# http://127.0.0.1:9123/pair  (or https://<your-node>.ts.net/acp/pair)
 ```
 
 ## Generating Kotlin UniFFI Bindings & Building the Android Library

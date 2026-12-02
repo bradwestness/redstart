@@ -70,6 +70,7 @@ for line in sys.stdin:
         agent: agent.clone(),
         token: Some(Arc::new("top-secret".to_owned())),
         connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

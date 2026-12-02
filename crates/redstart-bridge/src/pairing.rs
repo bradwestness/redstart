@@ -1,0 +1,283 @@
+use std::fmt::Write as _;
+use std::process::Command;
+
+use anyhow::{Context, Result};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use qrcode::{Color, EcLevel, QrCode};
+use redstart_protocol::PairingUri;
+use serde_json::Value;
+
+const EMBEDDED_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+
+/// Auto-detected Tailscale host identity from `tailscale status --self --json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailscaleHost {
+    pub dns_name: String,
+    pub host_name: String,
+}
+
+/// Attempts to query the local Tailscale daemon for this machine's `MagicDNS` name and hostname.
+#[must_use]
+pub fn detect_tailscale_host() -> Option<TailscaleHost> {
+    let output = Command::new("tailscale")
+        .args(["status", "--self", "--json"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let self_node = parsed.get("Self")?;
+    let dns_name = self_node
+        .get("DNSName")?
+        .as_str()?
+        .trim_end_matches('.')
+        .to_owned();
+    if dns_name.is_empty() {
+        return None;
+    }
+    let host_name = self_node
+        .get("HostName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&dns_name)
+        .to_owned();
+    Some(TailscaleHost {
+        dns_name,
+        host_name,
+    })
+}
+
+/// Resolves the `PairingUri` using explicit overrides or auto-detected Tailscale `MagicDNS`.
+#[must_use]
+pub fn resolve_pairing_uri(
+    explicit_url: Option<String>,
+    explicit_name: Option<String>,
+    cwd: Option<String>,
+    token: Option<String>,
+    path: &str,
+) -> PairingUri {
+    let normalized_path = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+
+    let detected = detect_tailscale_host();
+    let url = explicit_url.unwrap_or_else(|| {
+        if let Some(ts) = &detected {
+            format!("wss://{}{normalized_path}", ts.dns_name)
+        } else {
+            format!("ws://127.0.0.1:9123{normalized_path}")
+        }
+    });
+    let name = explicit_name.or_else(|| detected.map(|ts| ts.host_name));
+
+    PairingUri {
+        url,
+        name,
+        cwd,
+        token,
+    }
+}
+
+/// Renders a cross-platform Unicode half-block (`▀▄█ `) QR code at Error Correction Level `H`
+/// with a 2-module quiet zone so it scans reliably in any terminal on Linux, macOS, or Windows.
+pub fn render_terminal_qr(data: &str) -> Result<String> {
+    let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::H)
+        .context("failed to encode QR code")?;
+    let width = code.width();
+    let quiet = 2usize;
+    let total = width + quiet * 2;
+
+    let is_dark = |x: usize, y: usize| -> bool {
+        if x < quiet || y < quiet || x >= width + quiet || y >= width + quiet {
+            return false;
+        }
+        code[(x - quiet, y - quiet)] == Color::Dark
+    };
+
+    let mut out = String::new();
+    let mut y = 0usize;
+    while y < total {
+        for x in 0..total {
+            let top = is_dark(x, y);
+            let bottom = if y + 1 < total {
+                is_dark(x, y + 1)
+            } else {
+                false
+            };
+            // Standard inverted-polarity rendering for dark terminal backgrounds:
+            // light modules become filled bright blocks so phones scan dark-on-light cleanly.
+            let ch = match (top, bottom) {
+                (true, true) => ' ',
+                (true, false) => '▄',
+                (false, true) => '▀',
+                (false, false) => '█',
+            };
+            out.push(ch);
+        }
+        out.push('\n');
+        y += 2;
+    }
+    Ok(out)
+}
+
+/// Renders a crisp vector SVG QR code at Error Correction Level `H` with the Redstart bird logo
+/// embedded cleanly in the center (~19% of QR width, well within EC-H's 30% redundancy).
+pub fn render_branded_svg_qr(data: &str) -> Result<String> {
+    let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::H)
+        .context("failed to encode SVG QR code")?;
+    let modules = code.width();
+    let quiet = 4usize;
+    let total = modules + quiet * 2;
+
+    // Reserve a centered square ~20% of the module grid for the Redstart emblem.
+    let cutout_modules = (modules / 5).max(5);
+    let cutout_start = quiet + (modules.saturating_sub(cutout_modules)) / 2;
+    let cutout_end = cutout_start + cutout_modules;
+
+    let mut svg = String::with_capacity(16 * 1024);
+    let _ = write!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" width="320" height="320" role="img" aria-label="Redstart pairing QR code">"#
+    );
+    let _ = write!(
+        svg,
+        r##"<rect width="{total}" height="{total}" rx="2" fill="#F8FAFC"/>"##
+    );
+
+    svg.push_str(r##"<path fill="#0F172A" d=""##);
+    for y in 0..modules {
+        for x in 0..modules {
+            if code[(x, y)] != Color::Dark {
+                continue;
+            }
+            let gx = x + quiet;
+            let gy = y + quiet;
+            if gx >= cutout_start && gx < cutout_end && gy >= cutout_start && gy < cutout_end {
+                continue;
+            }
+            let _ = write!(svg, "M{gx},{gy}h1v1h-1z");
+        }
+    }
+    svg.push_str(r#""/>"#);
+
+    let icon_b64 = BASE64_STANDARD.encode(EMBEDDED_ICON_PNG);
+    let badge_pad = 0.45_f64;
+    #[allow(clippy::cast_precision_loss)]
+    let bg_x = (cutout_start as f64) - badge_pad;
+    #[allow(clippy::cast_precision_loss)]
+    let bg_size = (cutout_modules as f64) + badge_pad * 2.0;
+    #[allow(clippy::cast_precision_loss)]
+    let img_x = cutout_start as f64;
+    #[allow(clippy::cast_precision_loss)]
+    let img_size = cutout_modules as f64;
+
+    let _ = write!(
+        svg,
+        r##"<rect x="{bg_x:.2}" y="{bg_x:.2}" width="{bg_size:.2}" height="{bg_size:.2}" rx="1.2" fill="#0F172A" stroke="#F8FAFC" stroke-width="0.6"/>"##
+    );
+    let _ = write!(
+        svg,
+        r#"<image x="{img_x:.2}" y="{img_x:.2}" width="{img_size:.2}" height="{img_size:.2}" href="data:image/png;base64,{icon_b64}" preserveAspectRatio="xMidYMid meet"/>"#
+    );
+    svg.push_str("</svg>");
+    Ok(svg)
+}
+
+/// Renders the built-in `/pair` HTML page showing the branded SVG QR code and connection info.
+pub fn render_pair_html(pairing: &PairingUri) -> Result<String> {
+    let uri = pairing.to_uri_string();
+    let svg = render_branded_svg_qr(&uri)?;
+    let host_label = pairing.name.as_deref().unwrap_or("Redstart Bridge");
+    let escaped_host = html_escape(host_label);
+    let escaped_endpoint = html_escape(&pairing.url);
+    let escaped_pairing_uri = html_escape(&uri);
+    let escaped_cwd = html_escape(pairing.cwd.as_deref().unwrap_or("(default)"));
+
+    Ok(format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pair Redstart — {escaped_host}</title>
+  <style>
+    :root {{ color-scheme: dark; }}
+    body {{
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      background: #0F172A; color: #F1F5F9;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }}
+    main {{
+      max-width: 420px; width: calc(100% - 2rem); padding: 1.75rem;
+      background: #1E293B; border-radius: 16px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.45); text-align: center;
+    }}
+    h1 {{ margin: 0 0 0.25rem; font-size: 1.4rem; color: #F8FAFC; }}
+    p.sub {{ margin: 0 0 1.25rem; color: #94A3B8; font-size: 0.92rem; }}
+    .qr {{ display: inline-block; padding: 12px; background: #F8FAFC; border-radius: 12px; }}
+    .qr svg {{ display: block; width: 280px; height: 280px; }}
+    .meta {{ margin-top: 1.25rem; text-align: left; font-size: 0.85rem; color: #CBD5E1; }}
+    .meta code {{
+      display: block; margin-top: 0.25rem; padding: 0.5rem 0.65rem;
+      background: #0F172A; border-radius: 8px; overflow-x: auto;
+      color: #F28B50; font-size: 0.8rem;
+    }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Pair with {escaped_host}</h1>
+    <p class="sub">Open <strong>Redstart</strong> on Android and scan this QR code.</p>
+    <div class="qr">{svg}</div>
+    <div class="meta">
+      <div>WebSocket Endpoint<code>{escaped_endpoint}</code></div>
+      <div style="margin-top:0.75rem">Workspace<code>{escaped_cwd}</code></div>
+      <div style="margin-top:0.75rem">Pairing URI<code>{escaped_pairing_uri}</code></div>
+    </div>
+  </main>
+</body>
+</html>
+"#
+    ))
+}
+
+fn html_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_terminal_and_branded_svg_qr() {
+        let uri = PairingUri {
+            url: "wss://bazzite.tailc8ba29.ts.net/acp".to_owned(),
+            name: Some("bazzite".to_owned()),
+            cwd: Some("/home/brad/source/repos".to_owned()),
+            token: None,
+        };
+        let encoded = uri.to_uri_string();
+
+        let term = render_terminal_qr(&encoded).expect("terminal qr");
+        assert!(term.contains('█'));
+        assert!(term.lines().count() > 10);
+
+        let svg = render_branded_svg_qr(&encoded).expect("svg qr");
+        assert!(svg.starts_with("<svg"));
+        assert!(svg.contains("data:image/png;base64,"));
+        assert!(svg.ends_with("</svg>"));
+
+        let html = render_pair_html(&uri).expect("pair html");
+        assert!(html.contains("Pair with bazzite"));
+        assert!(html.contains("wss://bazzite.tailc8ba29.ts.net/acp"));
+    }
+}

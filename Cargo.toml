@@ -15,8 +15,10 @@ repository = "https://github.com/bradwestness/redstart"
 [workspace.dependencies]
 anyhow = "1.0"
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
 clap = { version = "4.5", features = ["derive", "env"] }
 futures-util = "0.3"
+qrcode = { version = "0.14", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

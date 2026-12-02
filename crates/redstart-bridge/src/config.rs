@@ -1,12 +1,16 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 
 /// Persistent stdio-to-WebSocket bridge for Agent Client Protocol (ACP) servers.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "redstart-bridge", version, about)]
 pub struct BridgeConfig {
+    /// Optional subcommand (`pair` prints a terminal QR code; omit to run the bridge server).
+    #[command(subcommand)]
+    pub subcommand: Option<BridgeCommand>,
+
     /// Address to bind the HTTP/WebSocket server to.
     #[arg(long, env = "REDSTART_BIND", default_value = "127.0.0.1:9123")]
     pub bind: SocketAddr,
@@ -23,9 +27,48 @@ pub struct BridgeConfig {
     #[arg(long, env = "REDSTART_TOKEN")]
     pub token: Option<String>,
 
+    /// Public Tailscale serve path for pairing QR generation (defaults to `/acp`).
+    #[arg(long, env = "REDSTART_PUBLIC_PATH", default_value = "/acp")]
+    pub public_path: String,
+
     /// Arguments passed to the ACP command (defaults to `acp` when command is `agy` and omitted).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
+}
+
+/// Subcommands supported by `redstart-bridge`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BridgeCommand {
+    /// Print a cross-platform terminal QR code and pairing URI for the Redstart Android app.
+    Pair(PairArgs),
+}
+
+/// Arguments for `redstart-bridge pair`.
+#[derive(Debug, Clone, Args)]
+pub struct PairArgs {
+    /// Explicit WebSocket URL (auto-detected from `tailscale status --self --json` when omitted).
+    #[arg(long, env = "REDSTART_PUBLIC_URL")]
+    pub url: Option<String>,
+
+    /// Display name for this host (defaults to the Tailscale hostname).
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// Default workspace directory included in the pairing QR code.
+    #[arg(long, env = "REDSTART_CWD")]
+    pub cwd: Option<String>,
+
+    /// Optional bearer token included in the pairing QR code.
+    #[arg(long, env = "REDSTART_TOKEN")]
+    pub token: Option<String>,
+
+    /// Tailscale serve path appended to the auto-detected `MagicDNS` name.
+    #[arg(long, env = "REDSTART_PUBLIC_PATH", default_value = "/acp")]
+    pub path: String,
+
+    /// Output a branded SVG QR code (with embedded Redstart logo) to this file path.
+    #[arg(long)]
+    pub svg: Option<PathBuf>,
 }
 
 impl BridgeConfig {

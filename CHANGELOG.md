@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Pairing URI & Branded QR Onboarding (`redstart-protocol` & `redstart-bridge`):** Added `PairingUri` (`redstart://connect?...`), `redstart-bridge pair` CLI with Tailscale `MagicDNS` auto-detection and cross-platform Unicode half-block terminal QR output (`EcLevel::H`), plus built-in `/pair` and `/pair.svg` endpoints embedding the Redstart bird emblem inside the QR code.
 - **Shared Protocol Crate (`redstart-protocol`):** ACP JSON-RPC 2.0 request builders (`initialize`, `session/new`, `session/load`, `session/list`, `session/prompt`, `$/ping`), `AgentInfo` and `session/update` text-delta parsers, and local ping handling.
 - **Persistent Host Bridge (`redstart-bridge`):** Supervised single-process ACP stdio-to-WebSocket daemon (`Axum` + `Tokio`) with automatic restart, `Sec-WebSocket-Protocol` subprotocol negotiation, local `$/ping` heartbeats, `/healthz` status endpoint, and optional bearer/`?token=` auth.
 - **UniFFI Rust Client Core (`redstart-core`):** Async `rustls` WebSocket + ACP client (`RedstartClient`, `RedstartEvent`, `RedstartEventListener`) exported to Kotlin via Mozilla UniFFI, bundled `uniffi-bindgen` binary, and end-to-end WebSocket streaming integration tests.

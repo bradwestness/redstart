@@ -7,15 +7,16 @@ use axum::Router;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Json};
+use axum::response::{Html, IntoResponse, Json};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
-use redstart_protocol::{normalize_inbound_message, try_handle_ping};
+use redstart_protocol::{PairingUri, normalize_inbound_message, try_handle_ping};
 use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, info, warn};
 
 use crate::agent::AgentHandle;
+use crate::pairing::{render_branded_svg_qr, render_pair_html};
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -25,6 +26,7 @@ pub struct AppState {
     pub agent: AgentHandle,
     pub token: Option<Arc<String>>,
     pub connected_clients: Arc<AtomicUsize>,
+    pub pairing: Option<PairingUri>,
 }
 
 #[derive(Debug, Serialize)]
@@ -34,15 +36,57 @@ struct HealthResponse {
     connected_clients: usize,
 }
 
-/// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, and `/acp`
-/// plus a JSON health check on `/healthz`.
+/// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, and `/acp`,
+/// a JSON health check on `/healthz`, and branded pairing QR endpoints on `/pair` and `/pair.svg`.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(ws_handler))
         .route("/ws", get(ws_handler))
         .route("/acp", get(ws_handler))
         .route("/healthz", get(health_handler))
+        .route("/pair", get(pair_html_handler))
+        .route("/pair.svg", get(pair_svg_handler))
         .with_state(state)
+}
+
+async fn pair_html_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let Some(pairing) = state.pairing.as_ref() else {
+        return (
+            StatusCode::NOT_FOUND,
+            "Pairing metadata not configured on this bridge",
+        )
+            .into_response();
+    };
+    match render_pair_html(pairing) {
+        Ok(html) => Html(html).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to render pairing page: {err}"),
+        )
+            .into_response(),
+    }
+}
+
+async fn pair_svg_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let Some(pairing) = state.pairing.as_ref() else {
+        return (
+            StatusCode::NOT_FOUND,
+            "Pairing metadata not configured on this bridge",
+        )
+            .into_response();
+    };
+    match render_branded_svg_qr(&pairing.to_uri_string()) {
+        Ok(svg) => (
+            [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+            svg,
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to render SVG QR: {err}"),
+        )
+            .into_response(),
+    }
 }
 
 async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
