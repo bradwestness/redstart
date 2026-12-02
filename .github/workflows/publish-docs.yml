@@ -1,0 +1,78 @@
+name: Publish Site & Rust Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'site/**'
+      - 'assets/**'
+      - '.github/workflows/publish-docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Rust API Docs
+        run: cargo doc --no-deps --workspace --all-features
+
+      - name: Assemble Site & API Docs
+        run: |
+          mkdir -p ./site-dist/assets ./site-dist/api
+          cp -r ./site/* ./site-dist/
+          if [ -d ./assets ]; then
+            cp -r ./assets/* ./site-dist/assets/
+          fi
+          cp -r ./target/doc/* ./site-dist/api/
+          cat > ./site-dist/api/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <meta http-equiv="refresh" content="0; url=redstart_protocol/index.html" />
+            <title>Redstart Rust API Docs</title>
+          </head>
+          <body>
+            <p>Redirecting to <a href="redstart_protocol/index.html">redstart_protocol docs</a>…</p>
+          </body>
+          </html>
+          EOF
+          echo "redstart.westness.cc" > ./site-dist/CNAME
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./site-dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
