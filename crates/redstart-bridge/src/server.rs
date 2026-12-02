@@ -189,6 +189,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             }
                             continue;
                         }
+                        if let Some(cached_init) = state.agent.try_handle_initialize(&line) {
+                            debug!("Served cached ACP initialize response locally");
+                            if ws_tx.send(Message::Text(cached_init.into())).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         if let Err(err) = state.agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
                             break;

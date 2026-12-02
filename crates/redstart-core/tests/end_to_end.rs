@@ -230,3 +230,90 @@ async fn client_handles_sessions_tools_plans_commands_and_permissions() {
         RedstartEvent::TextDelta { text, .. } if text == "All tests passed!"
     )));
 }
+
+const STRICT_INIT_ACP_SCRIPT: &str = r#"
+import sys, json
+initialized = False
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        if initialized:
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32000, "message": "already initialized"}
+            }), flush=True)
+        else:
+            initialized = True
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentInfo": {"name": "Strict ACP", "version": "1.0.0"}
+                }
+            }), flush=True)
+"#;
+
+#[tokio::test]
+async fn bridge_caches_initialize_for_strict_single_init_agents() {
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            STRICT_INIT_ACP_SCRIPT.to_owned(),
+        ],
+        None,
+    );
+
+    let state = AppState {
+        agent: agent.clone(),
+        token: None,
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(state)).await;
+    });
+
+    // First client initializes the strict agent.
+    let events1 = Arc::new(Mutex::new(Vec::new()));
+    let client1 = RedstartClient::new(
+        format!("ws://{addr}/acp"),
+        None,
+        Box::new(RecordingListener {
+            events: Arc::clone(&events1),
+        }),
+    );
+    client1.connect().await.expect("client1 connect");
+    let info1 = client1.initialize().await.expect("client1 initialize");
+    assert!(info1.contains("Strict ACP"));
+    client1.disconnect().await;
+
+    // Second client reconnects and calls initialize again; bridge serves cached result
+    // without re-sending initialize to the strict child process.
+    let events2 = Arc::new(Mutex::new(Vec::new()));
+    let client2 = RedstartClient::new(
+        format!("ws://{addr}/acp"),
+        None,
+        Box::new(RecordingListener {
+            events: Arc::clone(&events2),
+        }),
+    );
+    client2.connect().await.expect("client2 connect");
+    let info2 = client2.initialize().await.expect("client2 initialize");
+    assert!(info2.contains("Strict ACP"));
+    assert!(info2.contains("1.0.0"));
+
+    client2.disconnect().await;
+    agent.shutdown();
+}

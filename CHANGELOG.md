@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Strict ACP Agent Compatibility (`redstart-bridge`):** Cached the ACP `initialize` response per child process lifetime in `AgentHandle` so reconnecting or concurrent clients receive the cached result with their own request ID without re-sending `initialize` to agents that only accept it once per process; automatically clears the cache on child restart.
 - **TUI Conversation Stream & Compact ACP Status Strip (`redstart-protocol`, `redstart-core`, `android/`):**
   - Added full Markdown rendering (`MarkdownText`), monospace code/diff cards with copy buttons, flame-accented `❯` prompt rows, expandable tool-call detail/diff cards, auto-scroll, and a vertical `/` slash-command popup with descriptions.
   - Added ACP `configOptions` (plus legacy `models`/`modes`) and `usage_update` / `usage` parsing + `session/set_config_option` support over UniFFI.
