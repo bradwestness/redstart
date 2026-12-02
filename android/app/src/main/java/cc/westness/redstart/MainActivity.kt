@@ -75,6 +75,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.launch
+import uniffi.redstart_core.ConfigOptionInfo
 
 class MainActivity : ComponentActivity() {
     private val vm: RedstartViewModel by viewModels()
@@ -142,6 +143,7 @@ fun RedstartApp(
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
     var promptInput by remember { mutableStateOf("") }
     var showAllSessions by remember { mutableStateOf(false) }
+    var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
 
     val showVpnHint = state.url.contains(".ts.net") && !isVpnActive(context)
     val isDark = when (state.themePreference) {
@@ -466,7 +468,7 @@ fun RedstartApp(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                     ) {
                         items(state.items, key = { it.id }) { item ->
                             when (item) {
@@ -485,6 +487,22 @@ fun RedstartApp(
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                TuiStatusStrip(
+                    activityLabel = state.activityLabel,
+                    configOptions = state.configOptions,
+                    usedTokens = state.usedTokens,
+                    maxTokens = state.maxTokens,
+                    onSelectConfig = { activeConfigSheet = it },
+                )
+
+                activeConfigSheet?.let { opt ->
+                    ConfigOptionBottomSheet(
+                        option = opt,
+                        onDismiss = { activeConfigSheet = null },
+                        onChoose = { value -> vm.setConfigOption(opt.id, value) },
                     )
                 }
 
