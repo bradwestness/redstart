@@ -1,3 +1,5 @@
+[![Redstart Logo](https://raw.githubusercontent.com/bradwestness/redstart/main/assets/icon.png)](https://github.com/bradwestness/redstart)
+
 # Redstart
 
 [![CI](https://github.com/bradwestness/redstart/actions/workflows/ci.yml/badge.svg)](https://github.com/bradwestness/redstart/actions/workflows/ci.yml)
