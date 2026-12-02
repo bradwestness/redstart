@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
@@ -203,6 +206,35 @@ fun RedstartApp(
             }
         },
     ) {
+        state.errorDialogMessage?.let { errorText ->
+            AlertDialog(
+                onDismissRequest = vm::dismissErrorDialog,
+                title = { Text("Connection Error") },
+                text = {
+                    SelectionContainer {
+                        Text(errorText, style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            vm.dismissErrorDialog()
+                            if (state.url.isNotBlank()) {
+                                vm.connect(state.url, state.cwd)
+                            }
+                        },
+                    ) {
+                        Text("Retry")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = vm::dismissErrorDialog) {
+                        Text("Dismiss")
+                    }
+                },
+            )
+        }
+
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -218,10 +250,16 @@ fun RedstartApp(
                     },
                     title = {
                         Column {
-                            Text(state.hostName)
+                            Text(
+                                text = state.hostName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Text(
                                 text = state.connectionState,
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     },

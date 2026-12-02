@@ -63,6 +63,7 @@ data class RedstartUiState(
     val items: List<TimelineItem> = emptyList(),
     val showConnectionEditor: Boolean = false,
     val bannerMessage: String? = null,
+    val errorDialogMessage: String? = null,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
 )
 
@@ -133,6 +134,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun dismissBanner() {
         _state.update { it.copy(bannerMessage = null) }
+    }
+
+    fun dismissErrorDialog() {
+        _state.update { it.copy(errorDialogMessage = null) }
     }
 
     fun applyPairingPayload(raw: String) {
@@ -232,9 +237,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }.onFailure { err ->
                 _state.update {
                     it.copy(
-                        connectionState = "Error: ${err.message}",
+                        connectionState = "Connection failed",
                         isConnected = false,
                         showConnectionEditor = true,
+                        errorDialogMessage = err.message ?: err.toString(),
                     )
                 }
             }
@@ -364,13 +370,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun handleEvent(event: RedstartEvent) {
         when (event) {
             is RedstartEvent.ConnectionChanged -> {
-                val (label, connected) = when (val s = event.state) {
-                    ConnectionState.Disconnected -> "Disconnected" to false
-                    ConnectionState.Connecting -> "Connecting..." to false
-                    ConnectionState.Connected -> "Connected" to true
-                    is ConnectionState.Error -> "Error: ${s.message}" to false
+                val (label, connected, errMsg) = when (val s = event.state) {
+                    ConnectionState.Disconnected -> Triple("Disconnected", false, null)
+                    ConnectionState.Connecting -> Triple("Connecting...", false, null)
+                    ConnectionState.Connected -> Triple("Connected", true, null)
+                    is ConnectionState.Error -> Triple("Connection failed", false, s.message)
                 }
-                _state.update { it.copy(connectionState = label, isConnected = connected) }
+                _state.update {
+                    it.copy(
+                        connectionState = label,
+                        isConnected = connected,
+                        errorDialogMessage = errMsg ?: it.errorDialogMessage,
+                    )
+                }
             }
             is RedstartEvent.AgentInitialized -> {
                 _state.update {
