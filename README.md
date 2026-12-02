@@ -1,0 +1,50 @@
+# Redstart
+
+[![CI](https://github.com/bradwestness/redstart/actions/workflows/ci.yml/badge.svg)](https://github.com/bradwestness/redstart/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-2024-DEA584)](https://www.rust-lang.org/)
+[![Android](https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84)](https://developer.android.com/compose)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/bradwestness/redstart/blob/main/LICENSE)
+
+**Tailscale-native ACP host bridge + Android Jetpack Compose client powered by Rust and UniFFI.**
+
+[Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
+
+Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdio ACP server) from your Android phone over your private Tailscale tailnet—no third-party cloud relays, no SSH terminal juggling.
+
+## Workspace Layout
+
+- `crates/redstart-protocol` — Shared ACP JSON-RPC 2.0 request builders, response parsers, and `$/ping` framing.
+- `crates/redstart-bridge` — Persistent stdio-to-WebSocket host daemon (`redstart-bridge`) with auto-restart, `Sec-WebSocket-Protocol` negotiation, `$/ping` handling, `/healthz`, and optional bearer token auth.
+- `crates/redstart-core` — Rust WebSocket + ACP client core (`RedstartClient`) exported to Kotlin via Mozilla **UniFFI** (`cdylib` + `uniffi-bindgen`).
+- `android/` — Thin Kotlin + Jetpack Compose Material 3 Android app consuming `uniffi.redstart_core`.
+- `deploy/` — `systemd --user` service template for running `redstart-bridge` persistently behind `tailscale serve`.
+
+## Quick Start (Host Bridge)
+
+```bash
+cargo install --path crates/redstart-bridge
+redstart-bridge --bind 127.0.0.1:9123 --cwd ~/source/repos -- agy acp
+tailscale serve --bg --set-path /acp http://127.0.0.1:9123
+```
+
+## Generating Kotlin UniFFI Bindings & Building the Android Library
+
+```bash
+# Build host library and generate Kotlin bindings
+cargo build -p redstart-core
+cargo run -p redstart-core --bin uniffi-bindgen -- generate \
+  --library target/debug/libredstart_core.so \
+  --language kotlin \
+  --out-dir android/app/src/main/java
+
+# Cross-compile Android arm64 .so (requires rustup target add aarch64-linux-android + cargo-ndk + Android NDK)
+cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build -p redstart-core --release
+```
+
+## Verification
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```

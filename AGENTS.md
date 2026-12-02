@@ -1,0 +1,57 @@
+# AGENTS.md — Redstart
+
+Guidance for AI agents and contributors working in this repository.
+
+## Project Overview
+
+**Redstart** is a Tailscale-native Agent Client Protocol (ACP) host bridge and Android Jetpack Compose client powered by Rust and Mozilla UniFFI. It lets you stay connected to a persistent local coding agent (`agy acp` or any stdio ACP server) from your Android phone over your private tailnet—with zero third-party cloud relays.
+
+## Repository Layout
+
+- `crates/redstart-protocol/` — Shared ACP JSON-RPC 2.0 request builders, response/notification parsers, and `$/ping` framing. Pure Rust, zero `unsafe`.
+- `crates/redstart-bridge/` — Persistent stdio-to-WebSocket host daemon (`redstart-bridge`) that supervises a single long-lived ACP child process across mobile disconnects, negotiates `Sec-WebSocket-Protocol`, handles `$/ping` locally, exposes `/healthz`, and supports optional bearer/`?token=` auth. Pure Rust, zero `unsafe`.
+- `crates/redstart-core/` — Rust WebSocket + ACP client core (`RedstartClient`, `RedstartEvent`, `RedstartEventListener`) exported to Kotlin via UniFFI (`cdylib` + `rlib` + `uniffi-bindgen` CLI). Uses `rustls` (`webpki-roots`) so Android builds require no OpenSSL.
+- `android/` — Thin Kotlin + Jetpack Compose Material 3 Android app (`cc.westness.redstart`) consuming generated `uniffi.redstart_core` bindings.
+- `deploy/` — `systemd --user` unit template (`redstart-bridge.service`) for running persistently behind `tailscale serve`.
+- `.github/workflows/ci.yml` — Runs Rust formatting, `clippy`, and test gates, then builds the `arm64-v8a` Android debug APK via `cargo-ndk`, `uniffi-bindgen`, and Gradle.
+- `Cargo.toml`, `rustfmt.toml`, `.editorconfig` — Shared Rust workspace lints, formatting rules, and editor settings.
+
+## Engineering Invariants
+
+1. **Tailnet-first, zero third-party relays:** Redstart binds locally (`127.0.0.1`) and relies on Tailscale (`tailscale serve`) for TLS and identity-verified access. Never introduce external cloud relays or telemetry dependencies.
+2. **Rust owns the logic; Kotlin stays thin:** All ACP protocol framing, WebSocket lifecycle, reconnect/replay buffering, and local persistence belong in `redstart-protocol` / `redstart-core`. Keep `android/` focused on Material 3 Compose UI, ViewModel state mapping, and Android OS integration (notifications, foreground service, IME).
+3. **Strict Rust build hygiene:**
+   - Workspace lints enforce `clippy::all` and `clippy::pedantic` as warnings (treated as errors in CI via `-D warnings`).
+   - `unsafe_code = "forbid"` is enforced across `redstart-protocol` and `redstart-bridge`. `redstart-core` allows `unsafe_code` strictly for UniFFI's generated FFI scaffolding; hand-written Rust code must remain 100% safe.
+   - Avoid `unwrap()` / `expect()` in production paths; use typed `thiserror` errors across the UniFFI boundary (`RedstartError`) and `anyhow` in the CLI/daemon.
+   - Keep modules focused (~400–500 lines soft ceiling) and decompose by responsibility.
+4. **End-to-end test coverage:** Every new protocol message, bridge behavior, or `RedstartClient` capability must have unit tests in `redstart-protocol` and/or WebSocket integration tests in `crates/redstart-core/tests/`.
+
+## Repository Hygiene — Keep Everything In Sync
+
+After every notable feature, protocol change, or bug fix, update all user-facing artifacts in the same PR/commit:
+
+1. **`CHANGELOG.md`** — Add a concise entry under `## [Unreleased]` following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+2. **`ROADMAP.md`** — Keep the roadmap strictly forward-looking in **Now / Next / Later** order. **Remove** items once shipped (they belong in `CHANGELOG.md`, not as checked boxes in `ROADMAP.md`).
+3. **`README.md`** — Keep quick-start commands, architecture overview, and links accurate.
+4. **UniFFI Kotlin API compatibility:** Whenever `#[uniffi::export]` types or signatures change in `crates/redstart-core/src/lib.rs`, verify `uniffi-bindgen` generation and update `android/app/src/main/java/cc/westness/redstart/` to match.
+
+## Verification Commands
+
+Before committing or pushing any change, run the full local Rust gate:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+To verify UniFFI Kotlin binding generation after changing `redstart-core`:
+
+```bash
+cargo build -p redstart-core
+cargo run -p redstart-core --bin uniffi-bindgen -- generate \
+  --library target/debug/libredstart_core.so \
+  --language kotlin \
+  --out-dir /tmp/redstart-uniffi-check
+```

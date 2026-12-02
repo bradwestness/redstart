@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  android-apk:
+    runs-on: ubuntu-latest
+    needs: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install cargo-ndk and Android NDK
+        run: |
+          cargo install cargo-ndk --locked
+          sdkmanager "ndk;27.2.12479018"
+      - name: Build Rust UniFFI library and Kotlin bindings
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          cargo build -p redstart-core --release
+          cargo run -p redstart-core --bin uniffi-bindgen -- generate \
+            --library target/release/libredstart_core.so \
+            --language kotlin \
+            --out-dir android/app/src/main/java
+          cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build -p redstart-core --release
+      - name: Build Debug APK
+        working-directory: android
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: redstart-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

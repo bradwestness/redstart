@@ -1,0 +1,198 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Query, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Json};
+use axum::routing::get;
+use futures_util::{SinkExt, StreamExt};
+use redstart_protocol::{normalize_inbound_message, try_handle_ping};
+use serde::Serialize;
+use tokio::sync::broadcast::error::RecvError;
+use tracing::{debug, info, warn};
+
+use crate::agent::AgentHandle;
+
+const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Shared application state for the HTTP/WebSocket server.
+#[derive(Clone)]
+pub struct AppState {
+    pub agent: AgentHandle,
+    pub token: Option<Arc<String>>,
+    pub connected_clients: Arc<AtomicUsize>,
+}
+
+#[derive(Debug, Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    agent_running: bool,
+    connected_clients: usize,
+}
+
+/// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, and `/acp`
+/// plus a JSON health check on `/healthz`.
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(ws_handler))
+        .route("/ws", get(ws_handler))
+        .route("/acp", get(ws_handler))
+        .route("/healthz", get(health_handler))
+        .with_state(state)
+}
+
+async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        agent_running: state.agent.is_running(),
+        connected_clients: state.connected_clients.load(Ordering::Relaxed),
+    })
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+
+    let requested_protocols: Vec<String> = headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("<none>");
+
+    info!(
+        origin,
+        protocols = ?requested_protocols,
+        "Upgrading ACP WebSocket connection"
+    );
+
+    let ws = if requested_protocols.is_empty() {
+        ws
+    } else {
+        ws.protocols(requested_protocols)
+    };
+
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+        .into_response()
+}
+
+fn is_authorized(
+    expected_token: Option<&String>,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> bool {
+    let Some(expected) = expected_token else {
+        return true;
+    };
+
+    if let Some(auth_value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        && let Some(bearer) = auth_value.strip_prefix("Bearer ")
+        && bearer == expected.as_str()
+    {
+        return true;
+    }
+
+    query
+        .get("token")
+        .is_some_and(|provided| provided == expected)
+}
+
+async fn handle_socket(socket: WebSocket, state: AppState) {
+    let active = state.connected_clients.fetch_add(1, Ordering::Relaxed) + 1;
+    info!(connected_clients = active, "ACP WebSocket client connected");
+
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let mut agent_rx = state.agent.subscribe();
+    let mut ping_interval = tokio::time::interval(WS_PING_INTERVAL);
+    ping_interval.tick().await;
+
+    loop {
+        tokio::select! {
+            inbound = ws_rx.next() => {
+                match inbound {
+                    Some(Ok(Message::Text(text))) => {
+                        let Some(line) = normalize_inbound_message(text.as_str()) else {
+                            continue;
+                        };
+                        if let Some(pong) = try_handle_ping(&line) {
+                            debug!("Handled ACP $/ping locally");
+                            if ws_tx.send(Message::Text(pong.into())).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        if let Err(err) = state.agent.send_line(line).await {
+                            warn!(error = %err, "Failed forwarding message to ACP agent");
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if ws_tx.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(frame))) => {
+                        info!(?frame, "ACP WebSocket client sent Close frame");
+                        break;
+                    }
+                    Some(Err(err)) => {
+                        warn!(error = %err, "ACP WebSocket receive error");
+                        break;
+                    }
+                    None => {
+                        break;
+                    }
+                    Some(Ok(Message::Binary(_))) => {
+                        warn!("Ignoring unexpected binary WebSocket frame");
+                    }
+                }
+            }
+            outbound = agent_rx.recv() => {
+                match outbound {
+                    Ok(line) => {
+                        if ws_tx.send(Message::Text(line.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "WebSocket client lagged behind ACP stdout stream");
+                    }
+                    Err(RecvError::Closed) => {
+                        break;
+                    }
+                }
+            }
+            _ = ping_interval.tick() => {
+                if ws_tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let remaining = state.connected_clients.fetch_sub(1, Ordering::Relaxed) - 1;
+    info!(
+        connected_clients = remaining,
+        "ACP WebSocket client disconnected (agent remains running)"
+    );
+}

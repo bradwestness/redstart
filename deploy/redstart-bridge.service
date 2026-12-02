@@ -1,0 +1,15 @@
+[Unit]
+Description=Redstart persistent ACP stdio-to-WebSocket bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/source/repos
+Environment=RUST_LOG=info
+ExecStart=%h/.cargo/bin/redstart-bridge --bind 127.0.0.1:9123 --cwd %h/source/repos --command %h/.local/bin/agy -- acp
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

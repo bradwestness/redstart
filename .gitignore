@@ -1,0 +1,11 @@
+/target/
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/java/uniffi/
+*.apk
+*.aab
+*.keystore
+*.jks
+.DS_Store

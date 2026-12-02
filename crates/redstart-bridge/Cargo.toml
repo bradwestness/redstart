@@ -1,0 +1,25 @@
+[package]
+name = "redstart-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Persistent stdio-to-WebSocket host bridge for Redstart ACP sessions"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+futures-util = { workspace = true }
+redstart-protocol = { path = "../redstart-protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tokio-tungstenite = { workspace = true }
+
+[lints]
+workspace = true
