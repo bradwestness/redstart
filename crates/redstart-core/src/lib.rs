@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Once};
 
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
@@ -158,6 +158,14 @@ struct ActiveConnection {
     task: tokio::task::JoinHandle<()>,
 }
 
+static INIT_CRYPTO: Once = Once::new();
+
+fn ensure_rustls_provider() {
+    INIT_CRYPTO.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 /// Stateful ACP WebSocket client exposed to Android via `UniFFI`.
 #[derive(uniffi::Object)]
 pub struct RedstartClient {
@@ -189,6 +197,7 @@ impl RedstartClient {
 
     /// Connects the WebSocket to the Redstart host bridge.
     pub async fn connect(&self) -> Result<(), RedstartError> {
+        ensure_rustls_provider();
         self.listener.on_event(RedstartEvent::ConnectionChanged {
             state: ConnectionState::Connecting,
         });

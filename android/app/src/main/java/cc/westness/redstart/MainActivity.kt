@@ -177,6 +177,29 @@ fun RedstartApp(
                         )
                     }
                 }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Appearance", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ThemePreference.entries.forEach { pref ->
+                            FilterChip(
+                                selected = state.themePreference == pref,
+                                onClick = { vm.setThemePreference(pref) },
+                                label = {
+                                    Text(pref.name.lowercase().replaceFirstChar { it.uppercase() })
+                                },
+                            )
+                        }
+                    }
+                }
             }
         },
     ) {
@@ -288,22 +311,6 @@ fun RedstartApp(
                                 ),
                             ) {
                                 Text("Scan QR")
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Theme:", style = MaterialTheme.typography.labelMedium)
-                            ThemePreference.entries.forEach { pref ->
-                                FilterChip(
-                                    selected = state.themePreference == pref,
-                                    onClick = { vm.setThemePreference(pref) },
-                                    label = {
-                                        Text(pref.name.lowercase().replaceFirstChar { it.uppercase() })
-                                    },
-                                )
                             }
                         }
                     }
