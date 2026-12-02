@@ -208,18 +208,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 nextClient.connect()
                 nextClient.initialize()
                 val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
-                val activeSession = when {
-                    preferredSessionId != null && sessions.any { it.id == preferredSessionId } -> {
-                        nextClient.loadSession(preferredSessionId, _state.value.cwd)
-                        preferredSessionId
-                    }
-                    sessions.isNotEmpty() -> {
-                        val first = sessions.first()
-                        nextClient.loadSession(first.id, first.cwd ?: _state.value.cwd)
-                        first.id
-                    }
-                    else -> nextClient.newSession(_state.value.cwd)
+                val activeSession = if (preferredSessionId != null && sessions.any { it.id == preferredSessionId }) {
+                    nextClient.loadSession(preferredSessionId, _state.value.cwd)
+                    preferredSessionId
+                } else {
+                    nextClient.newSession(_state.value.cwd)
                 }
+                val updatedSessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(sessions)
 
                 persistConnection(
                     url = trimmedUrl,
@@ -230,7 +225,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 )
                 _state.update {
                     it.copy(
-                        sessions = sessions,
+                        sessions = updatedSessions,
                         sessionId = activeSession,
                     )
                 }

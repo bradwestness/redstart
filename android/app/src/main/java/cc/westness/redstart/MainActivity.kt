@@ -134,8 +134,15 @@ fun RedstartApp(
     var urlInput by remember(state.url) { mutableStateOf(state.url) }
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
     var promptInput by remember { mutableStateOf("") }
+    var showAllSessions by remember { mutableStateOf(false) }
 
     val showVpnHint = state.url.contains(".ts.net") && !isVpnActive(context)
+    val visibleSessions = remember(state.sessions, state.sessionId, showAllSessions) {
+        val active = state.sessions.filter { it.id == state.sessionId }
+        val others = state.sessions.filterNot { it.id == state.sessionId }
+        val combined = active + others
+        if (showAllSessions) combined else combined.take(8)
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -159,25 +166,45 @@ fun RedstartApp(
                     }
                 }
                 HorizontalDivider()
-                if (state.sessions.isEmpty()) {
+                if (visibleSessions.isEmpty()) {
                     Text(
                         text = "No saved sessions yet.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
-                    state.sessions.forEach { session ->
-                        NavigationDrawerItem(
-                            label = {
-                                Text(session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12))
-                            },
-                            selected = session.id == state.sessionId,
-                            onClick = {
-                                vm.selectSession(session)
-                                scope.launch { drawerState.close() }
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                        )
+                    LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                        items(visibleSessions, key = { it.id }) { session ->
+                            NavigationDrawerItem(
+                                label = {
+                                    Text(
+                                        text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                selected = session.id == state.sessionId,
+                                onClick = {
+                                    vm.selectSession(session)
+                                    scope.launch { drawerState.close() }
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (state.sessions.size > 8) {
+                        TextButton(
+                            onClick = { showAllSessions = !showAllSessions },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            Text(
+                                if (showAllSessions) {
+                                    "Show recent only"
+                                } else {
+                                    "Show all (${state.sessions.size})"
+                                },
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
