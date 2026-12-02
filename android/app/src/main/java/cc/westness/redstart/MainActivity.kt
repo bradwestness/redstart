@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -23,7 +26,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -62,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -137,6 +141,12 @@ fun RedstartApp(
     var showAllSessions by remember { mutableStateOf(false) }
 
     val showVpnHint = state.url.contains(".ts.net") && !isVpnActive(context)
+    val isDark = when (state.themePreference) {
+        ThemePreference.SYSTEM -> isSystemInDarkTheme()
+        ThemePreference.LIGHT -> false
+        ThemePreference.DARK -> true
+    }
+    val birdRes = if (isDark) R.drawable.ic_redstart_bird_dark else R.drawable.ic_redstart_bird_light
     val visibleSessions = remember(state.sessions, state.sessionId, showAllSessions) {
         val active = state.sessions.filter { it.id == state.sessionId }
         val others = state.sessions.filterNot { it.id == state.sessionId }
@@ -151,11 +161,19 @@ fun RedstartApp(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Sessions", style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = { scope.launch { drawerState.close() } }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close menu")
+                    }
+                    Text(
+                        text = "Sessions",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 8.dp),
+                    )
                     IconButton(
                         onClick = {
                             vm.startNewSession()
@@ -207,11 +225,32 @@ fun RedstartApp(
                         }
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
+                    label = { Text("Scan Pairing QR") },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onScanQr()
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    label = { Text("Connection Settings") },
+                    selected = state.showConnectionEditor,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        vm.toggleConnectionEditor()
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("Appearance", style = MaterialTheme.typography.titleSmall)
@@ -272,7 +311,11 @@ fun RedstartApp(
                                 scope.launch { drawerState.open() }
                             },
                         ) {
-                            Icon(Icons.Default.Menu, contentDescription = "Sessions")
+                            Image(
+                                painter = painterResource(birdRes),
+                                contentDescription = "Open Redstart menu",
+                                modifier = Modifier.size(30.dp),
+                            )
                         }
                     },
                     title = {
@@ -291,11 +334,10 @@ fun RedstartApp(
                         }
                     },
                     actions = {
-                        IconButton(onClick = onScanQr) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan pairing QR")
-                        }
-                        IconButton(onClick = vm::toggleConnectionEditor) {
-                            Icon(Icons.Default.Settings, contentDescription = "Connection settings")
+                        if (!state.isConnected) {
+                            IconButton(onClick = onScanQr) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan pairing QR")
+                            }
                         }
                     },
                 )
