@@ -25,4 +25,13 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 - **Per-session MCP server profiles (`mcpServers`)** — Attach HTTP/SSE MCP servers from saved mobile profiles when creating or loading a session.
 - **Multi-host tailnet profiles** — Switch between multiple Tailscale workstations/containers with per-host tokens and default working directories.
 - **Push-to-talk voice input (`promptCapabilities.audio` / on-device STT)** — Nextel-style hold-to-talk button in the prompt bar for hands-free prompts.
-- **Signed Android releases** — Automated signed APK / F-Droid / Play Store release workflow on `v*` tags.
+
+## Google Play Store Release Readiness
+
+Everything needed to take Redstart from local sideloading to a public Google Play Store listing:
+
+- **16 KB page-size & multi-ABI native builds** — Configure Rust linker flags (`-Wl,-z,max-page-size=16384`) for Android 15+ 16 KB page-size compliance (required by Google Play for API 35+ apps) and ship `arm64-v8a` + `x86_64` `.so` libraries.
+- **Release signing, R8 & `.aab` packaging** — Generate an upload keystore (stored in GitHub Secrets, never committed), enable R8 minification with JNA/UniFFI ProGuard keep rules, bundle native debug symbols, and build signed Android App Bundles (`./gradlew bundleRelease`) with Play App Signing.
+- **Store assets & adaptive launcher icon** — Add Android adaptive launcher icons (`mipmap-*`), 512×512 Play Store icon, 1024×500 feature graphic, and phone/tablet screenshots.
+- **Policy & Play Console requirements** — Publish a public Privacy Policy page (zero telemetry, user-hosted endpoints only), complete Play Console Data Safety / Content Rating (IARC) / App Access forms, and clear Google Play's **14-day / 12-tester closed testing** gate for new personal developer accounts.
+- **Automated release workflow** — Tag-triggered GitHub Actions workflow (`v*`) that builds the signed `.aab` and uploads it to the Play Console Internal/Closed testing track (plus F-Droid/GitHub Releases APK).
