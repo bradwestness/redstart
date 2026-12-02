@@ -401,6 +401,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 voice.flushResponseSpeech()
             }
             _state.update { it.copy(isGenerating = false, activityLabel = null) }
+            val hasTitle = _state.value.sessions
+                .firstOrNull { it.id == sessionId }
+                ?.title
+                ?.isNotBlank() == true
+            if (!hasTitle) {
+                runCatching { activeClient.listSessionsParsed() }
+                    .onSuccess { list -> _state.update { it.copy(sessions = list) } }
+            }
         }
     }
 

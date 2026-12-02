@@ -352,15 +352,30 @@ fun RedstartApp(
                         }
                     },
                     title = {
+                        val activeSessionTitle = state.sessions
+                            .firstOrNull { it.id == state.sessionId }
+                            ?.title
+                            ?.takeIf { it.isNotBlank() }
+                        val primaryTitle = if (state.sessionId != null) {
+                            activeSessionTitle ?: "New session"
+                        } else {
+                            state.hostName
+                        }
+                        val subtitle = if (state.isConnected) {
+                            "${state.hostName} · ${state.connectionState}"
+                        } else {
+                            state.connectionState
+                        }
                         Column {
                             Text(
-                                text = state.hostName,
+                                text = primaryTitle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = state.connectionState,
+                                text = subtitle,
                                 style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
