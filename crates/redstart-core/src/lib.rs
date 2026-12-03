@@ -6,12 +6,13 @@ use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
     McpServerSpec, PairingUri, PromptAudio, PromptImage, PromptResource, build_cancel_notification,
     build_close_session_request, build_fork_session_request, build_initialize_request,
-    build_list_sessions_request, build_permission_response, build_ping_request,
-    build_prompt_request_full, build_resume_session_request, build_session_lifecycle_request,
-    build_set_config_option_request, format_rpc_error, parse_agent_capabilities, parse_agent_info,
-    parse_available_commands, parse_config_options, parse_context_usage, parse_permission_request,
-    parse_plan_update, parse_session_info_update, parse_session_list, parse_session_text_delta,
-    parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
+    build_list_sessions_request, build_permission_response, build_permission_response_with_answers,
+    build_ping_request, build_prompt_request_full, build_resume_session_request,
+    build_session_lifecycle_request, build_set_config_option_request, format_rpc_error,
+    parse_agent_capabilities, parse_agent_info, parse_available_commands, parse_config_options,
+    parse_context_usage, parse_permission_request, parse_plan_update, parse_session_info_update,
+    parse_session_list, parse_session_text_delta, parse_session_thought_delta, parse_stop_reason,
+    parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -145,6 +146,22 @@ pub struct ConfigOptionInfo {
     pub options: Vec<ConfigOptionChoice>,
 }
 
+/// A selectable option inside an agent `AskUserQuestion` prompt.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UserQuestionOptionInfo {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// A structured question attached to an ACP `session/request_permission` prompt.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UserQuestionInfo {
+    pub question: String,
+    pub header: Option<String>,
+    pub options: Vec<UserQuestionOptionInfo>,
+    pub multi_select: bool,
+}
+
 /// A selectable option on an ACP `session/request_permission` card.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PermissionOption {
@@ -223,6 +240,7 @@ pub enum RedstartEvent {
         session_id: String,
         title: String,
         options: Vec<PermissionOption>,
+        questions: Vec<UserQuestionInfo>,
     },
     RawNotification {
         json: String,
@@ -732,6 +750,21 @@ impl RedstartClient {
         self.send_raw(build_permission_response(request_id, option_id.as_deref()))
             .await
     }
+
+    /// Replies to an agent `AskUserQuestion` permission prompt with structured `answers`.
+    pub async fn respond_permission_with_answers(
+        &self,
+        request_id: u64,
+        option_id: Option<String>,
+        answers: HashMap<String, String>,
+    ) -> Result<(), RedstartError> {
+        self.send_raw(build_permission_response_with_answers(
+            request_id,
+            option_id.as_deref(),
+            Some(&answers),
+        ))
+        .await
+    }
 }
 
 impl RedstartClient {
@@ -802,20 +835,7 @@ async fn handle_inbound_frame(
 
     // Inbound agent-to-client permission request.
     if let Some(prompt) = parse_permission_request(&value) {
-        listener.on_event(RedstartEvent::PermissionRequest {
-            request_id: prompt.request_id,
-            session_id: prompt.session_id,
-            title: prompt.title,
-            options: prompt
-                .options
-                .into_iter()
-                .map(|o| PermissionOption {
-                    option_id: o.option_id,
-                    name: o.name,
-                    kind: o.kind,
-                })
-                .collect(),
-        });
+        listener.on_event(permission_prompt_to_event(prompt));
         return;
     }
 
@@ -904,4 +924,38 @@ fn map_config_options(payload: &Value) -> Vec<ConfigOptionInfo> {
                 .collect(),
         })
         .collect()
+}
+
+fn permission_prompt_to_event(prompt: redstart_protocol::PermissionPrompt) -> RedstartEvent {
+    RedstartEvent::PermissionRequest {
+        request_id: prompt.request_id,
+        session_id: prompt.session_id,
+        title: prompt.title,
+        options: prompt
+            .options
+            .into_iter()
+            .map(|o| PermissionOption {
+                option_id: o.option_id,
+                name: o.name,
+                kind: o.kind,
+            })
+            .collect(),
+        questions: prompt
+            .questions
+            .into_iter()
+            .map(|q| UserQuestionInfo {
+                question: q.question,
+                header: q.header,
+                options: q
+                    .options
+                    .into_iter()
+                    .map(|o| UserQuestionOptionInfo {
+                        label: o.label,
+                        description: o.description,
+                    })
+                    .collect(),
+                multi_select: q.multi_select,
+            })
+            .collect(),
+    }
 }

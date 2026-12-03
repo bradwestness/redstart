@@ -71,6 +71,7 @@ sealed interface TimelineItem {
         val requestId: ULong,
         val title: String,
         val options: List<PermissionOption>,
+        val questions: List<uniffi.redstart_core.UserQuestionInfo> = emptyList(),
         val resolvedLabel: String? = null,
     ) : TimelineItem
 }
@@ -1595,15 +1596,27 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun respondToPermission(requestId: ULong, option: PermissionOption?) {
+    fun respondToPermission(
+        requestId: ULong,
+        option: PermissionOption?,
+        answers: Map<String, String> = emptyMap(),
+    ) {
         RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
         val activeClient = client ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                activeClient.respondPermission(requestId, option?.optionId)
+                if (answers.isNotEmpty()) {
+                    activeClient.respondPermissionWithAnswers(requestId, option?.optionId, answers)
+                } else {
+                    activeClient.respondPermission(requestId, option?.optionId)
+                }
             }
         }
-        val label = option?.name ?: "Denied"
+        val label = when {
+            answers.isNotEmpty() -> answers.entries.sortedBy { it.key.toIntOrNull() ?: 0 }.joinToString(" · ") { it.value }
+            option != null -> option.name
+            else -> "Denied"
+        }
         _state.update { current ->
             val updated = current.items.map { item ->
                 if (item is TimelineItem.Permission && item.requestId == requestId) {
@@ -1939,6 +1952,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             requestId = event.requestId,
                             title = event.title,
                             options = event.options,
+                            questions = event.questions,
                         ),
                     )
                 }

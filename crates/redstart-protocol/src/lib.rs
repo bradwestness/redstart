@@ -88,6 +88,23 @@ pub struct ContextUsage {
     pub max_tokens: u64,
 }
 
+/// A selectable option inside an agent `AskUserQuestion` prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserQuestionOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// A structured question attached to an ACP `session/request_permission` prompt
+/// (e.g., `qwen-code` `ask_user_question`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserQuestion {
+    pub question: String,
+    pub header: Option<String>,
+    pub options: Vec<UserQuestionOption>,
+    pub multi_select: bool,
+}
+
 /// An inbound `session/request_permission` request from the ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionPrompt {
@@ -95,6 +112,7 @@ pub struct PermissionPrompt {
     pub session_id: String,
     pub title: String,
     pub options: Vec<PermissionChoice>,
+    pub questions: Vec<UserQuestion>,
 }
 
 /// Pairing payload encoded in `redstart://connect?...` QR codes and deep links.
@@ -579,6 +597,21 @@ pub fn build_cancel_notification(session_id: &str) -> String {
 /// Builds a JSON-RPC 2.0 response to an agent `session/request_permission` request.
 #[must_use]
 pub fn build_permission_response(request_id: u64, option_id: Option<&str>) -> String {
+    build_permission_response_with_answers(
+        request_id,
+        option_id,
+        None::<&std::collections::HashMap<String, String>>,
+    )
+}
+
+/// Builds a JSON-RPC 2.0 response to an agent `session/request_permission` request,
+/// optionally attaching structured `answers` (used by `AskUserQuestion` tools).
+#[must_use]
+pub fn build_permission_response_with_answers<S: std::hash::BuildHasher>(
+    request_id: u64,
+    option_id: Option<&str>,
+    answers: Option<&std::collections::HashMap<String, String, S>>,
+) -> String {
     let outcome = match option_id {
         Some(selected) => json!({
             "outcome": "selected",
@@ -588,12 +621,17 @@ pub fn build_permission_response(request_id: u64, option_id: Option<&str>) -> St
             "outcome": "cancelled"
         }),
     };
+    let mut result = serde_json::Map::new();
+    result.insert("outcome".to_owned(), outcome);
+    if let Some(map) = answers
+        && !map.is_empty()
+    {
+        result.insert("answers".to_owned(), json!(map));
+    }
     json!({
         "jsonrpc": "2.0",
         "id": request_id,
-        "result": {
-            "outcome": outcome
-        }
+        "result": Value::Object(result)
     })
     .to_string()
 }
@@ -947,11 +985,68 @@ pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
                 })
                 .collect()
         });
+    let tool_call = params.get("toolCall");
+    let raw_questions = tool_call
+        .and_then(|tc| tc.get("_meta"))
+        .and_then(|m| m.get("qwenQuestions"))
+        .and_then(Value::as_array)
+        .or_else(|| {
+            tool_call
+                .and_then(|tc| tc.get("rawInput"))
+                .and_then(|ri| ri.get("questions"))
+                .and_then(Value::as_array)
+        });
+    let questions = raw_questions.map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|q| {
+                let question = q.get("question")?.as_str()?.trim().to_owned();
+                if question.is_empty() {
+                    return None;
+                }
+                let header = q
+                    .get("header")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let multi_select = q
+                    .get("multiSelect")
+                    .or_else(|| q.get("multi_select"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let q_options = q
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map_or_default(|opts| {
+                        opts.iter()
+                            .filter_map(|o| {
+                                let label = o.get("label")?.as_str()?.trim().to_owned();
+                                if label.is_empty() {
+                                    return None;
+                                }
+                                let description = o
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .map(|s| s.trim().to_owned())
+                                    .filter(|s| !s.is_empty());
+                                Some(UserQuestionOption { label, description })
+                            })
+                            .collect()
+                    });
+                Some(UserQuestion {
+                    question,
+                    header,
+                    options: q_options,
+                    multi_select,
+                })
+            })
+            .collect()
+    });
     Some(PermissionPrompt {
         request_id,
         session_id,
         title,
         options,
+        questions,
     })
 }
 
@@ -1353,5 +1448,54 @@ mod tests {
             format_rpc_error(&err),
             "Not supported by this agent (session/close)"
         );
+    }
+
+    #[test]
+    fn parses_ask_user_question_permission_and_builds_answers_response() {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s-1",
+                "options": [
+                    { "optionId": "proceed_once", "name": "Submit", "kind": "allow_once" },
+                    { "optionId": "cancel", "name": "Cancel", "kind": "reject_once" }
+                ],
+                "toolCall": {
+                    "title": "Ask user 1 question",
+                    "_meta": {
+                        "qwenInteractionKind": "user_question",
+                        "qwenQuestions": [
+                            {
+                                "question": "Which shell config should I update?",
+                                "header": "Shell",
+                                "multiSelect": false,
+                                "options": [
+                                    { "label": "~/.bashrc (Recommended)", "description": "Standard bash config" },
+                                    { "label": "~/.profile", "description": "POSIX login shell" }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        let parsed = parse_permission_request(&req).expect("parsed permission");
+        assert_eq!(parsed.questions.len(), 1);
+        assert_eq!(parsed.questions[0].header.as_deref(), Some("Shell"));
+        assert_eq!(parsed.questions[0].options.len(), 2);
+        assert!(!parsed.questions[0].multi_select);
+
+        let mut answers = std::collections::HashMap::new();
+        answers.insert("0".to_owned(), "~/.bashrc (Recommended)".to_owned());
+        let resp: Value = serde_json::from_str(&build_permission_response_with_answers(
+            42,
+            Some("proceed_once"),
+            Some(&answers),
+        ))
+        .expect("valid json");
+        assert_eq!(resp["result"]["outcome"]["optionId"], "proceed_once");
+        assert_eq!(resp["result"]["answers"]["0"], "~/.bashrc (Recommended)");
     }
 }

@@ -1259,7 +1259,9 @@ fun RedstartApp(
                                     is TimelineItem.Tool -> ToolCallCard(item)
                                     is TimelineItem.Permission -> PermissionRequestCard(
                                         item = item,
-                                        onRespond = vm::respondToPermission,
+                                        onRespond = { reqId, opt, answers ->
+                                            vm.respondToPermission(reqId, opt, answers)
+                                        },
                                     )
                                 }
                             }

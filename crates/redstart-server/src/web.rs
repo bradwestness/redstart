@@ -458,23 +458,88 @@ const WEB_UI_JS: &str = r#"
       } else if (item.type === 'permission') {
         const div = document.createElement('div');
         div.className = 'rs-perm-card';
-        div.innerHTML = `<strong>Permission Requested</strong><div class="rs-mono">${escapeHtml(item.title)}</div>`;
-        if (item.resolved) {
-          div.innerHTML += `<div class="rs-muted">Decision: ${escapeHtml(item.resolved)}</div>`;
-        } else {
-          const row = document.createElement('div');
-          row.className = 'rs-chips';
-          for (const opt of item.options || []) {
-            const b = document.createElement('button');
-            b.type = 'button'; b.className = 'rs-sm-btn'; b.textContent = opt.name;
-            b.onclick = () => respondPermission(item, opt);
-            row.appendChild(b);
+        const qs = Array.isArray(item.questions) ? item.questions : [];
+        if (qs.length > 0) {
+          div.innerHTML = `<strong>${qs.length === 1 ? 'Question' : `Questions (${qs.length})`}</strong>`;
+          if (item.resolved) {
+            div.innerHTML += `<div class="rs-muted">Answered: ${escapeHtml(item.resolved)}</div>`;
+          } else {
+            const form = document.createElement('form');
+            form.style.cssText = 'display:flex;flex-direction:column;gap:0.65rem;margin:0;';
+            qs.forEach((q, qIdx) => {
+              const fs = document.createElement('div');
+              fs.style.cssText = 'display:flex;flex-direction:column;gap:0.35rem;';
+              const headerHtml = q.header ? `<span class="rs-branch-pill rs-mono" style="align-self:flex-start">${escapeHtml(q.header)}</span>` : '';
+              fs.innerHTML = `${headerHtml}<div><strong>${escapeHtml(q.question)}</strong></div>`;
+              const inputType = q.multiSelect ? 'checkbox' : 'radio';
+              const fieldName = `q_${item.requestId}_${qIdx}`;
+              (q.options || []).forEach((opt, oIdx) => {
+                const lbl = document.createElement('label');
+                lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.5rem;padding:0.4rem 0.55rem;border:1px solid var(--rs-border);border-radius:0.5rem;cursor:pointer;margin:0;';
+                lbl.innerHTML = `<input type="${inputType}" name="${fieldName}" value="${escapeHtml(opt.label)}" ${!q.multiSelect && oIdx === 0 ? 'checked' : ''} style="margin-top:0.2rem"><span><strong>${escapeHtml(opt.label)}</strong>${opt.description ? `<br><small class="rs-muted">${escapeHtml(opt.description)}</small>` : ''}</span>`;
+                fs.appendChild(lbl);
+              });
+              const otherWrap = document.createElement('div');
+              otherWrap.style.cssText = 'display:flex;align-items:center;gap:0.5rem;';
+              otherWrap.innerHTML = `<input type="${inputType}" name="${fieldName}" value="__other__" style="margin:0"><input type="text" data-other="${qIdx}" placeholder="Other (type custom answer)…" style="margin:0;padding:0.3rem 0.5rem;font-size:0.85rem;">`;
+              const otherInput = otherWrap.querySelector('input[type="text"]');
+              const otherToggle = otherWrap.querySelector(`input[type="${inputType}"]`);
+              otherInput.onfocus = () => { otherToggle.checked = true; };
+              fs.appendChild(otherWrap);
+              form.appendChild(fs);
+            });
+            const row = document.createElement('div');
+            row.className = 'rs-chips';
+            const submitOpt = (item.options || []).find((o) => String(o.kind || '').includes('allow')) || (item.options || [])[0];
+            const cancelOpt = (item.options || []).find((o) => String(o.kind || '').includes('reject') || o.optionId === 'cancel') || null;
+            const submitBtn = document.createElement('button');
+            submitBtn.type = 'submit'; submitBtn.className = 'rs-sm-btn'; submitBtn.textContent = (submitOpt && submitOpt.name) || 'Submit';
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button'; cancelBtn.className = 'outline secondary rs-sm-btn'; cancelBtn.textContent = (cancelOpt && cancelOpt.name) || 'Cancel';
+            cancelBtn.onclick = () => respondPermission(item, cancelOpt);
+            row.appendChild(submitBtn);
+            row.appendChild(cancelBtn);
+            form.appendChild(row);
+            form.onsubmit = (ev) => {
+              ev.preventDefault();
+              const answers = {};
+              qs.forEach((q, qIdx) => {
+                const fieldName = `q_${item.requestId}_${qIdx}`;
+                const checked = Array.from(form.querySelectorAll(`input[name="${fieldName}"]:checked`)).map((el) => {
+                  if (el.value === '__other__') {
+                    return (form.querySelector(`input[data-other="${qIdx}"]`).value || '').trim();
+                  }
+                  return el.value;
+                }).filter(Boolean);
+                if (checked.length) answers[String(qIdx)] = q.multiSelect ? checked.join(', ') : checked[checked.length - 1];
+              });
+              respondPermission(item, submitOpt, answers);
+            };
+            div.appendChild(form);
           }
-          const deny = document.createElement('button');
-          deny.type = 'button'; deny.className = 'outline secondary rs-sm-btn'; deny.textContent = 'Deny';
-          deny.onclick = () => respondPermission(item, null);
-          row.appendChild(deny);
-          div.appendChild(row);
+        } else {
+          div.innerHTML = `<strong>Permission Requested</strong><div class="rs-mono">${escapeHtml(item.title)}</div>`;
+          if (item.resolved) {
+            div.innerHTML += `<div class="rs-muted">Decision: ${escapeHtml(item.resolved)}</div>`;
+          } else {
+            const row = document.createElement('div');
+            row.className = 'rs-chips';
+            const hasReject = (item.options || []).some((o) => String(o.kind || '').includes('reject') || o.optionId === 'cancel');
+            for (const opt of item.options || []) {
+              const b = document.createElement('button');
+              const isReject = String(opt.kind || '').includes('reject') || opt.optionId === 'cancel';
+              b.type = 'button'; b.className = isReject ? 'outline secondary rs-sm-btn' : 'rs-sm-btn'; b.textContent = opt.name;
+              b.onclick = () => respondPermission(item, opt);
+              row.appendChild(b);
+            }
+            if (!hasReject) {
+              const deny = document.createElement('button');
+              deny.type = 'button'; deny.className = 'outline secondary rs-sm-btn'; deny.textContent = 'Deny';
+              deny.onclick = () => respondPermission(item, null);
+              row.appendChild(deny);
+            }
+            div.appendChild(row);
+          }
         }
         el.appendChild(div);
       } else {
@@ -504,11 +569,14 @@ const WEB_UI_JS: &str = r#"
     el.scrollTop = el.scrollHeight;
   }
 
-  function respondPermission(item, opt) {
+  function respondPermission(item, opt, answers) {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
     const outcome = opt ? { outcome: 'selected', optionId: opt.optionId } : { outcome: 'cancelled' };
-    state.ws.send(JSON.stringify({ jsonrpc: '2.0', id: item.requestId, result: { outcome } }));
-    item.resolved = opt ? opt.name : 'Denied';
+    const result = answers && Object.keys(answers).length ? { outcome, answers } : { outcome };
+    state.ws.send(JSON.stringify({ jsonrpc: '2.0', id: item.requestId, result }));
+    item.resolved = answers && Object.keys(answers).length
+      ? Object.values(answers).join(' · ')
+      : (opt ? opt.name : 'Denied');
     renderTimeline();
   }
 
@@ -726,7 +794,11 @@ const WEB_UI_JS: &str = r#"
       return;
     }
     if (msg.method === 'session/request_permission') {
-      state.items.push({ type: 'permission', requestId: msg.id, title: (msg.params.toolCall && msg.params.toolCall.title) || 'Approve tool?', options: msg.params.options || [] });
+      const tc = msg.params && msg.params.toolCall;
+      const questions = (tc && tc._meta && Array.isArray(tc._meta.qwenQuestions) && tc._meta.qwenQuestions)
+        || (tc && tc.rawInput && Array.isArray(tc.rawInput.questions) && tc.rawInput.questions)
+        || [];
+      state.items.push({ type: 'permission', requestId: msg.id, title: (tc && tc.title) || 'Approve tool?', options: (msg.params && msg.params.options) || [], questions });
       renderTimeline();
       return;
     }

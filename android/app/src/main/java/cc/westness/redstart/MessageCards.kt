@@ -33,11 +33,14 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -521,8 +524,16 @@ fun ToolCallCard(item: TimelineItem.Tool) {
 @Composable
 fun PermissionRequestCard(
     item: TimelineItem.Permission,
-    onRespond: (ULong, PermissionOption?) -> Unit,
+    onRespond: (ULong, PermissionOption?, Map<String, String>) -> Unit,
 ) {
+    if (item.questions.isNotEmpty()) {
+        AskUserQuestionCard(item = item, onRespond = onRespond)
+        return
+    }
+    val hasRejectOption = item.options.any {
+        it.kind?.contains("reject", ignoreCase = true) == true ||
+            it.optionId.equals("cancel", ignoreCase = true)
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
@@ -551,12 +562,259 @@ fun PermissionRequestCard(
             } else {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item.options.forEach { opt ->
-                        Button(onClick = { onRespond(item.requestId, opt) }) {
-                            Text(opt.name)
+                        val isReject = opt.kind?.contains("reject", ignoreCase = true) == true ||
+                            opt.optionId.equals("cancel", ignoreCase = true)
+                        if (isReject) {
+                            OutlinedButton(onClick = { onRespond(item.requestId, opt, emptyMap()) }) {
+                                Text(opt.name)
+                            }
+                        } else {
+                            Button(onClick = { onRespond(item.requestId, opt, emptyMap()) }) {
+                                Text(opt.name)
+                            }
                         }
                     }
-                    OutlinedButton(onClick = { onRespond(item.requestId, null) }) {
-                        Text("Deny")
+                    if (!hasRejectOption) {
+                        OutlinedButton(onClick = { onRespond(item.requestId, null, emptyMap()) }) {
+                            Text("Deny")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AskUserQuestionCard(
+    item: TimelineItem.Permission,
+    onRespond: (ULong, PermissionOption?, Map<String, String>) -> Unit,
+) {
+    val submitOption = remember(item.options) {
+        item.options.firstOrNull { it.kind?.contains("allow", ignoreCase = true) == true }
+            ?: item.options.firstOrNull()
+    }
+    val cancelOption = remember(item.options) {
+        item.options.firstOrNull {
+            it.kind?.contains("reject", ignoreCase = true) == true ||
+                it.optionId.equals("cancel", ignoreCase = true)
+        }
+    }
+    var selectedMap by remember(item.requestId) {
+        mutableStateOf<Map<Int, Set<String>>>(
+            item.questions.mapIndexedNotNull { idx, q ->
+                val first = q.options.firstOrNull()?.label
+                if (!q.multiSelect && first != null) idx to setOf(first) else null
+            }.toMap(),
+        )
+    }
+    var customSelected by remember(item.requestId) { mutableStateOf<Set<Int>>(emptySet()) }
+    var customTexts by remember(item.requestId) { mutableStateOf<Map<Int, String>>(emptyMap()) }
+
+    fun collectAnswers(): Map<String, String> = buildMap {
+        item.questions.forEachIndexed { idx, q ->
+            val picked = selectedMap[idx].orEmpty().toMutableList()
+            if (idx in customSelected) {
+                val custom = customTexts[idx]?.trim().orEmpty()
+                if (custom.isNotEmpty()) picked.add(custom)
+            }
+            if (picked.isNotEmpty()) {
+                put(idx.toString(), if (q.multiSelect) picked.joinToString(", ") else picked.last())
+            }
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (item.questions.size == 1) "Question" else "Questions (${item.questions.size})",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.primary,
+            )
+
+            if (item.resolvedLabel != null) {
+                item.questions.forEach { q ->
+                    Text(
+                        text = q.question,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = "Answered: ${item.resolvedLabel}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                item.questions.forEachIndexed { qIdx, q ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val headerText = q.header
+                        if (!headerText.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            ) {
+                                Text(
+                                    text = headerText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = q.question,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        q.options.forEach { opt ->
+                            val isSelected = opt.label in selectedMap[qIdx].orEmpty() && (q.multiSelect || qIdx !in customSelected)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (q.multiSelect) {
+                                            val cur = selectedMap[qIdx].orEmpty()
+                                            val next = if (opt.label in cur) cur - opt.label else cur + opt.label
+                                            selectedMap = selectedMap + (qIdx to next)
+                                        } else {
+                                            customSelected = customSelected - qIdx
+                                            selectedMap = selectedMap + (qIdx to setOf(opt.label))
+                                        }
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (q.multiSelect) {
+                                        Checkbox(
+                                            checked = isSelected,
+                                            onCheckedChange = null,
+                                        )
+                                    } else {
+                                        RadioButton(
+                                            selected = isSelected,
+                                            onClick = null,
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = opt.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                        val optDesc = opt.description
+                                        if (!optDesc.isNullOrBlank()) {
+                                            Text(
+                                                text = optDesc,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Built-in "Other..." custom answer option
+                        val isCustom = qIdx in customSelected
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isCustom) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+                            },
+                            border = BorderStroke(
+                                width = if (isCustom) 1.5.dp else 1.dp,
+                                color = if (isCustom) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (q.multiSelect) {
+                                        customSelected = if (isCustom) customSelected - qIdx else customSelected + qIdx
+                                    } else {
+                                        selectedMap = selectedMap - qIdx
+                                        customSelected = customSelected + qIdx
+                                    }
+                                },
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (q.multiSelect) {
+                                        Checkbox(checked = isCustom, onCheckedChange = null)
+                                    } else {
+                                        RadioButton(selected = isCustom, onClick = null)
+                                    }
+                                    Text(
+                                        text = "Other…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                                if (isCustom) {
+                                    OutlinedTextField(
+                                        value = customTexts[qIdx].orEmpty(),
+                                        onValueChange = { customTexts = customTexts + (qIdx to it) },
+                                        placeholder = { Text("Type your answer…") },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val answers = collectAnswers()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        enabled = answers.isNotEmpty(),
+                        onClick = { onRespond(item.requestId, submitOption, answers) },
+                    ) {
+                        Text(submitOption?.name ?: "Submit")
+                    }
+                    OutlinedButton(
+                        onClick = { onRespond(item.requestId, cancelOption, emptyMap()) },
+                    ) {
+                        Text(cancelOption?.name ?: "Cancel")
                     }
                 }
             }

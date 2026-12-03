@@ -102,7 +102,7 @@ class RedstartUiTest {
             RedstartTheme {
                 PermissionRequestCard(
                     item = item,
-                    onRespond = { _, opt -> chosenId = opt?.optionId },
+                    onRespond = { _, opt, _ -> chosenId = opt?.optionId },
                 )
             }
         }
