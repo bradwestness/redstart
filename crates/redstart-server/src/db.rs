@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,6 +22,14 @@ pub struct SessionMeta {
 pub struct SearchHit {
     pub session_id: String,
     pub snippet: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ClientState {
+    pub active_agent_id: Option<String>,
+    pub active_session_id: Option<String>,
+    pub active_cwd: Option<String>,
+    pub last_sessions_by_agent: HashMap<String, String>,
 }
 
 /// Server-owned `SQLite` + `FTS5` database shared across Web and Android clients.
@@ -108,6 +117,82 @@ impl ServerDb {
         .execute(&self.pool)
         .await?;
 
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS client_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    /// Reads the shared last-active agent, session, cwd, and per-agent last sessions.
+    pub async fn get_client_state(&self) -> Result<ClientState> {
+        let rows = sqlx::query("SELECT key, value FROM client_state")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut state = ClientState::default();
+        for row in rows {
+            let key: String = row.try_get("key")?;
+            let value: String = row.try_get("value")?;
+            if value.is_empty() {
+                continue;
+            }
+            match key.as_str() {
+                "active_agent_id" => state.active_agent_id = Some(value),
+                "active_session_id" => state.active_session_id = Some(value),
+                "active_cwd" => state.active_cwd = Some(value),
+                other => {
+                    if let Some(agent_id) = other.strip_prefix("last_session:") {
+                        state
+                            .last_sessions_by_agent
+                            .insert(agent_id.to_owned(), value);
+                    }
+                }
+            }
+        }
+        Ok(state)
+    }
+
+    /// Updates the shared last-active agent, session, and/or cwd across all clients.
+    pub async fn update_client_state(
+        &self,
+        active_agent_id: Option<&str>,
+        active_session_id: Option<&str>,
+        active_cwd: Option<&str>,
+    ) -> Result<ClientState> {
+        let now = now_epoch_secs();
+        if let Some(agent) = active_agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+            self.set_state_kv("active_agent_id", agent, now).await?;
+            if let Some(sid) = active_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+                self.set_state_kv(&format!("last_session:{agent}"), sid, now)
+                    .await?;
+            }
+        }
+        if let Some(sid) = active_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            self.set_state_kv("active_session_id", sid, now).await?;
+        }
+        if let Some(cwd) = active_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            self.set_state_kv("active_cwd", cwd, now).await?;
+        }
+        self.get_client_state().await
+    }
+
+    async fn set_state_kv(&self, key: &str, value: &str, now: i64) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO client_state (key, value, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .bind(value)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -323,5 +408,17 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session_id, "sess-1");
         assert!(hits[0].snippet.contains("FTS5"));
+
+        let st = db
+            .update_client_state(Some("qwen"), Some("q-sess-9"), Some("/home/brad/repo"))
+            .await
+            .expect("update state");
+        assert_eq!(st.active_agent_id.as_deref(), Some("qwen"));
+        assert_eq!(st.active_session_id.as_deref(), Some("q-sess-9"));
+        assert_eq!(st.active_cwd.as_deref(), Some("/home/brad/repo"));
+        assert_eq!(
+            st.last_sessions_by_agent.get("qwen").map(String::as_str),
+            Some("q-sess-9")
+        );
     }
 }

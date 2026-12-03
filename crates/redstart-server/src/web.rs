@@ -343,7 +343,20 @@ const WEB_UI_JS: &str = r#"
     isReplaying: false,
     renderRaf: null,
     loadSeq: 0,
+    savedState: { active_agent_id: null, active_session_id: null, active_cwd: null, last_sessions_by_agent: {} },
   };
+
+  function persistClientState(patch) {
+    state.savedState = {
+      ...state.savedState,
+      ...patch,
+      last_sessions_by_agent: {
+        ...(state.savedState.last_sessions_by_agent || {}),
+        ...(patch.active_agent_id && patch.active_session_id ? { [patch.active_agent_id]: patch.active_session_id } : {}),
+      },
+    };
+    apiPost('/api/state', patch).catch(() => {});
+  }
 
   function scheduleRenderTimeline() {
     if (state.isReplaying || state.renderRaf != null) return;
@@ -877,10 +890,13 @@ const WEB_UI_JS: &str = r#"
 
   const DEFAULT_MCP = [{ type: 'http', name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp', headers: [] }];
 
-  async function selectSession(s) {
+  async function selectSession(s, persist = true) {
     const seq = ++state.loadSeq;
     state.sessionId = s.sessionId;
     if (s.cwd) state.cwd = s.cwd;
+    if (persist) {
+      persistClientState({ active_agent_id: state.activeAgentId, active_session_id: s.sessionId, active_cwd: state.cwd });
+    }
     state.items = [];
     state.isReplaying = true;
     $('rs-session-title').textContent = s.title || s.sessionId.slice(0, 12);
@@ -907,6 +923,7 @@ const WEB_UI_JS: &str = r#"
     state.configOptions = extractConfigOptions(res);
     renderConfigOptions();
     $('rs-session-title').textContent = 'New session';
+    persistClientState({ active_agent_id: state.activeAgentId, active_session_id: res.sessionId, active_cwd: state.cwd });
     await refreshSessions();
     renderTimeline();
   }
@@ -1005,8 +1022,12 @@ const WEB_UI_JS: &str = r#"
         const info = init.agentInfo || {};
         $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
         await refreshSessions();
-        const firstActive = state.sessions.find((s) => !(state.meta[s.sessionId] || {}).archived);
-        if (firstActive) await selectSession(firstActive);
+        const savedForAgent = agentId && state.savedState.last_sessions_by_agent
+          ? state.savedState.last_sessions_by_agent[agentId]
+          : state.savedState.active_session_id;
+        const preferred = (savedForAgent && state.sessions.find((s) => s.sessionId === savedForAgent))
+          || state.sessions.find((s) => !(state.meta[s.sessionId] || {}).archived);
+        if (preferred) await selectSession(preferred, true);
         else await startNewSession();
       } catch (e) {
         $('rs-conn-status').textContent = `Error: ${e.message}`;
@@ -1016,23 +1037,34 @@ const WEB_UI_JS: &str = r#"
 
   async function boot() {
     try {
-      const cat = await apiGet('/agents');
+      const [cat, saved] = await Promise.all([
+        apiGet('/agents'),
+        apiGet('/api/state').catch(() => null),
+      ]);
+      if (saved) {
+        state.savedState = saved;
+        if (saved.active_cwd) state.cwd = saved.active_cwd;
+      }
       state.agents = cat.agents || [];
+      const initialAgent = (saved && saved.active_agent_id && state.agents.some((a) => a.id === saved.active_agent_id))
+        ? saved.active_agent_id
+        : (cat.default || null);
       const wrap = $('rs-agent-chips');
       wrap.innerHTML = '';
       for (const a of state.agents) {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = 'rs-chip' + (a.id === cat.default ? ' active' : '');
+        b.className = 'rs-chip' + (a.id === initialAgent ? ' active' : '');
         b.textContent = a.label;
         b.onclick = () => {
           wrap.querySelectorAll('.rs-chip').forEach((c) => c.classList.remove('active'));
           b.classList.add('active');
+          persistClientState({ active_agent_id: a.id });
           connectAgent(a.id);
         };
         wrap.appendChild(b);
       }
-      connectAgent(cat.default || null);
+      connectAgent(initialAgent);
     } catch {
       connectAgent(null);
     }

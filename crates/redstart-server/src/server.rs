@@ -112,6 +112,10 @@ pub fn build_router(state: AppState) -> Router {
             "/acp/api/meta",
             get(list_meta_handler).post(upsert_meta_handler),
         )
+        .route(
+            "/acp/api/state",
+            get(get_state_handler).post(update_state_handler),
+        )
         .route("/acp/api/search", get(search_handler))
         .route("/acp/mcp", post(mcp_handler))
         .route("/acp/workspace/git", get(workspace_git_handler))
@@ -128,6 +132,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/meta",
             get(list_meta_handler).post(upsert_meta_handler),
+        )
+        .route(
+            "/api/state",
+            get(get_state_handler).post(update_state_handler),
         )
         .route("/api/search", get(search_handler))
         .route("/mcp", post(mcp_handler))
@@ -234,6 +242,56 @@ async fn upsert_meta_handler(
         .await
     {
         Ok(meta) => Json(meta).into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(clippy::struct_field_names)]
+struct UpdateStateRequest {
+    active_agent_id: Option<String>,
+    active_session_id: Option<String>,
+    active_cwd: Option<String>,
+}
+
+async fn get_state_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    match db.get_client_state().await {
+        Ok(st) => Json(st).into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+    }
+}
+
+async fn update_state_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(req): Json<UpdateStateRequest>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    match db
+        .update_client_state(
+            req.active_agent_id.as_deref(),
+            req.active_session_id.as_deref(),
+            req.active_cwd.as_deref(),
+        )
+        .await
+    {
+        Ok(st) => Json(st).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
 }

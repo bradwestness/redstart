@@ -57,6 +57,13 @@ data class FilePreviewUi(
     val rawBytes: ByteArray? = null,
 )
 
+data class ClientStateUi(
+    val activeAgentId: String?,
+    val activeSessionId: String?,
+    val activeCwd: String?,
+    val lastSessionsByAgent: Map<String, String>,
+)
+
 /**
  * Lightweight HTTP client querying `redstart-server`'s workspace and `/host/stats` endpoints.
  */
@@ -223,6 +230,41 @@ object WorkspaceClient {
             if (archived != null) put("archived", archived)
         }.toString()
         return postJson(wsUrl, token, "/api/meta", payload) != null
+    }
+
+    fun fetchClientState(wsUrl: String, token: String?): ClientStateUi? {
+        val obj = getJson(wsUrl, token, "/api/state", "") ?: return null
+        val byAgentObj = obj.optJSONObject("last_sessions_by_agent")
+        val byAgent = LinkedHashMap<String, String>()
+        if (byAgentObj != null) {
+            val keys = byAgentObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = byAgentObj.optString(k)
+                if (k.isNotBlank() && v.isNotBlank()) byAgent[k] = v
+            }
+        }
+        return ClientStateUi(
+            activeAgentId = obj.optString("active_agent_id").takeIf { it.isNotBlank() },
+            activeSessionId = obj.optString("active_session_id").takeIf { it.isNotBlank() },
+            activeCwd = obj.optString("active_cwd").takeIf { it.isNotBlank() },
+            lastSessionsByAgent = byAgent,
+        )
+    }
+
+    fun saveClientState(
+        wsUrl: String,
+        token: String?,
+        activeAgentId: String? = null,
+        activeSessionId: String? = null,
+        activeCwd: String? = null,
+    ): Boolean {
+        val payload = JSONObject().apply {
+            if (!activeAgentId.isNullOrBlank()) put("active_agent_id", activeAgentId)
+            if (!activeSessionId.isNullOrBlank()) put("active_session_id", activeSessionId)
+            if (!activeCwd.isNullOrBlank()) put("active_cwd", activeCwd)
+        }.toString()
+        return postJson(wsUrl, token, "/api/state", payload) != null
     }
 
     fun searchServerSessions(wsUrl: String, token: String?, query: String): Map<String, String>? {

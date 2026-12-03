@@ -692,6 +692,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             .putString("session_id", sessionId)
             .apply()
         _state.update { it.copy(savedHosts = nextHosts, recentCwds = nextCwds) }
+        if (url.isNotBlank() && !sessionId.isNullOrBlank()) {
+            val agentId = _state.value.activeAgentId ?: ServerUrlResolver.inferAgentIdFromUrl(url)
+            viewModelScope.launch(Dispatchers.IO) {
+                WorkspaceClient.saveClientState(
+                    wsUrl = url,
+                    token = token,
+                    activeAgentId = agentId,
+                    activeSessionId = sessionId,
+                    activeCwd = cwd,
+                )
+            }
+        }
     }
 
     private fun loadSavedHosts(): List<HostProfile> {
@@ -912,15 +924,26 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 nextClient.connect()
                 nextClient.initialize()
                 val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
+                val remoteState = if (!isAutoReconnect) {
+                    runCatching { WorkspaceClient.fetchClientState(trimmedUrl, _state.value.token) }.getOrNull()
+                } else {
+                    null
+                }
+                val currentAgentId = _state.value.activeAgentId ?: ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl)
+                val remotePreferred = remoteState?.let { rs ->
+                    (currentAgentId?.let { rs.lastSessionsByAgent[it] } ?: rs.activeSessionId)
+                        ?.takeIf { sid -> sessions.any { it.id == sid } }
+                }
+                val targetSessionId = remotePreferred ?: preferredSessionId
                 val extraDirs = parsedAdditionalDirs()
                 val mcpServers = parsedMcpServers()
-                val activeSession = if (preferredSessionId != null && sessions.any { it.id == preferredSessionId }) {
+                val activeSession = if (targetSessionId != null && sessions.any { it.id == targetSessionId }) {
                     val canLightweightResume = isAutoReconnect &&
-                        _state.value.sessionId == preferredSessionId &&
+                        _state.value.sessionId == targetSessionId &&
                         _state.value.items.isNotEmpty()
                     val resumedOk = if (canLightweightResume) {
                         runCatching {
-                            nextClient.resumeSession(preferredSessionId, _state.value.cwd, extraDirs, mcpServers)
+                            nextClient.resumeSession(targetSessionId, _state.value.cwd, extraDirs, mcpServers)
                         }.isSuccess
                     } else {
                         false
@@ -930,20 +953,20 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         beginReplayBuffer()
                         _state.update {
                             it.copy(
-                                sessionId = preferredSessionId,
+                                sessionId = targetSessionId,
                                 planSteps = emptyList(),
                                 usedTokens = null,
                                 maxTokens = null,
                             )
                         }
                         try {
-                            nextClient.loadSessionFull(preferredSessionId, _state.value.cwd, extraDirs, mcpServers)
+                            nextClient.loadSessionFull(targetSessionId, _state.value.cwd, extraDirs, mcpServers)
                         } catch (err: Throwable) {
                             discardReplayBuffer()
                             throw err
                         }
                         val restored = finishReplayBuffer()
-                        searchIndex.indexSession(preferredSessionId, restored)
+                        searchIndex.indexSession(targetSessionId, restored)
                         _state.update {
                             it.copy(
                                 items = restored,
@@ -951,7 +974,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             )
                         }
                     }
-                    preferredSessionId
+                    targetSessionId
                 } else {
                     val freshId = nextClient.newSessionFull(_state.value.cwd, extraDirs, mcpServers)
                     _state.update {
