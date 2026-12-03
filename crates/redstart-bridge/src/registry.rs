@@ -65,6 +65,7 @@ pub struct AgentDescriptor {
     pub command: String,
     pub running: bool,
     pub ws_path: String,
+    pub latest_seq: u64,
 }
 
 /// Response payload for `GET /agents`.
@@ -405,12 +406,16 @@ impl AgentRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let agents = specs_snapshot
             .iter()
-            .map(|spec| AgentDescriptor {
-                id: spec.id.clone(),
-                label: spec.label.clone(),
-                command: spec.command_summary(),
-                running: guard.get(&spec.id).is_some_and(AgentHandle::is_running),
-                ws_path: format!("/acp/{}", spec.id),
+            .map(|spec| {
+                let handle = guard.get(&spec.id);
+                AgentDescriptor {
+                    id: spec.id.clone(),
+                    label: spec.label.clone(),
+                    command: spec.command_summary(),
+                    running: handle.is_some_and(AgentHandle::is_running),
+                    ws_path: format!("/acp/{}", spec.id),
+                    latest_seq: handle.map_or(0, AgentHandle::latest_seq),
+                }
             })
             .collect();
         AgentsResponse {

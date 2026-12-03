@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **LAN mDNS Auto-Discovery, Missed-Event Replay Buffer, Session Close & Additional Directories (`redstart-protocol`, `redstart-bridge`, `redstart-core`, `android/`):**
+  - Advertised `_redstart._tcp.local.` over LAN mDNS (`mdns-sd`) carrying the host's Tailscale `wss://` endpoint, and added Android `NsdManager` discovery (`LanDiscovery.kt`) for one-tap home onboarding in Connection Settings.
+  - Added a 512-frame `EventRingBuffer` in `redstart-bridge` keyed by monotonic sequence IDs (`latest_seq` in `/agents`, `?after=<seq>` replay on WebSocket reconnect).
+  - Added `session/close` and `additionalDirectories` support across `redstart-protocol`, `redstart-core` (UniFFI), and the Android drawer + Connection Settings.
 - **Foreground Service & Actionable Notifications (`android/`):**
   - Added `RedstartTurnService` (`dataSync` foreground service) to keep active ACP turns streaming reliably when the screen locks or you switch apps, with a live ongoing status notification and inline **Stop** button.
   - Added high-priority background notifications when a turn finishes (with a clean reply snippet) or when an agent requests permission (with inline **Approve** and **Deny** actions directly from the notification shade / lock screen).

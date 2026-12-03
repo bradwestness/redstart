@@ -218,14 +218,33 @@ pub fn build_initialize_request(id: u64, client_name: &str, client_version: &str
 /// Builds a JSON-RPC 2.0 `session/new` request.
 #[must_use]
 pub fn build_new_session_request(id: u64, cwd: &str) -> String {
+    build_new_session_request_with_dirs(id, cwd, &[])
+}
+
+/// Builds a JSON-RPC 2.0 `session/new` request with optional `additionalDirectories`.
+#[must_use]
+pub fn build_new_session_request_with_dirs(
+    id: u64,
+    cwd: &str,
+    additional_directories: &[String],
+) -> String {
+    let mut params = json!({
+        "cwd": cwd,
+        "mcpServers": []
+    });
+    if !additional_directories.is_empty()
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert(
+            "additionalDirectories".to_owned(),
+            json!(additional_directories),
+        );
+    }
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/new",
-        "params": {
-            "cwd": cwd,
-            "mcpServers": []
-        }
+        "params": params
     })
     .to_string()
 }
@@ -233,14 +252,48 @@ pub fn build_new_session_request(id: u64, cwd: &str) -> String {
 /// Builds a JSON-RPC 2.0 `session/load` request.
 #[must_use]
 pub fn build_load_session_request(id: u64, session_id: &str, cwd: &str) -> String {
+    build_load_session_request_with_dirs(id, session_id, cwd, &[])
+}
+
+/// Builds a JSON-RPC 2.0 `session/load` request with optional `additionalDirectories`.
+#[must_use]
+pub fn build_load_session_request_with_dirs(
+    id: u64,
+    session_id: &str,
+    cwd: &str,
+    additional_directories: &[String],
+) -> String {
+    let mut params = json!({
+        "sessionId": session_id,
+        "cwd": cwd,
+        "mcpServers": []
+    });
+    if !additional_directories.is_empty()
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert(
+            "additionalDirectories".to_owned(),
+            json!(additional_directories),
+        );
+    }
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/load",
+        "params": params
+    })
+    .to_string()
+}
+
+/// Builds a JSON-RPC 2.0 `session/close` request.
+#[must_use]
+pub fn build_close_session_request(id: u64, session_id: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/close",
         "params": {
-            "sessionId": session_id,
-            "cwd": cwd,
-            "mcpServers": []
+            "sessionId": session_id
         }
     })
     .to_string()

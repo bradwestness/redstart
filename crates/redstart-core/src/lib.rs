@@ -4,9 +4,10 @@ use std::sync::{Arc, Once};
 
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
-    PairingUri, build_cancel_notification, build_initialize_request, build_list_sessions_request,
-    build_load_session_request, build_new_session_request, build_permission_response,
-    build_ping_request, build_prompt_request, build_set_config_option_request, parse_agent_info,
+    PairingUri, build_cancel_notification, build_close_session_request, build_initialize_request,
+    build_list_sessions_request, build_load_session_request_with_dirs,
+    build_new_session_request_with_dirs, build_permission_response, build_ping_request,
+    build_prompt_request, build_set_config_option_request, parse_agent_info,
     parse_available_commands, parse_config_options, parse_context_usage, parse_permission_request,
     parse_plan_update, parse_session_list, parse_session_text_delta, parse_session_thought_delta,
     parse_tool_call_update, parse_user_text_delta,
@@ -381,9 +382,21 @@ impl RedstartClient {
 
     /// Creates a new ACP session rooted at `cwd` and returns the session ID.
     pub async fn new_session(&self, cwd: String) -> Result<String, RedstartError> {
+        self.new_session_with_dirs(cwd, Vec::new()).await
+    }
+
+    /// Creates a new ACP session rooted at `cwd` with optional `additional_dirs`.
+    pub async fn new_session_with_dirs(
+        &self,
+        cwd: String,
+        additional_dirs: Vec<String>,
+    ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let resp = self
-            .call_rpc(id, build_new_session_request(id, &cwd))
+            .call_rpc(
+                id,
+                build_new_session_request_with_dirs(id, &cwd, &additional_dirs),
+            )
             .await?;
         let opts = map_config_options(&resp);
         if !opts.is_empty() {
@@ -405,9 +418,23 @@ impl RedstartClient {
         session_id: String,
         cwd: String,
     ) -> Result<String, RedstartError> {
+        self.load_session_with_dirs(session_id, cwd, Vec::new())
+            .await
+    }
+
+    /// Resumes/loads an existing ACP session by ID with optional `additional_dirs`.
+    pub async fn load_session_with_dirs(
+        &self,
+        session_id: String,
+        cwd: String,
+        additional_dirs: Vec<String>,
+    ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let resp = self
-            .call_rpc(id, build_load_session_request(id, &session_id, &cwd))
+            .call_rpc(
+                id,
+                build_load_session_request_with_dirs(id, &session_id, &cwd, &additional_dirs),
+            )
             .await?;
         let opts = map_config_options(&resp);
         if !opts.is_empty() {
@@ -415,6 +442,15 @@ impl RedstartClient {
                 .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
         }
         Ok(resp.to_string())
+    }
+
+    /// Closes an ACP session by ID (`session/close`).
+    pub async fn close_session(&self, session_id: String) -> Result<(), RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self
+            .call_rpc(id, build_close_session_request(id, &session_id))
+            .await?;
+        Ok(())
     }
 
     /// Updates an ACP session config option (e.g., model, mode, or thinking effort).

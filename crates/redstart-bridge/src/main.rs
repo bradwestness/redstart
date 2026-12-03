@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicUsize;
 use anyhow::{Context, Result};
 use clap::Parser;
 use redstart_bridge::config::{BridgeCommand, BridgeConfig, PairArgs};
+use redstart_bridge::mdns::MdnsAdvertiser;
 use redstart_bridge::pairing::{render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri};
 use redstart_bridge::registry::{AgentRegistry, AgentSpec, discover_local_agents};
 use redstart_bridge::server::{AppState, build_router};
@@ -56,6 +57,8 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("failed to bind to {}", config.bind))?;
 
+    let mdns = MdnsAdvertiser::start(&pairing, config.bind.port());
+
     info!(
         bind = %config.bind,
         pair_url = %pairing.url,
@@ -68,6 +71,9 @@ async fn main() -> Result<()> {
         .await
         .context("HTTP server error")?;
 
+    if let Some(advertiser) = mdns {
+        advertiser.shutdown();
+    }
     registry.shutdown_all();
     Ok(())
 }

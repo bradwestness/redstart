@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,59 @@ use tracing::{debug, error, info, warn};
 
 const STDIN_QUEUE_CAPACITY: usize = 256;
 const BROADCAST_CAPACITY: usize = 512;
+const REPLAY_RING_CAPACITY: usize = 512;
 const RESTART_DELAY: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct RingState {
+    next_seq: u64,
+    events: VecDeque<(u64, String)>,
+}
+
+/// Bounded ring buffer storing recent `session/update` notifications keyed by monotonic sequence ID
+/// so reconnecting mobile clients can catch up without losing streamed output.
+#[derive(Clone, Default)]
+struct EventRingBuffer {
+    inner: Arc<Mutex<RingState>>,
+}
+
+impl EventRingBuffer {
+    fn record_if_session_update(&self, line: &str) {
+        if !line.contains("\"session/update\"") {
+            return;
+        }
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.next_seq += 1;
+        let seq = guard.next_seq;
+        if guard.events.len() >= REPLAY_RING_CAPACITY {
+            guard.events.pop_front();
+        }
+        guard.events.push_back((seq, line.to_owned()));
+    }
+
+    fn replay_since(&self, after_seq: u64) -> Vec<(u64, String)> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .events
+            .iter()
+            .filter(|(seq, _)| *seq > after_seq)
+            .cloned()
+            .collect()
+    }
+
+    fn latest_seq(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_seq
+    }
+}
 
 #[derive(Default)]
 struct InitState {
@@ -130,6 +183,7 @@ pub struct AgentHandle {
     running: Arc<AtomicBool>,
     shutdown_tx: watch::Sender<bool>,
     init_cache: InitCache,
+    replay_ring: EventRingBuffer,
 }
 
 impl AgentHandle {
@@ -141,6 +195,7 @@ impl AgentHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let running = Arc::new(AtomicBool::new(false));
         let init_cache = InitCache::default();
+        let replay_ring = EventRingBuffer::default();
 
         let handle = Self {
             stdin_tx,
@@ -148,6 +203,7 @@ impl AgentHandle {
             running: Arc::clone(&running),
             shutdown_tx,
             init_cache: init_cache.clone(),
+            replay_ring: replay_ring.clone(),
         };
 
         tokio::spawn(supervise_agent(
@@ -159,6 +215,7 @@ impl AgentHandle {
             running,
             shutdown_rx,
             init_cache,
+            replay_ring,
         ));
 
         handle
@@ -168,6 +225,18 @@ impl AgentHandle {
     #[must_use]
     pub fn try_handle_initialize(&self, line: &str) -> Option<String> {
         self.init_cache.try_handle_initialize(line)
+    }
+
+    /// Returns buffered `session/update` notifications emitted after `after_seq`.
+    #[must_use]
+    pub fn replay_since(&self, after_seq: u64) -> Vec<(u64, String)> {
+        self.replay_ring.replay_since(after_seq)
+    }
+
+    /// Returns the latest sequence ID recorded in the replay ring buffer.
+    #[must_use]
+    pub fn latest_seq(&self) -> u64 {
+        self.replay_ring.latest_seq()
     }
 
     /// Sends a single JSON-RPC line to the ACP child process's stdin.
@@ -206,6 +275,7 @@ async fn supervise_agent(
     running: Arc<AtomicBool>,
     mut shutdown_rx: watch::Receiver<bool>,
     init_cache: InitCache,
+    replay_ring: EventRingBuffer,
 ) {
     loop {
         if *shutdown_rx.borrow() {
@@ -223,6 +293,7 @@ async fn supervise_agent(
             &running,
             &mut shutdown_rx,
             &init_cache,
+            &replay_ring,
         )
         .await
         {
@@ -262,6 +333,7 @@ async fn run_once(
     running: &Arc<AtomicBool>,
     shutdown_rx: &mut watch::Receiver<bool>,
     init_cache: &InitCache,
+    replay_ring: &EventRingBuffer,
 ) -> Result<()> {
     let mut cmd = Command::new(command);
     cmd.args(args)
@@ -307,11 +379,13 @@ async fn run_once(
 
     let stdout_sender = stdout_tx.clone();
     let stdout_init_cache = init_cache.clone();
+    let stdout_replay_ring = replay_ring.clone();
     let stdout_task = tokio::spawn(async move {
         let mut reader = BufReader::new(child_stdout).lines();
         while let Ok(Some(line)) = reader.next_line().await {
             if !line.trim().is_empty() {
                 stdout_init_cache.observe_stdout_line(&line);
+                stdout_replay_ring.record_if_session_update(&line);
                 let _ = stdout_sender.send(line);
             }
         }
@@ -401,5 +475,25 @@ mod tests {
         let req2 =
             r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":1}}"#;
         assert!(cache.try_handle_initialize(req2).is_none());
+    }
+
+    #[test]
+    fn ring_buffer_records_session_updates_and_replays_after_seq() {
+        let ring = EventRingBuffer::default();
+        ring.record_if_session_update(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        assert_eq!(ring.latest_seq(), 0);
+
+        let u1 = r#"{"jsonrpc":"2.0","method":"session/update","params":{"n":1}}"#;
+        let u2 = r#"{"jsonrpc":"2.0","method":"session/update","params":{"n":2}}"#;
+        let u3 = r#"{"jsonrpc":"2.0","method":"session/update","params":{"n":3}}"#;
+        ring.record_if_session_update(u1);
+        ring.record_if_session_update(u2);
+        ring.record_if_session_update(u3);
+
+        assert_eq!(ring.latest_seq(), 3);
+        let replayed = ring.replay_since(1);
+        assert_eq!(replayed.len(), 2);
+        assert_eq!(replayed[0], (2, u2.to_owned()));
+        assert_eq!(replayed[1], (3, u3.to_owned()));
     }
 }

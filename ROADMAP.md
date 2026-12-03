@@ -4,19 +4,16 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **LAN mDNS → Tailscale auto-discovery (`_redstart._tcp`)** — Advertise the host bridge's Tailscale `wss://` endpoint over mDNS on LAN and discover it automatically via Android `NsdManager` for zero-tap home onboarding.
-- **Reconnect & missed-event replay buffer** — Ring-buffer recent `session/update` notifications in `redstart-bridge` (keyed by sequence ID) so Android catches up cleanly after Doze or Wi-Fi/cellular handoffs without losing streamed output.
-- **Session close & workspace directories (`session/close`, `additionalDirectories`)** — Swipe-to-close sessions in the drawer and attach extra directories to active sessions.
+- **Prebuilt bridge binaries & container images** — Publish tagged multi-platform `redstart-bridge` binaries (Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, Windows `x86_64`) via GitHub Releases with a one-line installer script (and `cargo-binstall` / Homebrew support), plus prebuilt multi-arch OCI images on GHCR so users don't need a Rust toolchain installed.
+- **Multimodal image prompts & Android Share Sheet (`promptCapabilities.image` & `embeddedContext`)** — Attach screenshots/camera photos or share images and links from any Android app straight into an active ACP session.
 
 ## Next
 
-- **Prebuilt bridge binaries & container images** — Publish tagged multi-platform `redstart-bridge` binaries (Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, Windows `x86_64`) via GitHub Releases with a one-line installer script (and `cargo-binstall` / Homebrew support), plus prebuilt multi-arch OCI images on GHCR so users don't need a Rust toolchain installed.
-- **Multimodal image prompts & Android Share Sheet (`promptCapabilities.image` & `embeddedContext`)** — Attach screenshots/camera photos or share images and links from any Android app straight into an active ACP session.
 - **Podman Containerfile & Quadlet** — Optional rootless Podman sandbox packaging `redstart-bridge` + `agy acp` for isolated phone-driven workspaces.
+- **Live terminal output cards (`terminal/*` capabilities)** — Stream command output cleanly in collapsible terminal blocks with copy/scroll support.
 
 ## Later
 
-- **Live terminal output cards (`terminal/*` capabilities)** — Stream command output cleanly in collapsible terminal blocks with copy/scroll support.
 - **Per-session MCP server profiles (`mcpServers`)** — Attach HTTP/SSE MCP servers from saved mobile profiles when creating or loading a session.
 - **Multi-host tailnet profiles** — Switch between multiple Tailscale workstations/containers with per-host tokens and default working directories.
 

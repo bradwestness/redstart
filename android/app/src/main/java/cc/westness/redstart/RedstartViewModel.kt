@@ -68,7 +68,9 @@ data class RedstartUiState(
     val hostName: String = "Redstart",
     val url: String = "",
     val cwd: String = "/home/brad/source/repos",
+    val additionalDirs: String = "",
     val token: String? = null,
+    val discoveredHosts: List<DiscoveredLanHost> = emptyList(),
     val connectionState: String = "Not connected",
     val isConnected: Boolean = false,
     val isGenerating: Boolean = false,
@@ -102,6 +104,7 @@ data class RedstartUiState(
 class RedstartViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("redstart_prefs", Context.MODE_PRIVATE)
     private val voice = VoiceController(application)
+    private val lanDiscovery = LanDiscovery(application)
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<RedstartUiState> = _state.asStateFlow()
 
@@ -142,6 +145,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+        viewModelScope.launch {
+            lanDiscovery.hosts.collect { hosts ->
+                _state.update { it.copy(discoveredHosts = hosts) }
+            }
+        }
         val savedUrl = _state.value.url
         if (savedUrl.isNotBlank()) {
             connect(
@@ -152,6 +160,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 preferredSessionId = _state.value.sessionId,
             )
         } else {
+            lanDiscovery.start()
             _state.update { it.copy(showConnectionEditor = true) }
         }
     }
@@ -160,6 +169,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedUrl = prefs.getString("url", "") ?: ""
         val savedName = prefs.getString("host_name", "Redstart") ?: "Redstart"
         val savedCwd = prefs.getString("cwd", "/home/brad/source/repos") ?: "/home/brad/source/repos"
+        val savedAdditionalDirs = prefs.getString("additional_dirs", "") ?: ""
         val savedToken = prefs.getString("token", null)
         val savedSession = prefs.getString("session_id", null)
         val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
@@ -171,6 +181,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             hostName = savedName,
             url = savedUrl,
             cwd = savedCwd,
+            additionalDirs = savedAdditionalDirs,
             token = savedToken,
             sessionId = savedSession,
             themePreference = savedTheme,
@@ -252,8 +263,30 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         TurnActionBridge.onCancelTurn = null
         TurnActionBridge.onPermissionDecision = null
         RedstartTurnService.stop(getApplication())
+        lanDiscovery.release()
         voice.release()
         super.onCleared()
+    }
+
+    private fun parsedAdditionalDirs(raw: String = _state.value.additionalDirs): List<String> =
+        raw.split(",", "\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    fun connectToDiscoveredHost(host: DiscoveredLanHost) {
+        lanDiscovery.stop()
+        connect(
+            url = host.url,
+            cwd = host.cwd ?: _state.value.cwd,
+            token = _state.value.token,
+            hostName = host.name,
+            preferredSessionId = null,
+        )
+    }
+
+    fun updateAdditionalDirs(raw: String) {
+        prefs.edit().putString("additional_dirs", raw).apply()
+        _state.update { it.copy(additionalDirs = raw) }
     }
 
     private fun activeSessionTitle(): String {
@@ -350,7 +383,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleConnectionEditor() {
-        _state.update { it.copy(showConnectionEditor = !it.showConnectionEditor) }
+        val next = !_state.value.showConnectionEditor
+        if (next) {
+            lanDiscovery.start()
+        } else {
+            lanDiscovery.stop()
+        }
+        _state.update { it.copy(showConnectionEditor = next) }
     }
 
     fun dismissBanner() {
@@ -451,8 +490,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             maxTokens = null,
                         )
                     }
+                    val extraDirs = parsedAdditionalDirs()
                     try {
-                        nextClient.loadSession(preferredSessionId, _state.value.cwd)
+                        nextClient.loadSessionWithDirs(preferredSessionId, _state.value.cwd, extraDirs)
                     } catch (err: Throwable) {
                         discardReplayBuffer()
                         throw err
@@ -466,7 +506,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }
                     preferredSessionId
                 } else {
-                    val freshId = nextClient.newSession(_state.value.cwd)
+                    val freshId = nextClient.newSessionWithDirs(_state.value.cwd, parsedAdditionalDirs())
                     _state.update {
                         it.copy(
                             sessionId = freshId,
@@ -653,7 +693,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                activeClient.loadSession(session.id, targetCwd)
+                activeClient.loadSessionWithDirs(session.id, targetCwd, parsedAdditionalDirs())
                 val restored = finishReplayBuffer()
                 persistConnection(
                     url = _state.value.url,
@@ -694,7 +734,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val activeClient = client ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val id = activeClient.newSession(_state.value.cwd)
+                val id = activeClient.newSessionWithDirs(_state.value.cwd, parsedAdditionalDirs())
                 val sessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
                 persistConnection(
                     url = _state.value.url,
@@ -708,11 +748,30 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         sessionId = id,
                         sessions = sessions,
                         items = emptyList(),
+                        sessionRenderRevision = it.sessionRenderRevision + 1,
                         planSteps = emptyList(),
                     )
                 }
             }.onFailure { err ->
                 _state.update { it.copy(bannerMessage = "Failed to create session: ${err.message}") }
+            }
+        }
+    }
+
+    fun closeSession(session: SessionInfo) {
+        val activeClient = client ?: return
+        val wasActive = _state.value.sessionId == session.id
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                activeClient.closeSession(session.id)
+            }.onFailure { err ->
+                _state.update { it.copy(bannerMessage = "Failed to close session: ${err.message}") }
+                return@launch
+            }
+            val remaining = _state.value.sessions.filterNot { it.id == session.id }
+            _state.update { it.copy(sessions = remaining) }
+            if (wasActive) {
+                startNewSession()
             }
         }
     }

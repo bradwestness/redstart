@@ -201,6 +201,7 @@ fun RedstartApp(
 
     var urlInput by remember(state.url) { mutableStateOf(state.url) }
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
+    var additionalDirsInput by remember(state.additionalDirs) { mutableStateOf(state.additionalDirs) }
     var promptInput by remember { mutableStateOf("") }
     var showAllSessions by remember { mutableStateOf(false) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
@@ -299,6 +300,18 @@ fun RedstartApp(
                                     )
                                 },
                                 selected = session.id == state.sessionId,
+                                badge = {
+                                    IconButton(
+                                        onClick = { vm.closeSession(session) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Close session",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                },
                                 onClick = {
                                     vm.selectSession(session)
                                     scope.launch { drawerState.close() }
@@ -557,6 +570,39 @@ fun RedstartApp(
 
                 if (state.showConnectionEditor) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (state.discoveredHosts.isNotEmpty()) {
+                            Text(
+                                text = "Nearby on LAN",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            state.discoveredHosts.forEach { host ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = MaterialTheme.shapes.small,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { vm.connectToDiscoveredHost(host) },
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                        Text(
+                                            text = host.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                        )
+                                        Text(
+                                            text = host.url,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = urlInput,
                             onValueChange = { urlInput = it },
@@ -569,6 +615,16 @@ fun RedstartApp(
                             value = cwdInput,
                             onValueChange = { cwdInput = it },
                             label = { Text("Workspace Directory") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = additionalDirsInput,
+                            onValueChange = {
+                                additionalDirsInput = it
+                                vm.updateAdditionalDirs(it)
+                            },
+                            label = { Text("Additional Directories (optional, comma-separated)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )

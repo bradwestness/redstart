@@ -192,7 +192,9 @@ fn upgrade_for_agent(
         ws.protocols(requested_protocols)
     };
 
-    ws.on_upgrade(move |socket| handle_socket(socket, agent, state.connected_clients))
+    let replay_after = query.get("after").and_then(|v| v.parse::<u64>().ok());
+
+    ws.on_upgrade(move |socket| handle_socket(socket, agent, state.connected_clients, replay_after))
         .into_response()
 }
 
@@ -219,12 +221,51 @@ fn is_authorized(
         .is_some_and(|provided| provided == expected)
 }
 
-async fn handle_socket(socket: WebSocket, agent: AgentHandle, connected_clients: Arc<AtomicUsize>) {
+async fn replay_missed_events(
+    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    agent: &AgentHandle,
+    replay_after: Option<u64>,
+) -> bool {
+    let Some(after_seq) = replay_after else {
+        return true;
+    };
+    let missed = agent.replay_since(after_seq);
+    if missed.is_empty() {
+        return true;
+    }
+    info!(
+        count = missed.len(),
+        after_seq, "Replaying missed ACP events"
+    );
+    for (_, frame) in missed {
+        if ws_tx.send(Message::Text(frame.into())).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+async fn handle_socket(
+    socket: WebSocket,
+    agent: AgentHandle,
+    connected_clients: Arc<AtomicUsize>,
+    replay_after: Option<u64>,
+) {
     let active = connected_clients.fetch_add(1, Ordering::Relaxed) + 1;
-    info!(connected_clients = active, "ACP WebSocket client connected");
+    info!(
+        connected_clients = active,
+        ?replay_after,
+        "ACP WebSocket client connected"
+    );
 
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut agent_rx = agent.subscribe();
+
+    if !replay_missed_events(&mut ws_tx, &agent, replay_after).await {
+        let _ = connected_clients.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
+
     let mut ping_interval = tokio::time::interval(WS_PING_INTERVAL);
     ping_interval.tick().await;
 
