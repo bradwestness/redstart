@@ -1,5 +1,8 @@
 package cc.westness.redstart
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,7 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -31,12 +34,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private sealed interface MdBlock {
+internal sealed interface MdBlock {
     data class TextBlock(val text: String) : MdBlock
     data class CodeBlock(val language: String, val code: String) : MdBlock
 }
 
-private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
+internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
     val blocks = mutableListOf<MdBlock>()
     val lines = raw.lines()
     val textBuf = StringBuilder()
@@ -122,7 +125,7 @@ fun CodeBlockCard(
     code: String,
     modifier: Modifier = Modifier,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val isDiff = language.equals("diff", ignoreCase = true) ||
         (code.contains("\n--- ") && code.contains("\n+++ "))
 
@@ -145,7 +148,10 @@ fun CodeBlockCard(
                     color = Color(0xFF94A3B8),
                 )
                 IconButton(
-                    onClick = { clipboard.setText(AnnotatedString(code)) },
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("code", code))
+                    },
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentCopy,

@@ -58,9 +58,7 @@ class VoiceController(
 
     // Streaming markdown-to-speech state (synchronized on ttsLock)
     private val ttsLock = Any()
-    private val speechBuffer = StringBuilder()
-    private var inCodeFence = false
-    private var mentionedCodeBlock = false
+    private val speechChunker = SpeechChunker()
 
     init {
         initTts()
@@ -297,25 +295,20 @@ class VoiceController(
     fun appendResponseChunk(chunk: String) {
         if (chunk.isEmpty()) return
         synchronized(ttsLock) {
-            speechBuffer.append(chunk)
-            drainCompleteSentencesLocked(flushAll = false)
+            speechChunker.append(chunk).forEach { enqueueSpeechLocked(it) }
         }
     }
 
     fun flushResponseSpeech() {
         synchronized(ttsLock) {
-            drainCompleteSentencesLocked(flushAll = true)
-            inCodeFence = false
-            mentionedCodeBlock = false
+            speechChunker.flush().forEach { enqueueSpeechLocked(it) }
         }
     }
 
     fun stopSpeaking() {
         synchronized(ttsLock) {
-            speechBuffer.clear()
+            speechChunker.reset()
             pendingUtterances.clear()
-            inCodeFence = false
-            mentionedCodeBlock = false
         }
         activeUtterances.set(0)
         runCatching { tts?.stop() }
@@ -423,67 +416,7 @@ class VoiceController(
         }
     }
 
-    private fun drainCompleteSentencesLocked(flushAll: Boolean) {
-        // Process fenced code blocks line-by-line or boundary-by-boundary so we don't read code aloud.
-        while (true) {
-            val fenceIdx = speechBuffer.indexOf("```")
-            if (fenceIdx >= 0) {
-                val before = speechBuffer.substring(0, fenceIdx)
-                speechBuffer.delete(0, fenceIdx + 3)
-                if (!inCodeFence) {
-                    speakTextSegmentLocked(before)
-                    inCodeFence = true
-                    mentionedCodeBlock = false
-                } else {
-                    inCodeFence = false
-                    if (!mentionedCodeBlock) {
-                        mentionedCodeBlock = true
-                    }
-                }
-                continue
-            }
-
-            if (inCodeFence) {
-                // Keep only the last 2 chars in case a closing ``` is split across chunks.
-                if (speechBuffer.length > 2) {
-                    speechBuffer.delete(0, speechBuffer.length - 2)
-                }
-                return
-            }
-
-            val splitAt = findSentenceBoundary(speechBuffer)
-            if (splitAt >= 0) {
-                val segment = speechBuffer.substring(0, splitAt)
-                speechBuffer.delete(0, splitAt)
-                speakTextSegmentLocked(segment)
-                continue
-            }
-
-            if (flushAll && speechBuffer.isNotEmpty()) {
-                val remaining = speechBuffer.toString()
-                speechBuffer.clear()
-                speakTextSegmentLocked(remaining)
-            }
-            return
-        }
-    }
-
-    private fun findSentenceBoundary(buf: StringBuilder): Int {
-        for (i in 0 until buf.length - 1) {
-            val c = buf[i]
-            val next = buf[i + 1]
-            if ((c == '.' || c == '!' || c == '?') && (next == ' ' || next == '\n')) {
-                return i + 2
-            }
-            if (c == '\n' && next == '\n') {
-                return i + 2
-            }
-        }
-        return -1
-    }
-
-    private fun speakTextSegmentLocked(raw: String) {
-        val cleaned = cleanMarkdownForSpeech(raw)
+    private fun enqueueSpeechLocked(cleaned: String) {
         if (cleaned.isBlank()) return
         if (!ttsReady) {
             pendingUtterances.addLast(cleaned)
@@ -495,20 +428,5 @@ class VoiceController(
     private fun speakCleanedLocked(text: String) {
         val id = "redstart-tts-${utteranceCounter.getAndIncrement()}"
         tts?.speak(text, TextToSpeech.QUEUE_ADD, null, id)
-    }
-
-    private fun cleanMarkdownForSpeech(raw: String): String {
-        return raw
-            // Replace markdown links [label](url) with just label
-            .replace(Regex("""\[([^\]]+)]\([^)]+\)"""), "$1")
-            // Strip inline code backticks
-            .replace("`", "")
-            // Strip bold/italic/strikethrough markers
-            .replace(Regex("""[*_~]{1,3}"""), "")
-            // Strip markdown heading prefixes and bullet markers
-            .replace(Regex("""(?m)^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+)"""), "")
-            // Collapse whitespace
-            .replace(Regex("""\s+"""), " ")
-            .trim()
     }
 }

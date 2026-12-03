@@ -25,7 +25,7 @@ Guidance for AI agents and contributors working in this repository.
    - `unsafe_code = "forbid"` is enforced across `redstart-protocol` and `redstart-bridge`. `redstart-core` allows `unsafe_code` strictly for UniFFI's generated FFI scaffolding; hand-written Rust code must remain 100% safe.
    - Avoid `unwrap()` / `expect()` in production paths; use typed `thiserror` errors across the UniFFI boundary (`RedstartError`) and `anyhow` in the CLI/daemon.
    - Keep modules focused (~400–500 lines soft ceiling) and decompose by responsibility.
-4. **End-to-end test coverage:** Every new protocol message, bridge behavior, or `RedstartClient` capability must have unit tests in `redstart-protocol` and/or WebSocket integration tests in `crates/redstart-core/tests/`.
+4. **End-to-end test coverage:** Every new protocol message, bridge behavior, or `RedstartClient` capability must have unit tests in `redstart-protocol` and/or WebSocket integration tests in `crates/redstart-core/tests/`. New Android pure helpers and key Compose UI components should be covered by JVM unit tests and Robolectric Compose UI tests under `android/app/src/test/`. Keep Kotlin warning-free (`allWarningsAsErrors = true`).
 
 ## Repository Hygiene — Keep Everything In Sync
 
@@ -38,12 +38,13 @@ After every notable feature, protocol change, or bug fix, update all user-facing
 
 ## Verification Commands
 
-Before committing or pushing any change, run the full local Rust gate:
+Before committing or pushing any change, run the full local Rust and Android gates:
 
 ```bash
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+./android/gradlew -p android testDebugUnitTest assembleDebug
 ```
 
 To verify UniFFI Kotlin binding generation after changing `redstart-core`:

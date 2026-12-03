@@ -1,0 +1,113 @@
+package cc.westness.redstart
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import cc.westness.redstart.ui.theme.RedstartTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import uniffi.redstart_core.ConfigOptionChoice
+import uniffi.redstart_core.ConfigOptionInfo
+import uniffi.redstart_core.PermissionOption
+
+@RunWith(RobolectricTestRunner::class)
+class RedstartUiTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun statusStripPinsThinkingPillToLeadingEdge() {
+        val modelOpt = ConfigOptionInfo(
+            id = "model",
+            name = "Model",
+            category = "model",
+            currentValue = "llama-primary",
+            options = listOf(
+                ConfigOptionChoice("llama-primary", "llama-primary", null),
+                ConfigOptionChoice("qwen-coder", "qwen-coder", null),
+            ),
+        )
+        var clickedOption: ConfigOptionInfo? = null
+
+        composeRule.setContent {
+            RedstartTheme {
+                TuiStatusStrip(
+                    activityLabel = "Thinking…",
+                    configOptions = listOf(modelOpt),
+                    usedTokens = 16_000u,
+                    maxTokens = 81_000u,
+                    onSelectConfig = { clickedOption = it },
+                )
+            }
+        }
+
+        val thinkingNode = composeRule.onNodeWithText("Thinking…").assertIsDisplayed()
+        val modelChip = composeRule.onNodeWithText("llama-primary ▾").assertIsDisplayed()
+        composeRule.onNodeWithText("16k/81k (19%)").assertIsDisplayed()
+
+        val thinkingBounds = thinkingNode.getUnclippedBoundsInRoot()
+        val chipBounds = modelChip.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Thinking… pill should stay pinned to the left of config chips",
+            thinkingBounds.left < chipBounds.left,
+        )
+
+        modelChip.performClick()
+        assertEquals("model", clickedOption?.id)
+    }
+
+    @Test
+    fun toolCallCardExpandsAndShowsDetailOnTap() {
+        val tool = TimelineItem.Tool(
+            id = "t-1",
+            toolCallId = "1",
+            title = "cargo test",
+            kind = "execute",
+            status = "completed",
+            detail = "test result: ok. 12 passed",
+        )
+
+        composeRule.setContent {
+            RedstartTheme {
+                ToolCallCard(tool)
+            }
+        }
+
+        composeRule.onNodeWithText("cargo test").assertIsDisplayed()
+        composeRule.onNodeWithText("test result: ok. 12 passed").assertDoesNotExist()
+
+        composeRule.onNodeWithText("cargo test").performClick()
+        composeRule.onNodeWithText("test result: ok. 12 passed").assertIsDisplayed()
+    }
+
+    @Test
+    fun permissionCardInvokesApproveCallback() {
+        val optAllow = PermissionOption(optionId = "allow_once", name = "Allow once", kind = "allow_once")
+        val item = TimelineItem.Permission(
+            id = "p-7",
+            requestId = 7u,
+            title = "Run git push origin main",
+            options = listOf(optAllow),
+        )
+        var chosenId: String? = null
+
+        composeRule.setContent {
+            RedstartTheme {
+                PermissionRequestCard(
+                    item = item,
+                    onRespond = { _, opt -> chosenId = opt?.optionId },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Run git push origin main").assertIsDisplayed()
+        composeRule.onNodeWithText("Allow once").performClick()
+        assertEquals("allow_once", chosenId)
+    }
+}

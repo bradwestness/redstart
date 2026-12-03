@@ -43,9 +43,9 @@ jobs:
             --language kotlin \
             --out-dir android/app/src/main/java
           cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build -p redstart-core --release
-      - name: Build Debug APK
+      - name: Run Android Unit & Compose UI Tests and Build Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: ./gradlew testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: redstart-debug-apk

@@ -574,55 +574,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    private fun inferAgentIdFromUrl(wsUrl: String): String? {
-        val path = runCatching { URI(wsUrl).path }.getOrNull()?.trimEnd('/') ?: return null
-        val idx = path.indexOf("/acp/")
-        if (idx >= 0) {
-            return path.substring(idx + 5).substringBefore('/').takeIf { it.isNotBlank() }
-        }
-        return null
-    }
+    private fun inferAgentIdFromUrl(wsUrl: String): String? =
+        BridgeUrlResolver.inferAgentIdFromUrl(wsUrl)
 
-    private fun buildAgentWsUrl(currentWsUrl: String, wsPath: String): String {
-        return runCatching {
-            val uri = URI(currentWsUrl)
-            val agentId = wsPath.trimEnd('/').substringAfterLast('/')
-            val curPath = uri.path.orEmpty().trimEnd('/')
-            val newPath = when {
-                curPath.contains("/acp/") -> "${curPath.substringBefore("/acp/")}/acp/$agentId"
-                curPath.endsWith("/acp") -> "$curPath/$agentId"
-                curPath.endsWith("/ws") -> "${curPath.removeSuffix("/ws")}/acp/$agentId"
-                curPath.isEmpty() -> "/acp/$agentId"
-                else -> "$curPath/acp/$agentId"
-            }
-            URI(uri.scheme, uri.userInfo, uri.host, uri.port, newPath, uri.query, uri.fragment).toString()
-        }.getOrDefault(currentWsUrl)
-    }
+    private fun buildAgentWsUrl(currentWsUrl: String, wsPath: String): String =
+        BridgeUrlResolver.buildAgentWsUrl(currentWsUrl, wsPath)
 
     private fun fetchBridgeAgents(
         wsUrl: String,
         token: String?,
     ): Pair<String, List<BridgeAgentInfo>>? {
-        val candidates = runCatching {
-            val uri = URI(wsUrl)
-            val httpScheme = when (uri.scheme?.lowercase()) {
-                "wss" -> "https"
-                "ws" -> "http"
-                else -> return null
-            }
-            val curPath = uri.path.orEmpty().trimEnd('/')
-            val acpRoot = when {
-                curPath.contains("/acp/") -> "${curPath.substringBefore("/acp/")}/acp"
-                curPath.endsWith("/acp") -> curPath
-                curPath.endsWith("/ws") -> curPath.removeSuffix("/ws")
-                else -> curPath
-            }
-            val strippedRoot = acpRoot.removeSuffix("/acp")
-            listOf(
-                URI(httpScheme, uri.userInfo, uri.host, uri.port, "$acpRoot/agents", null, null).toString(),
-                URI(httpScheme, uri.userInfo, uri.host, uri.port, "$strippedRoot/agents", null, null).toString(),
-            ).distinct()
-        }.getOrNull() ?: return null
+        val candidates = BridgeUrlResolver.candidateAgentsHttpUrls(wsUrl)
+        if (candidates.isEmpty()) return null
 
         for (httpUrl in candidates) {
             val parsed = runCatching {
