@@ -46,12 +46,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(ws_default_handler))
         .route("/ws", get(ws_default_handler))
         .route("/acp", get(ws_default_handler))
+        .route("/acp/agents", get(agents_handler))
         .route("/acp/{agent}", get(ws_named_handler))
         .route("/agents", get(agents_handler))
         .route("/healthz", get(health_handler))
         .route("/pair", get(pair_html_handler))
         .route("/pair.svg", get(pair_svg_handler))
         .route("/favicon.ico", get(favicon_handler))
+        .route("/{agent}", get(ws_named_handler))
         .with_state(state)
 }
 
