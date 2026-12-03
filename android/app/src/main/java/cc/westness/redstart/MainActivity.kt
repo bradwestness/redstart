@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -223,6 +224,37 @@ fun RedstartApp(
                     }
                 }
                 HorizontalDivider()
+                if (state.availableAgents.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Agents on ${state.hostName}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(state.availableAgents, key = { it.id }) { agent ->
+                                FilterChip(
+                                    selected = agent.id == state.activeAgentId,
+                                    onClick = {
+                                        if (agent.id != state.activeAgentId) {
+                                            vm.selectAgent(agent)
+                                        }
+                                        scope.launch { drawerState.close() }
+                                    },
+                                    label = { Text(agent.label) },
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
                 if (visibleSessions.isEmpty()) {
                     Text(
                         text = "No saved sessions yet.",

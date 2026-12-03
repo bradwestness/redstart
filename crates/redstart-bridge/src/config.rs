@@ -31,6 +31,14 @@ pub struct BridgeConfig {
     #[arg(long, env = "REDSTART_PUBLIC_PATH", default_value = "/acp")]
     pub public_path: String,
 
+    /// Disable live auto-discovery of additional ACP-capable CLIs on `$PATH`.
+    #[arg(long, env = "REDSTART_NO_AUTO_DISCOVER", default_value_t = false)]
+    pub no_auto_discover: bool,
+
+    /// Additional named ACP agents (`id=cmd arg1 ...` or `id:Label=cmd arg1 ...`). May be repeated.
+    #[arg(long = "agent")]
+    pub agents: Vec<String>,
+
     /// Arguments passed to the ACP command (defaults to `acp` when command is `agy` and omitted).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
@@ -41,6 +49,8 @@ pub struct BridgeConfig {
 pub enum BridgeCommand {
     /// Print a cross-platform terminal QR code and pairing URI for the Redstart Android app.
     Pair(PairArgs),
+    /// Scan the local machine for installed ACP-capable CLIs and print their launch specs.
+    Discover,
 }
 
 /// Arguments for `redstart-bridge pair`.

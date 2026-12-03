@@ -1,0 +1,403 @@
+use std::collections::HashMap;
+use std::env;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+
+use crate::agent::AgentHandle;
+
+/// Static definition of a configured ACP agent backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSpec {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+impl AgentSpec {
+    /// Parses a CLI `--agent` spec of the form `id=cmd arg1 arg2` (or `id:Label=cmd arg1`).
+    #[must_use]
+    pub fn parse_cli(spec: &str, cwd: Option<PathBuf>) -> Option<Self> {
+        let (lhs, rhs) = spec.split_once('=')?;
+        let (raw_id, raw_label) = match lhs.split_once(':') {
+            Some((id, label)) => (id.trim(), label.trim()),
+            None => (lhs.trim(), lhs.trim()),
+        };
+        if raw_id.is_empty() {
+            return None;
+        }
+        let mut parts = rhs.split_whitespace();
+        let command = parts.next()?.to_owned();
+        let args: Vec<String> = parts.map(str::to_owned).collect();
+        let label = if raw_label.is_empty() {
+            raw_id.to_owned()
+        } else {
+            raw_label.to_owned()
+        };
+        Some(Self {
+            id: raw_id.to_ascii_lowercase(),
+            label,
+            command,
+            args,
+            cwd,
+        })
+    }
+
+    /// Returns a human-readable command summary (e.g. `qwen --acp`).
+    #[must_use]
+    pub fn command_summary(&self) -> String {
+        if self.args.is_empty() {
+            self.command.clone()
+        } else {
+            format!("{} {}", self.command, self.args.join(" "))
+        }
+    }
+}
+
+/// Public metadata returned by `GET /agents`.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentDescriptor {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    pub running: bool,
+    pub ws_path: String,
+}
+
+/// Response payload for `GET /agents`.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentsResponse {
+    pub default: String,
+    pub agents: Vec<AgentDescriptor>,
+}
+
+struct KnownAgent {
+    id: &'static str,
+    label: &'static str,
+    binary: &'static str,
+    args: &'static [&'static str],
+}
+
+const KNOWN_AGENTS: &[KnownAgent] = &[
+    KnownAgent {
+        id: "agy",
+        label: "Antigravity",
+        binary: "agy",
+        args: &["acp"],
+    },
+    KnownAgent {
+        id: "qwen",
+        label: "Qwen Code",
+        binary: "qwen",
+        args: &["--acp"],
+    },
+    KnownAgent {
+        id: "claude",
+        label: "Claude Code",
+        binary: "claude-code-acp",
+        args: &[],
+    },
+    KnownAgent {
+        id: "codex",
+        label: "Codex",
+        binary: "codex-acp",
+        args: &[],
+    },
+    KnownAgent {
+        id: "gemini",
+        label: "Gemini CLI",
+        binary: "gemini",
+        args: &["--experimental-acp"],
+    },
+    KnownAgent {
+        id: "opencode",
+        label: "OpenCode",
+        binary: "opencode",
+        args: &["acp"],
+    },
+    KnownAgent {
+        id: "goose",
+        label: "Goose",
+        binary: "goose",
+        args: &["acp"],
+    },
+];
+
+/// Scans `$PATH` and standard user binary directories for installed ACP-capable CLIs.
+#[must_use]
+pub fn discover_local_agents(cwd: Option<&PathBuf>) -> Vec<AgentSpec> {
+    let search_dirs = build_search_dirs();
+    let mut found = Vec::new();
+    for known in KNOWN_AGENTS {
+        if let Some(bin_path) = find_executable(known.binary, &search_dirs) {
+            found.push(AgentSpec {
+                id: known.id.to_owned(),
+                label: known.label.to_owned(),
+                command: bin_path.display().to_string(),
+                args: known.args.iter().map(|s| (*s).to_owned()).collect(),
+                cwd: cwd.cloned(),
+            });
+        }
+    }
+    found
+}
+
+fn build_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path_os) = env::var_os("PATH") {
+        dirs.extend(env::split_paths(&path_os));
+    }
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        for rel in [".local/bin", ".cargo/bin", ".npm-global/bin"] {
+            let p = home.join(rel);
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+    }
+    for extra in [
+        "/home/linuxbrew/.linuxbrew/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ] {
+        let p = PathBuf::from(extra);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    dirs
+}
+
+fn find_executable(binary: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let candidate = Path::new(binary);
+    if candidate.is_absolute() && is_executable_file(candidate) {
+        return Some(candidate.to_path_buf());
+    }
+    for dir in dirs {
+        let full = dir.join(binary);
+        if is_executable_file(&full) {
+            return Some(full);
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Manages one or more named ACP agent subprocesses with lazy spawning for secondary agents
+/// and optional live auto-discovery of newly installed ACP CLIs.
+#[derive(Clone)]
+pub struct AgentRegistry {
+    default_id: String,
+    auto_discover: bool,
+    default_cwd: Option<PathBuf>,
+    specs: Arc<Mutex<Vec<AgentSpec>>>,
+    handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
+}
+
+impl AgentRegistry {
+    /// Creates a registry from a single already-spawned `AgentHandle` (preserves backwards compatibility).
+    #[must_use]
+    pub fn single(id: impl Into<String>, label: impl Into<String>, handle: AgentHandle) -> Self {
+        let id = id.into();
+        let label = label.into();
+        let spec = AgentSpec {
+            id: id.clone(),
+            label,
+            command: id.clone(),
+            args: Vec::new(),
+            cwd: None,
+        };
+        let mut map = HashMap::new();
+        map.insert(id.clone(), handle);
+        Self {
+            default_id: id,
+            auto_discover: false,
+            default_cwd: None,
+            specs: Arc::new(Mutex::new(vec![spec])),
+            handles: Arc::new(Mutex::new(map)),
+        }
+    }
+
+    /// Creates a multi-agent registry and eagerly spawns the default (first) agent.
+    /// Secondary agents are spawned lazily on first WebSocket connection.
+    /// When `auto_discover` is true, newly installed ACP CLIs on `$PATH` are detected live
+    /// on `/agents` queries and `/acp/{agent}` connections without restarting the bridge.
+    #[must_use]
+    pub fn from_specs(
+        specs: Vec<AgentSpec>,
+        auto_discover: bool,
+        default_cwd: Option<PathBuf>,
+    ) -> Self {
+        assert!(
+            !specs.is_empty(),
+            "AgentRegistry requires at least one AgentSpec"
+        );
+        let default_spec = &specs[0];
+        let default_id = default_spec.id.clone();
+        let default_handle = AgentHandle::spawn(
+            default_spec.command.clone(),
+            default_spec.args.clone(),
+            default_spec.cwd.clone(),
+        );
+        let mut map = HashMap::new();
+        map.insert(default_id.clone(), default_handle);
+        Self {
+            default_id,
+            auto_discover,
+            default_cwd,
+            specs: Arc::new(Mutex::new(specs)),
+            handles: Arc::new(Mutex::new(map)),
+        }
+    }
+
+    fn refresh_discovered(&self) {
+        if !self.auto_discover {
+            return;
+        }
+        let discovered = discover_local_agents(self.default_cwd.as_ref());
+        let mut specs_guard = self
+            .specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for spec in discovered {
+            if !specs_guard.iter().any(|existing| existing.id == spec.id) {
+                specs_guard.push(spec);
+            }
+        }
+    }
+
+    /// Returns the default agent handle.
+    #[must_use]
+    pub fn default_agent(&self) -> AgentHandle {
+        self.get_or_spawn(&self.default_id)
+            .expect("default agent must always exist in registry")
+    }
+
+    /// Returns an existing handle for `id` or lazily spawns it if configured (or newly discovered).
+    #[must_use]
+    pub fn get_or_spawn(&self, id: &str) -> Option<AgentHandle> {
+        let key = id.to_ascii_lowercase();
+        {
+            let guard = self
+                .handles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(existing) = guard.get(&key) {
+                return Some(existing.clone());
+            }
+        }
+
+        self.refresh_discovered();
+
+        let spec = {
+            let specs_guard = self
+                .specs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            specs_guard.iter().find(|s| s.id == key).cloned()
+        }?;
+
+        let mut guard = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = guard.get(&key) {
+            return Some(existing.clone());
+        }
+        let handle = AgentHandle::spawn(spec.command, spec.args, spec.cwd);
+        guard.insert(key, handle.clone());
+        Some(handle)
+    }
+
+    /// Returns whether the default agent is currently running.
+    #[must_use]
+    pub fn is_default_running(&self) -> bool {
+        let guard = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .get(&self.default_id)
+            .is_some_and(AgentHandle::is_running)
+    }
+
+    /// Returns metadata for all configured and discovered agents, suitable for `GET /agents`.
+    #[must_use]
+    pub fn list_agents(&self) -> AgentsResponse {
+        self.refresh_discovered();
+        let specs_snapshot = {
+            self.specs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        let guard = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let agents = specs_snapshot
+            .iter()
+            .map(|spec| AgentDescriptor {
+                id: spec.id.clone(),
+                label: spec.label.clone(),
+                command: spec.command_summary(),
+                running: guard.get(&spec.id).is_some_and(AgentHandle::is_running),
+                ws_path: format!("/acp/{}", spec.id),
+            })
+            .collect();
+        AgentsResponse {
+            default: self.default_id.clone(),
+            agents,
+        }
+    }
+
+    /// Shuts down all spawned agent processes.
+    pub fn shutdown_all(&self) {
+        let guard = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for handle in guard.values() {
+            handle.shutdown();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cli_agent_specs() {
+        let spec = AgentSpec::parse_cli("qwen:Qwen Code=qwen --acp", None).expect("valid spec");
+        assert_eq!(spec.id, "qwen");
+        assert_eq!(spec.label, "Qwen Code");
+        assert_eq!(spec.command, "qwen");
+        assert_eq!(spec.args, vec!["--acp"]);
+
+        let simple = AgentSpec::parse_cli("agy=agy acp", None).expect("valid simple spec");
+        assert_eq!(simple.id, "agy");
+        assert_eq!(simple.label, "agy");
+        assert_eq!(simple.command_summary(), "agy acp");
+    }
+}

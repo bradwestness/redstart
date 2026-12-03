@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.ConnectionState
 import uniffi.redstart_core.PermissionOption
@@ -52,6 +56,14 @@ sealed interface TimelineItem {
     ) : TimelineItem
 }
 
+data class BridgeAgentInfo(
+    val id: String,
+    val label: String,
+    val command: String,
+    val wsPath: String,
+    val running: Boolean,
+)
+
 data class RedstartUiState(
     val hostName: String = "Redstart",
     val url: String = "",
@@ -61,6 +73,8 @@ data class RedstartUiState(
     val isConnected: Boolean = false,
     val isGenerating: Boolean = false,
     val activityLabel: String? = null,
+    val availableAgents: List<BridgeAgentInfo> = emptyList(),
+    val activeAgentId: String? = null,
     val configOptions: List<ConfigOptionInfo> = emptyList(),
     val usedTokens: ULong? = null,
     val maxTokens: ULong? = null,
@@ -420,6 +434,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         isConnected = true,
                     )
                 }
+                refreshAvailableAgents()
             }.onFailure { err ->
                 if (epoch != connectionEpoch) return@onFailure
                 _state.update {
@@ -440,11 +455,145 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshSessions() {
+        refreshAvailableAgents()
         val activeClient = client ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { activeClient.listSessionsParsed() }
                 .onSuccess { list -> _state.update { it.copy(sessions = list) } }
         }
+    }
+
+    fun refreshAvailableAgents() {
+        val currentUrl = _state.value.url
+        val token = _state.value.token
+        if (currentUrl.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val discovered = fetchBridgeAgents(currentUrl, token) ?: return@launch
+            val inferredId = inferAgentIdFromUrl(currentUrl) ?: discovered.first
+            _state.update {
+                it.copy(
+                    availableAgents = discovered.second,
+                    activeAgentId = inferredId,
+                )
+            }
+        }
+    }
+
+    fun selectAgent(agent: BridgeAgentInfo) {
+        val s = _state.value
+        if (s.url.isBlank()) return
+        val nextUrl = buildAgentWsUrl(s.url, agent.wsPath)
+        val savedForAgent = prefs.getString("session_id_${agent.id}", null)
+        // Remember current agent's session before switching
+        s.activeAgentId?.let { curId ->
+            s.sessionId?.let { sid ->
+                prefs.edit().putString("session_id_$curId", sid).apply()
+            }
+        }
+        _state.update {
+            it.copy(
+                activeAgentId = agent.id,
+                items = emptyList(),
+                planSteps = emptyList(),
+                configOptions = emptyList(),
+                slashCommands = emptyList(),
+                usedTokens = null,
+                maxTokens = null,
+                sessionId = null,
+            )
+        }
+        connect(
+            url = nextUrl,
+            cwd = s.cwd,
+            token = s.token,
+            hostName = s.hostName,
+            preferredSessionId = savedForAgent,
+            isAutoReconnect = false,
+        )
+    }
+
+    private fun inferAgentIdFromUrl(wsUrl: String): String? {
+        val path = runCatching { URI(wsUrl).path }.getOrNull()?.trimEnd('/') ?: return null
+        val idx = path.indexOf("/acp/")
+        if (idx >= 0) {
+            return path.substring(idx + 5).substringBefore('/').takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    private fun buildAgentWsUrl(currentWsUrl: String, wsPath: String): String {
+        return runCatching {
+            val uri = URI(currentWsUrl)
+            val normalizedWsPath = if (wsPath.startsWith("/")) wsPath else "/$wsPath"
+            val curPath = uri.path.orEmpty().trimEnd('/')
+            val basePrefix = when {
+                curPath.contains("/acp/") -> curPath.substringBefore("/acp/")
+                curPath.endsWith("/acp") -> curPath.removeSuffix("/acp")
+                curPath.endsWith("/ws") -> curPath.removeSuffix("/ws")
+                else -> curPath
+            }
+            val newPath = "$basePrefix$normalizedWsPath"
+            URI(uri.scheme, uri.userInfo, uri.host, uri.port, newPath, uri.query, uri.fragment).toString()
+        }.getOrDefault(currentWsUrl)
+    }
+
+    private fun fetchBridgeAgents(
+        wsUrl: String,
+        token: String?,
+    ): Pair<String, List<BridgeAgentInfo>>? {
+        val httpUrl = runCatching {
+            val uri = URI(wsUrl)
+            val httpScheme = when (uri.scheme?.lowercase()) {
+                "wss" -> "https"
+                "ws" -> "http"
+                else -> return null
+            }
+            val curPath = uri.path.orEmpty().trimEnd('/')
+            val basePrefix = when {
+                curPath.contains("/acp/") -> curPath.substringBefore("/acp/")
+                curPath.endsWith("/acp") -> curPath.removeSuffix("/acp")
+                curPath.endsWith("/ws") -> curPath.removeSuffix("/ws")
+                else -> curPath
+            }
+            URI(httpScheme, uri.userInfo, uri.host, uri.port, "$basePrefix/agents", null, null).toString()
+        }.getOrNull() ?: return null
+
+        return runCatching {
+            val conn = (URL(httpUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4000
+                readTimeout = 4000
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            try {
+                if (conn.responseCode !in 200..299) return null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(body)
+                val defaultId = root.optString("default", "")
+                val arr = root.optJSONArray("agents") ?: return null
+                val agents = buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id")
+                        if (id.isBlank()) continue
+                        add(
+                            BridgeAgentInfo(
+                                id = id,
+                                label = obj.optString("label", id),
+                                command = obj.optString("command", ""),
+                                wsPath = obj.optString("ws_path", "/acp/$id"),
+                                running = obj.optBoolean("running", false),
+                            ),
+                        )
+                    }
+                }
+                defaultId to agents
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     fun selectSession(session: SessionInfo) {

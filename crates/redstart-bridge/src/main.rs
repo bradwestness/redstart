@@ -3,20 +3,25 @@ use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use redstart_bridge::agent::AgentHandle;
 use redstart_bridge::config::{BridgeCommand, BridgeConfig, PairArgs};
 use redstart_bridge::pairing::{render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri};
+use redstart_bridge::registry::{AgentRegistry, AgentSpec, discover_local_agents};
 use redstart_bridge::server::{AppState, build_router};
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let config = BridgeConfig::parse();
 
-    if let Some(BridgeCommand::Pair(pair_args)) = config.subcommand {
-        return run_pair(pair_args);
+    match config.subcommand {
+        Some(BridgeCommand::Pair(pair_args)) => return run_pair(pair_args),
+        Some(BridgeCommand::Discover) => {
+            run_discover(config.cwd.as_ref());
+            return Ok(());
+        }
+        None => {}
     }
 
     tracing_subscriber::fmt()
@@ -35,9 +40,12 @@ async fn main() -> Result<()> {
         &config.public_path,
     );
 
-    let agent = AgentHandle::spawn(config.command.clone(), effective_args, config.cwd.clone());
+    let auto_discover = !config.no_auto_discover;
+    let specs = build_agent_specs(&config, &effective_args, auto_discover);
+    let agent_ids: Vec<String> = specs.iter().map(|s| s.id.clone()).collect();
+    let registry = AgentRegistry::from_specs(specs, auto_discover, config.cwd.clone());
     let state = AppState {
-        agent: agent.clone(),
+        registry: registry.clone(),
         token: config.token.map(Arc::new),
         connected_clients: Arc::new(AtomicUsize::new(0)),
         pairing: Some(pairing.clone()),
@@ -51,7 +59,8 @@ async fn main() -> Result<()> {
     info!(
         bind = %config.bind,
         pair_url = %pairing.url,
-        "redstart-bridge listening (WebSocket on /, /ws, /acp; pairing page on /pair; health on /healthz)"
+        agents = ?agent_ids,
+        "redstart-bridge listening (WebSocket on /, /ws, /acp, /acp/{{agent}}; catalog on /agents; pairing on /pair)"
     );
 
     axum::serve(listener, router)
@@ -59,8 +68,82 @@ async fn main() -> Result<()> {
         .await
         .context("HTTP server error")?;
 
-    agent.shutdown();
+    registry.shutdown_all();
     Ok(())
+}
+
+fn build_agent_specs(
+    config: &BridgeConfig,
+    effective_args: &[String],
+    auto_discover: bool,
+) -> Vec<AgentSpec> {
+    let mut specs = Vec::new();
+
+    // Primary agent from --command / trailing args
+    let primary_id = std::path::Path::new(&config.command)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("agent")
+        .to_ascii_lowercase();
+    let primary_label = match primary_id.as_str() {
+        "agy" => "Antigravity".to_owned(),
+        "qwen" => "Qwen Code".to_owned(),
+        "claude-code-acp" => "Claude Code".to_owned(),
+        "codex-acp" => "Codex".to_owned(),
+        "gemini" => "Gemini CLI".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "goose" => "Goose".to_owned(),
+        other => other.to_owned(),
+    };
+    specs.push(AgentSpec {
+        id: primary_id,
+        label: primary_label,
+        command: config.command.clone(),
+        args: effective_args.to_vec(),
+        cwd: config.cwd.clone(),
+    });
+
+    // Explicit --agent specs
+    for raw in &config.agents {
+        if let Some(spec) = AgentSpec::parse_cli(raw, config.cwd.clone()) {
+            if !specs.iter().any(|existing| existing.id == spec.id) {
+                specs.push(spec);
+            }
+        } else {
+            warn!(spec = %raw, "Ignoring invalid --agent specification (expected id=cmd args...)");
+        }
+    }
+
+    // Live auto-discovery of installed ACP CLIs on this machine
+    if auto_discover {
+        for discovered in discover_local_agents(config.cwd.as_ref()) {
+            if !specs.iter().any(|existing| existing.id == discovered.id) {
+                specs.push(discovered);
+            }
+        }
+    }
+
+    specs
+}
+
+fn run_discover(cwd: Option<&std::path::PathBuf>) {
+    let found = discover_local_agents(cwd);
+    if found.is_empty() {
+        println!("No known ACP-capable CLIs found on PATH.");
+        return;
+    }
+    println!("Discovered ACP-capable CLIs on this host:\n");
+    for spec in &found {
+        println!(
+            "  {:<10} {:<14} {}",
+            spec.id,
+            spec.label,
+            spec.command_summary()
+        );
+    }
+    println!(
+        "\n`redstart-bridge` auto-discovers these live by default (expose via /agents and /acp/<id>)."
+    );
 }
 
 fn run_pair(args: PairArgs) -> Result<()> {

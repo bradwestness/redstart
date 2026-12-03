@@ -2,6 +2,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 use redstart_bridge::agent::AgentHandle;
+use redstart_bridge::registry::AgentRegistry;
 use redstart_bridge::server::{AppState, build_router};
 use redstart_core::{RedstartClient, RedstartEvent, RedstartEventListener, parse_pairing_uri};
 use tokio::net::TcpListener;
@@ -135,7 +136,7 @@ async fn client_handles_sessions_tools_plans_commands_and_permissions() {
         None,
     );
     let state = AppState {
-        agent: agent.clone(),
+        registry: AgentRegistry::single("mock", "Mock ACP", agent.clone()),
         token: Some(Arc::new("top-secret".to_owned())),
         connected_clients: Arc::new(AtomicUsize::new(0)),
         pairing: None,
@@ -273,7 +274,7 @@ async fn bridge_caches_initialize_for_strict_single_init_agents() {
     );
 
     let state = AppState {
-        agent: agent.clone(),
+        registry: AgentRegistry::single("strict", "Strict ACP", agent.clone()),
         token: None,
         connected_clients: Arc::new(AtomicUsize::new(0)),
         pairing: None,

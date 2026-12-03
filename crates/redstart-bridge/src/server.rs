@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{Query, State, WebSocketUpgrade};
+use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::get;
@@ -17,13 +17,14 @@ use tracing::{debug, info, warn};
 
 use crate::agent::AgentHandle;
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
+use crate::registry::{AgentRegistry, AgentsResponse};
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Shared application state for the HTTP/WebSocket server.
 #[derive(Clone)]
 pub struct AppState {
-    pub agent: AgentHandle,
+    pub registry: AgentRegistry,
     pub token: Option<Arc<String>>,
     pub connected_clients: Arc<AtomicUsize>,
     pub pairing: Option<PairingUri>,
@@ -34,15 +35,19 @@ struct HealthResponse {
     status: &'static str,
     agent_running: bool,
     connected_clients: usize,
+    agents: Vec<String>,
 }
 
-/// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, and `/acp`,
-/// a JSON health check on `/healthz`, and branded pairing QR endpoints on `/pair` and `/pair.svg`.
+/// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, `/acp`, and `/acp/{agent}`,
+/// a JSON agent catalog on `/agents`, a JSON health check on `/healthz`, and branded pairing QR
+/// endpoints on `/pair` and `/pair.svg`.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(ws_handler))
-        .route("/ws", get(ws_handler))
-        .route("/acp", get(ws_handler))
+        .route("/", get(ws_default_handler))
+        .route("/ws", get(ws_default_handler))
+        .route("/acp", get(ws_default_handler))
+        .route("/acp/{agent}", get(ws_named_handler))
+        .route("/agents", get(agents_handler))
         .route("/healthz", get(health_handler))
         .route("/pair", get(pair_html_handler))
         .route("/pair.svg", get(pair_svg_handler))
@@ -94,21 +99,67 @@ async fn pair_svg_handler(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
-        agent_running: state.agent.is_running(),
-        connected_clients: state.connected_clients.load(Ordering::Relaxed),
-    })
-}
-
-async fn ws_handler(
-    ws: WebSocketUpgrade,
+async fn agents_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if !is_authorized(state.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let payload: AgentsResponse = state.registry.list_agents();
+    Json(payload).into_response()
+}
+
+async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
+    let catalog = state.registry.list_agents();
+    Json(HealthResponse {
+        status: "ok",
+        agent_running: state.registry.is_default_running(),
+        connected_clients: state.connected_clients.load(Ordering::Relaxed),
+        agents: catalog.agents.into_iter().map(|a| a.id).collect(),
+    })
+}
+
+async fn ws_default_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let agent = state.registry.default_agent();
+    upgrade_for_agent(ws, state, agent, "default", &headers, &query)
+}
+
+async fn ws_named_handler(
+    ws: WebSocketUpgrade,
+    AxumPath(agent_id): AxumPath<String>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(agent) = state.registry.get_or_spawn(&agent_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            format!("Unknown ACP agent `{agent_id}`"),
+        )
+            .into_response();
+    };
+    upgrade_for_agent(ws, state, agent, &agent_id, &headers, &query)
+}
+
+fn upgrade_for_agent(
+    ws: WebSocketUpgrade,
+    state: AppState,
+    agent: AgentHandle,
+    agent_label: &str,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> axum::response::Response {
+    if !is_authorized(state.token.as_deref(), headers, query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
 
@@ -127,6 +178,7 @@ async fn ws_handler(
         .unwrap_or("<none>");
 
     info!(
+        agent = agent_label,
         origin,
         protocols = ?requested_protocols,
         "Upgrading ACP WebSocket connection"
@@ -138,7 +190,7 @@ async fn ws_handler(
         ws.protocols(requested_protocols)
     };
 
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    ws.on_upgrade(move |socket| handle_socket(socket, agent, state.connected_clients))
         .into_response()
 }
 
@@ -165,12 +217,12 @@ fn is_authorized(
         .is_some_and(|provided| provided == expected)
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
-    let active = state.connected_clients.fetch_add(1, Ordering::Relaxed) + 1;
+async fn handle_socket(socket: WebSocket, agent: AgentHandle, connected_clients: Arc<AtomicUsize>) {
+    let active = connected_clients.fetch_add(1, Ordering::Relaxed) + 1;
     info!(connected_clients = active, "ACP WebSocket client connected");
 
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let mut agent_rx = state.agent.subscribe();
+    let mut agent_rx = agent.subscribe();
     let mut ping_interval = tokio::time::interval(WS_PING_INTERVAL);
     ping_interval.tick().await;
 
@@ -189,14 +241,14 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             }
                             continue;
                         }
-                        if let Some(cached_init) = state.agent.try_handle_initialize(&line) {
+                        if let Some(cached_init) = agent.try_handle_initialize(&line) {
                             debug!("Served cached ACP initialize response locally");
                             if ws_tx.send(Message::Text(cached_init.into())).await.is_err() {
                                 break;
                             }
                             continue;
                         }
-                        if let Err(err) = state.agent.send_line(line).await {
+                        if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
                             break;
                         }
@@ -246,7 +298,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         }
     }
 
-    let remaining = state.connected_clients.fetch_sub(1, Ordering::Relaxed) - 1;
+    let remaining = connected_clients.fetch_sub(1, Ordering::Relaxed) - 1;
     info!(
         connected_clients = remaining,
         "ACP WebSocket client disconnected (agent remains running)"

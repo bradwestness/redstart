@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Multi-Agent Bridge & Live ACP CLI Auto-Discovery (`redstart-bridge`, `android/`):**
+  - Added `AgentRegistry` in `redstart-bridge` exposing `GET /agents` and `GET /acp/{agent}` with lazy on-demand spawning for secondary agents and live `$PATH` auto-discovery of installed ACP CLIs (`agy`, `qwen`, `claude-code-acp`, `codex-acp`, `gemini`, `opencode`, `goose`)—newly installed CLIs appear automatically without restarting the bridge.
+  - Added `redstart-bridge discover` subcommand and repeatable `--agent id:Label=cmd args...` overrides.
+  - Added automatic agent discovery and a one-tap **Agents** switcher in the Android navigation drawer (preserving per-agent sessions across switches).
+  - Added automatic WebSocket reconnect with backoff, foreground `onResume()` reconnect, connection epoch guards, and a one-tap Reconnect banner.
 - **Push-to-Talk Voice Input & Streaming Spoken Replies (`android/`):**
   - Added a prominent hold-to-talk microphone button in the composer backed by Android `SpeechRecognizer` with haptic feedback, live RMS audio level bar, live partial transcript banner, and automatic send on release.
   - Added streaming sentence-by-sentence `TextToSpeech` voice replies with a TopAppBar speaker toggle (persisted in `SharedPreferences`), Markdown/code-block cleanup so code fences aren't read verbatim, barge-in interruption when pressing push-to-talk, and a `Speaking…` status pill.
