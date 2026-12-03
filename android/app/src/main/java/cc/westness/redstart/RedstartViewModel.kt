@@ -935,15 +935,23 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         ?.takeIf { sid -> sessions.any { it.id == sid } }
                 }
                 val targetSessionId = remotePreferred ?: preferredSessionId
+                val targetSession = targetSessionId?.let { tid -> sessions.firstOrNull { it.id == tid } }
+                val effectiveCwd = targetSession?.cwd?.takeIf { it.isNotBlank() }
+                    ?: remoteState?.activeCwd?.takeIf { it.isNotBlank() }
+                    ?: _state.value.cwd
+                if (effectiveCwd != _state.value.cwd) {
+                    _state.update { it.copy(cwd = effectiveCwd) }
+                }
                 val extraDirs = parsedAdditionalDirs()
                 val mcpServers = parsedMcpServers()
-                val activeSession = if (targetSessionId != null && sessions.any { it.id == targetSessionId }) {
+                val activeSession = if (targetSession != null) {
+                    val tid = targetSession.id
                     val canLightweightResume = isAutoReconnect &&
-                        _state.value.sessionId == targetSessionId &&
+                        _state.value.sessionId == tid &&
                         _state.value.items.isNotEmpty()
                     val resumedOk = if (canLightweightResume) {
                         runCatching {
-                            nextClient.resumeSession(targetSessionId, _state.value.cwd, extraDirs, mcpServers)
+                            nextClient.resumeSession(tid, effectiveCwd, extraDirs, mcpServers)
                         }.isSuccess
                     } else {
                         false
@@ -953,30 +961,43 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         beginReplayBuffer()
                         _state.update {
                             it.copy(
-                                sessionId = targetSessionId,
+                                sessionId = tid,
                                 planSteps = emptyList(),
                                 usedTokens = null,
                                 maxTokens = null,
                             )
                         }
-                        try {
-                            nextClient.loadSessionFull(targetSessionId, _state.value.cwd, extraDirs, mcpServers)
-                        } catch (err: Throwable) {
+                        val loadResult = runCatching {
+                            nextClient.loadSessionFull(tid, effectiveCwd, extraDirs, mcpServers)
+                        }
+                        if (loadResult.isSuccess) {
+                            val restored = finishReplayBuffer()
+                            searchIndex.indexSession(tid, restored)
+                            _state.update {
+                                it.copy(
+                                    items = restored,
+                                    sessionRenderRevision = it.sessionRenderRevision + 1,
+                                )
+                            }
+                            tid
+                        } else {
                             discardReplayBuffer()
-                            throw err
+                            val freshId = nextClient.newSessionFull(effectiveCwd, extraDirs, mcpServers)
+                            _state.update {
+                                it.copy(
+                                    sessionId = freshId,
+                                    items = emptyList(),
+                                    sessionRenderRevision = it.sessionRenderRevision + 1,
+                                    bannerMessage = "Started a fresh session here",
+                                )
+                            }
+                            freshId
                         }
-                        val restored = finishReplayBuffer()
-                        searchIndex.indexSession(targetSessionId, restored)
-                        _state.update {
-                            it.copy(
-                                items = restored,
-                                sessionRenderRevision = it.sessionRenderRevision + 1,
-                            )
-                        }
+                    } else {
+                        tid
                     }
-                    targetSessionId
                 } else {
-                    val freshId = nextClient.newSessionFull(_state.value.cwd, extraDirs, mcpServers)
+                    val freshId = nextClient.newSessionFull(effectiveCwd, extraDirs, mcpServers)
                     _state.update {
                         it.copy(
                             sessionId = freshId,

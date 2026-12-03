@@ -1101,7 +1101,7 @@ fun RedstartApp(
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = vm::reconnectNow) {
-                                Text("Reconnect")
+                                Text("Continue here")
                             }
                         }
                     }

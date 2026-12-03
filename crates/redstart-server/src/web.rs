@@ -103,6 +103,11 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             }
                         }
 
+                        div class="rs-continue-banner" id="rs-continue-banner" hidden {
+                            span id="rs-continue-msg" { "Connection paused." }
+                            button type="button" class="rs-sm-btn" id="rs-continue-btn" { "Continue here" }
+                        }
+
                         div class="rs-timeline" id="rs-timeline" {}
 
                         footer class="rs-composer-dock" {
@@ -252,6 +257,12 @@ html, body { height: 100%; height: 100dvh; margin: 0; padding: 0; background: va
 .rs-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100vh; height: 100dvh; overflow: hidden; }
 .rs-topbar-actions { display: flex; gap: 0.4rem; }
 .rs-sm-btn, .rs-icon-btn { padding: 0.28rem 0.6rem; font-size: 0.78rem; margin: 0; width: auto; }
+.rs-continue-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+  padding: 0.55rem 0.9rem; background: rgba(240, 90, 40, 0.14);
+  border-bottom: 1px solid rgba(240, 90, 40, 0.45); font-size: 0.84rem;
+}
+.rs-continue-banner button { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; }
 .rs-timeline { flex: 1; overflow-y: auto; padding: 1rem 1.25rem; display: flex; flex-direction: column; gap: 0.85rem; }
 .rs-user-msg {
   padding: 0.65rem 0.9rem; border-radius: 0.65rem; background: var(--rs-surface);
@@ -1149,8 +1160,14 @@ const WEB_UI_JS: &str = r#"
     const ws = new WebSocket(wsUrlForAgent(agentId));
     state.ws = ws;
     ws.onmessage = (ev) => handleWsMessage(ev.data);
-    ws.onclose = () => { $('rs-conn-status').textContent = 'Disconnected'; };
+    ws.onclose = () => {
+      if (state.ws !== ws) return;
+      $('rs-conn-status').textContent = 'Paused';
+      $('rs-continue-msg').textContent = 'Redstart is paused or active on another device.';
+      $('rs-continue-banner').hidden = false;
+    };
     ws.onopen = async () => {
+      $('rs-continue-banner').hidden = true;
       try {
         const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' } });
         const info = init.agentInfo || {};
@@ -1278,6 +1295,25 @@ const WEB_UI_JS: &str = r#"
   const markPairSeen = () => {
     try { localStorage.setItem('rs_pair_onboarded', '1'); } catch {}
   };
+  $('rs-continue-btn').onclick = () => {
+    $('rs-continue-banner').hidden = true;
+    boot();
+  };
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      $('rs-continue-msg').textContent = 'Redstart was paused while in the background.';
+      $('rs-continue-banner').hidden = false;
+      return;
+    }
+    try {
+      const latest = await apiGet('/api/state');
+      if (latest && latest.active_session_id && latest.active_session_id !== state.sessionId) {
+        $('rs-continue-msg').textContent = 'Another device switched sessions.';
+        $('rs-continue-banner').hidden = false;
+      }
+    } catch {}
+  });
   $('rs-new-session-btn').onclick = startNewSession;
   $('rs-pair-btn').onclick = () => pairDialog.showModal();
   $('rs-pair-close').onclick = () => pairDialog.close();
