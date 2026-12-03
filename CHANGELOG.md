@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Foreground Service & Actionable Notifications (`android/`):**
+  - Added `RedstartTurnService` (`dataSync` foreground service) to keep active ACP turns streaming reliably when the screen locks or you switch apps, with a live ongoing status notification and inline **Stop** button.
+  - Added high-priority background notifications when a turn finishes (with a clean reply snippet) or when an agent requests permission (with inline **Approve** and **Deny** actions directly from the notification shade / lock screen).
 - **Multi-Agent Bridge & Live ACP CLI Auto-Discovery (`redstart-bridge`, `android/`):**
   - Added `AgentRegistry` in `redstart-bridge` exposing `GET /agents` and `GET /acp/{agent}` with lazy on-demand spawning for secondary agents and live `$PATH` auto-discovery of installed ACP CLIs (`agy`, `qwen`, `claude-code-acp`, `codex-acp`, `gemini`, `opencode`, `goose`)—newly installed CLIs appear automatically without restarting the bridge.
   - Added `redstart-bridge discover` subcommand and repeatable `--agent id:Label=cmd args...` overrides.

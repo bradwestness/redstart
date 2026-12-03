@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -105,9 +106,18 @@ import uniffi.redstart_core.ConfigOptionInfo
 
 class MainActivity : ComponentActivity() {
     private val vm: RedstartViewModel by viewModels()
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        RedstartNotifications.ensureChannels(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !RedstartNotifications.hasNotificationPermission(this)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         handleIncomingIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -119,6 +129,17 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        TurnActionBridge.isAppInForeground = true
+        RedstartNotifications.clearCompletionNotification(this)
+    }
+
+    override fun onStop() {
+        TurnActionBridge.isAppInForeground = false
+        super.onStop()
     }
 
     override fun onResume() {

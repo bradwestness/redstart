@@ -115,8 +115,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val replayLock = Any()
     private var isBufferingReplay = false
     private var replayItems = mutableListOf<TimelineItem>()
+    private var lastServiceStatus: String? = null
 
     init {
+        RedstartNotifications.ensureChannels(application)
+        TurnActionBridge.onCancelTurn = { cancelActiveTurn() }
+        TurnActionBridge.onPermissionDecision = { reqId, optId ->
+            respondToPermissionById(reqId, optId)
+        }
         val initial = _state.value
         voice.configureTts(
             voiceName = initial.selectedVoiceName,
@@ -243,8 +249,26 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         reconnectJob?.cancel()
         connectJob?.cancel()
+        TurnActionBridge.onCancelTurn = null
+        TurnActionBridge.onPermissionDecision = null
+        RedstartTurnService.stop(getApplication())
         voice.release()
         super.onCleared()
+    }
+
+    private fun activeSessionTitle(): String {
+        val s = _state.value
+        return s.sessions
+            .firstOrNull { it.id == s.sessionId }
+            ?.title
+            ?.takeIf { it.isNotBlank() }
+            ?: s.hostName
+    }
+
+    private fun updateTurnServiceStatus(status: String) {
+        if (lastServiceStatus == status) return
+        lastServiceStatus = status
+        RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status)
     }
 
     fun reconnectNow() {
@@ -738,6 +762,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
         val msgId = "u-${nextLocalId++}"
         voice.stopSpeaking()
+        lastServiceStatus = null
+        updateTurnServiceStatus("Thinking…")
         _state.update {
             it.copy(
                 isGenerating = true,
@@ -746,9 +772,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
+            var succeeded = true
             runCatching {
                 activeClient.sendPrompt(sessionId, trimmed)
             }.onFailure { err ->
+                succeeded = false
                 _state.update {
                     it.copy(
                         items = it.items + TimelineItem.Chat(
@@ -762,7 +790,20 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             if (_state.value.voiceRepliesEnabled) {
                 voice.flushResponseSpeech()
             }
+            lastServiceStatus = null
+            RedstartTurnService.stop(getApplication())
             _state.update { it.copy(isGenerating = false, activityLabel = null) }
+            if (succeeded) {
+                val replyText = (_state.value.items.lastOrNull() as? TimelineItem.Chat)
+                    ?.takeIf { it.sender == "Agent" }
+                    ?.body
+                    .orEmpty()
+                RedstartNotifications.notifyTurnCompleted(
+                    context = getApplication(),
+                    sessionTitle = activeSessionTitle(),
+                    replyPreview = replyText,
+                )
+            }
             val hasTitle = _state.value.sessions
                 .firstOrNull { it.id == sessionId }
                 ?.title
@@ -788,6 +829,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun cancelActiveTurn() {
         voice.stopSpeaking()
+        lastServiceStatus = null
+        RedstartTurnService.stop(getApplication())
         val activeClient = client ?: return
         val sessionId = _state.value.sessionId ?: return
         viewModelScope.launch(Dispatchers.IO) {
@@ -797,6 +840,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun respondToPermission(requestId: ULong, option: PermissionOption?) {
+        RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
         val activeClient = client ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -808,6 +852,34 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val updated = current.items.map { item ->
                 if (item is TimelineItem.Permission && item.requestId == requestId) {
                     item.copy(resolvedLabel = label)
+                } else {
+                    item
+                }
+            }
+            current.copy(items = updated)
+        }
+    }
+
+    fun respondToPermissionById(requestId: ULong, optionId: String?) {
+        val existing = _state.value.items
+            .filterIsInstance<TimelineItem.Permission>()
+            .firstOrNull { it.requestId == requestId }
+        val matchedOption = optionId?.let { id ->
+            existing?.options?.firstOrNull { it.optionId == id }
+        }
+        if (matchedOption != null || optionId == null) {
+            respondToPermission(requestId, matchedOption)
+            return
+        }
+        RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
+        val activeClient = client ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { activeClient.respondPermission(requestId, optionId) }
+        }
+        _state.update { current ->
+            val updated = current.items.map { item ->
+                if (item is TimelineItem.Permission && item.requestId == requestId) {
+                    item.copy(resolvedLabel = "Approved")
                 } else {
                     item
                 }
@@ -940,6 +1012,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         }
                     },
                     uiUpdater = { current, list ->
+                        if (current.isGenerating) {
+                            updateTurnServiceStatus("Responding…")
+                        }
                         current.copy(
                             items = list,
                             activityLabel = if (current.isGenerating) "Responding…" else current.activityLabel,
@@ -998,7 +1073,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     },
                     uiUpdater = { current, list ->
                         val nextActivity = if (current.isGenerating && (event.status == "in_progress" || event.status == "pending")) {
-                            "Running ${event.title.take(24)}…"
+                            val label = "Running ${event.title.take(24)}…"
+                            updateTurnServiceStatus(label)
+                            label
                         } else {
                             current.activityLabel
                         }
@@ -1026,6 +1103,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.PermissionRequest -> {
+                val approveOption = event.options.firstOrNull {
+                    it.kind?.contains("allow", ignoreCase = true) == true
+                } ?: event.options.firstOrNull()
+                RedstartNotifications.notifyPermissionRequest(
+                    context = getApplication(),
+                    requestId = event.requestId,
+                    title = event.title,
+                    approveOptionId = approveOption?.optionId,
+                    approveLabel = approveOption?.name?.take(18) ?: "Approve",
+                )
+                if (_state.value.isGenerating) {
+                    updateTurnServiceStatus("Waiting for approval…")
+                }
                 _state.update { current ->
                     current.copy(
                         items = current.items + TimelineItem.Permission(
