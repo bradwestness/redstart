@@ -486,6 +486,7 @@ const WEB_UI_JS: &str = r#"
     checkCircle: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
     copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     check: '<path d="M20 6 9 17l-5-5"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
     archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
     archiveRestore: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/>',
@@ -1398,7 +1399,7 @@ const WEB_UI_JS: &str = r#"
     state.items.push({ type: 'user', body: text || '[Image attached]' });
     input.value = '';
     state.pendingImages = [];
-    $('rs-pending-row').hidden = true;
+    renderPendingAttachments();
     state.isGenerating = true;
     $('rs-stop-btn').hidden = false;
     $('rs-activity-pill').hidden = false;
@@ -1430,16 +1431,44 @@ const WEB_UI_JS: &str = r#"
     }
   };
 
+  function renderPendingAttachments() {
+    const row = $('rs-pending-row');
+    row.innerHTML = '';
+    if (!state.pendingImages.length) {
+      row.hidden = true;
+      return;
+    }
+    row.hidden = false;
+    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center;';
+    state.pendingImages.forEach((img, idx) => {
+      const chip = document.createElement('div');
+      chip.style.cssText = 'display:inline-flex;align-items:center;gap:0.4rem;padding:0.2rem 0.45rem 0.2rem 0.25rem;border:1px solid var(--rs-border);border-radius:0.5rem;background:rgba(148,163,184,0.1);font-size:0.76rem;';
+      chip.innerHTML = `<img src="data:${escapeHtml(img.mimeType)};base64,${img.data}" alt="" style="width:24px;height:24px;object-fit:cover;border-radius:0.3rem;"><span class="rs-mono" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(img.name)}</span>`;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'rs-mini-icon-btn';
+      rm.title = 'Remove attachment';
+      rm.setAttribute('aria-label', 'Remove attachment');
+      rm.innerHTML = lucideSvg('x', 13);
+      rm.onclick = () => {
+        state.pendingImages.splice(idx, 1);
+        renderPendingAttachments();
+      };
+      chip.appendChild(rm);
+      row.appendChild(chip);
+    });
+  }
+
   $('rs-image-input').onchange = (e) => {
     const file = e.target.files && e.target.files[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       const b64 = String(reader.result || '').split(',')[1] || '';
       if (b64) {
         state.pendingImages.push({ mimeType: file.type || 'image/png', data: b64, name: file.name });
-        $('rs-pending-row').hidden = false;
-        $('rs-pending-row').textContent = `Attached: ${state.pendingImages.map((i) => i.name).join(', ')}`;
+        renderPendingAttachments();
       }
     };
     reader.readAsDataURL(file);
