@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added a **Pair Phone** QR modal (`<dialog>`) in the Web UI top bar that automatically opens once as a first-run experience (`localStorage`-backed).
 
 ### Added
+- **Android Camera, ML Kit Document Scanner, On-Device OCR, Location Context, Volume-Key PTT & NFC Triggers (`android/`):**
+  - Replaced the composer's single image icon with an **Attach & Capture** (`+`) bottom sheet (`AttachActionBottomSheet` in `StatusStrip.kt`) offering **Take Photo** (`FileProvider` + `TakePicture`), **Scan Document** (Google ML Kit Document Scanner with auto-edge detection, perspective deskew, and multi-page capture), **Scan Text (OCR)** (on-device ML Kit Latin Text Recognition inserting extracted text straight into the prompt), **Photo Library**, and **Attach Location** (one-tap opt-in coarse GPS + reverse-geocoded city context, never background-tracked).
+  - Added **Volume-Key Push-to-Talk** toggle to **Session Audio** so holding Volume Up or Volume Down triggers hands-free voice capture while Redstart is open.
+  - Added **NFC Tag Triggers** (`redstart://trigger?cwd=...&prompt=...&agent=...&autoSend=true` deep-link + `NDEF_DISCOVERED` intent filter in `AndroidManifest.xml`, parsed by `DeviceCaptureHelpers.parseTriggerUri` with unit tests in `DeviceCaptureHelpersTest.kt`).
 - **Bridge-Owned SQLite + FTS5 Database & MASH + Pico CSS Web UI (`redstart-bridge`, `android/`):**
   - Added `BridgeDb` (`crates/redstart-bridge/src/db.rs`, `sqlx` SQLite + `FTS5`) persisting pinned/archived session metadata and live-indexed conversation turns in `~/.local/share/redstart/redstart.db`, exposed via `/api/meta` and `/api/search` (with `/acp/*` aliases).
   - Added a built-in **MASH stack (Maud + Axum + SQLx + HTMX) + vendored Pico CSS** 3-pane Web UI served directly from `redstart-bridge` at `/ui` and `/acp/ui` (agent switcher, FTS5 search, Active/Pinned/Archived/All filters, live ACP WebSocket chat, config pickers, image upload, permission cards, transcript export, and Changes/Files/Host Workspace Inspector).

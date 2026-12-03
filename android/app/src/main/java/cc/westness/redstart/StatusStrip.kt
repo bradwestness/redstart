@@ -28,11 +28,17 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Button
@@ -272,11 +278,13 @@ fun SessionAudioBottomSheet(
     voiceRepliesEnabled: Boolean,
     handsFreeEnabled: Boolean,
     rawAudioPromptsEnabled: Boolean,
+    volumeKeyPttEnabled: Boolean,
     agentSupportsAudio: Boolean,
     isSpeaking: Boolean,
     onToggleVoiceReplies: () -> Unit,
     onHandsFreeChange: (Boolean) -> Unit,
     onRawAudioChange: (Boolean) -> Unit,
+    onVolumeKeyPttChange: (Boolean) -> Unit,
     onStopSpeaking: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -391,6 +399,33 @@ fun SessionAudioBottomSheet(
                 )
             }
 
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onVolumeKeyPttChange(!volumeKeyPttEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = null,
+                    tint = if (volumeKeyPttEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Volume-Key Push-to-Talk", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Hold Volume Up or Down to talk eyes-free",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = volumeKeyPttEnabled,
+                    onCheckedChange = onVolumeKeyPttChange,
+                )
+            }
+
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
             Row(
                 modifier = Modifier
@@ -420,6 +455,119 @@ fun SessionAudioBottomSheet(
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AttachActionBottomSheet(
+    canAttachImages: Boolean,
+    onTakePhoto: () -> Unit,
+    onScanDocument: () -> Unit,
+    onScanTextOcr: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onAttachLocation: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = "Attach & Capture",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+            HorizontalDivider()
+
+            if (canAttachImages) {
+                AttachSheetRow(
+                    icon = Icons.Default.PhotoCamera,
+                    title = "Take Photo",
+                    subtitle = "Snap a whiteboard, monitor error, or hardware rack",
+                    onClick = {
+                        onDismiss()
+                        onTakePhoto()
+                    },
+                )
+                AttachSheetRow(
+                    icon = Icons.Default.DocumentScanner,
+                    title = "Scan Document",
+                    subtitle = "Auto-crop, deskew, and multi-page ML Kit scanner",
+                    onClick = {
+                        onDismiss()
+                        onScanDocument()
+                    },
+                )
+            }
+            AttachSheetRow(
+                icon = Icons.Default.TextFields,
+                title = "Scan Text (OCR)",
+                subtitle = "Extract serial numbers, labels, or stack traces into prompt",
+                onClick = {
+                    onDismiss()
+                    onScanTextOcr()
+                },
+            )
+            if (canAttachImages) {
+                AttachSheetRow(
+                    icon = Icons.Default.Image,
+                    title = "Photo Library",
+                    subtitle = "Attach an existing screenshot or image",
+                    onClick = {
+                        onDismiss()
+                        onPickPhoto()
+                    },
+                )
+            }
+            AttachSheetRow(
+                icon = Icons.Default.MyLocation,
+                title = "Attach Location",
+                subtitle = "One-tap opt-in city & GPS context (never tracked)",
+                onClick = {
+                    onDismiss()
+                    onAttachLocation()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AttachSheetRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

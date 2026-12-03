@@ -141,6 +141,7 @@ data class RedstartUiState(
     val voiceRepliesEnabled: Boolean = false,
     val handsFreeEnabled: Boolean = false,
     val rawAudioPromptsEnabled: Boolean = false,
+    val volumeKeyPttEnabled: Boolean = false,
     val isListening: Boolean = false,
     val isRecordingAudioClip: Boolean = false,
     val partialTranscript: String = "",
@@ -266,6 +267,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedVoiceReplies = prefs.getBoolean("voice_replies_enabled", false)
         val savedHandsFree = prefs.getBoolean("hands_free_loop", false)
         val savedRawAudio = prefs.getBoolean("raw_audio_prompts", false)
+        val savedVolumeKeyPtt = prefs.getBoolean("volume_key_ptt_enabled", false)
         val savedVoiceName = prefs.getString("tts_voice_name", null)
         val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
         val savedSpeechPitch = prefs.getFloat("tts_speech_pitch", 1.0f)
@@ -289,6 +291,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             voiceRepliesEnabled = savedVoiceReplies,
             handsFreeEnabled = savedHandsFree,
             rawAudioPromptsEnabled = savedRawAudio,
+            volumeKeyPttEnabled = savedVolumeKeyPtt,
             selectedVoiceName = savedVoiceName,
             speechRate = savedSpeechRate,
             speechPitch = savedSpeechPitch,
@@ -362,6 +365,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun setRawAudioPromptsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("raw_audio_prompts", enabled).apply()
         _state.update { it.copy(rawAudioPromptsEnabled = enabled) }
+    }
+
+    fun setVolumeKeyPttEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("volume_key_ptt_enabled", enabled).apply()
+        _state.update { it.copy(volumeKeyPttEnabled = enabled) }
     }
 
     fun toggleSpeakTurn(itemId: String, body: String) {
@@ -539,6 +547,45 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun consumeSharedDraftText() {
         _state.update { it.copy(sharedDraftText = null) }
+    }
+
+    fun appendDraftText(snippet: String) {
+        val clean = snippet.trim()
+        if (clean.isEmpty()) return
+        _state.update { current ->
+            val existing = current.sharedDraftText?.trim().orEmpty()
+            val merged = if (existing.isEmpty()) clean else "$existing\n$clean"
+            current.copy(sharedDraftText = merged)
+        }
+    }
+
+    fun showTransientBanner(message: String) {
+        _state.update { it.copy(bannerMessage = message) }
+    }
+
+    fun handleTriggerUri(rawUri: String) {
+        val payload = DeviceCaptureHelpers.parseTriggerUri(rawUri) ?: return
+        payload.agent?.let { targetAgent ->
+            val match = _state.value.availableAgents.firstOrNull {
+                it.id.equals(targetAgent, ignoreCase = true)
+            }
+            if (match != null && !match.id.equals(_state.value.activeAgentId, ignoreCase = true)) {
+                selectAgent(match)
+            }
+        }
+        payload.cwd?.let { targetCwd ->
+            if (targetCwd != _state.value.cwd) {
+                startNewSessionInCwd(targetCwd)
+            }
+        }
+        payload.prompt?.let { text ->
+            if (payload.autoSend && _state.value.isConnected && _state.value.sessionId != null) {
+                sendPrompt(text)
+            } else {
+                appendDraftText(text)
+            }
+        }
+        _state.update { it.copy(bannerMessage = "NFC trigger applied") }
     }
 
     fun requestQuickVoice() {

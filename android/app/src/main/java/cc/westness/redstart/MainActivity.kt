@@ -1,6 +1,7 @@
 package cc.westness.redstart
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,10 +11,12 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -56,10 +59,10 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
@@ -122,6 +125,9 @@ import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
 import uniffi.redstart_core.ConfigOptionInfo
 
@@ -168,6 +174,36 @@ class MainActivity : ComponentActivity() {
         vm.onAppForegrounded()
     }
 
+    private var volumeKeyPttActive = false
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val isVolKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (isVolKey && vm.state.value.volumeKeyPttEnabled) {
+            if (event?.repeatCount == 0 && !volumeKeyPttActive) {
+                val hasMic = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) {
+                    volumeKeyPttActive = true
+                    vm.startPushToTalk()
+                }
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        val isVolKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (isVolKey && volumeKeyPttActive) {
+            volumeKeyPttActive = false
+            vm.stopPushToTalk()
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
@@ -178,6 +214,10 @@ class MainActivity : ComponentActivity() {
         val data = intent.dataString
         if (data != null && data.startsWith("redstart://connect")) {
             vm.applyPairingPayload(data)
+            return
+        }
+        if (data != null && data.startsWith("redstart://trigger")) {
+            vm.handleTriggerUri(data)
             return
         }
         if (intent.action == ACTION_QUICK_VOICE) {
@@ -259,6 +299,122 @@ fun RedstartApp(
             vm.attachImageUri(uri)
         }
     }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraForOcr by remember { mutableStateOf(false) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCameraUri
+        val forOcr = pendingCameraForOcr
+        pendingCameraUri = null
+        pendingCameraForOcr = false
+        if (success && uri != null) {
+            if (forOcr) {
+                scope.launch {
+                    DeviceCaptureHelpers.recognizeTextFromUri(context, uri)
+                        .onSuccess { extracted ->
+                            if (extracted.isNotBlank()) {
+                                vm.appendDraftText(extracted)
+                            } else {
+                                vm.showTransientBanner("No text detected in photo")
+                            }
+                        }
+                        .onFailure { err ->
+                            vm.showTransientBanner("OCR failed: ${err.message ?: "unknown error"}")
+                        }
+                }
+            } else {
+                vm.attachImageUri(uri)
+            }
+        }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            val uri = DeviceCaptureHelpers.createCameraCaptureUri(context)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        } else {
+            pendingCameraForOcr = false
+            vm.showTransientBanner("Camera permission required")
+        }
+    }
+    val docScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val pages = scanResult?.pages.orEmpty()
+            for (page in pages) {
+                vm.attachImageUri(page.imageUri)
+            }
+        }
+    }
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            scope.launch {
+                DeviceCaptureHelpers.resolveCurrentLocationTag(context)
+                    .onSuccess { tag -> vm.appendDraftText(tag) }
+                    .onFailure { err ->
+                        vm.showTransientBanner(err.message ?: "Could not fetch location")
+                    }
+            }
+        } else {
+            vm.showTransientBanner("Location permission denied")
+        }
+    }
+    fun launchCameraCapture(forOcr: Boolean) {
+        pendingCameraForOcr = forOcr
+        val hasCamera = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCamera) {
+            val uri = DeviceCaptureHelpers.createCameraCaptureUri(context)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+    fun launchDocumentScanner() {
+        val activity = context as? Activity ?: return
+        val options = GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(5)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+        GmsDocumentScanning.getClient(options)
+            .getStartScanIntent(activity)
+            .addOnSuccessListener { intentSender ->
+                docScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            }
+            .addOnFailureListener { err ->
+                vm.showTransientBanner("Document scanner unavailable: ${err.message ?: "error"}")
+            }
+    }
+    fun launchLocationContext() {
+        val hasLocation = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasLocation) {
+            scope.launch {
+                DeviceCaptureHelpers.resolveCurrentLocationTag(context)
+                    .onSuccess { tag -> vm.appendDraftText(tag) }
+                    .onFailure { err ->
+                        vm.showTransientBanner(err.message ?: "Could not fetch location")
+                    }
+            }
+        } else {
+            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+    var showAttachSheet by remember { mutableStateOf(false) }
 
     var urlInput by remember(state.url) { mutableStateOf(state.url) }
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
@@ -1155,14 +1311,32 @@ fun RedstartApp(
                         voiceRepliesEnabled = state.voiceRepliesEnabled,
                         handsFreeEnabled = state.handsFreeEnabled,
                         rawAudioPromptsEnabled = state.rawAudioPromptsEnabled,
+                        volumeKeyPttEnabled = state.volumeKeyPttEnabled,
                         agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
                         isSpeaking = state.isSpeaking,
                         onToggleVoiceReplies = vm::toggleVoiceReplies,
                         onHandsFreeChange = vm::setHandsFreeEnabled,
                         onRawAudioChange = vm::setRawAudioPromptsEnabled,
+                        onVolumeKeyPttChange = vm::setVolumeKeyPttEnabled,
                         onStopSpeaking = vm::stopSpeaking,
                         onOpenVoiceSettings = { showVoiceSettingsSheet = true },
                         onDismiss = { showSessionAudioSheet = false },
+                    )
+                }
+
+                if (showAttachSheet) {
+                    AttachActionBottomSheet(
+                        canAttachImages = state.agentCapabilities?.imagePrompt != false,
+                        onTakePhoto = { launchCameraCapture(forOcr = false) },
+                        onScanDocument = { launchDocumentScanner() },
+                        onScanTextOcr = { launchCameraCapture(forOcr = true) },
+                        onPickPhoto = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onAttachLocation = { launchLocationContext() },
+                        onDismiss = { showAttachSheet = false },
                     )
                 }
 
@@ -1464,21 +1638,15 @@ fun RedstartApp(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (state.agentCapabilities?.imagePrompt != false) {
-                                    IconButton(
-                                        onClick = {
-                                            photoPickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                            )
-                                        },
-                                        modifier = Modifier.size(38.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Image,
-                                            contentDescription = "Attach image",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                IconButton(
+                                    onClick = { showAttachSheet = true },
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AddCircleOutline,
+                                        contentDescription = "Attach or capture",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
 
                                 TextField(
