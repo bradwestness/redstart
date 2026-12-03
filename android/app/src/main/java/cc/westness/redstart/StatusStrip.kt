@@ -10,6 +10,8 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +33,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -344,16 +350,29 @@ fun AboutBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        AboutSheetContent(
-            versionName = versionName,
-            birdDrawableRes = birdDrawableRes,
-            onOpenUrl = { url ->
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }
-            },
+    var showLicenses by remember { mutableStateOf(false) }
+    val openUrl: (String) -> Unit = { url ->
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }
+    }
+
+    if (showLicenses) {
+        val catalog = remember(context) { OssLicensesLoader.load(context) }
+        OssLicensesBottomSheet(
+            catalog = catalog,
+            onOpenUrl = openUrl,
+            onDismiss = { showLicenses = false },
         )
+    } else {
+        ModalBottomSheet(onDismissRequest = onDismiss) {
+            AboutSheetContent(
+                versionName = versionName,
+                birdDrawableRes = birdDrawableRes,
+                onOpenUrl = openUrl,
+                onOpenLicenses = { showLicenses = true },
+            )
+        }
     }
 }
 
@@ -362,10 +381,12 @@ internal fun AboutSheetContent(
     versionName: String,
     birdDrawableRes: Int,
     onOpenUrl: (String) -> Unit,
+    onOpenLicenses: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp)
             .padding(bottom = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -414,6 +435,24 @@ internal fun AboutSheetContent(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
+            }
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenLicenses),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(text = "Open Source Licenses", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "Rust crates & Android libraries (generated at build time)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

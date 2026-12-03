@@ -5,6 +5,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import cc.westness.redstart.ui.theme.RedstartTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -114,12 +115,14 @@ class RedstartUiTest {
     @Test
     fun aboutSheetDisplaysVersionAndProjectLinks() {
         var openedUrl: String? = null
+        var openedLicenses = false
         composeRule.setContent {
             RedstartTheme {
                 AboutSheetContent(
                     versionName = "0.1.0",
                     birdDrawableRes = R.drawable.ic_redstart_bird_dark,
                     onOpenUrl = { openedUrl = it },
+                    onOpenLicenses = { openedLicenses = true },
                 )
             }
         }
@@ -127,7 +130,26 @@ class RedstartUiTest {
         composeRule.onNodeWithText("Redstart").assertIsDisplayed()
         composeRule.onNodeWithText("Version 0.1.0").assertIsDisplayed()
         composeRule.onNodeWithText("redstart.westness.cc").assertIsDisplayed()
-        composeRule.onNodeWithText("Project Website").performClick()
+        composeRule.onNodeWithText("Project Website").performScrollTo().performClick()
         assertEquals("https://redstart.westness.cc", openedUrl)
+        composeRule.onNodeWithText("Open Source Licenses").performScrollTo().performClick()
+        assertTrue(openedLicenses)
+    }
+
+    @Test
+    fun ossLicensesContentSwitchesBetweenRustAndAndroidTabs() {
+        val catalog = OssCatalog(
+            rust = listOf(OssNotice("tokio", "1.54.1", "MIT", "https://tokio.rs")),
+            android = listOf(OssNotice("androidx.compose.material3:material3", "1.3.2", "Apache-2.0", "")),
+        )
+        composeRule.setContent {
+            RedstartTheme {
+                OssLicensesContent(catalog = catalog, onOpenUrl = {})
+            }
+        }
+
+        composeRule.onNodeWithText("tokio").assertIsDisplayed()
+        composeRule.onNodeWithText("Android (1)").performClick()
+        composeRule.onNodeWithText("androidx.compose.material3:material3").assertIsDisplayed()
     }
 }

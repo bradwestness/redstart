@@ -1,3 +1,6 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -42,6 +45,102 @@ android {
             isReturnDefaultValues = true
         }
     }
+
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/ossLicenses/assets"))
+}
+
+val generateOssLicenses by tasks.registering {
+    val outDir = layout.buildDirectory.dir("generated/ossLicenses/assets")
+    val cargoLockFile = rootProject.file("../Cargo.lock")
+    val repoRoot = rootProject.file("..")
+    inputs.file(cargoLockFile).optional()
+    outputs.dir(outDir)
+
+    doLast {
+        val targetDir = outDir.get().asFile
+        targetDir.mkdirs()
+
+        // 1. Collect Rust crates via `cargo metadata` (falls back to Cargo.lock if cargo isn't on PATH).
+        val rustEntries = mutableListOf<Map<String, String>>()
+        val metadataJson = runCatching {
+            val proc = ProcessBuilder("cargo", "metadata", "--format-version", "1")
+                .directory(repoRoot)
+                .redirectErrorStream(false)
+                .start()
+            val text = proc.inputStream.bufferedReader().readText()
+            if (proc.waitFor() == 0 && text.isNotBlank()) text else null
+        }.getOrNull()
+
+        if (metadataJson != null) {
+            @Suppress("UNCHECKED_CAST")
+            val parsed = JsonSlurper().parseText(metadataJson) as Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val pkgs = parsed["packages"] as? List<Map<String, Any?>> ?: emptyList()
+            val seen = mutableSetOf<String>()
+            for (pkg in pkgs) {
+                val name = pkg["name"]?.toString() ?: continue
+                if (name.startsWith("redstart-")) continue
+                val version = pkg["version"]?.toString().orEmpty()
+                val key = "$name@$version"
+                if (!seen.add(key)) continue
+                val license = pkg["license"]?.toString()?.takeIf { it.isNotBlank() } ?: "See crate metadata"
+                val repo = pkg["repository"]?.toString().orEmpty()
+                rustEntries += mapOf(
+                    "name" to name,
+                    "version" to version,
+                    "license" to license,
+                    "url" to repo,
+                )
+            }
+        } else if (cargoLockFile.exists()) {
+            val regex = Regex("""\[\[package]]\s+name = "([^"]+)"\s+version = "([^"]+)"""")
+            for (m in regex.findAll(cargoLockFile.readText())) {
+                val name = m.groupValues[1]
+                if (name.startsWith("redstart-")) continue
+                rustEntries += mapOf(
+                    "name" to name,
+                    "version" to m.groupValues[2],
+                    "license" to "See crates.io",
+                    "url" to "https://crates.io/crates/$name",
+                )
+            }
+        }
+        rustEntries.sortBy { it["name"]?.lowercase() }
+
+        // 2. Collect resolved Android runtime dependencies from Gradle.
+        val androidEntries = mutableListOf<Map<String, String>>()
+        val seenAndroid = mutableSetOf<String>()
+        val runtimeCfg = configurations.findByName("releaseRuntimeClasspath")
+            ?: configurations.findByName("debugRuntimeClasspath")
+        runtimeCfg?.resolvedConfiguration?.resolvedArtifacts?.forEach { artifact ->
+            val id = artifact.moduleVersion.id
+            val coord = "${id.group}:${id.name}"
+            if (!seenAndroid.add("$coord@${id.version}")) return@forEach
+            val license = when {
+                id.group.startsWith("androidx.") || id.group.startsWith("com.google.android") -> "Apache-2.0"
+                id.group.startsWith("org.jetbrains.kotlin") -> "Apache-2.0"
+                id.group == "net.java.dev.jna" -> "LGPL-2.1 OR Apache-2.0"
+                else -> "Open Source"
+            }
+            androidEntries += mapOf(
+                "name" to coord,
+                "version" to id.version,
+                "license" to license,
+                "url" to "",
+            )
+        }
+        androidEntries.sortBy { it["name"]?.lowercase() }
+
+        val payload = mapOf(
+            "rust" to rustEntries,
+            "android" to androidEntries,
+        )
+        targetDir.resolve("oss_licenses.json").writeText(JsonOutput.toJson(payload))
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(generateOssLicenses)
 }
 
 dependencies {
