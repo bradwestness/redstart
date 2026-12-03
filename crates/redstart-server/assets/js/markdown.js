@@ -1,0 +1,233 @@
+function safeUrl(raw) {
+  const u = String(raw || '').trim();
+  if (!u || /[\x00-\x1f\s]/.test(u)) return '';
+  if (/^(https?:|mailto:|data:image\/(png|jpeg|jpg|gif|webp);base64,|\/(?!\/))/i.test(u)) return u;
+  return '';
+}
+
+function renderInlineMd(s) {
+  const tokens = [];
+  const stash = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000T${idx}\u0000`;
+  };
+  let raw = String(s || '').replace(/\u0000/g, '');
+  // Extract code spans, images, and links into inert placeholders BEFORE emphasis formatting
+  // so link/image/emphasis passes can never nest into or break HTML attributes.
+  raw = raw.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+  raw = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
+    const safe = safeUrl(url);
+    return safe
+      ? stash(`<img src="${escapeHtml(safe)}" alt="${escapeHtml(alt)}" loading="lazy">`)
+      : escapeHtml(alt);
+  });
+  raw = raw.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    const safe = safeUrl(url);
+    return safe
+      ? stash(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
+      : escapeHtml(label);
+  });
+  let out = escapeHtml(raw);
+  out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+  out = out.replace(/\*\*([^*]+)\*\*\*/g, '<strong>$1</strong>*');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  return out.replace(/\u0000T(\d+)\u0000/g, (_, i) => tokens[Number(i)] || '');
+}
+
+function splitTableCells(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  return s.split('|').map((c) => c.trim());
+}
+
+const HL_KEYWORDS = new Set([
+  'fn','let','mut','pub','struct','enum','impl','trait','for','in','while','loop','if','else','match','return','use','mod','crate','async','await','const','static','type','where','ref','move','unsafe','self','Self','true','false','None','Some','Ok','Err',
+  'fun','val','var','class','object','interface','data','sealed','override','private','protected','internal','package','import','when','try','catch','finally','throw','null','this','super','suspend','companion',
+  'function','export','default','from','extends','new','typeof','instanceof','void','yield','switch','case','break','continue','undefined','boolean','number','string','any',
+  'def','lambda','with','as','pass','raise','except','elif','None','True','False','and','or','not','is','global','nonlocal',
+  'SELECT','FROM','WHERE','INSERT','INTO','VALUES','UPDATE','SET','DELETE','CREATE','TABLE','IF','NOT','EXISTS','ORDER','BY','LIMIT','JOIN','ON','PRIMARY','KEY','TEXT','INTEGER','DEFAULT',
+]);
+
+function highlightLine(line) {
+  let out = '';
+  let i = 0;
+  const n = line.length;
+  while (i < n) {
+    const ch = line[i];
+    if ((ch === '/' && line[i + 1] === '/') || (ch === '#' && (i === 0 || /\s/.test(line[i - 1])))) {
+      out += `<span class="hl-cmt">${escapeHtml(line.slice(i))}</span>`;
+      break;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let j = i + 1;
+      while (j < n && line[j] !== ch) { if (line[j] === '\\') j++; j++; }
+      if (j < n) j++;
+      out += `<span class="hl-str">${escapeHtml(line.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]))) {
+      let j = i;
+      while (j < n && /[0-9a-fA-FxXbBoO._]/.test(line[j])) j++;
+      out += `<span class="hl-num">${escapeHtml(line.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i;
+      while (j < n && /[A-Za-z0-9_]/.test(line[j])) j++;
+      const word = line.slice(i, j);
+      if (HL_KEYWORDS.has(word)) out += `<span class="hl-kw">${escapeHtml(word)}</span>`;
+      else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) out += `<span class="hl-type">${escapeHtml(word)}</span>`;
+      else if (line[j] === '(') out += `<span class="hl-fn">${escapeHtml(word)}</span>`;
+      else out += escapeHtml(word);
+      i = j;
+      continue;
+    }
+    out += escapeHtml(ch);
+    i++;
+  }
+  return out;
+}
+
+function highlightDiffHtml(diff) {
+  return String(diff || '').split('\n').map((line) => {
+    let cls = '';
+    if (line.startsWith('+') && !line.startsWith('+++')) cls = 'add';
+    else if (line.startsWith('-') && !line.startsWith('---')) cls = 'del';
+    else if (line.startsWith('@@')) cls = 'hunk';
+    return `<span class="rs-diff-line ${cls}">${escapeHtml(line || ' ')}</span>`;
+  }).join('');
+}
+
+function renderCodeCard(lang, code) {
+  const cleanLang = (lang || '').trim().toLowerCase();
+  const isDiff = cleanLang === 'diff' || cleanLang === 'patch' || (/^---\s/m.test(code) && /^\+\+\+\s/m.test(code)) || /^@@\s/m.test(code);
+  const bodyHtml = isDiff
+    ? `<pre style="padding:0.45rem 0;">${highlightDiffHtml(code)}</pre>`
+    : `<pre><code>${code.split('\n').map(highlightLine).join('\n')}</code></pre>`;
+  const encoded = encodeURIComponent(code);
+  return `<div class="rs-code-card"><div class="rs-code-hdr"><span>${escapeHtml(cleanLang || (isDiff ? 'diff' : 'code'))}</span><button type="button" class="rs-mini-icon-btn rs-copy-code" data-code="${encoded}" title="Copy code">${lucideSvg('copy', 13)}</button></div>${bodyHtml}</div>`;
+}
+
+function isTableSep(line) {
+  return /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/.test((line || '').trim());
+}
+
+function renderMarkdown(md) {
+  const lines = String(md || '').split('\n');
+  let html = '';
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      const fence = trimmed.startsWith('```') ? '```' : '~~~';
+      const lang = trimmed.slice(3).trim();
+      const code = [];
+      i++;
+      while (i < lines.length && !lines[i].trimStart().startsWith(fence)) {
+        code.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      html += renderCodeCard(lang, code.join('\n'));
+      continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const headers = splitTableCells(line);
+      const aligns = splitTableCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : (c.endsWith(':') ? 'right' : 'left')));
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        rows.push(splitTableCells(lines[i]));
+        i++;
+      }
+      html += '<div style="overflow-x:auto"><table><thead><tr>' +
+        headers.map((h, c) => `<th style="text-align:${aligns[c] || 'left'}">${renderInlineMd(h)}</th>`).join('') +
+        '</tr></thead><tbody>' +
+        rows.map((r) => '<tr>' + headers.map((_, c) => `<td style="text-align:${aligns[c] || 'left'}">${renderInlineMd(r[c] || '')}</td>`).join('') + '</tr>').join('') +
+        '</tbody></table></div>';
+      continue;
+    }
+    if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+      html += '<hr>';
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith('>')) {
+      const q = [];
+      while (i < lines.length && lines[i].trimStart().startsWith('>')) {
+        q.push(renderInlineMd(lines[i].trimStart().replace(/^>\s?/, '')));
+        i++;
+      }
+      html += `<blockquote>${q.join('<br>')}</blockquote>`;
+      continue;
+    }
+    if (/^\s*[-*+]\s+\[[ xX]\]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*+]\s+\[[ xX]\]\s+/.test(lines[i])) {
+        const m = lines[i].match(/^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/);
+        const checked = m[1].toLowerCase() === 'x';
+        items.push(`<li><input type="checkbox" disabled ${checked ? 'checked' : ''}> ${checked ? `<del>${renderInlineMd(m[2])}</del>` : renderInlineMd(m[2])}</li>`);
+        i++;
+      }
+      html += `<ul class="rs-tasks">${items.join('')}</ul>`;
+      continue;
+    }
+    const hm = trimmed.match(/^(#{1,6})\s+(.*)$/);
+    if (hm) {
+      const lvl = hm[1].length;
+      html += `<h${lvl} style="margin:0.4rem 0">${renderInlineMd(hm[2])}</h${lvl}>`;
+      i++;
+      continue;
+    }
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*[-*+]\s+/, ''))}</li>`);
+        i++;
+      }
+      html += `<ul>${items.join('')}</ul>`;
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
+        i++;
+      }
+      html += `<ol>${items.join('')}</ol>`;
+      continue;
+    }
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+    const para = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith('```') &&
+      !lines[i].trim().startsWith('~~~') &&
+      !lines[i].trim().startsWith('>') &&
+      !/^#{1,6}\s+/.test(lines[i].trim()) &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !/^(?:[-*_]\s*){3,}$/.test(lines[i].trim()) &&
+      !(lines[i].includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]))
+    ) {
+      para.push(renderInlineMd(lines[i]));
+      i++;
+    }
+    if (para.length) {
+      html += `<p>${para.join('<br>')}</p>`;
+    }
+  }
+  return html;
+}

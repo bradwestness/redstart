@@ -399,24 +399,38 @@ async fn refuses_bearer_token_over_cleartext_non_loopback_ws() {
     assert!(err.to_string().contains("unencrypted ws://"));
 }
 
+async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
+    stream.flush().await.expect("flush request");
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let wait = if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_secs(5)
+        };
+        match tokio::time::timeout(wait, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) | Err(_) => break,
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            Ok(Err(err)) => panic!("read response: {err}"),
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn server_enforces_auth_on_pair_mcp_and_ws_origin() {
     use redstart_protocol::PairingUri;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
-
-    async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
-        let mut stream = TcpStream::connect(addr).await.expect("connect");
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .expect("write request");
-        stream.shutdown().await.expect("shutdown write");
-        let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).await.expect("read response");
-        String::from_utf8_lossy(&buf).into_owned()
-    }
 
     let agent = AgentHandle::spawn(
         "python3".to_owned(),
@@ -547,6 +561,106 @@ async fn server_enforces_auth_on_pair_mcp_and_ws_origin() {
         resp.starts_with("HTTP/1.1 403"),
         "expected 403 on cross-origin WS, got: {resp}"
     );
+
+    agent.shutdown();
+}
+
+#[tokio::test]
+async fn server_serves_fingerprinted_assets_and_htmx_partials() {
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            STRICT_INIT_ACP_SCRIPT.to_owned(),
+        ],
+        None,
+    );
+    let state = AppState {
+        registry: AgentRegistry::single("strict", "Strict", agent.clone()),
+        token: Some(Arc::new("secret-token".to_owned())),
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(state)).await;
+    });
+
+    // 1. /ui embeds fingerprinted CSS and JS URLs.
+    let ui_resp = raw_http(
+        addr,
+        "GET /ui HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(ui_resp.starts_with("HTTP/1.1 200"));
+    let urls = redstart_server::web_assets::urls("");
+    assert!(ui_resp.contains(&urls.web_css));
+    assert!(ui_resp.contains(&urls.pico_css));
+    assert!(ui_resp.contains(&urls.htmx_js));
+    for script in &urls.app_scripts {
+        assert!(ui_resp.contains(script), "missing script {script}");
+    }
+
+    // 2. Fingerprinted CSS/JS assets are served with immutable cache headers; unknown returns 404.
+    let css_resp = raw_http(
+        addr,
+        &format!(
+            "GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            urls.web_css
+        ),
+    )
+    .await;
+    assert!(css_resp.starts_with("HTTP/1.1 200"));
+    assert!(
+        css_resp
+            .to_ascii_lowercase()
+            .contains("cache-control: public, max-age=31536000, immutable")
+    );
+
+    let missing_resp = raw_http(
+        addr,
+        "GET /assets/nonexistent.000000000000.js HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(missing_resp.starts_with("HTTP/1.1 404"));
+
+    // 3. HTMX partials require auth and render Maud HTML + OOB swaps.
+    let unauth_host = raw_http(
+        addr,
+        "GET /partials/host HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(unauth_host.starts_with("HTTP/1.1 401"));
+
+    let host_resp = raw_http(
+        addr,
+        "GET /partials/host HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        host_resp.starts_with("HTTP/1.1 200"),
+        "expected 200 on /partials/host, got: {host_resp}"
+    );
+    assert!(host_resp.contains("rs-stat-card"));
+
+    let git_resp = raw_http(
+        addr,
+        "GET /partials/git-changes HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(git_resp.starts_with("HTTP/1.1 200"));
+    assert!(git_resp.contains(r#"id="rs-branch-pill""#));
+    assert!(git_resp.contains(r#"hx-swap-oob="outerHTML""#));
+
+    let dirs_resp = raw_http(
+        addr,
+        "GET /partials/dirs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(dirs_resp.starts_with("HTTP/1.1 200"));
+    assert!(dirs_resp.contains(r#"id="rs-dir-current""#));
 
     agent.shutdown();
 }

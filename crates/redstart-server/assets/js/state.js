@@ -1,0 +1,163 @@
+const shell = document.querySelector('.rs-shell');
+const basePrefix = (shell.dataset.basePrefix || '').replace(/\/$/, '');
+const token = new URLSearchParams(window.location.search).get('token') || '';
+const state = {
+  cwd: shell.dataset.defaultCwd || '.',
+  agents: [],
+  activeAgentId: null,
+  sessions: [],
+  meta: {},
+  searchSnippets: {},
+  filter: 'recent',
+  searchQuery: '',
+  sessionId: null,
+  configOptions: [],
+  items: [],
+  replayBuffer: null,
+  replayPlanSteps: null,
+  replayConfigOptions: null,
+  sessionCache: new Map(),
+  inspectorScroll: {},
+  inspectorPanelSigs: {},
+  planSteps: [],
+  planExpanded: true,
+  planVisibleOverride: null,
+  isGenerating: false,
+  activityLabel: null,
+  pendingImages: [],
+  pendingFiles: [],
+  drafts: new Map(),
+  expandedDetails: new Set(),
+  isPinnedToBottom: true,
+  unseenUpdates: 0,
+  inspectorTab: 'changes',
+  gitStatus: null,
+  wsFiles: [],
+  wsFilesCwd: '',
+  wsFileQuery: '',
+  wsExpandedDirs: new Set(),
+  gitHistory: null,
+  historyPath: null,
+  hostStats: null,
+  slashCommands: [],
+  dirListing: null,
+  recentOrder: new Map(),
+  activeTurns: new Map(),
+  localPromptSessions: new Set(),
+  activeTurnsTimer: null,
+  lastActiveTurnsSig: '',
+  ws: null,
+  rpcId: Math.floor(Math.random() * 1_000_000_000) + 1,
+  pendingRpc: new Map(),
+  isReplaying: false,
+  renderRaf: null,
+  loadSeq: 0,
+  savedState: { active_agent_id: null, active_session_id: null, active_cwd: null, last_sessions_by_agent: {} },
+};
+
+function persistClientState(patch) {
+  state.savedState = {
+    ...state.savedState,
+    ...patch,
+    last_sessions_by_agent: {
+      ...(state.savedState.last_sessions_by_agent || {}),
+      ...(patch.active_agent_id && patch.active_session_id ? { [patch.active_agent_id]: patch.active_session_id } : {}),
+    },
+  };
+  apiPost('/api/state', patch).catch(() => {});
+}
+
+function scheduleRenderTimeline() {
+  if (state.isReplaying || state.renderRaf != null) return;
+  state.renderRaf = requestAnimationFrame(() => {
+    state.renderRaf = null;
+    renderTimeline();
+  });
+}
+
+const $ = (id) => document.getElementById(id);
+const authHeaders = () => token ? { 'Authorization': `Bearer ${token}` } : {};
+const withToken = (url) => {
+  if (!token) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+};
+
+// Forward ?token= bearer auth on every HTMX partial request automatically.
+document.body.addEventListener('htmx:configRequest', (ev) => {
+  if (token) {
+    ev.detail.headers['Authorization'] = `Bearer ${token}`;
+  }
+});
+
+async function apiGet(path) {
+  const res = await fetch(basePrefix + path, { headers: authHeaders() });
+  if (!res.ok) throw new Error(`${res.status}`);
+  return res.json();
+}
+async function apiPost(path, body) {
+  const res = await fetch(basePrefix + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${res.status}`);
+  return res.json();
+}
+async function loadAuthImageInto(imgEl, path) {
+  try {
+    const res = await fetch(basePrefix + path, { headers: authHeaders() });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    if (imgEl.dataset.blobUrl) {
+      try { URL.revokeObjectURL(imgEl.dataset.blobUrl); } catch {}
+    }
+    imgEl.dataset.blobUrl = objUrl;
+    imgEl.src = objUrl;
+  } catch {}
+}
+
+function wsUrlForAgent(agentId) {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const path = agentId ? `${basePrefix}/acp/${encodeURIComponent(agentId)}` : `${basePrefix}/acp`;
+  return withToken(`${proto}//${window.location.host}${path}`);
+}
+
+function rpcCall(method, params) {
+  return new Promise((resolve, reject) => {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return reject(new Error('Not connected'));
+    const id = state.rpcId++;
+    state.pendingRpc.set(id, { resolve, reject });
+    state.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+  });
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+const LUCIDE = {
+  chevronRight: '<path d="m9 18 6-6-6-6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  folderOpen: '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  chevronsUpDown: '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
+  chevronsDownUp: '<path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/>',
+  panelRightOpen: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m10 15-3-3 3-3"/>',
+  panelRightClose: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/>',
+  checkCircle: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+  archiveRestore: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/>',
+  volume2: '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>',
+  volumeX: '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>',
+  mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+  square: '<rect width="14" height="14" x="5" y="5" rx="2"/>',
+};
+function lucideSvg(name, size = 15) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:middle;flex-shrink:0;">${LUCIDE[name] || ''}</svg>`;
+}

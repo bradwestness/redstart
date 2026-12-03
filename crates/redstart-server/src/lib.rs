@@ -12,4 +12,8 @@ pub mod scheduler;
 pub mod server;
 pub mod terminal;
 pub mod web;
+pub mod web_assets;
+pub mod web_partials;
+pub mod web_routes;
+pub mod web_schedules;
 pub mod workspace;

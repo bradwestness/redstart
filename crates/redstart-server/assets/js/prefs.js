@@ -1,0 +1,159 @@
+function applyPrefsUI() {
+  promptInputEl.setAttribute('enterkeyhint', prefs.enterToSend ? 'send' : 'enter');
+  promptInputEl.placeholder = prefs.enterToSend
+    ? 'Message or /command…'
+    : 'Message or /command… (Ctrl/Cmd+Enter to send)';
+  const ttsBtn = $('rs-tts-btn');
+  if (ttsBtn) {
+    ttsBtn.hidden = !hasSpeechSynthesis;
+    ttsBtn.classList.toggle('active', prefs.voiceReplies);
+    ttsBtn.innerHTML = lucideSvg(prefs.voiceReplies ? 'volume2' : 'volumeX', 18);
+    ttsBtn.title = prefs.voiceReplies ? 'Spoken Replies (On — click to turn off)' : 'Spoken Replies (Off — click to enable)';
+  }
+  const pttBtn = $('rs-ptt-btn');
+  if (pttBtn) {
+    pttBtn.hidden = !SpeechRecognitionCtor && !hasMediaRecorder;
+    if (!pttState.active) {
+      pttBtn.title = `Push-to-Talk (${prefs.pttAutoSend ? 'auto-send' : 'fill composer'}) — hold or click`;
+    }
+  }
+  const cbEnter = $('rs-pref-enter-send');
+  if (cbEnter) cbEnter.checked = prefs.enterToSend;
+  const cbPttAuto = $('rs-pref-ptt-autosend');
+  if (cbPttAuto) cbPttAuto.checked = prefs.pttAutoSend;
+  const cbVoice = $('rs-pref-voice-replies');
+  if (cbVoice) {
+    cbVoice.checked = prefs.voiceReplies;
+    cbVoice.disabled = !hasSpeechSynthesis;
+  }
+  const ttsControls = $('rs-pref-tts-controls');
+  if (ttsControls) ttsControls.hidden = !hasSpeechSynthesis;
+  const rateInput = $('rs-pref-tts-rate');
+  if (rateInput) rateInput.value = String(prefs.ttsRate);
+  const rateVal = $('rs-pref-tts-rate-val');
+  if (rateVal) rateVal.textContent = `${prefs.ttsRate.toFixed(2)}×`;
+  const cbRaw = $('rs-pref-ptt-raw');
+  if (cbRaw) {
+    cbRaw.checked = prefs.pttRawAudio || !SpeechRecognitionCtor;
+    cbRaw.disabled = !SpeechRecognitionCtor || !hasMediaRecorder;
+  }
+  const rawDesc = $('rs-pref-ptt-raw-desc');
+  if (rawDesc && !SpeechRecognitionCtor) {
+    rawDesc.textContent = 'This browser does not support SpeechRecognition; Push-to-Talk automatically records local audio clips via MediaRecorder.';
+  }
+}
+
+function setVoiceRepliesEnabled(next) {
+  prefs.voiceReplies = Boolean(next) && hasSpeechSynthesis;
+  writePref('rs_pref_voice_replies', prefs.voiceReplies ? '1' : '0');
+  if (!prefs.voiceReplies) {
+    ttsStop();
+  } else if (hasSpeechSynthesis) {
+    try {
+      const unlock = new SpeechSynthesisUtterance('');
+      unlock.volume = 0;
+      window.speechSynthesis.speak(unlock);
+    } catch {}
+  }
+  applyPrefsUI();
+}
+
+const pttBtnEl = $('rs-ptt-btn');
+if (pttBtnEl) {
+  pttBtnEl.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    if (pttState.active) {
+      stopPtt(false);
+      return;
+    }
+    pttState.downAt = Date.now();
+    pttState.toggleMode = false;
+    try { pttBtnEl.setPointerCapture(ev.pointerId); } catch {}
+    startPtt();
+  });
+  pttBtnEl.addEventListener('pointerup', (ev) => {
+    if (!pttState.active) return;
+    const heldMs = Date.now() - pttState.downAt;
+    if (heldMs >= 320) {
+      stopPtt(false);
+    } else {
+      pttState.toggleMode = true;
+    }
+    try { pttBtnEl.releasePointerCapture(ev.pointerId); } catch {}
+  });
+  pttBtnEl.addEventListener('pointercancel', () => {
+    if (pttState.active && !pttState.toggleMode) stopPtt(true);
+  });
+  pttBtnEl.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      if (pttState.active) stopPtt(false);
+      else { pttState.toggleMode = true; startPtt(); }
+    }
+  });
+}
+
+if ($('rs-tts-btn')) {
+  $('rs-tts-btn').onclick = () => setVoiceRepliesEnabled(!prefs.voiceReplies);
+}
+const prefsDialog = $('rs-prefs-dialog');
+const openPrefsDialog = () => {
+  shell.classList.remove('show-mobile-sidebar');
+  populateTtsVoices();
+  applyPrefsUI();
+  updateTtsSpeakingUi();
+  if (prefsDialog && !prefsDialog.open) prefsDialog.showModal();
+};
+if ($('rs-side-prefs-btn')) $('rs-side-prefs-btn').onclick = openPrefsDialog;
+if ($('rs-prefs-close')) $('rs-prefs-close').onclick = () => prefsDialog.close();
+if ($('rs-prefs-done')) $('rs-prefs-done').onclick = () => prefsDialog.close();
+if (prefsDialog) {
+  prefsDialog.addEventListener('click', (ev) => {
+    if (ev.target === prefsDialog) prefsDialog.close();
+  });
+}
+if ($('rs-pref-enter-send')) {
+  $('rs-pref-enter-send').onchange = (ev) => {
+    prefs.enterToSend = Boolean(ev.target.checked);
+    writePref('rs_pref_enter_to_send', prefs.enterToSend ? '1' : '0');
+    applyPrefsUI();
+  };
+}
+if ($('rs-pref-ptt-autosend')) {
+  $('rs-pref-ptt-autosend').onchange = (ev) => {
+    prefs.pttAutoSend = Boolean(ev.target.checked);
+    writePref('rs_pref_ptt_auto_send', prefs.pttAutoSend ? '1' : '0');
+    applyPrefsUI();
+  };
+}
+if ($('rs-pref-voice-replies')) {
+  $('rs-pref-voice-replies').onchange = (ev) => setVoiceRepliesEnabled(ev.target.checked);
+}
+if ($('rs-pref-tts-voice')) {
+  $('rs-pref-tts-voice').onchange = (ev) => {
+    prefs.ttsVoice = ev.target.value || '';
+    writePref('rs_pref_tts_voice', prefs.ttsVoice);
+  };
+}
+if ($('rs-pref-tts-rate')) {
+  $('rs-pref-tts-rate').oninput = (ev) => {
+    const val = parseFloat(ev.target.value);
+    if (Number.isFinite(val)) {
+      prefs.ttsRate = val;
+      writePref('rs_pref_tts_rate', String(val));
+      const lbl = $('rs-pref-tts-rate-val');
+      if (lbl) lbl.textContent = `${val.toFixed(2)}×`;
+    }
+  };
+}
+if ($('rs-pref-ptt-raw')) {
+  $('rs-pref-ptt-raw').onchange = (ev) => {
+    prefs.pttRawAudio = Boolean(ev.target.checked);
+    writePref('rs_pref_ptt_raw_audio', prefs.pttRawAudio ? '1' : '0');
+    applyPrefsUI();
+  };
+}
+if ($('rs-pref-tts-stop')) {
+  $('rs-pref-tts-stop').onclick = ttsStop;
+}

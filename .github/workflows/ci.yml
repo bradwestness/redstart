@@ -19,6 +19,11 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/check-file-sizes.sh
+      - name: Check Web UI JS syntax
+        run: |
+          ORDER="state markdown plan timeline tools sessions history viewer inspector schedules ws voice prefs composer ui"
+          for m in $ORDER; do node --check "crates/redstart-server/assets/js/${m}.js"; done
+          (for m in $ORDER; do cat "crates/redstart-server/assets/js/${m}.js"; echo ""; done) | node --check
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test

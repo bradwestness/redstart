@@ -1,0 +1,291 @@
+function updateJumpLatestBtn() {
+  const btn = $('rs-jump-latest-btn');
+  if (!btn) return;
+  if (state.isPinnedToBottom) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  btn.textContent = state.unseenUpdates > 0
+    ? `↓ View latest ${state.unseenUpdates === 1 ? 'update' : `${state.unseenUpdates} updates`}`
+    : '↓ Jump to latest';
+}
+
+function noteUnseenUpdate() {
+  if (!state.isReplaying && !state.isPinnedToBottom) {
+    state.unseenUpdates += 1;
+    updateJumpLatestBtn();
+  }
+}
+
+function extractPlanStepsFromObj(rawObj) {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return null;
+  const arr = rawObj.steps || rawObj.todos || rawObj.plan || rawObj.entries;
+  if (!Array.isArray(arr)) return null;
+  const steps = arr
+    .filter((s) => s && (s.title || s.content || s.step || s.description))
+    .map((s) => ({
+      title: String(s.title || s.content || s.step || s.description).trim(),
+      status: String(s.status || 'pending').toLowerCase(),
+    }))
+    .filter((s) => s.title.length > 0);
+  return steps.length ? steps : null;
+}
+
+function isChecklistToolTitle(title) {
+  const low = String(title || '').toLowerCase();
+  return low.includes('update_steps')
+    || low.includes('update_plan')
+    || low.includes('todo_write')
+    || low.includes('todowrite')
+    || low.includes('write_todos');
+}
+
+let planBarDelegated = false;
+function ensurePlanBarStructure(bar) {
+  if (!bar) return null;
+  if (!planBarDelegated) {
+    planBarDelegated = true;
+    bar.addEventListener('click', (ev) => {
+      if (ev.target.closest('.rs-plan-hdr')) {
+        state.planExpanded = !state.planExpanded;
+        renderPlanBar();
+      }
+    });
+  }
+  if (!bar.querySelector('.rs-plan-hdr')) {
+    bar.innerHTML = '<div class="rs-plan-hdr" id="rs-plan-toggle"><span class="rs-plan-chev"></span><strong class="rs-mono rs-plan-count" style="flex-shrink:0;"></strong><span class="rs-plan-summary" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span></div><div class="rs-plan-progress-track"><div class="rs-plan-progress-fill"></div></div><div class="rs-plan-steps" hidden></div>';
+  }
+  return {
+    chev: bar.querySelector('.rs-plan-chev'),
+    count: bar.querySelector('.rs-plan-count'),
+    summary: bar.querySelector('.rs-plan-summary'),
+    fill: bar.querySelector('.rs-plan-progress-fill'),
+    stepsEl: bar.querySelector('.rs-plan-steps'),
+  };
+}
+
+function renderPlanBar() {
+  const bar = $('rs-plan-bar');
+  const chip = $('rs-plan-chip');
+  const steps = state.planSteps || [];
+  if (!steps.length) {
+    if (bar) bar.hidden = true;
+    if (chip) { chip.hidden = true; chip.textContent = ''; }
+    return;
+  }
+  const done = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
+  const allDone = done === steps.length;
+  const showBar = state.planVisibleOverride !== null ? state.planVisibleOverride : !allDone;
+  if (chip) {
+    chip.hidden = false;
+    chip.className = 'rs-plan-chip rs-mono' + (allDone ? ' done' : '') + (showBar ? ' active' : '');
+    chip.textContent = allDone ? `✓ Plan ${done}/${steps.length}` : `Plan ${done}/${steps.length}`;
+    chip.title = showBar ? 'Hide plan card' : 'Show plan card';
+    chip.onclick = () => {
+      state.planVisibleOverride = !showBar;
+      renderPlanBar();
+    };
+  }
+  if (!bar) return;
+  if (!showBar) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const parts = ensurePlanBarStructure(bar);
+  if (!parts) return;
+  const active = steps.find((s) => s.status === 'in_progress') || steps.find((s) => s.status !== 'done' && s.status !== 'completed');
+  const pct = Math.round((done / steps.length) * 100);
+  const accent = allDone ? '#4ade80' : 'var(--rs-accent)';
+  const chevHtml = lucideSvg(state.planExpanded ? 'chevronDown' : 'chevronRight', 14);
+  if (parts.chev && parts.chev.innerHTML !== chevHtml) parts.chev.innerHTML = chevHtml;
+  if (parts.count) {
+    const countText = `Plan ${done}/${steps.length}`;
+    if (parts.count.textContent !== countText) parts.count.textContent = countText;
+    parts.count.style.color = accent;
+  }
+  if (parts.summary) {
+    const summaryText = active ? `· ${active.title}` : '· All steps complete';
+    if (parts.summary.textContent !== summaryText) parts.summary.textContent = summaryText;
+    parts.summary.className = active ? 'rs-plan-summary rs-muted' : 'rs-plan-summary';
+    parts.summary.style.color = active ? '' : '#4ade80';
+    parts.summary.style.fontWeight = active ? '' : '500';
+  }
+  if (parts.fill) {
+    parts.fill.style.width = `${pct}%`;
+    parts.fill.style.background = accent;
+  }
+  if (parts.stepsEl) {
+    parts.stepsEl.hidden = !state.planExpanded;
+    if (state.planExpanded) {
+      const stepsHtml = steps.map((s) => {
+        const isDone = s.status === 'done' || s.status === 'completed';
+        const isActive = s.status === 'in_progress';
+        const isFailed = s.status === 'failed';
+        const mark = isDone
+          ? '<span style="color:#4ade80">✓</span>'
+          : (isActive ? '<span style="color:var(--rs-accent)">▸</span>' : (isFailed ? '<span style="color:#f87171">✕</span>' : '<span class="rs-muted">○</span>'));
+        const cls = isDone ? 'rs-plan-step done' : (isActive ? 'rs-plan-step active' : 'rs-plan-step');
+        return `<div class="${cls}">${mark}<span>${escapeHtml(s.title)}</span></div>`;
+      }).join('');
+      if (parts.stepsEl.innerHTML !== stepsHtml) parts.stepsEl.innerHTML = stepsHtml;
+    }
+  }
+}
+
+function applyPlanSteps(nextSteps) {
+  const prevIncomplete = (state.planSteps || []).some((s) => s.status !== 'done' && s.status !== 'completed');
+  const nextIncomplete = nextSteps.some((s) => s.status !== 'done' && s.status !== 'completed');
+  state.planSteps = nextSteps;
+  if (nextIncomplete !== prevIncomplete) {
+    state.planVisibleOverride = null;
+  }
+  renderPlanBar();
+}
+
+function updateAgentChipActivity() {
+  const wrap = $('rs-agent-chips');
+  if (!wrap) return;
+  const busyAgents = new Set();
+  for (const t of state.activeTurns.values()) {
+    if (t && t.agent_id) busyAgents.add(t.agent_id);
+  }
+  wrap.querySelectorAll('button[data-agent-id]').forEach((btn) => {
+    const aid = btn.dataset.agentId;
+    const busy = busyAgents.has(aid);
+    let dot = btn.querySelector('.rs-chip-live-dot');
+    if (busy && !dot) {
+      dot = document.createElement('span');
+      dot.className = 'rs-chip-live-dot';
+      dot.title = 'Agent is working in background';
+      btn.appendChild(dot);
+    } else if (!busy && dot) {
+      dot.remove();
+    }
+  });
+}
+
+function scheduleActiveTurnsPoll() {
+  if (state.activeTurnsTimer) {
+    clearTimeout(state.activeTurnsTimer);
+    state.activeTurnsTimer = null;
+  }
+  if (state.activeTurns.size > 0 || state.localPromptSessions.size > 0) {
+    state.activeTurnsTimer = setTimeout(() => {
+      state.activeTurnsTimer = null;
+      syncActiveTurns();
+    }, 4000);
+  }
+}
+
+function setSessionActiveTurn(sid, label, agentId) {
+  if (!sid) return;
+  const prev = state.activeTurns.get(sid);
+  const nextLabel = label || (prev && prev.label) || 'Working…';
+  const nextAgent = agentId || (prev && prev.agent_id) || state.activeAgentId || '';
+  const changed = !prev || prev.label !== nextLabel || prev.agent_id !== nextAgent;
+  state.activeTurns.set(sid, {
+    agent_id: nextAgent,
+    session_id: sid,
+    label: nextLabel,
+    started_at: (prev && prev.started_at) || Math.floor(Date.now() / 1000),
+  });
+  if (changed) {
+    updateAgentChipActivity();
+    if (!state.isReplaying) renderSessions();
+  }
+  scheduleActiveTurnsPoll();
+}
+
+function clearSessionActiveTurn(sid) {
+  if (!sid) return;
+  const removed = state.activeTurns.delete(sid);
+  state.localPromptSessions.delete(sid);
+  if (removed) {
+    updateAgentChipActivity();
+    if (!state.isReplaying) renderSessions();
+  }
+  scheduleActiveTurnsPoll();
+}
+
+async function syncActiveTurns() {
+  try {
+    const turns = await apiGet('/api/active-turns');
+    if (!Array.isArray(turns)) return;
+    const nextMap = new Map();
+    for (const t of turns) {
+      if (t && t.session_id) nextMap.set(t.session_id, t);
+    }
+    for (const sid of state.localPromptSessions) {
+      if (!nextMap.has(sid)) {
+        const prev = state.activeTurns.get(sid);
+        nextMap.set(sid, prev || {
+          agent_id: state.activeAgentId || '',
+          session_id: sid,
+          label: 'Working…',
+          started_at: Math.floor(Date.now() / 1000),
+        });
+      }
+    }
+    state.activeTurns = nextMap;
+    const sig = Array.from(nextMap.values())
+      .map((t) => `${t.agent_id || ''}:${t.session_id}:${t.label || ''}`)
+      .sort()
+      .join('|');
+    updateAgentChipActivity();
+    if (sig !== state.lastActiveTurnsSig) {
+      state.lastActiveTurnsSig = sig;
+      if (!state.isReplaying) renderSessions();
+    }
+    if (state.sessionId) {
+      const match = nextMap.get(state.sessionId);
+      if (match) {
+        setLiveActivity(match.label || 'Working…');
+      } else if (!state.localPromptSessions.has(state.sessionId)) {
+        setLiveActivity(null);
+      }
+    }
+    scheduleActiveTurnsPoll();
+  } catch {}
+}
+
+function saveCurrentDraft() {
+  if (!state.sessionId) return;
+  const inp = $('rs-prompt-input');
+  const text = inp ? inp.value : '';
+  const images = state.pendingImages.slice();
+  const files = state.pendingFiles.slice();
+  if (!text && !images.length && !files.length) {
+    state.drafts.delete(state.sessionId);
+  } else {
+    state.drafts.set(state.sessionId, { text, images, files });
+  }
+}
+
+function restoreDraft(sessionId) {
+  const inp = $('rs-prompt-input');
+  const draft = (sessionId && state.drafts.get(sessionId)) || null;
+  if (inp) inp.value = draft ? draft.text : '';
+  state.pendingImages = draft ? draft.images.slice() : [];
+  state.pendingFiles = draft && Array.isArray(draft.files) ? draft.files.slice() : [];
+  renderPendingAttachments();
+  renderSlashPopup();
+}
+
+function saveSessionCache() {
+  if (!state.sessionId || !state.items.length) return;
+  const el = $('rs-timeline');
+  if (state.sessionCache.has(state.sessionId)) state.sessionCache.delete(state.sessionId);
+  state.sessionCache.set(state.sessionId, {
+    items: state.items.map((it) => ({ ...it })),
+    planSteps: (state.planSteps || []).map((s) => ({ ...s })),
+    configOptions: (state.configOptions || []).slice(),
+    scrollTop: el ? el.scrollTop : 0,
+    isPinnedToBottom: state.isPinnedToBottom,
+  });
+  while (state.sessionCache.size > 15) {
+    const oldest = state.sessionCache.keys().next().value;
+    state.sessionCache.delete(oldest);
+  }
+}

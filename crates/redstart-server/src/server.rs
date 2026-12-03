@@ -30,7 +30,8 @@ use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, han
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
 use crate::scheduler::{SchedulerHandle, compute_next_run};
-use crate::web::{HTMX_JS, PICO_CSS, render_web_ui};
+use crate::web::render_web_ui;
+use crate::web_routes;
 use crate::workspace::{
     collect_host_stats, git_file_diff, git_status_summary, list_host_directories,
     list_workspace_files, read_workspace_file, read_workspace_raw_file,
@@ -60,16 +61,16 @@ struct HealthResponse {
 }
 
 #[derive(Clone)]
-struct RouterState {
-    app: AppState,
-    phone_action_tx: broadcast::Sender<String>,
+pub(crate) struct RouterState {
+    pub(crate) app: AppState,
+    pub(crate) phone_action_tx: broadcast::Sender<String>,
     db: Arc<OnceCell<ServerDb>>,
-    scheduler: SchedulerHandle,
+    pub(crate) scheduler: SchedulerHandle,
     last_indexed_seq: Arc<AtomicU64>,
 }
 
 impl RouterState {
-    async fn db(&self) -> Option<&ServerDb> {
+    pub(crate) async fn db(&self) -> Option<&ServerDb> {
         get_or_init_db(&self.db).await
     }
 }
@@ -134,8 +135,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/acp/ui", get(web_ui_acp_handler))
         .route("/acp/pair", get(pair_html_handler))
         .route("/acp/pair.svg", get(pair_svg_handler))
-        .route("/acp/assets/pico.min.css", get(pico_css_handler))
-        .route("/acp/assets/htmx.min.js", get(htmx_js_handler))
         .route("/acp/favicon.ico", get(favicon_handler))
         .route("/acp/agents", get(agents_handler))
         .route(
@@ -174,8 +173,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
         .route("/ui", get(web_ui_root_handler))
-        .route("/assets/pico.min.css", get(pico_css_handler))
-        .route("/assets/htmx.min.js", get(htmx_js_handler))
         .route("/agents", get(agents_handler))
         .route(
             "/api/meta",
@@ -213,24 +210,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/pair.svg", get(pair_svg_handler))
         .route("/favicon.ico", get(favicon_handler))
         .route("/{agent}", get(ws_named_handler))
+        .merge(web_routes::routes())
         .with_state(router_state)
-}
-
-async fn pico_css_handler() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        PICO_CSS,
-    )
-}
-
-async fn htmx_js_handler() -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        HTMX_JS,
-    )
 }
 
 async fn web_ui_root_handler(State(state): State<RouterState>) -> impl IntoResponse {
@@ -774,7 +755,7 @@ async fn run_schedule_handler(
     }
 }
 
-fn resolve_query_cwd(query: &HashMap<String, String>) -> PathBuf {
+pub(crate) fn resolve_query_cwd(query: &HashMap<String, String>) -> PathBuf {
     query
         .get("cwd")
         .map(String::as_str)
@@ -1174,7 +1155,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn is_authorized(
+pub(crate) fn is_authorized(
     expected_token: Option<&String>,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
