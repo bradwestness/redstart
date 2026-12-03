@@ -98,10 +98,12 @@ pub fn build_router(state: AppState) -> Router {
         db: Arc::new(OnceCell::new()),
     };
     Router::new()
-        .route("/", get(ws_default_handler))
+        .route("/", get(root_or_ws_handler))
         .route("/ws", get(ws_default_handler))
-        .route("/acp", get(ws_default_handler))
+        .route("/acp", get(acp_root_or_ws_handler))
         .route("/acp/ui", get(web_ui_acp_handler))
+        .route("/acp/pair", get(pair_html_handler))
+        .route("/acp/pair.svg", get(pair_svg_handler))
         .route("/acp/assets/pico.min.css", get(pico_css_handler))
         .route("/acp/assets/htmx.min.js", get(htmx_js_handler))
         .route("/acp/favicon.ico", get(favicon_handler))
@@ -470,6 +472,32 @@ async fn health_handler(State(state): State<RouterState>) -> Json<HealthResponse
         connected_clients: state.app.connected_clients.load(Ordering::Relaxed),
         agents: catalog.agents.into_iter().map(|a| a.id).collect(),
     })
+}
+
+async fn root_or_ws_handler(
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if let Ok(upgrade) = ws {
+        let agent = state.app.registry.default_agent();
+        return upgrade_for_agent(upgrade, state, agent, "default", &headers, &query);
+    }
+    web_ui_root_handler(State(state)).await.into_response()
+}
+
+async fn acp_root_or_ws_handler(
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if let Ok(upgrade) = ws {
+        let agent = state.app.registry.default_agent();
+        return upgrade_for_agent(upgrade, state, agent, "default", &headers, &query);
+    }
+    web_ui_acp_handler(State(state)).await.into_response()
 }
 
 async fn ws_default_handler(

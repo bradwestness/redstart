@@ -63,6 +63,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 div class="rs-muted rs-mono" id="rs-conn-status" { "Connecting…" }
                             }
                             div class="rs-topbar-actions" {
+                                button type="button" class="outline secondary rs-sm-btn" id="rs-pair-btn" title="Show Android pairing QR code" { "Pair Phone" }
                                 button type="button" class="outline secondary rs-sm-btn" id="rs-export-btn" title="Export Markdown transcript" { "Export .md" }
                                 button type="button" class="outline secondary rs-sm-btn" id="rs-theme-btn" title="Toggle Light/Dark theme" { "Theme" }
                                 button type="button" class="outline secondary rs-sm-btn" id="rs-ws-toggle-btn" title="Toggle Workspace Inspector" { "Workspace" }
@@ -104,6 +105,19 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
                         div class="rs-inspector-body" id="rs-inspector-body" {
                             div class="rs-muted" { "Loading workspace…" }
+                        }
+                    }
+                }
+                dialog id="rs-pair-dialog" {
+                    article style="max-width: 400px; text-align: center;" {
+                        header {
+                            button type="button" aria-label="Close" rel="prev" id="rs-pair-close" {}
+                            strong { "Pair Android Phone" }
+                        }
+                        p class="rs-muted" { "Scan with the Redstart Android app to connect your phone, or continue straight into the Web UI." }
+                        img src=(format!("{base_prefix}/pair.svg")) alt="Redstart Pairing QR" style="width: 260px; height: 260px; border-radius: 0.75rem; background: #fff; padding: 0.5rem;";
+                        footer style="display: flex; justify-content: center; margin-top: 0.75rem;" {
+                            button type="button" class="rs-primary-btn" style="width: auto; padding: 0.45rem 1.2rem;" id="rs-pair-done" { "Continue to Web UI" }
                         }
                     }
                 }
@@ -731,7 +745,20 @@ const WEB_UI_JS: &str = r#"
     reader.readAsDataURL(file);
   };
 
+  const pairDialog = $('rs-pair-dialog');
+  const markPairSeen = () => {
+    try { localStorage.setItem('rs_pair_onboarded', '1'); } catch {}
+  };
   $('rs-new-session-btn').onclick = startNewSession;
+  $('rs-pair-btn').onclick = () => pairDialog.showModal();
+  $('rs-pair-close').onclick = () => pairDialog.close();
+  $('rs-pair-done').onclick = () => pairDialog.close();
+  pairDialog.addEventListener('close', markPairSeen);
+  try {
+    if (!localStorage.getItem('rs_pair_onboarded')) {
+      pairDialog.showModal();
+    }
+  } catch {}
   $('rs-ws-refresh-btn').onclick = refreshInspector;
   $('rs-ws-toggle-btn').onclick = () => {
     if (window.innerWidth <= 1024) shell.classList.toggle('show-mobile-inspector');
