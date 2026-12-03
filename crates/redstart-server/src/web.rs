@@ -376,8 +376,12 @@ button.rs-stop-btn { background: #7f1d1d; border-color: #991b1b; color: #fecaca;
 .rs-file-row { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; padding: 0.35rem 0.45rem; border-radius: 0.4rem; cursor: pointer; font-family: ui-monospace, monospace; font-size: 0.76rem; }
 .rs-file-row:hover { background: rgba(148, 163, 184, 0.1); }
 .rs-stat-card { border: 1px solid var(--rs-border); border-radius: 0.6rem; padding: 0.65rem; display: flex; flex-direction: column; gap: 0.35rem; }
-.rs-graph-row { display: flex; align-items: stretch; gap: 0.45rem; cursor: pointer; border-radius: 0.4rem; padding-right: 0.4rem; }
+.rs-graph-row { display: flex; align-items: stretch; gap: 0.45rem; cursor: pointer; border-radius: 0.4rem; padding-right: 0.4rem; min-height: 46px; }
 .rs-graph-row:hover { background: rgba(148, 163, 184, 0.09); }
+.rs-rail-wrap { position: relative; flex-shrink: 0; align-self: stretch; }
+.rs-rail-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+.rs-rail-dot { position: absolute; top: 50%; transform: translate(-50%, -50%); width: 9px; height: 9px; border-radius: 50%; pointer-events: none; }
+.rs-rail-dot.merge { width: 10px; height: 10px; background: var(--rs-surface) !important; border: 2.5px solid; }
 .rs-graph-meta { flex: 1; min-width: 0; padding: 0.3rem 0; display: flex; flex-direction: column; gap: 0.15rem; }
 .rs-graph-subj { font-size: 0.8rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rs-graph-sub { font-size: 0.7rem; color: var(--rs-muted); display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
@@ -965,37 +969,37 @@ const WEB_UI_JS: &str = r#"
 
   function renderCommitRailSvg(c, maxLanes) {
     const laneW = 14;
-    const h = 44;
-    const cy = h / 2;
+    const h = 100;
+    const cy = 50;
     const w = Math.max(24, Math.min(maxLanes || 1, 10) * laneW + 10);
     const xOf = (col) => 10 + col * laneW;
     let paths = '';
     for (const col of (c.pass_through || [])) {
       const x = xOf(col);
       const colr = RAIL_COLORS[col % RAIL_COLORS.length];
-      paths += `<line x1="${x}" y1="0" x2="${x}" y2="${h}" stroke="${colr}" stroke-width="2" stroke-opacity="0.75"/>`;
+      paths += `<line x1="${x}" y1="0" x2="${x}" y2="${h}" stroke="${colr}" stroke-width="2" stroke-opacity="0.78" vector-effect="non-scaling-stroke"/>`;
     }
     for (const e of (c.in_edges || [])) {
       const x1 = xOf(e.from_col), x2 = xOf(e.to_col);
       const colr = RAIL_COLORS[e.color_idx % RAIL_COLORS.length];
       paths += x1 === x2
-        ? `<line x1="${x1}" y1="0" x2="${x2}" y2="${cy}" stroke="${colr}" stroke-width="2"/>`
-        : `<path d="M ${x1} 0 C ${x1} ${cy * 0.65}, ${x2} ${cy * 0.35}, ${x2} ${cy}" fill="none" stroke="${colr}" stroke-width="2"/>`;
+        ? `<line x1="${x1}" y1="0" x2="${x2}" y2="${cy}" stroke="${colr}" stroke-width="2" vector-effect="non-scaling-stroke"/>`
+        : `<path d="M ${x1} 0 C ${x1} ${cy * 0.65}, ${x2} ${cy * 0.35}, ${x2} ${cy}" fill="none" stroke="${colr}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
     }
     for (const e of (c.out_edges || [])) {
       const x1 = xOf(e.from_col), x2 = xOf(e.to_col);
       const colr = RAIL_COLORS[e.color_idx % RAIL_COLORS.length];
       paths += x1 === x2
-        ? `<line x1="${x1}" y1="${cy}" x2="${x2}" y2="${h}" stroke="${colr}" stroke-width="2"/>`
-        : `<path d="M ${x1} ${cy} C ${x1} ${cy + (h - cy) * 0.65}, ${x2} ${cy + (h - cy) * 0.35}, ${x2} ${h}" fill="none" stroke="${colr}" stroke-width="2"/>`;
+        ? `<line x1="${x1}" y1="${cy}" x2="${x2}" y2="${h}" stroke="${colr}" stroke-width="2" vector-effect="non-scaling-stroke"/>`
+        : `<path d="M ${x1} ${cy} C ${x1} ${cy + (h - cy) * 0.65}, ${x2} ${cy + (h - cy) * 0.35}, ${x2} ${h}" fill="none" stroke="${colr}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
     }
     const cx = xOf(c.col);
     const nodeColor = RAIL_COLORS[c.color_idx % RAIL_COLORS.length];
     const isMerge = (c.parents || []).length > 1;
-    paths += isMerge
-      ? `<circle cx="${cx}" cy="${cy}" r="4.5" fill="var(--rs-surface)" stroke="${nodeColor}" stroke-width="2.5"/>`
-      : `<circle cx="${cx}" cy="${cy}" r="4" fill="${nodeColor}"/>`;
-    return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="flex-shrink:0;display:block;">${paths}</svg>`;
+    const dotStyle = isMerge
+      ? `left:${cx}px;border-color:${nodeColor};`
+      : `left:${cx}px;background:${nodeColor};`;
+    return `<div class="rs-rail-wrap" style="width:${w}px;"><svg class="rs-rail-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${paths}</svg><span class="rs-rail-dot${isMerge ? ' merge' : ''}" style="${dotStyle}"></span></div>`;
   }
 
   async function previewCommit(hash) {

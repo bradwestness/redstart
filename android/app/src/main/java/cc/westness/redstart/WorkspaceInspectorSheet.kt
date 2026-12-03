@@ -8,7 +8,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -878,6 +880,7 @@ private fun GitHistoryTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
                         .clickable { onOpenCommit(commit.hash) }
                         .padding(end = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -953,7 +956,8 @@ private fun CommitGraphRailCanvas(
     Canvas(
         modifier = Modifier
             .width(canvasWidth)
-            .height(48.dp),
+            .fillMaxHeight()
+            .heightIn(min = 48.dp),
     ) {
         val lanePx = laneWidthDp.toPx()
         val cy = size.height / 2f
