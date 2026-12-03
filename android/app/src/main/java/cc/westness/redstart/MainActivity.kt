@@ -735,11 +735,16 @@ fun RedstartApp(
                                 vm.refreshSessions()
                                 scope.launch { drawerState.open() }
                             },
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .size(52.dp),
                         ) {
                             Image(
                                 painter = painterResource(birdRes),
                                 contentDescription = "Open Redstart menu",
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape),
                             )
                         }
                     },
