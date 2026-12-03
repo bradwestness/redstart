@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex as StdMutex, Once};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
@@ -17,11 +18,18 @@ use redstart_protocol::{
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::{Mutex, mpsc, oneshot};
-use tokio_tungstenite::connect_async;
+use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{debug, warn};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FFI_ERROR_CHARS: usize = 4096;
+const MAX_FFI_RAW_NOTIFICATION_CHARS: usize = 65_536;
 
 uniffi::setup_scaffolding!();
 
@@ -42,12 +50,23 @@ pub enum RedstartError {
 }
 
 /// Decoded `redstart://connect?...` pairing configuration exported to Kotlin.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PairingConfig {
     pub url: String,
     pub name: Option<String>,
     pub cwd: Option<String>,
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for PairingConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingConfig")
+            .field("url", &self.url)
+            .field("name", &self.name)
+            .field("cwd", &self.cwd)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// Parses a `redstart://connect?...` QR or deep-link URI.
@@ -256,12 +275,90 @@ pub trait RedstartEventListener: Send + Sync {
     fn on_event(&self, event: RedstartEvent);
 }
 
-type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, RedstartError>>>>>;
+type PendingMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, RedstartError>>>>>;
 
 struct ActiveConnection {
+    epoch: u64,
     outbound_tx: mpsc::Sender<String>,
     pending: PendingMap,
     task: tokio::task::JoinHandle<()>,
+}
+
+struct PendingDrainGuard {
+    pending: PendingMap,
+}
+
+impl Drop for PendingDrainGuard {
+    fn drop(&mut self) {
+        drain_pending(&self.pending);
+    }
+}
+
+struct PendingEntryGuard {
+    pending: PendingMap,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for PendingEntryGuard {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(mut guard) = self.pending.lock()
+        {
+            guard.remove(&self.id);
+        }
+    }
+}
+
+fn drain_pending(pending: &PendingMap) {
+    if let Ok(mut guard) = pending.lock() {
+        for (_, tx) in guard.drain() {
+            let _ = tx.send(Err(RedstartError::NotConnected));
+        }
+    }
+}
+
+fn random_initial_rpc_id() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos());
+    let mut seed = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(1);
+    let stack_addr = (&raw const seed) as usize as u64;
+    seed ^= stack_addr.rotate_left(17);
+    // SplitMix64 finalizer for decent distribution without extra crate dependencies.
+    seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    seed = (seed ^ (seed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    seed = (seed ^ (seed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    seed ^= seed >> 31;
+    // Stay well below JS Number.MAX_SAFE_INTEGER (2^53 - 1) and never start at 0.
+    (seed & 0x0000_FFFF_FFFF_FFFF).max(1)
+}
+
+fn is_loopback_ws_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("ws://")
+        .or_else(|| url.strip_prefix("WS://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max_chars).collect();
+        out.push_str("… (truncated)");
+        out
+    }
 }
 
 static INIT_CRYPTO: Once = Once::new();
@@ -279,7 +376,20 @@ pub struct RedstartClient {
     token: Option<String>,
     listener: Arc<dyn RedstartEventListener>,
     next_id: AtomicU64,
-    conn: Mutex<Option<ActiveConnection>>,
+    epoch: Arc<AtomicU64>,
+    conn: Arc<Mutex<Option<ActiveConnection>>>,
+}
+
+impl Drop for RedstartClient {
+    fn drop(&mut self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = self.conn.try_lock()
+            && let Some(active) = guard.take()
+        {
+            drain_pending(&active.pending);
+            active.task.abort();
+        }
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -296,77 +406,167 @@ impl RedstartClient {
             url,
             token,
             listener: Arc::from(listener),
-            next_id: AtomicU64::new(1),
-            conn: Mutex::new(None),
+            next_id: AtomicU64::new(random_initial_rpc_id()),
+            epoch: Arc::new(AtomicU64::new(0)),
+            conn: Arc::new(Mutex::new(None)),
         })
     }
 
     /// Connects the WebSocket to the Redstart server.
+    #[allow(clippy::too_many_lines)]
     pub async fn connect(&self) -> Result<(), RedstartError> {
         ensure_rustls_provider();
+        let my_epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.listener.on_event(RedstartEvent::ConnectionChanged {
             state: ConnectionState::Connecting,
         });
 
-        let mut request =
-            self.url
-                .as_str()
-                .into_client_request()
-                .map_err(|err| RedstartError::InvalidUrl {
-                    reason: err.to_string(),
-                })?;
+        let mut request = self.url.as_str().into_client_request().map_err(|err| {
+            let reason = err.to_string();
+            if self.epoch.load(Ordering::SeqCst) == my_epoch {
+                self.listener.on_event(RedstartEvent::ConnectionChanged {
+                    state: ConnectionState::Error {
+                        message: reason.clone(),
+                    },
+                });
+            }
+            RedstartError::InvalidUrl { reason }
+        })?;
 
         if let Some(tok) = &self.token
             && !tok.is_empty()
         {
-            let header_val = HeaderValue::from_str(&format!("Bearer {tok}")).map_err(|err| {
-                RedstartError::InvalidUrl {
-                    reason: format!("invalid token header: {err}"),
+            let lower_url = self.url.to_ascii_lowercase();
+            if lower_url.starts_with("ws://") && !is_loopback_ws_url(&self.url) {
+                let reason =
+                    "refusing to send bearer token over unencrypted ws:// to a non-loopback host; use wss://"
+                        .to_owned();
+                if self.epoch.load(Ordering::SeqCst) == my_epoch {
+                    self.listener.on_event(RedstartEvent::ConnectionChanged {
+                        state: ConnectionState::Error {
+                            message: reason.clone(),
+                        },
+                    });
                 }
+                return Err(RedstartError::InvalidUrl { reason });
+            }
+            let header_val = HeaderValue::from_str(&format!("Bearer {tok}")).map_err(|err| {
+                let reason = format!("invalid token header: {err}");
+                if self.epoch.load(Ordering::SeqCst) == my_epoch {
+                    self.listener.on_event(RedstartEvent::ConnectionChanged {
+                        state: ConnectionState::Error {
+                            message: reason.clone(),
+                        },
+                    });
+                }
+                RedstartError::InvalidUrl { reason }
             })?;
             request.headers_mut().insert("Authorization", header_val);
         }
 
-        let (ws_stream, _) = connect_async(request).await.map_err(|err| {
-            let msg = err.to_string();
-            self.listener.on_event(RedstartEvent::ConnectionChanged {
-                state: ConnectionState::Error {
-                    message: msg.clone(),
-                },
-            });
-            RedstartError::ConnectionFailed { reason: msg }
-        })?;
+        let mut ws_config = WebSocketConfig::default();
+        ws_config.max_message_size = Some(MAX_WS_MESSAGE_BYTES);
+        ws_config.max_frame_size = Some(MAX_WS_FRAME_BYTES);
+
+        let connect_result = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            connect_async_with_config(request, Some(ws_config), false),
+        )
+        .await;
+
+        let (ws_stream, _) = match connect_result {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(err)) => {
+                let msg = err.to_string();
+                if self.epoch.load(Ordering::SeqCst) == my_epoch {
+                    self.listener.on_event(RedstartEvent::ConnectionChanged {
+                        state: ConnectionState::Error {
+                            message: msg.clone(),
+                        },
+                    });
+                }
+                return Err(RedstartError::ConnectionFailed { reason: msg });
+            }
+            Err(_) => {
+                let msg = format!(
+                    "connection timed out after {} seconds",
+                    CONNECT_TIMEOUT.as_secs()
+                );
+                if self.epoch.load(Ordering::SeqCst) == my_epoch {
+                    self.listener.on_event(RedstartEvent::ConnectionChanged {
+                        state: ConnectionState::Error {
+                            message: msg.clone(),
+                        },
+                    });
+                }
+                return Err(RedstartError::ConnectionFailed { reason: msg });
+            }
+        };
+
+        // If `disconnect()` or a newer `connect()` ran while the handshake was in flight,
+        // abandon this socket without mutating connection state.
+        if self.epoch.load(Ordering::SeqCst) != my_epoch {
+            return Err(RedstartError::NotConnected);
+        }
 
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<String>(128);
-        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingMap = Arc::new(StdMutex::new(HashMap::new()));
+        let (start_tx, start_rx) = oneshot::channel::<()>();
 
-        let listener = Arc::clone(&self.listener);
+        // Dedicated FIFO event dispatcher decouples FFI callbacks from the WebSocket pump so a
+        // slow or re-entrant listener can never deadlock `ws_rx`/`outbound_rx`.
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<RedstartEvent>();
+        let dispatch_listener = Arc::clone(&self.listener);
+        tokio::spawn(async move {
+            while let Some(event) = event_rx.recv().await {
+                dispatch_listener.on_event(event);
+            }
+        });
+
         let pending_reader = Arc::clone(&pending);
+        let conn_ref = Arc::clone(&self.conn);
+        let epoch_ref = Arc::clone(&self.epoch);
 
         let task = tokio::spawn(async move {
+            let _drain_guard = PendingDrainGuard {
+                pending: Arc::clone(&pending_reader),
+            };
+            // Wait until `ActiveConnection` is installed and `Connected` is emitted so events
+            // never arrive before `ConnectionState::Connected`.
+            if start_rx.await.is_err() {
+                return;
+            }
+
+            let mut ws_error: Option<String> = None;
             loop {
                 tokio::select! {
                     maybe_out = outbound_rx.recv() => {
                         let Some(text) = maybe_out else {
                             break;
                         };
-                        if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                        if let Err(err) = ws_tx.send(Message::Text(text.into())).await {
+                            ws_error = Some(err.to_string());
                             break;
                         }
                     }
                     maybe_in = ws_rx.next() => {
                         match maybe_in {
                             Some(Ok(Message::Text(text))) => {
-                                handle_inbound_frame(text.as_str(), &pending_reader, &listener).await;
+                                handle_inbound_frame(text.as_str(), &pending_reader, &event_tx);
                             }
                             Some(Ok(Message::Ping(payload))) => {
-                                if ws_tx.send(Message::Pong(payload)).await.is_err() {
+                                if let Err(err) = ws_tx.send(Message::Pong(payload)).await {
+                                    ws_error = Some(err.to_string());
                                     break;
                                 }
                             }
                             Some(Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_))) => {}
-                            Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                            Some(Ok(Message::Close(_))) | None => {
+                                break;
+                            }
+                            Some(Err(err)) => {
+                                ws_error = Some(err.to_string());
                                 break;
                             }
                         }
@@ -374,37 +574,59 @@ impl RedstartClient {
                 }
             }
 
-            let mut guard = pending_reader.lock().await;
-            for (_, tx) in guard.drain() {
-                let _ = tx.send(Err(RedstartError::NotConnected));
+            drain_pending(&pending_reader);
+
+            let still_current = epoch_ref.load(Ordering::SeqCst) == my_epoch;
+            if still_current {
+                let mut guard = conn_ref.lock().await;
+                if guard.as_ref().is_some_and(|c| c.epoch == my_epoch) {
+                    guard.take();
+                }
+                drop(guard);
+                if let Some(message) = ws_error {
+                    let _ = event_tx.send(RedstartEvent::ConnectionChanged {
+                        state: ConnectionState::Error { message },
+                    });
+                }
+                let _ = event_tx.send(RedstartEvent::ConnectionChanged {
+                    state: ConnectionState::Disconnected,
+                });
             }
-            listener.on_event(RedstartEvent::ConnectionChanged {
-                state: ConnectionState::Disconnected,
-            });
         });
 
-        {
+        let prev = {
             let mut guard = self.conn.lock().await;
-            if let Some(prev) = guard.replace(ActiveConnection {
+            if self.epoch.load(Ordering::SeqCst) != my_epoch {
+                task.abort();
+                return Err(RedstartError::NotConnected);
+            }
+            guard.replace(ActiveConnection {
+                epoch: my_epoch,
                 outbound_tx,
                 pending,
                 task,
-            }) {
-                prev.task.abort();
-            }
+            })
+        };
+
+        if let Some(prev) = prev {
+            drain_pending(&prev.pending);
+            prev.task.abort();
         }
 
         self.listener.on_event(RedstartEvent::ConnectionChanged {
             state: ConnectionState::Connected,
         });
+        let _ = start_tx.send(());
 
         Ok(())
     }
 
     /// Disconnects the active WebSocket connection (leaving the remote ACP agent running).
     pub async fn disconnect(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         let prev = self.conn.lock().await.take();
         if let Some(active) = prev {
+            drain_pending(&active.pending);
             active.task.abort();
         }
         self.listener.on_event(RedstartEvent::ConnectionChanged {
@@ -515,7 +737,10 @@ impl RedstartClient {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
             .ok_or_else(|| RedstartError::RequestFailed {
-                reason: format!("missing sessionId in response: {resp}"),
+                reason: format!(
+                    "missing sessionId in response: {}",
+                    truncate_chars(&resp.to_string(), MAX_FFI_ERROR_CHARS)
+                ),
             })
     }
 
@@ -621,7 +846,10 @@ impl RedstartClient {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
             .ok_or_else(|| RedstartError::RequestFailed {
-                reason: format!("missing sessionId in fork response: {resp}"),
+                reason: format!(
+                    "missing sessionId in fork response: {}",
+                    truncate_chars(&resp.to_string(), MAX_FFI_ERROR_CHARS)
+                ),
             })
     }
 
@@ -791,15 +1019,23 @@ impl RedstartClient {
         };
 
         let (resp_tx, resp_rx) = oneshot::channel();
-        pending.lock().await.insert(id, resp_tx);
+        {
+            let mut guard = pending.lock().map_err(|_| RedstartError::NotConnected)?;
+            guard.insert(id, resp_tx);
+        }
+        let mut entry_guard = PendingEntryGuard {
+            pending,
+            id,
+            armed: true,
+        };
 
         if outbound_tx.send(payload).await.is_err() {
-            pending.lock().await.remove(&id);
             return Err(RedstartError::NotConnected);
         }
 
         let value = resp_rx.await.map_err(|_| RedstartError::NotConnected)??;
-        if let Some(err) = value.get("error") {
+        entry_guard.armed = false;
+        if let Some(err) = value.get("error").filter(|e| !e.is_null()) {
             return Err(RedstartError::RequestFailed {
                 reason: format_rpc_error(err),
             });
@@ -808,15 +1044,18 @@ impl RedstartClient {
     }
 }
 
-async fn handle_inbound_frame(
+fn handle_inbound_frame(
     raw: &str,
     pending: &PendingMap,
-    listener: &Arc<dyn RedstartEventListener>,
+    event_tx: &mpsc::UnboundedSender<RedstartEvent>,
 ) {
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
         warn!("Received non-JSON frame from Redstart server");
-        listener.on_event(RedstartEvent::ProtocolError {
-            message: format!("invalid JSON frame: {raw}"),
+        let _ = event_tx.send(RedstartEvent::ProtocolError {
+            message: format!(
+                "invalid JSON frame: {}",
+                truncate_chars(raw, MAX_FFI_ERROR_CHARS)
+            ),
         });
         return;
     };
@@ -825,7 +1064,8 @@ async fn handle_inbound_frame(
     if value.get("method").is_none()
         && let Some(id) = value.get("id").and_then(Value::as_u64)
     {
-        if let Some(tx) = pending.lock().await.remove(&id) {
+        let tx = pending.lock().ok().and_then(|mut guard| guard.remove(&id));
+        if let Some(tx) = tx {
             let _ = tx.send(Ok(value));
         } else {
             debug!(id, "Received response for unknown request id");
@@ -833,20 +1073,30 @@ async fn handle_inbound_frame(
         return;
     }
 
+    // Top-level JSON-RPC error without a matched numeric `id` (e.g., `"id": null` parse errors).
+    if value.get("method").is_none()
+        && let Some(err) = value.get("error").filter(|e| !e.is_null())
+    {
+        let _ = event_tx.send(RedstartEvent::ProtocolError {
+            message: format_rpc_error(err),
+        });
+        return;
+    }
+
     // Inbound agent-to-client permission request.
     if let Some(prompt) = parse_permission_request(&value) {
-        listener.on_event(permission_prompt_to_event(prompt));
+        let _ = event_tx.send(permission_prompt_to_event(prompt));
         return;
     }
 
     if let Some((session_id, text)) = parse_session_text_delta(&value) {
-        listener.on_event(RedstartEvent::TextDelta { session_id, text });
+        let _ = event_tx.send(RedstartEvent::TextDelta { session_id, text });
     } else if let Some((session_id, text)) = parse_user_text_delta(&value) {
-        listener.on_event(RedstartEvent::UserTextDelta { session_id, text });
+        let _ = event_tx.send(RedstartEvent::UserTextDelta { session_id, text });
     } else if let Some((session_id, text)) = parse_session_thought_delta(&value) {
-        listener.on_event(RedstartEvent::ThoughtDelta { session_id, text });
+        let _ = event_tx.send(RedstartEvent::ThoughtDelta { session_id, text });
     } else if let Some(tool) = parse_tool_call_update(&value) {
-        listener.on_event(RedstartEvent::ToolCall {
+        let _ = event_tx.send(RedstartEvent::ToolCall {
             session_id: tool.session_id,
             tool_call_id: tool.tool_call_id,
             title: tool.title,
@@ -855,7 +1105,7 @@ async fn handle_inbound_frame(
             detail: tool.detail,
         });
     } else if let Some((session_id, entries)) = parse_plan_update(&value) {
-        listener.on_event(RedstartEvent::PlanUpdate {
+        let _ = event_tx.send(RedstartEvent::PlanUpdate {
             session_id,
             steps: entries
                 .into_iter()
@@ -866,7 +1116,7 @@ async fn handle_inbound_frame(
                 .collect(),
         });
     } else if let Some((session_id, commands)) = parse_available_commands(&value) {
-        listener.on_event(RedstartEvent::AvailableCommands {
+        let _ = event_tx.send(RedstartEvent::AvailableCommands {
             session_id,
             commands: commands
                 .into_iter()
@@ -877,20 +1127,20 @@ async fn handle_inbound_frame(
                 .collect(),
         });
     } else if let Some((session_id, title)) = parse_session_info_update(&value) {
-        listener.on_event(RedstartEvent::SessionInfoUpdated { session_id, title });
+        let _ = event_tx.send(RedstartEvent::SessionInfoUpdated { session_id, title });
     } else if let Some(usage) = parse_context_usage(&value) {
-        listener.on_event(RedstartEvent::UsageUpdated {
+        let _ = event_tx.send(RedstartEvent::UsageUpdated {
             used_tokens: usage.used_tokens,
             max_tokens: usage.max_tokens,
         });
     } else {
         let opts = map_config_options(&value);
         if opts.is_empty() {
-            listener.on_event(RedstartEvent::RawNotification {
-                json: raw.to_owned(),
+            let _ = event_tx.send(RedstartEvent::RawNotification {
+                json: truncate_chars(raw, MAX_FFI_RAW_NOTIFICATION_CHARS),
             });
         } else {
-            listener.on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+            let _ = event_tx.send(RedstartEvent::ConfigOptionsUpdated { options: opts });
         }
     }
 }

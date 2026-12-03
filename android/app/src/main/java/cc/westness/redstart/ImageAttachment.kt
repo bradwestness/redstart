@@ -3,6 +3,7 @@ package cc.westness.redstart
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.util.Base64
 import java.io.ByteArrayOutputStream
@@ -30,9 +31,7 @@ object ImageAttachmentEncoder {
 
     fun encodeFromUri(context: Context, uri: Uri): PendingImageAttachment? {
         return runCatching {
-            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return null
-            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val decoded = decodeDownsampled(context, uri) ?: return null
             val scaled = downscaleIfNeeded(decoded, MAX_DIMENSION_PX)
             val out = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
@@ -50,6 +49,50 @@ object ImageAttachmentEncoder {
                 label = label,
             )
         }.getOrNull()
+    }
+
+    private fun decodeDownsampled(context: Context, uri: Uri): Bitmap? {
+        // Prefer ImageDecoder (API 28+): single-pass target sizing + automatic EXIF orientation.
+        val viaDecoder = runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val longest = maxOf(w, h)
+                if (longest > MAX_DIMENSION_PX && longest > 0) {
+                    val ratio = MAX_DIMENSION_PX.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        (w * ratio).toInt().coerceAtLeast(1),
+                        (h * ratio).toInt().coerceAtLeast(1),
+                    )
+                }
+            }
+        }.getOrNull()
+        if (viaDecoder != null) return viaDecoder
+
+        // Fallback: two-pass BitmapFactory with bounded inSampleSize.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val opened = context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+            true
+        } ?: false
+        if (!opened || bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_DIMENSION_PX)
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, decodeOpts)
+        }
+    }
+
+    internal fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+        var sample = 1
+        val longest = maxOf(width, height)
+        while (longest / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        return sample
     }
 
     private fun downscaleIfNeeded(src: Bitmap, maxDim: Int): Bitmap {

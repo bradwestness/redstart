@@ -10,7 +10,9 @@ import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -274,11 +276,28 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
 }
 
 private object MarkdownImageCache {
-    private val cache = object : LruCache<String, Bitmap>(24) {}
+    // 24 MB memory-bounded LRU cache keyed by URL (sized in kilobytes).
+    private const val MAX_CACHE_KB = 24 * 1024
+    private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
 
     fun get(url: String): Bitmap? = synchronized(cache) { cache.get(url) }
     fun put(url: String, bmp: Bitmap) = synchronized(cache) { cache.put(url, bmp) }
 }
+
+private const val MAX_MARKDOWN_IMAGE_BYTES = 8 * 1024 * 1024
+private const val MAX_MARKDOWN_IMAGE_DIM = 1600
+
+private fun decodeBoundedBitmap(bytes: ByteArray, maxDim: Int): Bitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    val sample = ImageAttachmentEncoder.computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}.getOrNull()
 
 private suspend fun loadMarkdownBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
     MarkdownImageCache.get(url)?.let { return@withContext it }
@@ -286,17 +305,31 @@ private suspend fun loadMarkdownBitmap(url: String): Bitmap? = withContext(Dispa
         if (url.startsWith("data:image/", ignoreCase = true)) {
             val comma = url.indexOf(',')
             if (comma < 0) return@runCatching null
-            Base64.decode(url.substring(comma + 1), Base64.DEFAULT)
+            val encoded = url.substring(comma + 1)
+            if (encoded.length > MAX_MARKDOWN_IMAGE_BYTES * 2) return@runCatching null
+            Base64.decode(encoded, Base64.DEFAULT)
         } else if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 6000
                 readTimeout = 8000
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "Redstart/1.0")
             }
             try {
                 if (conn.responseCode !in 200..299) return@runCatching null
-                conn.inputStream.use { it.readBytes() }
+                conn.inputStream.use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_MARKDOWN_IMAGE_BYTES) return@runCatching null
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
             } finally {
                 conn.disconnect()
             }
@@ -305,8 +338,8 @@ private suspend fun loadMarkdownBitmap(url: String): Bitmap? = withContext(Dispa
         }
     }.getOrNull() ?: return@withContext null
 
-    if (bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) return@withContext null
-    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+    if (bytes.isEmpty() || bytes.size > MAX_MARKDOWN_IMAGE_BYTES) return@withContext null
+    val bmp = decodeBoundedBitmap(bytes, MAX_MARKDOWN_IMAGE_DIM) ?: return@withContext null
     MarkdownImageCache.put(url, bmp)
     bmp
 }
@@ -328,8 +361,17 @@ fun MarkdownText(
             blocks.forEach { block ->
                 when (block) {
                     is MdBlock.TextBlock -> {
+                        val context = LocalContext.current
                         val annotated = remember(block.text, codeBg, primaryColor) {
-                            renderInlineMarkdown(block.text, codeBg, primaryColor)
+                            renderInlineMarkdown(block.text, codeBg, primaryColor) { safeUrl ->
+                                runCatching {
+                                    val intent = android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(safeUrl),
+                                    )
+                                    context.startActivity(intent)
+                                }
+                            }
                         }
                         Text(
                             text = annotated,
@@ -467,15 +509,24 @@ private fun MarkdownTableCard(
 
 @Composable
 private fun MarkdownImageCard(alt: String, url: String) {
+    val isInlineData = url.startsWith("data:image/", ignoreCase = true)
     var bitmap by remember(url) { mutableStateOf(MarkdownImageCache.get(url)) }
-    var loading by remember(url) { mutableStateOf(bitmap == null) }
+    var userApprovedLoad by remember(url) { mutableStateOf(isInlineData || bitmap != null) }
+    var loading by remember(url) { mutableStateOf(false) }
+    var failed by remember(url) { mutableStateOf(false) }
 
-    LaunchedEffect(url) {
-        if (bitmap == null) {
+    LaunchedEffect(url, userApprovedLoad) {
+        if (userApprovedLoad && bitmap == null && !failed) {
             loading = true
-            bitmap = loadMarkdownBitmap(url)
+            val loaded = loadMarkdownBitmap(url)
+            bitmap = loaded
+            failed = loaded == null
             loading = false
         }
+    }
+
+    val hostLabel = remember(url) {
+        runCatching { java.net.URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url.take(48)
     }
 
     Surface(
@@ -499,6 +550,37 @@ private fun MarkdownImageCard(alt: String, url: String) {
                             .heightIn(max = 320.dp)
                             .clip(RoundedCornerShape(6.dp)),
                     )
+                }
+                !userApprovedLoad -> {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { userApprovedLoad = true }
+                            .padding(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BrokenImage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Tap to load external image",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = alt.ifBlank { hostLabel },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 loading -> {
                     Box(
@@ -655,13 +737,19 @@ fun CodeBlockCard(
     language: String,
     code: String,
     modifier: Modifier = Modifier,
+    syntaxHint: String = language,
+    softWrap: Boolean = false,
 ) {
     val context = LocalContext.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val isDiff = remember(language, code) { isUnifiedDiff(language, code) }
-    val highlightLang = remember(language, code) { resolveHighlightLanguage(language, code) }
+    val highlightLang = remember(syntaxHint, language, code) {
+        val fromHint = resolveHighlightLanguage(syntaxHint, code)
+        if (fromHint != HighlightLanguage.PLAIN) fromHint else resolveHighlightLanguage(language, code)
+    }
     val diffStats = remember(code, isDiff) { if (isDiff) summarizeDiff(code) else null }
     val lines = remember(code) { code.lines() }
+    var showAllDiffLines by remember(code) { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
 
     val cardBg = if (isDark) Color(0xFF0B1220) else Color(0xFFF6F8FA)
@@ -748,13 +836,14 @@ fun CodeBlockCard(
                 }
             }
             if (isDiff) {
+                val visibleLines = if (showAllDiffLines || lines.size <= 250) lines else lines.take(250)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                         .padding(vertical = 6.dp),
                 ) {
-                    lines.forEach { line ->
+                    visibleLines.forEach { line ->
                         val isAdded = line.startsWith("+") && !line.startsWith("+++")
                         val isRemoved = line.startsWith("-") && !line.startsWith("---")
                         val isHunk = line.startsWith("@@")
@@ -797,22 +886,39 @@ fun CodeBlockCard(
                                 .padding(horizontal = 10.dp, vertical = 1.dp),
                         )
                     }
+                    if (!showAllDiffLines && lines.size > 250) {
+                        Text(
+                            text = "Show remaining ${lines.size - 250} lines…",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            color = hunkFg,
+                            modifier = Modifier
+                                .clickable { showAllDiffLines = true }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
                 }
             } else {
                 val highlighted = remember(code, highlightLang, isDark) {
                     highlightCodeBlock(code, highlightLang, isDark = isDark)
                 }
+                val textModifier = if (softWrap) {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                }
                 Text(
                     text = highlighted,
-                    softWrap = false,
+                    softWrap = softWrap,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = FontFamily.Monospace,
                         lineHeight = 18.sp,
                     ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = textModifier,
                 )
             }
         }
@@ -825,6 +931,7 @@ private fun renderInlineMarkdown(
     text: String,
     codeBg: Color,
     primaryColor: Color,
+    onOpenUrl: ((String) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     val lines = text.lines()
     lines.forEachIndexed { lineIdx, rawLine ->
@@ -842,14 +949,14 @@ private fun renderInlineMarkdown(
                 else -> 14.sp
             }
             withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = size)) {
-                appendFormattedRuns(content, codeBg, primaryColor)
+                appendFormattedRuns(content, codeBg, primaryColor, onOpenUrl)
             }
         } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ")) {
             val prefixSpaces = " ".repeat((indent / 2).coerceAtMost(4) * 2)
             append("$prefixSpaces• ")
-            appendFormattedRuns(trimmed.drop(2), codeBg, primaryColor)
+            appendFormattedRuns(trimmed.drop(2), codeBg, primaryColor, onOpenUrl)
         } else {
-            appendFormattedRuns(rawLine, codeBg, primaryColor)
+            appendFormattedRuns(rawLine, codeBg, primaryColor, onOpenUrl)
         }
 
         if (lineIdx < lines.lastIndex) append('\n')
@@ -860,6 +967,7 @@ private fun AnnotatedString.Builder.appendFormattedRuns(
     line: String,
     codeBg: Color,
     primaryColor: Color,
+    onOpenUrl: ((String) -> Unit)? = null,
 ) {
     var i = 0
     while (i < line.length) {
@@ -963,6 +1071,11 @@ private fun AnnotatedString.Builder.appendFormattedRuns(
                                             textDecoration = TextDecoration.Underline,
                                         ),
                                     ),
+                                    linkInteractionListener = onOpenUrl?.let { handler ->
+                                        androidx.compose.ui.text.LinkInteractionListener {
+                                            handler(url)
+                                        }
+                                    },
                                 ),
                             ) {
                                 append(label)

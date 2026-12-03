@@ -101,12 +101,27 @@ object DeviceCaptureHelpers {
      */
     fun createCameraCaptureUri(context: Context): Uri {
         val dir = File(context.cacheDir, "captures").apply { mkdirs() }
+        // Clean up any stale captures older than 24 hours so cacheDir never grows unboundedly.
+        val cutoff = System.currentTimeMillis() - 86_400_000L
+        dir.listFiles()?.forEach { f ->
+            if (f.lastModified() < cutoff) f.delete()
+        }
         val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
         return FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
             file,
         )
+    }
+
+    /**
+     * Deletes a temporary file previously created by [createCameraCaptureUri].
+     */
+    fun deleteCaptureUri(context: Context, uri: Uri?) {
+        val name = uri?.lastPathSegment?.substringAfterLast('/') ?: return
+        if (!name.startsWith("capture_")) return
+        val file = File(File(context.cacheDir, "captures"), name)
+        runCatching { file.delete() }
     }
 
     /**
@@ -126,6 +141,11 @@ object DeviceCaptureHelpers {
                             .addOnFailureListener { err ->
                                 if (cont.isActive) {
                                     cont.resumeWith(Result.failure(err))
+                                }
+                            }
+                            .addOnCanceledListener {
+                                if (cont.isActive) {
+                                    cont.resumeWith(Result.failure(IllegalStateException("OCR canceled")))
                                 }
                             }
                     }
@@ -175,8 +195,19 @@ object DeviceCaptureHelpers {
         val geocoder = Geocoder(context, Locale.getDefault())
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             suspendCancellableCoroutine { cont ->
-                geocoder.getFromLocation(lat, lon, 1) { addresses ->
-                    if (cont.isActive) cont.resume(addresses.firstOrNull())
+                val listener = object : Geocoder.GeocodeListener {
+                    override fun onGeocode(addresses: MutableList<Address>) {
+                        if (cont.isActive) cont.resume(addresses.firstOrNull())
+                    }
+
+                    override fun onError(errorMessage: String?) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+                runCatching {
+                    geocoder.getFromLocation(lat, lon, 1, listener)
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
                 }
             }
         } else {

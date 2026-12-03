@@ -320,10 +320,28 @@ private fun FilePreviewPane(
         ) {
             when {
                 preview.isBinary && preview.rawBytes != null && preview.mimeType.startsWith("image/") -> {
-                    val bmp = remember(preview.path, preview.rawBytes) {
-                        BitmapFactory.decodeByteArray(preview.rawBytes, 0, preview.rawBytes.size)
+                    val bmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
+                        initialValue = null,
+                        preview.path,
+                        preview.rawBytes,
+                    ) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            runCatching {
+                                val bytes = preview.rawBytes
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                val sample = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                                    ImageAttachmentEncoder.computeInSampleSize(bounds.outWidth, bounds.outHeight, 1600)
+                                } else {
+                                    1
+                                }
+                                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                            }.getOrNull()
+                        }
                     }
-                    if (bmp != null) {
+                    val decodedBmp = bmp
+                    if (decodedBmp != null) {
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -331,7 +349,7 @@ private fun FilePreviewPane(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Image(
-                                bitmap = bmp.asImageBitmap(),
+                                bitmap = decodedBmp.asImageBitmap(),
                                 contentDescription = preview.path,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
@@ -342,7 +360,7 @@ private fun FilePreviewPane(
                             )
                         }
                         Text(
-                            text = "${bmp.width}×${bmp.height} · ${preview.mimeType} · ${formatFileSize(preview.sizeBytes)}",
+                            text = "${decodedBmp.width}×${decodedBmp.height} · ${preview.mimeType} · ${formatFileSize(preview.sizeBytes)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -394,6 +412,7 @@ private fun FilePreviewPane(
                             CodeBlockCard(
                                 language = label,
                                 code = section.patch.ifBlank { "(no text changes)" },
+                                syntaxHint = section.path,
                             )
                         }
                     }
@@ -403,6 +422,7 @@ private fun FilePreviewPane(
                     CodeBlockCard(
                         language = langHint,
                         code = preview.content.ifBlank { "(empty)" },
+                        syntaxHint = preview.path,
                     )
                 }
             }

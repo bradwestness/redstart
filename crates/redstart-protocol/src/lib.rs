@@ -116,12 +116,23 @@ pub struct PermissionPrompt {
 }
 
 /// Pairing payload encoded in `redstart://connect?...` QR codes and deep links.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingUri {
     pub url: String,
     pub name: Option<String>,
     pub cwd: Option<String>,
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for PairingUri {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingUri")
+            .field("url", &self.url)
+            .field("name", &self.name)
+            .field("cwd", &self.cwd)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl PairingUri {
@@ -150,25 +161,39 @@ impl PairingUri {
     /// Parses a `redstart://connect?...` URI back into a `PairingUri`.
     #[must_use]
     pub fn parse_uri(raw: &str) -> Option<Self> {
-        let rest = raw.trim().strip_prefix("redstart://connect?")?;
+        let trimmed = raw.trim();
+        let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+        let rest = without_fragment.strip_prefix("redstart://connect?")?;
         let mut url = None;
         let mut name = None;
         let mut cwd = None;
         let mut token = None;
 
         for pair in rest.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
             let (k, v) = pair.split_once('=')?;
             let decoded = percent_decode(v)?;
+            let non_empty = if decoded.is_empty() {
+                None
+            } else {
+                Some(decoded)
+            };
             match k {
-                "url" => url = Some(decoded),
-                "name" => name = Some(decoded),
-                "cwd" => cwd = Some(decoded),
-                "token" => token = Some(decoded),
+                "url" => url = non_empty,
+                "name" => name = non_empty,
+                "cwd" => cwd = non_empty,
+                "token" => token = non_empty,
                 _ => {}
             }
         }
 
-        let url = url.filter(|u| !u.is_empty())?;
+        let url = url.filter(|u| {
+            let lower = u.to_ascii_lowercase();
+            (lower.starts_with("wss://") || lower.starts_with("ws://"))
+                && !u.chars().any(char::is_control)
+        })?;
         Some(Self {
             url,
             name,
@@ -205,10 +230,6 @@ fn percent_decode(input: &str) -> Option<String> {
                 let lo = hex_val(bytes[i + 2])?;
                 out.push((hi << 4) | lo);
                 i += 3;
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
             }
             b => {
                 out.push(b);
@@ -636,7 +657,8 @@ pub fn build_permission_response_with_answers<S: std::hash::BuildHasher>(
     .to_string()
 }
 
-/// If `raw` is a JSON-RPC `$/ping` request with an `id`, returns the serialized pong response.
+/// If `raw` is a JSON-RPC `$/ping` request with a valid string or numeric `id`, returns the
+/// serialized pong response.
 #[must_use]
 pub fn try_handle_ping(raw: &str) -> Option<String> {
     let value: Value = serde_json::from_str(raw).ok()?;
@@ -645,6 +667,9 @@ pub fn try_handle_ping(raw: &str) -> Option<String> {
         return None;
     }
     let id = value.get("id")?;
+    if !matches!(id, Value::Number(_) | Value::String(_)) {
+        return None;
+    }
     Some(
         json!({
             "jsonrpc": "2.0",
@@ -655,14 +680,22 @@ pub fn try_handle_ping(raw: &str) -> Option<String> {
     )
 }
 
-/// Trims trailing whitespace/newlines and returns `None` for empty payloads.
+/// Normalizes an inbound JSON-RPC message into a single NDJSON-safe line.
+///
+/// Rejects empty payloads and multi-line NDJSON smuggling (multiple JSON objects separated by
+/// newlines). Valid pretty-printed single JSON messages containing newlines are re-serialized
+/// compactly onto a single line.
 #[must_use]
 pub fn normalize_inbound_message(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    Some(trimmed.to_owned())
+    if !trimmed.contains('\n') && !trimmed.contains('\r') {
+        return Some(trimmed.to_owned());
+    }
+    let value: Value = serde_json::from_str(trimmed).ok()?;
+    serde_json::to_string(&value).ok()
 }
 
 /// Extracts `AgentInfo` from an ACP `initialize` JSON-RPC response payload.
@@ -791,11 +824,12 @@ pub fn parse_tool_call_update(notification: &Value) -> Option<ToolCallUpdate> {
     if kind_tag != "tool_call" && kind_tag != "tool_call_update" {
         return None;
     }
+    let is_partial_update = kind_tag == "tool_call_update";
     let tool_call_id = update.get("toolCallId")?.as_str()?.to_owned();
     let title = update
         .get("title")
         .and_then(Value::as_str)
-        .unwrap_or("Tool call")
+        .unwrap_or(if is_partial_update { "" } else { "Tool call" })
         .to_owned();
     let kind = update
         .get("kind")
@@ -804,7 +838,7 @@ pub fn parse_tool_call_update(notification: &Value) -> Option<ToolCallUpdate> {
     let status = update
         .get("status")
         .and_then(Value::as_str)
-        .unwrap_or("in_progress")
+        .unwrap_or(if is_partial_update { "" } else { "in_progress" })
         .to_owned();
     let detail = extract_tool_detail(update);
     Some(ToolCallUpdate {
@@ -818,10 +852,18 @@ pub fn parse_tool_call_update(notification: &Value) -> Option<ToolCallUpdate> {
 }
 
 fn extract_tool_detail(update: &Value) -> Option<String> {
+    const MAX_CONTENT_ITEMS: usize = 16;
+    const MAX_DIFF_LINE_CHARS: usize = 240;
+    const MAX_TOTAL_DETAIL_CHARS: usize = 4096;
+
     let mut sections = Vec::new();
+    let mut total_chars = 0usize;
 
     if let Some(content_arr) = update.get("content").and_then(Value::as_array) {
-        for item in content_arr {
+        for item in content_arr.iter().take(MAX_CONTENT_ITEMS) {
+            if total_chars >= MAX_TOTAL_DETAIL_CHARS {
+                break;
+            }
             let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
             if item_type == "diff" {
                 let path = item.get("path").and_then(Value::as_str).unwrap_or("file");
@@ -830,15 +872,17 @@ fn extract_tool_detail(update: &Value) -> Option<String> {
                 let mut diff = format!("--- {path}\n+++ {path}\n");
                 for line in old_text.lines().take(20) {
                     diff.push('-');
-                    diff.push_str(line);
+                    diff.push_str(&truncate_inline(line, MAX_DIFF_LINE_CHARS));
                     diff.push('\n');
                 }
                 for line in new_text.lines().take(20) {
                     diff.push('+');
-                    diff.push_str(line);
+                    diff.push_str(&truncate_inline(line, MAX_DIFF_LINE_CHARS));
                     diff.push('\n');
                 }
-                sections.push(diff);
+                let clipped = truncate_detail(&diff, 2000);
+                total_chars += clipped.chars().count();
+                sections.push(clipped);
             } else if let Some(text) = item
                 .get("content")
                 .and_then(|c| c.get("text"))
@@ -846,7 +890,25 @@ fn extract_tool_detail(update: &Value) -> Option<String> {
                 .or_else(|| item.get("text").and_then(Value::as_str))
                 && !text.trim().is_empty()
             {
-                sections.push(truncate_detail(text, 1200));
+                let clipped = truncate_detail(text, 1200);
+                total_chars += clipped.chars().count();
+                sections.push(clipped);
+            } else if item_type == "image"
+                || item
+                    .get("content")
+                    .and_then(|c| c.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("image")
+            {
+                let mime = item
+                    .get("content")
+                    .and_then(|c| c.get("mimeType"))
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("mimeType").and_then(Value::as_str))
+                    .unwrap_or("image/png");
+                let summary = format!("Showing binary file of type {mime}");
+                total_chars += summary.chars().count();
+                sections.push(summary);
             }
         }
     }
@@ -855,11 +917,9 @@ fn extract_tool_detail(update: &Value) -> Option<String> {
         && let Some(raw_output) = update.get("rawOutput")
         && !raw_output.is_null()
     {
-        let text = raw_output
-            .as_str()
-            .map_or_else(|| raw_output.to_string(), ToOwned::to_owned);
+        let text = format_tool_value(raw_output);
         if !text.trim().is_empty() {
-            sections.push(truncate_detail(&text, 1200));
+            sections.push(truncate_detail(&text, 1600));
         }
     }
 
@@ -867,18 +927,169 @@ fn extract_tool_detail(update: &Value) -> Option<String> {
         && let Some(raw_input) = update.get("rawInput")
         && !raw_input.is_null()
     {
-        let text = raw_input
-            .as_str()
-            .map_or_else(|| raw_input.to_string(), ToOwned::to_owned);
+        let text = format_tool_value(raw_input);
         if !text.trim().is_empty() {
-            sections.push(truncate_detail(&text, 600));
+            sections.push(truncate_detail(&text, 1200));
         }
     }
 
     if sections.is_empty() {
         None
     } else {
-        Some(sections.join("\n"))
+        Some(truncate_detail(
+            &sections.join("\n"),
+            MAX_TOTAL_DETAIL_CHARS,
+        ))
+    }
+}
+
+fn format_tool_value(value: &Value) -> String {
+    match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+                && matches!(parsed, Value::Object(_) | Value::Array(_))
+            {
+                let mut out = String::new();
+                write_kv_value(&parsed, 0, &mut out);
+                return out.trim_end().to_owned();
+            }
+            s.clone()
+        }
+        Value::Object(_) | Value::Array(_) => {
+            let mut out = String::new();
+            write_kv_value(value, 0, &mut out);
+            out.trim_end().to_owned()
+        }
+        other => other.to_string(),
+    }
+}
+
+fn write_kv_entry(prefix: &str, key: &str, value: &Value, child_indent: usize, out: &mut String) {
+    match value {
+        Value::Object(sub) if !sub.is_empty() => {
+            out.push_str(prefix);
+            out.push_str(key);
+            out.push_str(":\n");
+            write_kv_value(value, child_indent, out);
+        }
+        Value::Array(sub) if !sub.is_empty() => {
+            out.push_str(prefix);
+            out.push_str(key);
+            out.push_str(":\n");
+            write_kv_value(value, child_indent, out);
+        }
+        _ => {
+            out.push_str(prefix);
+            out.push_str(key);
+            out.push_str(": ");
+            write_kv_scalar(value, child_indent, out);
+            out.push('\n');
+        }
+    }
+}
+
+fn write_kv_value(value: &Value, indent: usize, out: &mut String) {
+    if out.len() >= 4096 || indent > 6 {
+        return;
+    }
+    let pad = "  ".repeat(indent);
+    match value {
+        Value::Object(map) => {
+            if map.is_empty() {
+                out.push_str(&pad);
+                out.push_str("{}\n");
+                return;
+            }
+            for (k, v) in map {
+                if out.len() >= 4096 {
+                    break;
+                }
+                write_kv_entry(&pad, k, v, indent + 1, out);
+            }
+        }
+        Value::Array(arr) => {
+            if arr.is_empty() {
+                out.push_str(&pad);
+                out.push_str("[]\n");
+                return;
+            }
+            for item in arr.iter().take(24) {
+                if out.len() >= 4096 {
+                    break;
+                }
+                match item {
+                    Value::Object(map) if !map.is_empty() => {
+                        let first_prefix = format!("{pad}- ");
+                        let next_prefix = format!("{pad}  ");
+                        for (idx, (k, v)) in map.iter().enumerate() {
+                            if out.len() >= 4096 {
+                                break;
+                            }
+                            let prefix = if idx == 0 {
+                                first_prefix.as_str()
+                            } else {
+                                next_prefix.as_str()
+                            };
+                            write_kv_entry(prefix, k, v, indent + 2, out);
+                        }
+                    }
+                    Value::Array(_) => {
+                        out.push_str(&pad);
+                        out.push_str("-\n");
+                        write_kv_value(item, indent + 1, out);
+                    }
+                    _ => {
+                        out.push_str(&pad);
+                        out.push_str("- ");
+                        write_kv_scalar(item, indent + 1, out);
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        other => {
+            out.push_str(&pad);
+            write_kv_scalar(other, indent, out);
+            out.push('\n');
+        }
+    }
+}
+
+fn write_kv_scalar(value: &Value, indent: usize, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => {
+            if s.contains('\n') {
+                let sub_pad = "  ".repeat(indent);
+                out.push('\n');
+                for line in s.lines().take(20) {
+                    out.push_str(&sub_pad);
+                    out.push_str(&truncate_inline(line, 240));
+                    out.push('\n');
+                }
+                if out.ends_with('\n') {
+                    out.pop();
+                }
+            } else {
+                out.push_str(&truncate_inline(s, 400));
+            }
+        }
+        Value::Object(_) => out.push_str("{}"),
+        Value::Array(_) => out.push_str("[]"),
+    }
+}
+
+fn truncate_inline(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max_chars).collect();
+        out.push('…');
+        out
     }
 }
 
@@ -1010,8 +1221,8 @@ pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
                     .filter(|s| !s.is_empty());
                 let multi_select = q
                     .get("multiSelect")
-                    .or_else(|| q.get("multi_select"))
                     .and_then(Value::as_bool)
+                    .or_else(|| q.get("multi_select").and_then(Value::as_bool))
                     .unwrap_or(false);
                 let q_options = q
                     .get("options")
@@ -1054,9 +1265,24 @@ pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
 /// `session/set_config_option` response, or `config_option_update` notification.
 #[must_use]
 pub fn parse_config_options(payload: &Value) -> Vec<SessionConfigOption> {
+    if let Some(method) = payload.get("method").and_then(Value::as_str)
+        && method != "session/update"
+    {
+        return Vec::new();
+    }
     let container = payload
         .get("result")
-        .or_else(|| payload.get("params").and_then(|p| p.get("update")))
+        .filter(|v| v.is_object())
+        .or_else(|| {
+            let update = payload.get("params")?.get("update")?;
+            if let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str)
+                && kind != "config_option_update"
+                && kind != "current_mode_update"
+            {
+                return None;
+            }
+            Some(update)
+        })
         .unwrap_or(payload);
 
     if let Some(arr) = container.get("configOptions").and_then(Value::as_array) {
@@ -1073,23 +1299,7 @@ pub fn parse_config_options(payload: &Value) -> Vec<SessionConfigOption> {
                 let options = item
                     .get("options")
                     .and_then(Value::as_array)
-                    .map_or_default(|opts| {
-                        opts.iter()
-                            .filter_map(|opt| {
-                                let value = opt.get("value")?.as_str()?.to_owned();
-                                let opt_name = opt.get("name")?.as_str()?.to_owned();
-                                let description = opt
-                                    .get("description")
-                                    .and_then(Value::as_str)
-                                    .map(ToOwned::to_owned);
-                                Some(ConfigChoice {
-                                    value,
-                                    name: opt_name,
-                                    description,
-                                })
-                            })
-                            .collect()
-                    });
+                    .map_or_default(|opts| parse_config_choices(opts));
                 Some(SessionConfigOption {
                     id,
                     name,
@@ -1105,6 +1315,32 @@ pub fn parse_config_options(payload: &Value) -> Vec<SessionConfigOption> {
     }
 
     parse_legacy_models_and_modes(container)
+}
+
+fn parse_config_choices(opts: &[Value]) -> Vec<ConfigChoice> {
+    let mut out = Vec::new();
+    for opt in opts {
+        if let Some(group_opts) = opt.get("options").and_then(Value::as_array) {
+            out.extend(parse_config_choices(group_opts));
+            continue;
+        }
+        let Some(value) = opt.get("value").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(opt_name) = opt.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let description = opt
+            .get("description")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        out.push(ConfigChoice {
+            value: value.to_owned(),
+            name: opt_name.to_owned(),
+            description,
+        });
+    }
+    out
 }
 
 fn parse_legacy_models_and_modes(container: &Value) -> Vec<SessionConfigOption> {
@@ -1203,12 +1439,12 @@ pub fn parse_context_usage(payload: &Value) -> Option<ContextUsage> {
     let usage = payload.get("result").and_then(|r| r.get("usage"))?;
     let used = usage
         .get("totalTokens")
-        .or_else(|| usage.get("inputTokens"))
-        .and_then(Value::as_u64)?;
+        .and_then(Value::as_u64)
+        .or_else(|| usage.get("inputTokens").and_then(Value::as_u64))?;
     let max = usage
         .get("contextWindow")
-        .or_else(|| usage.get("size"))
         .and_then(Value::as_u64)
+        .or_else(|| usage.get("size").and_then(Value::as_u64))
         .unwrap_or(0);
     Some(ContextUsage {
         used_tokens: used,
@@ -1228,8 +1464,8 @@ pub fn parse_session_list(response: &Value) -> Vec<SessionSummary> {
                 .filter_map(|item| {
                     let id = item
                         .get("sessionId")
-                        .or_else(|| item.get("id"))
-                        .and_then(Value::as_str)?
+                        .and_then(Value::as_str)
+                        .or_else(|| item.get("id").and_then(Value::as_str))?
                         .to_owned();
                     let title = item
                         .get("title")
@@ -1497,5 +1733,173 @@ mod tests {
         .expect("valid json");
         assert_eq!(resp["result"]["outcome"]["optionId"], "proceed_once");
         assert_eq!(resp["result"]["answers"]["0"], "~/.bashrc (Recommended)");
+    }
+
+    #[test]
+    fn rejects_ndjson_smuggling_and_compacts_multiline_json() {
+        // Two JSON objects separated by newline must be rejected.
+        assert!(
+            normalize_inbound_message(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$/ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\"}"
+            )
+            .is_none()
+        );
+        // Pretty-printed single JSON object is safely compacted to one line.
+        let pretty = "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"$/ping\"\n}";
+        let normalized = normalize_inbound_message(pretty).expect("compacted json");
+        assert!(!normalized.contains('\n'));
+        assert!(!normalized.contains('\r'));
+    }
+
+    #[test]
+    fn rejects_invalid_ping_ids() {
+        assert!(try_handle_ping(r#"{"jsonrpc":"2.0","method":"$/ping","id":null}"#).is_none());
+        assert!(try_handle_ping(r#"{"jsonrpc":"2.0","method":"$/ping","id":true}"#).is_none());
+        assert!(try_handle_ping(r#"{"jsonrpc":"2.0","method":"$/ping","id":[1]}"#).is_none());
+        assert!(try_handle_ping(r#"{"jsonrpc":"2.0","method":"$/ping","id":"abc"}"#).is_some());
+    }
+
+    #[test]
+    fn pairing_uri_handles_fragments_plus_schemes_and_redacts_debug() {
+        let parsed = PairingUri::parse_uri(
+            "redstart://connect?url=wss%3A%2F%2Fhost.ts.net%2Facp&token=a+b%2Bc&name=&cwd=#frag",
+        )
+        .expect("valid uri");
+        assert_eq!(parsed.url, "wss://host.ts.net/acp");
+        assert_eq!(parsed.token.as_deref(), Some("a+b+c"));
+        assert_eq!(parsed.name, None);
+        assert_eq!(parsed.cwd, None);
+
+        let dbg = format!("{parsed:?}");
+        assert!(!dbg.contains("a+b+c"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        // Non-ws scheme must be rejected.
+        assert!(
+            PairingUri::parse_uri("redstart://connect?url=https%3A%2F%2Fevil.example").is_none()
+        );
+    }
+
+    #[test]
+    fn parses_grouped_config_options_and_null_fallbacks() {
+        let grouped = json!({
+            "result": {
+                "configOptions": [{
+                    "id": "model",
+                    "name": "Model",
+                    "currentValue": "g3",
+                    "options": [{
+                        "group": "gemini",
+                        "name": "Gemini",
+                        "options": [
+                            { "value": "g3", "name": "Gemini 3" }
+                        ]
+                    }]
+                }]
+            }
+        });
+        let opts = parse_config_options(&grouped);
+        assert_eq!(opts.len(), 1);
+        assert_eq!(opts[0].options.len(), 1);
+        assert_eq!(opts[0].options[0].value, "g3");
+
+        let usage = parse_context_usage(&json!({
+            "result": { "usage": { "totalTokens": null, "inputTokens": 420, "contextWindow": null, "size": 1000 } }
+        }))
+        .expect("usage");
+        assert_eq!(usage.used_tokens, 420);
+        assert_eq!(usage.max_tokens, 1000);
+
+        let sessions = parse_session_list(&json!({
+            "result": { "sessions": [{ "sessionId": null, "id": "s-42", "title": "T" }] }
+        }));
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "s-42");
+    }
+
+    #[test]
+    fn partial_tool_call_update_preserves_absent_fields_and_bounds_diffs() {
+        let partial = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-1",
+                    "status": "completed",
+                    "content": [{
+                        "type": "diff",
+                        "path": "big.min.js",
+                        "oldText": "x".repeat(50_000),
+                        "newText": "y".repeat(50_000)
+                    }]
+                }
+            }
+        });
+        let parsed = parse_tool_call_update(&partial).expect("parsed");
+        assert_eq!(parsed.title, "");
+        assert_eq!(parsed.status, "completed");
+        assert!(parsed.detail.as_ref().expect("detail").len() < 4500);
+    }
+
+    #[test]
+    fn formats_structured_tool_json_as_readable_kv_lines() {
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-2",
+                    "title": "Run update_steps",
+                    "kind": "other",
+                    "rawInput": {
+                        "steps": [
+                            { "status": "in_progress", "title": "Audit codebase" },
+                            { "status": "pending", "title": "Fix issues" }
+                        ]
+                    }
+                }
+            }
+        });
+        let parsed = parse_tool_call_update(&notif).expect("parsed");
+        let detail = parsed.detail.expect("detail");
+        assert!(detail.contains("steps:"));
+        assert!(detail.contains("status: in_progress"));
+        assert!(detail.contains("title: Audit codebase"));
+        assert!(!detail.starts_with('{'));
+    }
+
+    #[test]
+    fn summarizes_inline_image_content_blocks_in_tool_calls() {
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-img",
+                    "title": "File assets/icon.png",
+                    "kind": "read",
+                    "status": "completed",
+                    "content": [{
+                        "type": "content",
+                        "content": {
+                            "type": "image",
+                            "mimeType": "image/png",
+                            "data": "iVBORw0KGgo="
+                        }
+                    }]
+                }
+            }
+        });
+        let parsed = parse_tool_call_update(&notif).expect("parsed");
+        assert_eq!(
+            parsed.detail.as_deref(),
+            Some("Showing binary file of type image/png")
+        );
     }
 }

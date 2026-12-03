@@ -1,0 +1,275 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Duration;
+
+use redstart_protocol::{
+    build_initialize_request, build_list_sessions_request, build_new_session_request,
+    build_prompt_request, format_rpc_error, parse_agent_capabilities, parse_agent_info,
+    parse_available_commands, parse_config_options, parse_context_usage, parse_permission_request,
+    parse_plan_update, parse_session_info_update, parse_session_list, parse_session_text_delta,
+    parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
+};
+use serde_json::Value;
+
+use crate::agent::AgentHandle;
+use crate::registry::AgentSpec;
+
+/// Compatibility probe outcome for a single ACP agent CLI.
+#[derive(Debug, Clone)]
+pub struct ProbeReport {
+    pub agent_id: String,
+    pub label: String,
+    pub command: String,
+    pub initialized: bool,
+    pub agent_info: Option<String>,
+    pub load_session: bool,
+    pub list_sessions_ok: Option<usize>,
+    pub new_session_ok: bool,
+    pub config_option_count: usize,
+    pub prompt_ok: Option<bool>,
+    pub unknown_updates: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+impl ProbeReport {
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.initialized
+            && self.new_session_ok
+            && self.prompt_ok != Some(false)
+            && self.errors.is_empty()
+    }
+}
+
+/// Runs a live end-to-end ACP protocol compatibility check against `spec` using Redstart's real
+/// `AgentHandle` supervisor and `redstart-protocol` parsers.
+#[allow(clippy::too_many_lines)]
+pub async fn probe_agent_spec(
+    spec: &AgentSpec,
+    cwd: &Path,
+    run_prompt: bool,
+    timeout: Duration,
+) -> ProbeReport {
+    let mut report = ProbeReport {
+        agent_id: spec.id.clone(),
+        label: spec.label.clone(),
+        command: spec.command_summary(),
+        initialized: false,
+        agent_info: None,
+        load_session: false,
+        list_sessions_ok: None,
+        new_session_ok: false,
+        config_option_count: 0,
+        prompt_ok: None,
+        unknown_updates: Vec::new(),
+        errors: Vec::new(),
+    };
+
+    let handle = AgentHandle::spawn(
+        spec.command.clone(),
+        spec.args.clone(),
+        Some(cwd.to_path_buf()),
+    );
+    let mut rx = handle.subscribe();
+    let mut unknown = BTreeSet::new();
+
+    // 1. initialize
+    let init_id = 101u64;
+    if let Err(err) = handle
+        .send_line(build_initialize_request(
+            init_id,
+            "redstart-probe",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .await
+    {
+        report.errors.push(format!("initialize send failed: {err}"));
+        handle.shutdown();
+        return report;
+    }
+
+    let init_resp = match wait_for_response(&mut rx, init_id, timeout, &mut unknown).await {
+        Ok(v) => v,
+        Err(msg) => {
+            report.errors.push(format!("initialize: {msg}"));
+            handle.shutdown();
+            return report;
+        }
+    };
+
+    if let Some(err) = init_resp.get("error").filter(|e| !e.is_null()) {
+        report
+            .errors
+            .push(format!("initialize error: {}", format_rpc_error(err)));
+        handle.shutdown();
+        return report;
+    }
+
+    report.initialized = true;
+    report.agent_info = parse_agent_info(&init_resp).map(|i| format!("{} {}", i.name, i.version));
+    let caps = parse_agent_capabilities(&init_resp);
+    report.load_session = caps.load_session;
+
+    // 2. session/list (when advertised)
+    if caps.list_sessions {
+        let list_id = 102u64;
+        if handle
+            .send_line(build_list_sessions_request(list_id))
+            .await
+            .is_ok()
+        {
+            match wait_for_response(&mut rx, list_id, timeout, &mut unknown).await {
+                Ok(resp) if resp.get("error").is_none_or(Value::is_null) => {
+                    report.list_sessions_ok = Some(parse_session_list(&resp).len());
+                }
+                Ok(resp) => {
+                    let msg = resp
+                        .get("error")
+                        .map_or_else(|| "unknown error".to_owned(), format_rpc_error);
+                    report.errors.push(format!("session/list: {msg}"));
+                }
+                Err(msg) => report.errors.push(format!("session/list: {msg}")),
+            }
+        }
+    }
+
+    // 3. session/new + configOptions parsing
+    let new_id = 103u64;
+    let cwd_str = cwd.display().to_string();
+    if let Err(err) = handle
+        .send_line(build_new_session_request(new_id, &cwd_str))
+        .await
+    {
+        report
+            .errors
+            .push(format!("session/new send failed: {err}"));
+        handle.shutdown();
+        return report;
+    }
+
+    let new_resp = match wait_for_response(&mut rx, new_id, timeout, &mut unknown).await {
+        Ok(v) => v,
+        Err(msg) => {
+            report.errors.push(format!("session/new: {msg}"));
+            handle.shutdown();
+            return report;
+        }
+    };
+    if let Some(err) = new_resp.get("error").filter(|e| !e.is_null()) {
+        report
+            .errors
+            .push(format!("session/new error: {}", format_rpc_error(err)));
+        handle.shutdown();
+        return report;
+    }
+    let session_id = new_resp
+        .get("result")
+        .and_then(|r| r.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    if let Some(sid) = session_id {
+        report.new_session_ok = true;
+        report.config_option_count = parse_config_options(&new_resp).len();
+
+        // 4. Optional live prompt streaming probe
+        if run_prompt {
+            let prompt_id = 104u64;
+            if handle
+                .send_line(build_prompt_request(
+                    prompt_id,
+                    &sid,
+                    "Reply with the single word OK.",
+                ))
+                .await
+                .is_ok()
+            {
+                match wait_for_response(&mut rx, prompt_id, timeout, &mut unknown).await {
+                    Ok(resp) if resp.get("error").is_none_or(Value::is_null) => {
+                        let _ = parse_stop_reason(&resp);
+                        report.prompt_ok = Some(true);
+                    }
+                    Ok(resp) => {
+                        let msg = resp
+                            .get("error")
+                            .map_or_else(|| "unknown error".to_owned(), format_rpc_error);
+                        report.errors.push(format!("session/prompt: {msg}"));
+                        report.prompt_ok = Some(false);
+                    }
+                    Err(msg) => {
+                        report.errors.push(format!("session/prompt: {msg}"));
+                        report.prompt_ok = Some(false);
+                    }
+                }
+            }
+        }
+    } else {
+        report
+            .errors
+            .push("session/new response missing result.sessionId".to_owned());
+    }
+
+    report.unknown_updates = unknown.into_iter().collect();
+    handle.shutdown();
+    report
+}
+
+async fn wait_for_response(
+    rx: &mut tokio::sync::broadcast::Receiver<crate::agent::OutboundFrame>,
+    expected_id: u64,
+    timeout: Duration,
+    unknown_updates: &mut BTreeSet<String>,
+) -> Result<Value, String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(format!("timed out after {}s", timeout.as_secs()));
+        }
+        match tokio::time::timeout(deadline - now, rx.recv()).await {
+            Ok(Ok(frame)) => {
+                let Ok(val) = serde_json::from_str::<Value>(&frame.line) else {
+                    continue;
+                };
+                if val.get("method").is_none()
+                    && val.get("id").and_then(Value::as_u64) == Some(expected_id)
+                {
+                    return Ok(val);
+                }
+                inspect_notification(&val, unknown_updates);
+            }
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                return Err("agent stdout stream closed".to_owned());
+            }
+            Err(_) => {
+                return Err(format!("timed out after {}s", timeout.as_secs()));
+            }
+        }
+    }
+}
+
+fn inspect_notification(val: &Value, unknown_updates: &mut BTreeSet<String>) {
+    if parse_session_text_delta(val).is_some()
+        || parse_user_text_delta(val).is_some()
+        || parse_session_thought_delta(val).is_some()
+        || parse_tool_call_update(val).is_some()
+        || parse_plan_update(val).is_some()
+        || parse_available_commands(val).is_some()
+        || parse_session_info_update(val).is_some()
+        || parse_context_usage(val).is_some()
+        || parse_permission_request(val).is_some()
+        || !parse_config_options(val).is_empty()
+    {
+        return;
+    }
+    if let Some(kind) = val
+        .get("params")
+        .and_then(|p| p.get("update"))
+        .and_then(|u| u.get("sessionUpdate"))
+        .and_then(Value::as_str)
+    {
+        unknown_updates.insert(kind.to_owned());
+    } else if let Some(method) = val.get("method").and_then(Value::as_str) {
+        unknown_updates.insert(method.to_owned());
+    }
+}

@@ -6,8 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -80,6 +78,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.core.content.ContextCompat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -160,7 +159,19 @@ class MainActivity : ComponentActivity() {
         RedstartNotifications.clearCompletionNotification(this)
     }
 
+    override fun onPause() {
+        if (volumeKeyPttActive) {
+            volumeKeyPttActive = false
+            vm.stopPushToTalk()
+        }
+        super.onPause()
+    }
+
     override fun onStop() {
+        if (volumeKeyPttActive) {
+            volumeKeyPttActive = false
+            vm.stopPushToTalk()
+        }
         TurnActionBridge.isAppInForeground = false
         super.onStop()
     }
@@ -209,7 +220,7 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         val data = intent.dataString
         if (data != null && data.startsWith("redstart://connect")) {
-            vm.applyPairingPayload(data)
+            vm.handleExternalPairingUri(data)
             return
         }
         if (data != null && data.startsWith("redstart://trigger")) {
@@ -262,14 +273,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun isVpnActive(context: Context): Boolean {
-    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        ?: return false
-    val active = cm.activeNetwork ?: return false
-    val caps = cm.getNetworkCapabilities(active) ?: return false
-    return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RedstartApp(
@@ -295,33 +298,39 @@ fun RedstartApp(
             vm.attachImageUri(uri)
         }
     }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingCameraForOcr by remember { mutableStateOf(false) }
+    var pendingCameraUriString by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraForOcr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
-        val uri = pendingCameraUri
+        val uri = pendingCameraUriString?.let { Uri.parse(it) }
         val forOcr = pendingCameraForOcr
-        pendingCameraUri = null
+        pendingCameraUriString = null
         pendingCameraForOcr = false
         if (success && uri != null) {
             if (forOcr) {
                 scope.launch {
-                    DeviceCaptureHelpers.recognizeTextFromUri(context, uri)
-                        .onSuccess { extracted ->
-                            if (extracted.isNotBlank()) {
-                                vm.appendDraftText(extracted)
-                            } else {
-                                vm.showTransientBanner("No text detected in photo")
+                    try {
+                        DeviceCaptureHelpers.recognizeTextFromUri(context, uri)
+                            .onSuccess { extracted ->
+                                if (extracted.isNotBlank()) {
+                                    vm.appendDraftText(extracted)
+                                } else {
+                                    vm.showTransientBanner("No text detected in photo")
+                                }
                             }
-                        }
-                        .onFailure { err ->
-                            vm.showTransientBanner("OCR failed: ${err.message ?: "unknown error"}")
-                        }
+                            .onFailure { err ->
+                                vm.showTransientBanner("OCR failed: ${err.message ?: "unknown error"}")
+                            }
+                    } finally {
+                        DeviceCaptureHelpers.deleteCaptureUri(context, uri)
+                    }
                 }
             } else {
                 vm.attachImageUri(uri)
             }
+        } else if (uri != null) {
+            DeviceCaptureHelpers.deleteCaptureUri(context, uri)
         }
     }
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -329,7 +338,7 @@ fun RedstartApp(
     ) { granted ->
         if (granted) {
             val uri = DeviceCaptureHelpers.createCameraCaptureUri(context)
-            pendingCameraUri = uri
+            pendingCameraUriString = uri.toString()
             cameraLauncher.launch(uri)
         } else {
             pendingCameraForOcr = false
@@ -370,7 +379,7 @@ fun RedstartApp(
         ) == PackageManager.PERMISSION_GRANTED
         if (hasCamera) {
             val uri = DeviceCaptureHelpers.createCameraCaptureUri(context)
-            pendingCameraUri = uri
+            pendingCameraUriString = uri.toString()
             cameraLauncher.launch(uri)
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -429,15 +438,6 @@ fun RedstartApp(
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
-    LaunchedEffect(state.pendingPhoneUrl) {
-        val url = state.pendingPhoneUrl
-        if (!url.isNullOrBlank()) {
-            vm.consumePhoneUrl()
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            }
-        }
-    }
     LaunchedEffect(state.pendingQuickVoice, state.isConnected, state.sessionId) {
         if (state.pendingQuickVoice && state.isConnected && state.sessionId != null) {
             vm.consumeQuickVoice()
@@ -473,7 +473,10 @@ fun RedstartApp(
         }.getOrNull() ?: "0.1.0"
     }
 
-    val showVpnHint = state.url.contains(".ts.net") && !isVpnActive(context)
+    val showTailscaleCard = !state.isConnected &&
+        state.url.isNotBlank() &&
+        !state.isVpnActive &&
+        (state.needsTailscaleReminder || TailscaleDetector.isTailscaleUrl(state.url))
     val isDark = when (state.themePreference) {
         ThemePreference.SYSTEM -> isSystemInDarkTheme()
         ThemePreference.LIGHT -> false
@@ -908,25 +911,134 @@ fun RedstartApp(
                 onDismissRequest = vm::dismissErrorDialog,
                 title = { Text("Connection Error") },
                 text = {
-                    SelectionContainer {
-                        Text(errorText, style = MaterialTheme.typography.bodySmall)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!state.isVpnActive &&
+                            (TailscaleDetector.isTailscaleUrl(state.url) || TailscaleDetector.isLikelyUnreachableError(errorText))
+                        ) {
+                            Text(
+                                text = "Tailscale VPN appears disconnected. Connect to Tailscale first, then retry.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        SelectionContainer {
+                            Text(errorText, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 },
                 confirmButton = {
-                    TextButton(
-                        onClick = {
-                            vm.dismissErrorDialog()
-                            if (state.url.isNotBlank()) {
-                                vm.connect(state.url, state.cwd)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (!state.isVpnActive) {
+                            TextButton(
+                                onClick = {
+                                    vm.dismissErrorDialog()
+                                    TailscaleVpnMonitor.openTailscaleOrVpnSettings(context)
+                                },
+                            ) {
+                                Text("Open Tailscale")
                             }
-                        },
-                    ) {
-                        Text("Retry")
+                        }
+                        TextButton(
+                            onClick = {
+                                vm.dismissErrorDialog()
+                                if (state.url.isNotBlank()) {
+                                    vm.connect(state.url, state.cwd, preferredSessionId = state.sessionId)
+                                }
+                            },
+                        ) {
+                            Text("Retry")
+                        }
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = vm::dismissErrorDialog) {
                         Text("Dismiss")
+                    }
+                },
+            )
+        }
+
+        state.pendingPhoneUrl?.let { remoteUrl ->
+            AlertDialog(
+                onDismissRequest = vm::consumePhoneUrl,
+                title = { Text("Open Link from Workstation?") },
+                text = {
+                    Text(
+                        text = remoteUrl,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            vm.consumePhoneUrl()
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(remoteUrl)))
+                            }
+                        },
+                    ) {
+                        Text("Open")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = vm::consumePhoneUrl) {
+                        Text("Dismiss")
+                    }
+                },
+            )
+        }
+
+        state.pendingPairingConfirmation?.let { req ->
+            AlertDialog(
+                onDismissRequest = vm::dismissPendingPairing,
+                title = { Text("Connect to Server?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Host: ${req.name}", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = req.url,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                        Text("Workspace: ${req.cwd}", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = vm::confirmPendingPairing) {
+                        Text("Connect")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = vm::dismissPendingPairing) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
+
+        state.pendingTriggerConfirmation?.let { trigger ->
+            AlertDialog(
+                onDismissRequest = vm::dismissPendingTrigger,
+                title = { Text(if (trigger.autoSend) "Run Trigger Prompt?" else "Apply Trigger?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        trigger.agent?.let { Text("Agent: $it", style = MaterialTheme.typography.bodySmall) }
+                        trigger.cwd?.let { Text("Workspace: $it", style = MaterialTheme.typography.bodySmall) }
+                        trigger.prompt?.let {
+                            Text(
+                                text = it.take(400),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = vm::confirmPendingTrigger) {
+                        Text(if (trigger.autoSend) "Send" else "Apply")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = vm::dismissPendingTrigger) {
+                        Text("Cancel")
                     }
                 },
             )
@@ -986,7 +1098,6 @@ fun RedstartApp(
                     },
                     actions = {
                         if (state.isConnected) {
-                            val hasDirty = (state.gitStatus?.files?.size ?: 0) > 0
                             IconButton(
                                 onClick = {
                                     workspaceInitialTab = 0
@@ -997,7 +1108,7 @@ fun RedstartApp(
                                 Icon(
                                     imageVector = Icons.Default.FolderOpen,
                                     contentDescription = "Workspace & host inspector",
-                                    tint = if (hasDirty) {
+                                    tint = if (showWorkspaceSheet) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -1019,12 +1130,31 @@ fun RedstartApp(
                                         cwd = state.cwd,
                                         items = state.items,
                                     )
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, title)
-                                        putExtra(Intent.EXTRA_TEXT, markdown)
+                                    runCatching {
+                                        val shareIntent = if (markdown.length > 100_000) {
+                                            val exportDir = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
+                                            val exportFile = java.io.File(exportDir, "redstart-transcript-${System.currentTimeMillis()}.md")
+                                            exportFile.writeText(markdown)
+                                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                exportFile,
+                                            )
+                                            Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/markdown"
+                                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                        } else {
+                                            Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                                putExtra(Intent.EXTRA_TEXT, markdown)
+                                            }
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Export transcript"))
                                     }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Export transcript"))
                                 },
                             ) {
                                 Icon(
@@ -1066,21 +1196,55 @@ fun RedstartApp(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (showVpnHint) {
+                if (showTailscaleCard) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = MaterialTheme.shapes.small,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = "Tailscale VPN doesn't appear active. Turn on Tailscale to reach .ts.net hosts.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(10.dp),
-                        )
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Connect to Tailscale first",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                text = "Tailscale VPN doesn't appear connected on this device. Turn on Tailscale to reach ${state.hostName} — Redstart will reconnect automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f),
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Button(
+                                    onClick = { TailscaleVpnMonitor.openTailscaleOrVpnSettings(context) },
+                                ) {
+                                    Text("Open Tailscale")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        vm.connect(
+                                            url = state.url,
+                                            cwd = state.cwd,
+                                            token = state.token,
+                                            hostName = state.hostName,
+                                            preferredSessionId = state.sessionId,
+                                        )
+                                    },
+                                ) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
                     }
                 }
 
-                if (!state.isConnected && state.url.isNotBlank() && !state.showConnectionEditor) {
+                if (!state.isConnected && state.url.isNotBlank() && !state.showConnectionEditor && !showTailscaleCard) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = MaterialTheme.shapes.small,
@@ -1143,7 +1307,7 @@ fun RedstartApp(
                             mcpServersInput = it
                             vm.updateMcpServers(it)
                         },
-                        onConnect = { vm.connect(urlInput, cwdInput) },
+                        onConnect = { vm.connectFromSettings(urlInput, cwdInput) },
                         onScanQr = {
                             vm.toggleConnectionEditor()
                             onScanQr()
@@ -1256,7 +1420,23 @@ fun RedstartApp(
                                             null
                                         },
                                     )
-                                    is TimelineItem.Tool -> ToolCallCard(item)
+                                    is TimelineItem.Tool -> {
+                                        val loadMedia: suspend (String, String) -> ByteArray? = remember(state.url, state.token) {
+                                            { mediaCwd, mediaPath ->
+                                                WorkspaceClient.fetchRawMedia(
+                                                    wsUrl = state.url,
+                                                    token = state.token?.ifBlank { null },
+                                                    cwd = mediaCwd,
+                                                    path = mediaPath,
+                                                )
+                                            }
+                                        }
+                                        ToolCallCard(
+                                            item = item,
+                                            sessionCwd = state.cwd,
+                                            loadMediaBytes = loadMedia,
+                                        )
+                                    }
                                     is TimelineItem.Permission -> PermissionRequestCard(
                                         item = item,
                                         onRespond = { reqId, opt, answers ->

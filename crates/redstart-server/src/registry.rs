@@ -2,10 +2,38 @@ use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::agent::AgentHandle;
+
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(15);
+
+const RESERVED_AGENT_IDS: &[&str] = &[
+    "ui",
+    "pair",
+    "pair.svg",
+    "agents",
+    "mcp",
+    "healthz",
+    "ws",
+    "acp",
+    "api",
+    "assets",
+    "workspace",
+    "host",
+    "favicon.ico",
+];
+
+fn is_valid_agent_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && !RESERVED_AGENT_IDS.contains(&id)
+}
 
 /// Static definition of a configured ACP agent backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +54,8 @@ impl AgentSpec {
             Some((id, label)) => (id.trim(), label.trim()),
             None => (lhs.trim(), lhs.trim()),
         };
-        if raw_id.is_empty() {
+        let normalized_id = raw_id.to_ascii_lowercase();
+        if !is_valid_agent_id(&normalized_id) {
             return None;
         }
         let mut parts = rhs.split_whitespace();
@@ -38,7 +67,7 @@ impl AgentSpec {
             raw_label.to_owned()
         };
         Some(Self {
-            id: raw_id.to_ascii_lowercase(),
+            id: normalized_id,
             label,
             command,
             args,
@@ -261,13 +290,14 @@ pub struct AgentRegistry {
     default_cwd: Option<PathBuf>,
     specs: Arc<Mutex<Vec<AgentSpec>>>,
     handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
+    last_discover: Arc<Mutex<Option<Instant>>>,
 }
 
 impl AgentRegistry {
     /// Creates a registry from a single already-spawned `AgentHandle` (preserves backwards compatibility).
     #[must_use]
     pub fn single(id: impl Into<String>, label: impl Into<String>, handle: AgentHandle) -> Self {
-        let id = id.into();
+        let id = id.into().to_ascii_lowercase();
         let label = label.into();
         let spec = AgentSpec {
             id: id.clone(),
@@ -284,6 +314,7 @@ impl AgentRegistry {
             default_cwd: None,
             specs: Arc::new(Mutex::new(vec![spec])),
             handles: Arc::new(Mutex::new(map)),
+            last_discover: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -293,7 +324,7 @@ impl AgentRegistry {
     /// on `/agents` queries and `/acp/{agent}` connections without restarting the server.
     #[must_use]
     pub fn from_specs(
-        specs: Vec<AgentSpec>,
+        mut specs: Vec<AgentSpec>,
         auto_discover: bool,
         default_cwd: Option<PathBuf>,
     ) -> Self {
@@ -301,6 +332,9 @@ impl AgentRegistry {
             !specs.is_empty(),
             "AgentRegistry requires at least one AgentSpec"
         );
+        for spec in &mut specs {
+            spec.id = spec.id.to_ascii_lowercase();
+        }
         let default_spec = &specs[0];
         let default_id = default_spec.id.clone();
         let default_handle = AgentHandle::spawn(
@@ -316,13 +350,26 @@ impl AgentRegistry {
             default_cwd,
             specs: Arc::new(Mutex::new(specs)),
             handles: Arc::new(Mutex::new(map)),
+            last_discover: Arc::new(Mutex::new(Some(Instant::now()))),
         }
     }
 
-    fn refresh_discovered(&self) {
+    fn refresh_discovered(&self, force: bool) {
         if !self.auto_discover {
             return;
         }
+        let mut last = self
+            .last_discover
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !force
+            && let Some(prev) = *last
+            && prev.elapsed() < DISCOVERY_CACHE_TTL
+        {
+            return;
+        }
+        *last = Some(Instant::now());
+        drop(last);
         let discovered = discover_local_agents(self.default_cwd.as_ref());
         let mut specs_guard = self
             .specs
@@ -356,7 +403,7 @@ impl AgentRegistry {
             }
         }
 
-        self.refresh_discovered();
+        self.refresh_discovered(false);
 
         let spec = {
             let specs_guard = self
@@ -393,7 +440,7 @@ impl AgentRegistry {
     /// Returns metadata for all configured and discovered agents, suitable for `GET /agents`.
     #[must_use]
     pub fn list_agents(&self) -> AgentsResponse {
-        self.refresh_discovered();
+        self.refresh_discovered(false);
         let specs_snapshot = {
             self.specs
                 .lock()

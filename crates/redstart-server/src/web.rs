@@ -192,7 +192,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             strong { "Pair Android Phone" }
                         }
                         p class="rs-muted" { "Scan with the Redstart Android app to connect your phone, or continue straight into the Web UI." }
-                        img src=(format!("{base_prefix}/pair.svg")) alt="Redstart Pairing QR" style="width: 260px; height: 260px; border-radius: 0.75rem; background: #fff; padding: 0.5rem;";
+                        img id="rs-pair-qr-img" alt="Redstart Pairing QR" style="width: 260px; height: 260px; border-radius: 0.75rem; background: #fff; padding: 0.5rem;";
                         footer style="display: flex; justify-content: center; margin-top: 0.75rem;" {
                             button type="button" class="rs-primary-btn" style="width: auto; padding: 0.45rem 1.2rem;" id="rs-pair-done" { "Continue to Web UI" }
                         }
@@ -591,7 +591,7 @@ const WEB_UI_JS: &str = r#"
     slashCommands: [],
     dirListing: null,
     ws: null,
-    rpcId: 1,
+    rpcId: Math.floor(Math.random() * 1_000_000_000) + 1,
     pendingRpc: new Map(),
     isReplaying: false,
     renderRaf: null,
@@ -627,18 +627,31 @@ const WEB_UI_JS: &str = r#"
   };
 
   async function apiGet(path) {
-    const res = await fetch(withToken(basePrefix + path), { headers: authHeaders() });
+    const res = await fetch(basePrefix + path, { headers: authHeaders() });
     if (!res.ok) throw new Error(`${res.status}`);
     return res.json();
   }
   async function apiPost(path, body) {
-    const res = await fetch(withToken(basePrefix + path), {
+    const res = await fetch(basePrefix + path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`${res.status}`);
     return res.json();
+  }
+  async function loadAuthImageInto(imgEl, path) {
+    try {
+      const res = await fetch(basePrefix + path, { headers: authHeaders() });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      if (imgEl.dataset.blobUrl) {
+        try { URL.revokeObjectURL(imgEl.dataset.blobUrl); } catch {}
+      }
+      imgEl.dataset.blobUrl = objUrl;
+      imgEl.src = objUrl;
+    } catch {}
   }
 
   function wsUrlForAgent(agentId) {
@@ -676,27 +689,42 @@ const WEB_UI_JS: &str = r#"
 
   function safeUrl(raw) {
     const u = String(raw || '').trim();
-    if (/^(https?:|mailto:|data:image\/|\/)/i.test(u)) return u;
+    if (!u || /[\x00-\x1f\s]/.test(u)) return '';
+    if (/^(https?:|mailto:|data:image\/(png|jpeg|jpg|gif|webp);base64,|\/(?!\/))/i.test(u)) return u;
     return '';
   }
 
   function renderInlineMd(s) {
-    let out = escapeHtml(s);
-    out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
+    const tokens = [];
+    const stash = (html) => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `\u0000T${idx}\u0000`;
+    };
+    let raw = String(s || '').replace(/\u0000/g, '');
+    // Extract code spans, images, and links into inert placeholders BEFORE emphasis formatting
+    // so link/image/emphasis passes can never nest into or break HTML attributes.
+    raw = raw.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+    raw = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
       const safe = safeUrl(url);
-      return safe ? `<img src="${escapeHtml(safe)}" alt="${alt}" loading="lazy">` : alt;
+      return safe
+        ? stash(`<img src="${escapeHtml(safe)}" alt="${escapeHtml(alt)}" loading="lazy">`)
+        : escapeHtml(alt);
     });
-    out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    raw = raw.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
       const safe = safeUrl(url);
-      return safe ? `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+      return safe
+        ? stash(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
+        : escapeHtml(label);
     });
-    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+    let out = escapeHtml(raw);
     out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+    out = out.replace(/\*\*([^*]+)\*\*\*/g, '<strong>$1</strong>*');
     out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
     out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
     out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-    return out;
+    return out.replace(/\u0000T(\d+)\u0000/g, (_, i) => tokens[Number(i)] || '');
   }
 
   function splitTableCells(line) {
@@ -908,7 +936,21 @@ const WEB_UI_JS: &str = r#"
         const icon = item.status === 'completed'
           ? `<span style="color:#4ade80">${lucideSvg('checkCircle', 14)}</span>`
           : `<span style="color:var(--rs-accent)">${lucideSvg('chevronRight', 14)}</span>`;
-        d.innerHTML = `<summary style="display:flex;align-items:center;gap:0.4rem;">${icon}<span>${escapeHtml(item.title)}</span></summary>${item.detail ? `<pre>${escapeHtml(item.detail)}</pre>` : ''}`;
+        const mediaTarget = resolveToolMediaTarget(item.title, item.kind, item.detail, state.cwd);
+        if (mediaTarget) {
+          const badgeHtml = `<span class="rs-mono" style="font-size:0.72rem;color:var(--rs-accent);">${escapeHtml(mediaTarget.badgeLabel)}</span>`;
+          d.innerHTML = `<summary style="display:flex;align-items:center;gap:0.4rem;" title="${escapeHtml(item.title)}">${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(`File ${mediaTarget.fileName}`)}</span>${badgeHtml}</summary><div class="rs-tool-media-slot" style="padding:0.45rem 0.65rem;font-size:0.82rem;"><span class="rs-muted">Expand to load preview…</span></div>`;
+          let loaded = false;
+          d.addEventListener('toggle', () => {
+            if (!d.open || loaded) return;
+            loaded = true;
+            const slot = d.querySelector('.rs-tool-media-slot');
+            if (slot) loadToolMediaPreview(slot, mediaTarget, item.detail || '');
+          });
+        } else {
+          const { badgeHtml, bodyHtml } = renderWellKnownOrDetail(item.title, item.detail, item.rawObj);
+          d.innerHTML = `<summary style="display:flex;align-items:center;gap:0.4rem;">${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.title)}</span>${badgeHtml}</summary>${bodyHtml}`;
+        }
         el.appendChild(d);
       } else if (item.type === 'permission') {
         const div = document.createElement('div');
@@ -927,7 +969,7 @@ const WEB_UI_JS: &str = r#"
               const headerHtml = q.header ? `<span class="rs-branch-pill rs-mono" style="align-self:flex-start">${escapeHtml(q.header)}</span>` : '';
               fs.innerHTML = `${headerHtml}<div><strong>${escapeHtml(q.question)}</strong></div>`;
               const inputType = q.multiSelect ? 'checkbox' : 'radio';
-              const fieldName = `q_${item.requestId}_${qIdx}`;
+              const fieldName = `q_${qIdx}`;
               (q.options || []).forEach((opt, oIdx) => {
                 const lbl = document.createElement('label');
                 lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.5rem;padding:0.4rem 0.55rem;border:1px solid var(--rs-border);border-radius:0.5rem;cursor:pointer;margin:0;';
@@ -959,7 +1001,7 @@ const WEB_UI_JS: &str = r#"
               ev.preventDefault();
               const answers = {};
               qs.forEach((q, qIdx) => {
-                const fieldName = `q_${item.requestId}_${qIdx}`;
+                const fieldName = `q_${qIdx}`;
                 const checked = Array.from(form.querySelectorAll(`input[name="${fieldName}"]:checked`)).map((el) => {
                   if (el.value === '__other__') {
                     return (form.querySelector(`input[data-other="${qIdx}"]`).value || '').trim();
@@ -1284,12 +1326,12 @@ const WEB_UI_JS: &str = r#"
         continue;
       }
       if (line.startsWith('+')) {
-        rows.push(`<tr class="rs-diff-tr add"><td class="rs-diff-ln"></td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign">+</td><td class="rs-diff-code">${escapeHtml(line.slice(1) || ' ')}</td></tr>`);
+        rows.push(`<tr class="rs-diff-tr add"><td class="rs-diff-ln"></td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign">+</td><td class="rs-diff-code">${highlightLine(line.slice(1) || ' ')}</td></tr>`);
       } else if (line.startsWith('-')) {
-        rows.push(`<tr class="rs-diff-tr del"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">-</td><td class="rs-diff-code">${escapeHtml(line.slice(1) || ' ')}</td></tr>`);
+        rows.push(`<tr class="rs-diff-tr del"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">-</td><td class="rs-diff-code">${highlightLine(line.slice(1) || ' ')}</td></tr>`);
       } else {
         const content = line.startsWith(' ') ? line.slice(1) : line;
-        rows.push(`<tr class="rs-diff-tr"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${escapeHtml(content || ' ')}</td></tr>`);
+        rows.push(`<tr class="rs-diff-tr"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${highlightLine(content || ' ')}</td></tr>`);
       }
     }
     return `<div class="rs-diff-table-wrap"><table class="rs-diff-table"><tbody>${rows.join('')}</tbody></table></div>`;
@@ -1302,7 +1344,17 @@ const WEB_UI_JS: &str = r#"
       bodyHtml: '<div class="rs-muted">Loading commit…</div>',
     });
     const pathParam = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
-    const data = await apiGet(`/workspace/commit?cwd=${encodeURIComponent(state.cwd)}&hash=${encodeURIComponent(hash)}${pathParam}`);
+    let data;
+    try {
+      data = await apiGet(`/workspace/commit?cwd=${encodeURIComponent(state.cwd)}&hash=${encodeURIComponent(hash)}${pathParam}`);
+    } catch (err) {
+      openViewerDialog({
+        title: `Commit ${hash.slice(0, 7)}`,
+        subtitle: 'Error',
+        bodyHtml: `<div class="rs-muted">Failed to load commit (${escapeHtml(err.message || 'error')}).</div>`,
+      });
+      return;
+    }
     const shortHash = data.short_hash || (data.hash || hash).slice(0, 7);
     const fullHash = data.hash || hash;
     const when = data.timestamp ? new Date(data.timestamp * 1000).toLocaleString() : '';
@@ -1539,7 +1591,17 @@ const WEB_UI_JS: &str = r#"
       subtitle: 'Working tree diff',
       bodyHtml: '<div class="rs-muted">Loading diff…</div>',
     });
-    const data = await apiGet(`/workspace/diff?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+    let data;
+    try {
+      data = await apiGet(`/workspace/diff?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+    } catch (err) {
+      openViewerDialog({
+        title: path,
+        subtitle: 'Error',
+        bodyHtml: `<div class="rs-muted">Failed to load diff (${escapeHtml(err.message || 'error')}).</div>`,
+      });
+      return;
+    }
     const parsedFiles = parseUnifiedDiffFiles(data.diff || '');
     const diffHtml = parsedFiles.length
       ? parsedFiles.map((f) => `<div class="rs-diff-file"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left"><span class="rs-diff-file-path">${escapeHtml(f.path)}</span>${f.badge ? `<span class="rs-diff-badge">${escapeHtml(f.badge)}</span>` : ''}</span><span><span class="rs-diff-add">+${f.added}</span> <span class="rs-diff-del">-${f.removed}</span></span></div>${renderStructuredDiffTable(f.lines)}</div>`).join('')
@@ -1568,7 +1630,17 @@ const WEB_UI_JS: &str = r#"
       subtitle: 'Loading file…',
       bodyHtml: '<div class="rs-muted">Loading file…</div>',
     });
-    const data = await apiGet(`/workspace/file?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+    let data;
+    try {
+      data = await apiGet(`/workspace/file?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+    } catch (err) {
+      openViewerDialog({
+        title: path,
+        subtitle: 'Error',
+        bodyHtml: `<div class="rs-muted">Failed to load file (${escapeHtml(err.message || 'error')}).</div>`,
+      });
+      return;
+    }
     const sizeLabel = data.size_bytes >= 1024 ? `${(data.size_bytes / 1024).toFixed(1)} KB` : `${data.size_bytes} B`;
     const metaSub = data.is_binary
       ? `${data.mime_type} · ${sizeLabel}`
@@ -1580,13 +1652,15 @@ const WEB_UI_JS: &str = r#"
     };
 
     if (data.is_binary && data.mime_type.startsWith('image/')) {
-      const rawUrl = withToken(`${basePrefix}/workspace/raw?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+      const rawPath = `/workspace/raw?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`;
       openViewerDialog({
         title: path,
         subtitle: metaSub,
         actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
-        bodyHtml: `<div style="display:flex;justify-content:center;"><img src="${rawUrl}" style="max-width:100%;max-height:72vh;border-radius:0.5rem;"></div>`,
+        bodyHtml: '<div style="display:flex;justify-content:center;"><img id="rs-viewer-raw-img" alt="Preview" style="max-width:100%;max-height:72vh;border-radius:0.5rem;"></div>',
       });
+      const rawImg = $('rs-viewer-raw-img');
+      if (rawImg) loadAuthImageInto(rawImg, rawPath);
       wireCommon();
     } else if (data.is_binary) {
       openViewerDialog({
@@ -1644,7 +1718,10 @@ const WEB_UI_JS: &str = r#"
     return out;
   }
 
-  const DEFAULT_MCP = [{ type: 'http', name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp', headers: [] }];
+  const LOCAL_MCP_URL = (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')
+    ? `${window.location.origin}${basePrefix}/mcp`
+    : 'http://127.0.0.1:9123/mcp';
+  const DEFAULT_MCP = [{ type: 'http', name: 'redstart-server', url: LOCAL_MCP_URL, headers: [] }];
 
   async function selectSession(s, persist = true) {
     const seq = ++state.loadSeq;
@@ -1772,20 +1849,316 @@ const WEB_UI_JS: &str = r#"
     renderSessions();
   }
 
+  function formatJsonAsKv(val, indent = 0) {
+    if (indent > 6) return String(val);
+    const pad = '  '.repeat(indent);
+    if (Array.isArray(val)) {
+      if (!val.length) return `${pad}[]`;
+      return val.slice(0, 24).map((item) => {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const entries = Object.entries(item);
+          if (!entries.length) return `${pad}- {}`;
+          return entries.map(([k, v], idx) => {
+            const pfx = idx === 0 ? `${pad}- ` : `${pad}  `;
+            if (v && typeof v === 'object') return `${pfx}${k}:\n${formatJsonAsKv(v, indent + 2)}`;
+            return `${pfx}${k}: ${v == null ? 'null' : String(v)}`;
+          }).join('\n');
+        }
+        return `${pad}- ${item == null ? 'null' : String(item)}`;
+      }).join('\n');
+    }
+    if (val && typeof val === 'object') {
+      const entries = Object.entries(val);
+      if (!entries.length) return `${pad}{}`;
+      return entries.map(([k, v]) => {
+        if (v && typeof v === 'object') {
+          if (Array.isArray(v) && !v.length) return `${pad}${k}: []`;
+          if (!Array.isArray(v) && !Object.keys(v).length) return `${pad}${k}: {}`;
+          return `${pad}${k}:\n${formatJsonAsKv(v, indent + 1)}`;
+        }
+        const s = v == null ? 'null' : String(v);
+        if (s.includes('\n')) {
+          const sub = s.split('\n').slice(0, 20).map((l) => `${pad}  ${l}`).join('\n');
+          return `${pad}${k}:\n${sub}`;
+        }
+        return `${pad}${k}: ${s}`;
+      }).join('\n');
+    }
+    return String(val);
+  }
+
+  function renderWellKnownOrDetail(title, detail, rawObj) {
+    const low = String(title || '').toLowerCase();
+    const obj = (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) ? rawObj : null;
+    if (obj && (Array.isArray(obj.steps) || Array.isArray(obj.todos))) {
+      const steps = (obj.steps || obj.todos).filter((s) => s && (s.title || s.content));
+      if (steps.length) {
+        const done = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
+        const badgeColor = done === steps.length ? '#4ade80' : 'var(--rs-accent)';
+        const rows = steps.map((s) => {
+          const st = String(s.status || 'pending').toLowerCase();
+          const mark = (st === 'done' || st === 'completed')
+            ? '<span style="color:#4ade80">✓</span>'
+            : (st === 'in_progress' ? '<span style="color:var(--rs-accent)">▸</span>' : (st === 'failed' ? '<span style="color:#f87171">✕</span>' : '<span class="rs-muted">○</span>'));
+          return `<div style="display:flex;gap:0.45rem;align-items:flex-start;padding:0.12rem 0;">${mark}<span>${escapeHtml(s.title || s.content)}</span></div>`;
+        }).join('');
+        return {
+          badgeHtml: `<span class="rs-mono" style="font-size:0.72rem;color:${badgeColor};">${done}/${steps.length}</span>`,
+          bodyHtml: `<div style="padding:0.45rem 0.65rem;font-size:0.82rem;">${rows}</div>`,
+        };
+      }
+    }
+    if (obj && (low.includes('invoke_subagent') || low.includes('subagent') || low === 'run agent' || low === 'run task')) {
+      const role = obj.Role || obj.role || obj.description || '';
+      const kind = obj.TypeName || obj.typeName || obj.subagent_type || '';
+      const prompt = obj.Prompt || obj.prompt || '';
+      if (role || kind || prompt) {
+        const pills = [role, kind].filter(Boolean).map((p) => `<span class="rs-branch-pill rs-mono">${escapeHtml(p)}</span>`).join(' ');
+        return {
+          badgeHtml: role ? `<span class="rs-mono" style="font-size:0.72rem;color:var(--rs-accent);">${escapeHtml(String(role).slice(0, 22))}</span>` : '',
+          bodyHtml: `<div style="padding:0.45rem 0.65rem;display:flex;flex-direction:column;gap:0.35rem;font-size:0.82rem;">${pills ? `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${pills}</div>` : ''}${prompt ? `<div class="rs-muted" style="white-space:pre-wrap;">${escapeHtml(prompt)}</div>` : ''}</div>`,
+        };
+      }
+    }
+    if (obj && (low.includes('search_web') || low.includes('web_search')) && obj.query) {
+      const pills = ['Web search', obj.domain ? `site:${obj.domain}` : ''].filter(Boolean).map((p) => `<span class="rs-branch-pill rs-mono">${escapeHtml(p)}</span>`).join(' ');
+      return {
+        badgeHtml: '',
+        bodyHtml: `<div style="padding:0.45rem 0.65rem;display:flex;flex-direction:column;gap:0.3rem;font-size:0.82rem;"><div style="display:flex;gap:0.35rem;">${pills}</div><div>${escapeHtml(obj.query)}</div></div>`,
+      };
+    }
+    return {
+      badgeHtml: '',
+      bodyHtml: detail ? renderToolDetailHtml(detail) : '',
+    };
+  }
+
+  const toolMediaBlobCache = new Map();
+
+  function normalizePosixPath(p) {
+    const norm = String(p || '').replace(/\\/g, '/');
+    const isAbs = norm.startsWith('/');
+    const stack = [];
+    for (const seg of norm.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (stack.length && stack[stack.length - 1] !== '..') stack.pop();
+        else if (!isAbs) stack.push('..');
+      } else {
+        stack.push(seg);
+      }
+    }
+    return (isAbs ? '/' : '') + stack.join('/');
+  }
+
+  function mediaMimeFromExt(p) {
+    const name = String(p || '').split('/').pop() || '';
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) return null;
+    const ext = name.slice(dot + 1).toLowerCase();
+    const map = {
+      png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+      gif: 'image/gif', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
+      svg: 'image/svg+xml', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg',
+      m4a: 'audio/mp4', flac: 'audio/flac', mp4: 'video/mp4', webm: 'video/webm',
+      mov: 'video/quicktime', pdf: 'application/pdf',
+    };
+    return map[ext] || null;
+  }
+
+  function resolveToolMediaTarget(title, kind, detail, sessionCwd) {
+    const binMatch = /showing binary file of type\s+([a-z0-9.+-]+\/[a-z0-9.+-]+)/i.exec(String(detail || ''));
+    const detailMime = binMatch ? binMatch[1].toLowerCase() : null;
+    const titlePath = String(title || '').trim()
+      .replace(/^(?:file|read|view|write|edit|open)\s+/i, '')
+      .replace(/\s*\((?:lines?\s+\d+[^)]*)\)$|:\d+(?:-\d+)?$/i, '')
+      .replace(/^["'`]+|["'`]+$/g, '')
+      .trim();
+    const detailLineMatch = /^\s*(?:path|file|filepath)\s*:\s*(.+?)\s*$/im.exec(String(detail || ''));
+    const detailPath = detailLineMatch ? detailLineMatch[1].replace(/^["'`]+|["'`]+$/g, '').trim() : '';
+
+    let rawPath = '';
+    if (mediaMimeFromExt(titlePath)) rawPath = titlePath;
+    else if (detailPath && mediaMimeFromExt(detailPath)) rawPath = detailPath;
+    else if (detailMime && titlePath && !/\s/.test(titlePath)) rawPath = titlePath;
+    else if (detailMime && detailPath) rawPath = detailPath;
+    else return null;
+
+    const inferred = mediaMimeFromExt(rawPath);
+    const isReadLike = String(kind || '').toLowerCase() === 'read' || /^(?:file|read|view|open)\s+/i.test(String(title || '').trim());
+    const mimeType = (detailMime && (/^(?:image|audio|video)\//.test(detailMime) || detailMime === 'application/pdf'))
+      ? detailMime
+      : (isReadLike && inferred ? inferred : null);
+    if (!mimeType) return null;
+
+    const cleanRaw = rawPath.replace(/\\/g, '/');
+    let fetchCwd = '';
+    let fetchPath = '';
+    let fileName = '';
+    const fallbacks = [];
+    if (cleanRaw.startsWith('/')) {
+      const norm = normalizePosixPath(cleanRaw);
+      const slash = norm.lastIndexOf('/');
+      if (slash < 0 || slash === norm.length - 1) return null;
+      fetchCwd = slash === 0 ? '/' : norm.slice(0, slash);
+      fetchPath = norm.slice(slash + 1);
+      fileName = fetchPath;
+    } else if (cleanRaw.split('/').includes('..')) {
+      const baseCwd = String(sessionCwd || '').trim();
+      if (!baseCwd) return null;
+      const norm = normalizePosixPath(`${baseCwd}/${cleanRaw}`);
+      const slash = norm.lastIndexOf('/');
+      if (slash < 0 || slash === norm.length - 1) return null;
+      fetchCwd = slash === 0 ? '/' : norm.slice(0, slash);
+      fetchPath = norm.slice(slash + 1);
+      fileName = fetchPath;
+      const parentBase = normalizePosixPath(`${baseCwd}/..`);
+      if (parentBase !== baseCwd) {
+        const altNorm = normalizePosixPath(`${parentBase}/${cleanRaw}`);
+        const altSlash = altNorm.lastIndexOf('/');
+        if (altSlash >= 0 && altSlash < altNorm.length - 1) {
+          const altDir = altSlash === 0 ? '/' : altNorm.slice(0, altSlash);
+          const altName = altNorm.slice(altSlash + 1);
+          if (altDir !== fetchCwd || altName !== fetchPath) fallbacks.push([altDir, altName]);
+        }
+      }
+    } else {
+      const baseCwd = String(sessionCwd || '').trim().replace(/\/+$/, '');
+      if (!baseCwd) return null;
+      const rel = normalizePosixPath(cleanRaw).replace(/^\/+/, '');
+      if (!rel || rel === '.' || rel.startsWith('..')) return null;
+      fetchCwd = baseCwd;
+      fetchPath = rel;
+      fileName = rel.split('/').pop() || rel;
+      const cwdBase = baseCwd.split('/').pop() || '';
+      if (cwdBase && rel.startsWith(`${cwdBase}/`)) {
+        const stripped = rel.slice(cwdBase.length + 1);
+        if (stripped) fallbacks.push([baseCwd, stripped]);
+      }
+      const parentIdx = baseCwd.lastIndexOf('/');
+      if (parentIdx > 0) fallbacks.push([baseCwd.slice(0, parentIdx), rel]);
+    }
+    const ext = (fileName.split('.').pop() || '').toUpperCase();
+    const badgeLabel = ext === 'JPEG' ? 'JPG' : (ext.length >= 2 && ext.length <= 5 ? ext : mimeType.split('/')[0].toUpperCase());
+    const isRenderableImage = mimeType.startsWith('image/') && mimeType !== 'image/svg+xml';
+    return { fetchCwd, fetchPath, fileName, mimeType, isRenderableImage, badgeLabel, candidates: [[fetchCwd, fetchPath], ...fallbacks] };
+  }
+
+  async function loadToolMediaPreview(slotEl, target, fallbackDetail) {
+    const cacheKey = `${target.fetchCwd}/${target.fetchPath}`;
+    const isMediaStream = target.isRenderableImage || target.mimeType.startsWith('audio/') || target.mimeType.startsWith('video/');
+    if (!isMediaStream) {
+      slotEl.innerHTML = `<div class="rs-muted rs-mono">${escapeHtml(target.fileName)} · ${escapeHtml(fallbackDetail || target.mimeType)}</div>`;
+      return;
+    }
+    slotEl.innerHTML = `<div class="rs-muted">Loading ${escapeHtml(target.fileName)}…</div>`;
+    try {
+      let blobUrl = toolMediaBlobCache.get(cacheKey);
+      if (!blobUrl) {
+        let blob = null;
+        for (const [candCwd, candPath] of target.candidates) {
+          const res = await fetch(`/workspace/raw?cwd=${encodeURIComponent(candCwd)}&path=${encodeURIComponent(candPath)}`, {
+            headers: authHeaders(),
+          });
+          if (res.ok) {
+            blob = await res.blob();
+            break;
+          }
+        }
+        if (!blob) throw new Error('Not found');
+        blobUrl = URL.createObjectURL(blob);
+        if (toolMediaBlobCache.size >= 64) {
+          const oldest = toolMediaBlobCache.keys().next().value;
+          const oldUrl = toolMediaBlobCache.get(oldest);
+          if (oldUrl) URL.revokeObjectURL(oldUrl);
+          toolMediaBlobCache.delete(oldest);
+        }
+        toolMediaBlobCache.set(cacheKey, blobUrl);
+      }
+      slotEl.innerHTML = '';
+      if (target.isRenderableImage) {
+        const img = document.createElement('img');
+        img.src = blobUrl;
+        img.alt = target.fileName;
+        img.style.cssText = 'max-width:100%;max-height:320px;border-radius:6px;background:#0b0f17;display:block;cursor:zoom-in;object-fit:contain;';
+        const meta = document.createElement('div');
+        meta.className = 'rs-muted rs-mono';
+        meta.style.cssText = 'font-size:0.74rem;margin-top:0.3rem;display:flex;justify-content:space-between;gap:0.5rem;';
+        meta.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(target.fileName)}</span><span>${escapeHtml(target.badgeLabel)}</span>`;
+        img.onload = () => {
+          const dims = img.naturalWidth && img.naturalHeight ? `${img.naturalWidth}×${img.naturalHeight} · ` : '';
+          meta.lastElementChild.textContent = `${dims}${target.badgeLabel}`;
+        };
+        img.onclick = () => { window.open(blobUrl, '_blank', 'noopener'); };
+        slotEl.appendChild(img);
+        slotEl.appendChild(meta);
+      } else if (target.mimeType.startsWith('audio/')) {
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.src = blobUrl;
+        audio.style.width = '100%';
+        slotEl.appendChild(audio);
+      } else if (target.mimeType.startsWith('video/')) {
+        const video = document.createElement('video');
+        video.controls = true;
+        video.src = blobUrl;
+        video.style.cssText = 'max-width:100%;max-height:320px;border-radius:6px;';
+        slotEl.appendChild(video);
+      }
+    } catch {
+      slotEl.innerHTML = `<div class="rs-muted">Preview unavailable (${escapeHtml(target.mimeType)})</div>`;
+    }
+  }
+
+  function renderToolDetailHtml(detail) {
+    const trimmed = String(detail || '').trim();
+    if (trimmed.startsWith('--- ') || trimmed.startsWith('diff --git ')) {
+      return `<pre>${highlightDiffHtml(detail)}</pre>`;
+    }
+    const htmlLines = String(detail || '').split('\n').map((line) => {
+      const lnMatch = /^(\s*\d+:\s?)(.*)$/.exec(line);
+      if (lnMatch) {
+        return `<span class="hl-cmt">${escapeHtml(lnMatch[1])}</span>${highlightLine(lnMatch[2])}`;
+      }
+      const kvMatch = /^(\s*(?:-\s+)?[A-Za-z0-9_.-]+)(:)(\s.*)?$/.exec(line);
+      if (kvMatch) {
+        return `<span class="hl-kw">${escapeHtml(kvMatch[1])}</span><span>${escapeHtml(kvMatch[2])}</span>${escapeHtml(kvMatch[3] || '')}`;
+      }
+      return highlightLine(line);
+    });
+    return `<pre>${htmlLines.join('\n')}</pre>`;
+  }
+
   function formatToolOutput(raw) {
     if (raw == null) return '';
-    if (typeof raw === 'string') return raw;
+    if (typeof raw === 'string') {
+      const t = raw.trim();
+      if ((t.startsWith('{') || t.startsWith('['))) {
+        try {
+          const parsed = JSON.parse(t);
+          if (parsed && typeof parsed === 'object') return formatJsonAsKv(parsed);
+        } catch {}
+      }
+      return raw;
+    }
     if (Array.isArray(raw)) {
+      const diffs = raw.filter((c) => c && c.type === 'diff').map((c) => {
+        const p = c.path || 'file';
+        const oldLines = String(c.oldText || '').split('\n').slice(0, 20).map((l) => `-${l}`);
+        const newLines = String(c.newText || '').split('\n').slice(0, 20).map((l) => `+${l}`);
+        return `--- ${p}\n+++ ${p}\n${oldLines.join('\n')}\n${newLines.join('\n')}`;
+      });
+      if (diffs.length) return diffs.join('\n');
       const texts = raw.map((c) => (typeof c === 'string' ? c : (c && (c.text || (c.content && c.content.text))))).filter(Boolean);
-      if (texts.length) return texts.join('\n');
+      if (texts.length) return formatToolOutput(texts.join('\n'));
     }
     if (typeof raw === 'object') {
-      if (typeof raw.output === 'string') return raw.output;
+      if (typeof raw.output === 'string') return formatToolOutput(raw.output);
       if (typeof raw.stdout === 'string' || typeof raw.stderr === 'string') {
         return [raw.stdout, raw.stderr].filter(Boolean).join('\n');
       }
-      if (typeof raw.text === 'string') return raw.text;
-      try { return JSON.stringify(raw, null, 2); } catch { return ''; }
+      if (typeof raw.text === 'string') return formatToolOutput(raw.text);
+      return formatJsonAsKv(raw);
     }
     return String(raw);
   }
@@ -1833,9 +2206,16 @@ const WEB_UI_JS: &str = r#"
         scheduleRenderTimeline();
       } else if (kind === 'tool_call' || kind === 'tool_call_update') {
         const existing = state.items.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId);
-        const detail = formatToolOutput(u.rawOutput ?? u.content);
-        if (existing) { existing.status = u.status || existing.status; if (detail) existing.detail = detail; }
-        else state.items.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', status: u.status || 'in_progress', detail });
+        const detail = formatToolOutput(u.content ?? u.rawOutput ?? u.rawInput);
+        const rawObj = (u.rawInput && typeof u.rawInput === 'object') ? u.rawInput : ((u.rawOutput && typeof u.rawOutput === 'object') ? u.rawOutput : null);
+        if (existing) {
+          if (u.title) existing.title = u.title;
+          if (u.kind) existing.kind = u.kind;
+          if (u.status) existing.status = u.status;
+          if (detail) existing.detail = detail;
+          if (rawObj) existing.rawObj = rawObj;
+        }
+        else state.items.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', kind: u.kind || '', status: u.status || 'in_progress', detail, rawObj });
         scheduleRenderTimeline();
       } else if (kind === 'session_info_update' && u.title) {
         $('rs-session-title').textContent = u.title;
@@ -1886,7 +2266,15 @@ const WEB_UI_JS: &str = r#"
     }
   }
 
+  function rejectPendingRpcs(reason) {
+    for (const [, pending] of state.pendingRpc.entries()) {
+      pending.reject(new Error(reason));
+    }
+    state.pendingRpc.clear();
+  }
+
   async function connectAgent(agentId) {
+    rejectPendingRpcs('Connection switched');
     if (state.ws) { try { state.ws.close(); } catch {} }
     state.activeAgentId = agentId;
     state.sessionId = null;
@@ -1902,20 +2290,27 @@ const WEB_UI_JS: &str = r#"
     $('rs-conn-status').textContent = 'Connecting…';
     const ws = new WebSocket(wsUrlForAgent(agentId));
     state.ws = ws;
-    ws.onmessage = (ev) => handleWsMessage(ev.data);
+    ws.onmessage = (ev) => {
+      if (state.ws !== ws) return;
+      handleWsMessage(ev.data);
+    };
     ws.onclose = () => {
       if (state.ws !== ws) return;
+      rejectPendingRpcs('Disconnected');
       $('rs-conn-status').textContent = 'Paused';
       $('rs-continue-msg').textContent = 'Redstart is paused or active on another device.';
       $('rs-continue-banner').hidden = false;
     };
     ws.onopen = async () => {
+      if (state.ws !== ws) return;
       $('rs-continue-banner').hidden = true;
       try {
         const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' } });
+        if (state.ws !== ws) return;
         const info = init.agentInfo || {};
         $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
         await refreshSessions();
+        if (state.ws !== ws) return;
         const savedForAgent = agentId && state.savedState.last_sessions_by_agent
           ? state.savedState.last_sessions_by_agent[agentId]
           : state.savedState.active_session_id;
@@ -1924,6 +2319,7 @@ const WEB_UI_JS: &str = r#"
         if (preferred) await selectSession(preferred, true);
         else await startNewSession();
       } catch (e) {
+        if (state.ws !== ws) return;
         $('rs-conn-status').textContent = `Error: ${e.message}`;
       }
     };
@@ -2114,7 +2510,12 @@ const WEB_UI_JS: &str = r#"
     shell.classList.remove('show-mobile-sidebar');
     await startNewSession(dir || state.cwd);
   };
-  $('rs-pair-btn').onclick = () => pairDialog.showModal();
+  const openPairDialog = () => {
+    const img = $('rs-pair-qr-img');
+    if (img) loadAuthImageInto(img, '/pair.svg');
+    pairDialog.showModal();
+  };
+  $('rs-pair-btn').onclick = openPairDialog;
   $('rs-pair-close').onclick = () => pairDialog.close();
   $('rs-pair-done').onclick = () => pairDialog.close();
   pairDialog.addEventListener('close', markPairSeen);
@@ -2125,7 +2526,7 @@ const WEB_UI_JS: &str = r#"
   });
   try {
     if (!localStorage.getItem('rs_pair_onboarded') && urlParams.get('nopair') !== '1') {
-      pairDialog.showModal();
+      openPairDialog();
     }
   } catch {}
   $('rs-ws-refresh-btn').onclick = refreshInspector;
@@ -2159,6 +2560,7 @@ const WEB_UI_JS: &str = r#"
     a.href = URL.createObjectURL(blob);
     a.download = 'redstart-transcript.md';
     a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
 
   $('rs-filter-chips').querySelectorAll('.rs-chip').forEach((btn) => {

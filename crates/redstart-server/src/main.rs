@@ -3,9 +3,12 @@ use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use redstart_server::config::{PairArgs, ServerCommand, ServerConfig};
+use redstart_server::config::{PairArgs, ProbeArgs, ServerCommand, ServerConfig};
 use redstart_server::mdns::MdnsAdvertiser;
-use redstart_server::pairing::{render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri};
+use redstart_server::pairing::{
+    render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri, resolve_pairing_uri_with_port,
+};
+use redstart_server::probe::probe_agent_spec;
 use redstart_server::registry::{AgentRegistry, AgentSpec, discover_local_agents};
 use redstart_server::server::{AppState, build_router};
 use tokio::net::TcpListener;
@@ -22,6 +25,9 @@ async fn main() -> Result<()> {
             run_discover(config.cwd.as_ref());
             return Ok(());
         }
+        Some(ServerCommand::Probe(probe_args)) => {
+            return run_probe(&probe_args, config.cwd.as_ref()).await;
+        }
         None => {}
     }
 
@@ -32,13 +38,28 @@ async fn main() -> Result<()> {
         .init();
 
     let effective_args = config.effective_args();
+    let effective_token = config.effective_token();
+
+    if !config.bind.ip().is_loopback() && effective_token.is_none() {
+        warn!(
+            bind = %config.bind,
+            "Binding to a non-loopback address without REDSTART_TOKEN/--token exposes full agent access without authentication!"
+        );
+    }
+
+    let listener = TcpListener::bind(config.bind)
+        .await
+        .with_context(|| format!("failed to bind to {}", config.bind))?;
+    let bound_addr = listener.local_addr().unwrap_or(config.bind);
+
     let cwd_string = config.cwd.as_ref().map(|p| p.display().to_string());
-    let pairing = resolve_pairing_uri(
+    let pairing = resolve_pairing_uri_with_port(
         None,
         None,
         cwd_string,
-        config.token.clone(),
+        effective_token.clone(),
         &config.public_path,
+        bound_addr.port(),
     );
 
     let auto_discover = !config.no_auto_discover;
@@ -47,20 +68,21 @@ async fn main() -> Result<()> {
     let registry = AgentRegistry::from_specs(specs, auto_discover, config.cwd.clone());
     let state = AppState {
         registry: registry.clone(),
-        token: config.token.map(Arc::new),
+        token: effective_token.map(Arc::new),
         connected_clients: Arc::new(AtomicUsize::new(0)),
         pairing: Some(pairing.clone()),
     };
 
     let router = build_router(state);
-    let listener = TcpListener::bind(config.bind)
-        .await
-        .with_context(|| format!("failed to bind to {}", config.bind))?;
 
-    let mdns = MdnsAdvertiser::start(&pairing, config.bind.port());
+    let mdns = if config.no_mdns {
+        None
+    } else {
+        MdnsAdvertiser::start(&pairing, bound_addr.port())
+    };
 
     info!(
-        bind = %config.bind,
+        bind = %bound_addr,
         pair_url = %pairing.url,
         agents = ?agent_ids,
         "redstart-server listening (Web UI & WebSocket on /, /acp; WS on /ws, /acp/{{agent}}; catalog on /agents; pairing on /pair)"
@@ -86,20 +108,20 @@ fn build_agent_specs(
     let mut specs = Vec::new();
 
     // Primary agent from --command / trailing args
-    let primary_id = std::path::Path::new(&config.command)
+    let raw_bin = std::path::Path::new(&config.command)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("agent")
         .to_ascii_lowercase();
-    let primary_label = match primary_id.as_str() {
-        "agy" => "Antigravity".to_owned(),
-        "qwen" => "Qwen Code".to_owned(),
-        "claude-code-acp" => "Claude Code".to_owned(),
-        "codex-acp" => "Codex".to_owned(),
-        "gemini" => "Gemini CLI".to_owned(),
-        "opencode" => "OpenCode".to_owned(),
-        "goose" => "Goose".to_owned(),
-        other => other.to_owned(),
+    let (primary_id, primary_label) = match raw_bin.as_str() {
+        "agy" => ("agy".to_owned(), "Antigravity".to_owned()),
+        "qwen" => ("qwen".to_owned(), "Qwen Code".to_owned()),
+        "claude-code-acp" => ("claude".to_owned(), "Claude Code".to_owned()),
+        "codex-acp" => ("codex".to_owned(), "Codex".to_owned()),
+        "gemini" => ("gemini".to_owned(), "Gemini CLI".to_owned()),
+        "opencode" => ("opencode".to_owned(), "OpenCode".to_owned()),
+        "goose" => ("goose".to_owned(), "Goose".to_owned()),
+        other => (other.to_owned(), other.to_owned()),
     };
     specs.push(AgentSpec {
         id: primary_id,
@@ -152,13 +174,67 @@ fn run_discover(cwd: Option<&std::path::PathBuf>) {
     );
 }
 
+async fn run_probe(args: &ProbeArgs, cwd: Option<&std::path::PathBuf>) -> Result<()> {
+    let probe_cwd = cwd
+        .cloned()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let mut specs = discover_local_agents(Some(&probe_cwd));
+    if let Some(filter_id) = args.agent.as_deref() {
+        specs.retain(|s| s.id.eq_ignore_ascii_case(filter_id));
+    }
+    if specs.is_empty() {
+        println!("No matching installed ACP-capable CLIs found on PATH.");
+        return Ok(());
+    }
+
+    let timeout = std::time::Duration::from_secs(args.timeout_secs.clamp(3, 120));
+    println!(
+        "Probing {} installed ACP agent(s) in {} (timeout={}s, prompt={})...\n",
+        specs.len(),
+        probe_cwd.display(),
+        timeout.as_secs(),
+        args.prompt
+    );
+
+    let mut all_ok = true;
+    for spec in &specs {
+        let rep = probe_agent_spec(spec, &probe_cwd, args.prompt, timeout).await;
+        let status = if rep.passed() { "PASS" } else { "FAIL" };
+        if !rep.passed() {
+            all_ok = false;
+        }
+        println!(
+            "  [{status}] {:<10} {:<14} init={}  new={}  cfg={}  list={:?}  info={}",
+            rep.agent_id,
+            rep.label,
+            rep.initialized,
+            rep.new_session_ok,
+            rep.config_option_count,
+            rep.list_sessions_ok,
+            rep.agent_info.as_deref().unwrap_or("<none>"),
+        );
+        if !rep.unknown_updates.is_empty() {
+            println!("         unhandled updates: {:?}", rep.unknown_updates);
+        }
+        for err in &rep.errors {
+            println!("         error: {err}");
+        }
+    }
+
+    if !all_ok {
+        anyhow::bail!("one or more ACP agents failed compatibility probe");
+    }
+    Ok(())
+}
+
 fn run_pair(args: PairArgs) -> Result<()> {
     let pairing = resolve_pairing_uri(args.url, args.name, args.cwd, args.token, &args.path);
     let uri = pairing.to_uri_string();
 
     if let Some(svg_path) = args.svg {
         let svg = render_branded_svg_qr(&uri)?;
-        std::fs::write(&svg_path, svg)
+        write_private_file(&svg_path, svg.as_bytes())
             .with_context(|| format!("failed writing SVG QR to {}", svg_path.display()))?;
         println!("Wrote branded Redstart QR SVG to {}", svg_path.display());
     }
@@ -196,4 +272,17 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     info!("Shutdown signal received");
+}
+
+fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(contents)
 }

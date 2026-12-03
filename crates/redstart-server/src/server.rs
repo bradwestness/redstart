@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -34,6 +35,8 @@ use crate::workspace::{
 };
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 /// Shared application state for the HTTP/WebSocket server.
 #[derive(Clone)]
@@ -57,24 +60,28 @@ struct RouterState {
     app: AppState,
     phone_action_tx: broadcast::Sender<String>,
     db: Arc<OnceCell<ServerDb>>,
+    last_indexed_seq: Arc<AtomicU64>,
 }
 
 impl RouterState {
     async fn db(&self) -> Option<&ServerDb> {
-        self.db
-            .get_or_try_init(|| async {
-                let path = ServerDb::default_path();
-                match ServerDb::open(&path).await {
-                    Ok(db) => Ok(db),
-                    Err(err) => {
-                        warn!(error = %err, "Failed opening persistent SQLite DB; falling back to in-memory");
-                        ServerDb::open_in_memory().await
-                    }
-                }
-            })
-            .await
-            .ok()
+        get_or_init_db(&self.db).await
     }
+}
+
+async fn get_or_init_db(cell: &OnceCell<ServerDb>) -> Option<&ServerDb> {
+    cell.get_or_try_init(|| async {
+        let path = ServerDb::default_path();
+        match ServerDb::open(&path).await {
+            Ok(db) => Ok(db),
+            Err(err) => {
+                warn!(error = %err, "Failed opening persistent SQLite DB; falling back to in-memory");
+                ServerDb::open_in_memory().await
+            }
+        }
+    })
+    .await
+    .ok()
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +104,7 @@ pub fn build_router(state: AppState) -> Router {
         app: state,
         phone_action_tx,
         db: Arc::new(OnceCell::new()),
+        last_indexed_seq: Arc::new(AtomicU64::new(0)),
     };
     Router::new()
         .route("/", get(root_or_ws_handler))
@@ -190,7 +198,14 @@ async fn web_ui_root_handler(State(state): State<RouterState>) -> impl IntoRespo
         .as_ref()
         .and_then(|p| p.cwd.as_deref())
         .unwrap_or(".");
-    render_web_ui(host_name, default_cwd, "")
+    (
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        render_web_ui(host_name, default_cwd, ""),
+    )
 }
 
 async fn web_ui_acp_handler(State(state): State<RouterState>) -> impl IntoResponse {
@@ -206,7 +221,14 @@ async fn web_ui_acp_handler(State(state): State<RouterState>) -> impl IntoRespon
         .as_ref()
         .and_then(|p| p.cwd.as_deref())
         .unwrap_or(".");
-    render_web_ui(host_name, default_cwd, "/acp")
+    (
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        render_web_ui(host_name, default_cwd, "/acp"),
+    )
 }
 
 async fn list_meta_handler(
@@ -222,7 +244,10 @@ async fn list_meta_handler(
     };
     match db.list_meta().await {
         Ok(items) => Json(items).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed listing session metadata");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal database error").into_response()
+        }
     }
 }
 
@@ -230,10 +255,16 @@ async fn upsert_meta_handler(
     State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    Json(req): Json<UpsertMetaRequest>,
+    body: Bytes,
 ) -> impl IntoResponse {
     if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(req) = serde_json::from_slice::<UpsertMetaRequest>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid JSON payload").into_response();
+    };
+    if req.session_id.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "session_id must not be empty").into_response();
     }
     let Some(db) = state.db().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -249,7 +280,10 @@ async fn upsert_meta_handler(
         .await
     {
         Ok(meta) => Json(meta).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed upserting session metadata");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal database error").into_response()
+        }
     }
 }
 
@@ -274,7 +308,10 @@ async fn get_state_handler(
     };
     match db.get_client_state().await {
         Ok(st) => Json(st).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed loading client state");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal database error").into_response()
+        }
     }
 }
 
@@ -282,11 +319,14 @@ async fn update_state_handler(
     State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    Json(req): Json<UpdateStateRequest>,
+    body: Bytes,
 ) -> impl IntoResponse {
     if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let Ok(req) = serde_json::from_slice::<UpdateStateRequest>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid JSON payload").into_response();
+    };
     let Some(db) = state.db().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -299,7 +339,10 @@ async fn update_state_handler(
         .await
     {
         Ok(st) => Json(st).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed updating client state");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal database error").into_response()
+        }
     }
 }
 
@@ -321,7 +364,10 @@ async fn search_handler(
         .unwrap_or(30);
     match db.search(q, limit).await {
         Ok(hits) => Json(hits).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed running FTS5 search");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal search error").into_response()
+        }
     }
 }
 
@@ -329,7 +375,14 @@ async fn favicon_handler() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/png")], EMBEDDED_FAVICON_PNG)
 }
 
-async fn pair_html_handler(State(state): State<RouterState>) -> impl IntoResponse {
+async fn pair_html_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let Some(pairing) = state.app.pairing.as_ref() else {
         return (
             StatusCode::NOT_FOUND,
@@ -338,16 +391,35 @@ async fn pair_html_handler(State(state): State<RouterState>) -> impl IntoRespons
             .into_response();
     };
     match render_pair_html(pairing) {
-        Ok(html) => Html(html).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to render pairing page: {err}"),
+        Ok(html) => (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::X_FRAME_OPTIONS, "DENY"),
+                (header::REFERRER_POLICY, "no-referrer"),
+            ],
+            Html(html),
         )
             .into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed to render pairing page");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to render pairing page",
+            )
+                .into_response()
+        }
     }
 }
 
-async fn pair_svg_handler(State(state): State<RouterState>) -> impl IntoResponse {
+async fn pair_svg_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let Some(pairing) = state.app.pairing.as_ref() else {
         return (
             StatusCode::NOT_FOUND,
@@ -357,15 +429,18 @@ async fn pair_svg_handler(State(state): State<RouterState>) -> impl IntoResponse
     };
     match render_branded_svg_qr(&pairing.to_uri_string()) {
         Ok(svg) => (
-            [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+            [
+                (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
             svg,
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to render SVG QR: {err}"),
-        )
-            .into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed to render SVG QR");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Failed to render SVG QR").into_response()
+        }
     }
 }
 
@@ -385,15 +460,19 @@ async fn mcp_handler(
     State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    Json(payload): Json<Value>,
+    body: Bytes,
 ) -> impl IntoResponse {
-    let is_local_agent = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|h| h.starts_with("127.0.0.1") || h.starts_with("localhost"));
-    if !is_local_agent && !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    // Reject cross-origin browser requests (DNS rebinding / CSRF protection per MCP spec).
+    if headers.contains_key(header::ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let is_direct_local_agent = is_strict_loopback_host(&headers) && !has_proxy_headers(&headers);
+    if !is_direct_local_agent && !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid JSON payload").into_response();
+    };
     let default_cwd = resolve_query_cwd(&query);
     let running_agents = state
         .app
@@ -549,7 +628,40 @@ async fn workspace_raw_handler(
         return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
     };
     match read_workspace_raw_file(&cwd, path).await {
-        Ok((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Ok((bytes, mime)) => {
+            let is_active_content = mime.starts_with("text/html")
+                || mime.starts_with("image/svg+xml")
+                || mime.starts_with("application/xml")
+                || mime.starts_with("text/xml");
+            if is_active_content {
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/octet-stream"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        (
+                            header::CONTENT_SECURITY_POLICY,
+                            "default-src 'none'; sandbox",
+                        ),
+                        (header::CONTENT_DISPOSITION, "attachment"),
+                    ],
+                    bytes,
+                )
+                    .into_response()
+            } else {
+                (
+                    [
+                        (header::CONTENT_TYPE, mime),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        (
+                            header::CONTENT_SECURITY_POLICY,
+                            "default-src 'none'; sandbox",
+                        ),
+                    ],
+                    bytes,
+                )
+                    .into_response()
+            }
+        }
         Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
     }
 }
@@ -575,7 +687,20 @@ async fn host_stats_handler(
     Json(collect_host_stats(&cwd, running_agents).await).into_response()
 }
 
-async fn health_handler(State(state): State<RouterState>) -> Json<HealthResponse> {
+async fn health_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<HealthResponse> {
+    let authorized = is_authorized(state.app.token.as_deref(), &headers, &query);
+    if !authorized {
+        return Json(HealthResponse {
+            status: "ok",
+            agent_running: state.app.registry.is_default_running(),
+            connected_clients: 0,
+            agents: Vec::new(),
+        });
+    }
     let catalog = state.app.registry.list_agents();
     Json(HealthResponse {
         status: "ok",
@@ -649,6 +774,13 @@ fn upgrade_for_agent(
     headers: &HeaderMap,
     query: &HashMap<String, String>,
 ) -> axum::response::Response {
+    if !is_allowed_ws_origin(headers) {
+        warn!(
+            agent = agent_label,
+            "Rejected cross-origin WebSocket upgrade"
+        );
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if !is_authorized(state.app.token.as_deref(), headers, query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -674,6 +806,9 @@ fn upgrade_for_agent(
         "Upgrading ACP WebSocket connection"
     );
 
+    let ws = ws
+        .max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_FRAME_BYTES);
     let ws = if requested_protocols.is_empty() {
         ws
     } else {
@@ -685,6 +820,7 @@ fn upgrade_for_agent(
     let phone_action_rx = state.phone_action_tx.subscribe();
     let connected_clients = state.app.connected_clients;
     let db_cell = Arc::clone(&state.db);
+    let last_indexed_seq = Arc::clone(&state.last_indexed_seq);
 
     ws.on_upgrade(move |socket| {
         handle_socket(
@@ -694,9 +830,70 @@ fn upgrade_for_agent(
             replay_after,
             phone_action_rx,
             db_cell,
+            last_indexed_seq,
         )
     })
     .into_response()
+}
+
+fn is_strict_loopback_host(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let host_only = extract_authority_host(raw.trim());
+    host_only.eq_ignore_ascii_case("localhost") || host_only == "127.0.0.1" || host_only == "::1"
+}
+
+fn has_proxy_headers(headers: &HeaderMap) -> bool {
+    [
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-real-ip",
+        "forwarded",
+        "tailscale-user-login",
+    ]
+    .iter()
+    .any(|name| headers.contains_key(*name))
+}
+
+fn extract_authority_host(authority: &str) -> &str {
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    }
+}
+
+/// Validates browser `Origin` headers on WebSocket upgrades to prevent Cross-Site WebSocket
+/// Hijacking (CSWSH). Native clients without an `Origin` header are allowed; browser requests
+/// with an `Origin` must match the request's `Host` authority (or both be loopback).
+fn is_allowed_ws_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let Some(host_hdr) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let origin_authority = origin
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| origin.trim().strip_prefix("http://"))
+        .map(|rest| rest.split('/').next().unwrap_or(""));
+    let Some(origin_auth) = origin_authority.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    origin_auth.eq_ignore_ascii_case(host_hdr.trim())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn is_authorized(
@@ -704,7 +901,7 @@ fn is_authorized(
     headers: &HeaderMap,
     query: &HashMap<String, String>,
 ) -> bool {
-    let Some(expected) = expected_token else {
+    let Some(expected) = expected_token.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
         return true;
     };
 
@@ -712,40 +909,67 @@ fn is_authorized(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         && let Some(bearer) = auth_value.strip_prefix("Bearer ")
-        && bearer == expected.as_str()
+        && constant_time_eq(bearer.as_bytes(), expected.as_bytes())
     {
         return true;
     }
 
     query
         .get("token")
-        .is_some_and(|provided| provided == expected)
+        .is_some_and(|provided| constant_time_eq(provided.as_bytes(), expected.as_bytes()))
+}
+
+struct ClientCounterGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl ClientCounterGuard {
+    fn new(counter: Arc<AtomicUsize>) -> (Self, usize) {
+        let active = counter.fetch_add(1, Ordering::Relaxed) + 1;
+        (Self { counter }, active)
+    }
+}
+
+impl Drop for ClientCounterGuard {
+    fn drop(&mut self) {
+        let remaining = self
+            .counter
+            .fetch_sub(1, Ordering::Relaxed)
+            .saturating_sub(1);
+        info!(
+            connected_clients = remaining,
+            "ACP WebSocket client disconnected (agent remains running)"
+        );
+    }
 }
 
 async fn replay_missed_events(
     ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     agent: &AgentHandle,
     replay_after: Option<u64>,
-) -> bool {
+) -> Option<u64> {
     let Some(after_seq) = replay_after else {
-        return true;
+        return Some(0);
     };
     let missed = agent.replay_since(after_seq);
     if missed.is_empty() {
-        return true;
+        return Some(after_seq);
     }
     info!(
         count = missed.len(),
         after_seq, "Replaying missed ACP events"
     );
-    for (_, frame) in missed {
+    let mut last_seq = after_seq;
+    for (seq, frame) in missed {
         if ws_tx.send(Message::Text(frame.into())).await.is_err() {
-            return false;
+            return None;
         }
+        last_seq = seq;
     }
-    true
+    Some(last_seq)
 }
 
+#[allow(clippy::too_many_lines)]
 async fn handle_socket(
     socket: WebSocket,
     agent: AgentHandle,
@@ -753,8 +977,9 @@ async fn handle_socket(
     replay_after: Option<u64>,
     mut phone_action_rx: broadcast::Receiver<String>,
     db_cell: Arc<OnceCell<ServerDb>>,
+    last_indexed_seq: Arc<AtomicU64>,
 ) {
-    let active = connected_clients.fetch_add(1, Ordering::Relaxed) + 1;
+    let (_counter_guard, active) = ClientCounterGuard::new(connected_clients);
     info!(
         connected_clients = active,
         ?replay_after,
@@ -764,13 +989,14 @@ async fn handle_socket(
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut agent_rx = agent.subscribe();
 
-    if !replay_missed_events(&mut ws_tx, &agent, replay_after).await {
-        let _ = connected_clients.fetch_sub(1, Ordering::Relaxed);
+    let Some(replayed_up_to) = replay_missed_events(&mut ws_tx, &agent, replay_after).await else {
         return;
-    }
+    };
 
     let mut ping_interval = tokio::time::interval(WS_PING_INTERVAL);
     ping_interval.tick().await;
+    let mut awaiting_pong = false;
+    let mut phone_action_open = true;
 
     loop {
         tokio::select! {
@@ -804,7 +1030,9 @@ async fn handle_socket(
                             break;
                         }
                     }
-                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Pong(_))) => {
+                        awaiting_pong = false;
+                    }
                     Some(Ok(Message::Close(frame))) => {
                         info!(?frame, "ACP WebSocket client sent Close frame");
                         break;
@@ -823,9 +1051,23 @@ async fn handle_socket(
             }
             outbound = agent_rx.recv() => {
                 match outbound {
-                    Ok(line) => {
-                        index_outbound_frame(&db_cell, &line).await;
-                        if ws_tx.send(Message::Text(line.into())).await.is_err() {
+                    Ok(frame) => {
+                        if let Some(seq) = frame.seq {
+                            if seq <= replayed_up_to {
+                                continue;
+                            }
+                            // Deduplicate FTS5 indexing across all connected clients and run
+                            // off the WebSocket send critical path so SQLite never stalls live frames.
+                            let prev = last_indexed_seq.fetch_max(seq, Ordering::Relaxed);
+                            if seq > prev {
+                                let db_cell_bg = Arc::clone(&db_cell);
+                                let line_bg = frame.line.clone();
+                                tokio::spawn(async move {
+                                    index_outbound_frame(&db_cell_bg, &line_bg).await;
+                                });
+                            }
+                        }
+                        if ws_tx.send(Message::Text(frame.line.into())).await.is_err() {
                             break;
                         }
                     }
@@ -837,33 +1079,40 @@ async fn handle_socket(
                     }
                 }
             }
-            phone_action = phone_action_rx.recv() => {
-                if let Ok(frame) = phone_action
-                    && ws_tx.send(Message::Text(frame.into())).await.is_err()
-                {
-                    break;
+            phone_action = phone_action_rx.recv(), if phone_action_open => {
+                match phone_action {
+                    Ok(frame) => {
+                        if ws_tx.send(Message::Text(frame.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "WebSocket client lagged behind phone action stream");
+                    }
+                    Err(RecvError::Closed) => {
+                        phone_action_open = false;
+                    }
                 }
             }
             _ = ping_interval.tick() => {
+                if awaiting_pong {
+                    warn!("Closing unresponsive ACP WebSocket client after missed Pong");
+                    break;
+                }
                 if ws_tx.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
                 }
+                awaiting_pong = true;
             }
         }
     }
-
-    let remaining = connected_clients.fetch_sub(1, Ordering::Relaxed) - 1;
-    info!(
-        connected_clients = remaining,
-        "ACP WebSocket client disconnected (agent remains running)"
-    );
 }
 
 async fn index_outbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, raw: &str) {
     let Ok(val) = serde_json::from_str::<Value>(raw) else {
         return;
     };
-    let Some(db) = db_cell.get() else {
+    let Some(db) = get_or_init_db(db_cell).await else {
         return;
     };
     if let Some((sid, title)) = parse_session_info_update(&val) {

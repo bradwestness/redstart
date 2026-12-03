@@ -35,6 +35,10 @@ pub struct ServerConfig {
     #[arg(long, env = "REDSTART_NO_AUTO_DISCOVER", default_value_t = false)]
     pub no_auto_discover: bool,
 
+    /// Disable LAN mDNS (`_redstart._tcp.local.`) advertisement.
+    #[arg(long, env = "REDSTART_NO_MDNS", default_value_t = false)]
+    pub no_mdns: bool,
+
     /// Additional named ACP agents (`id=cmd arg1 ...` or `id:Label=cmd arg1 ...`). May be repeated.
     #[arg(long = "agent")]
     pub agents: Vec<String>,
@@ -51,6 +55,24 @@ pub enum ServerCommand {
     Pair(PairArgs),
     /// Scan the local machine for installed ACP-capable CLIs and print their launch specs.
     Discover,
+    /// Probe installed ACP agents end-to-end to verify protocol & response parsing compatibility.
+    Probe(ProbeArgs),
+}
+
+/// Arguments for `redstart-server probe`.
+#[derive(Debug, Clone, Args)]
+pub struct ProbeArgs {
+    /// Only probe a specific discovered agent ID (e.g. `agy`, `qwen`, `claude`).
+    #[arg(long)]
+    pub agent: Option<String>,
+
+    /// Also send a tiny live test prompt (`Reply with the single word OK.`) to verify streaming.
+    #[arg(long, default_value_t = false)]
+    pub prompt: bool,
+
+    /// Per-RPC timeout in seconds.
+    #[arg(long, default_value_t = 15)]
+    pub timeout_secs: u64,
 }
 
 /// Arguments for `redstart-server pair`.
@@ -90,5 +112,15 @@ impl ServerConfig {
         } else {
             self.args.clone()
         }
+    }
+
+    /// Returns the normalized bearer token, treating empty/whitespace-only values as unset.
+    #[must_use]
+    pub fn effective_token(&self) -> Option<String> {
+        self.token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(ToOwned::to_owned)
     }
 }

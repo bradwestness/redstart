@@ -186,11 +186,14 @@ async fn call_tool(
             Ok(diff.diff)
         }
         "notify_phone" => {
-            let title = args
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("Redstart");
-            let body = args.get("body").and_then(Value::as_str).unwrap_or("");
+            let title = truncate_mcp_text(
+                args.get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Redstart"),
+                200,
+            );
+            let body =
+                truncate_mcp_text(args.get("body").and_then(Value::as_str).unwrap_or(""), 2000);
             let frame = json!({
                 "jsonrpc": "2.0",
                 "method": "redstart/phone_action",
@@ -202,7 +205,7 @@ async fn call_tool(
             })
             .to_string();
             let receivers = phone_action_tx.send(frame).unwrap_or(0);
-            info!(title, receivers, "Dispatched MCP notify_phone action");
+            info!(title = %title, receivers, "Dispatched MCP notify_phone action");
             Ok(format!(
                 "Notification dispatched to {receivers} connected phone client(s)."
             ))
@@ -211,9 +214,16 @@ async fn call_tool(
             let url = args
                 .get("url")
                 .and_then(Value::as_str)
-                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-                .ok_or_else(|| "url must start with http:// or https://".to_owned())?;
-            let label = args.get("label").and_then(Value::as_str).unwrap_or(url);
+                .map(str::trim)
+                .filter(|u| is_valid_http_url(u))
+                .ok_or_else(|| {
+                    "url must be a valid http:// or https:// URL (<= 2048 chars, no control characters)"
+                        .to_owned()
+                })?;
+            let label = truncate_mcp_text(
+                args.get("label").and_then(Value::as_str).unwrap_or(url),
+                200,
+            );
             let frame = json!({
                 "jsonrpc": "2.0",
                 "method": "redstart/phone_action",
@@ -227,10 +237,35 @@ async fn call_tool(
             let receivers = phone_action_tx.send(frame).unwrap_or(0);
             info!(url, receivers, "Dispatched MCP open_url_on_phone action");
             Ok(format!(
-                "Opened URL on {receivers} connected phone client(s)."
+                "Sent URL open request to {receivers} connected phone client(s)."
             ))
         }
         _ => Err(format!("unknown tool `{name}`")),
+    }
+}
+
+fn is_valid_http_url(url: &str) -> bool {
+    if url.len() > 2048 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let rest = if let Some(r) = url.strip_prefix("https://") {
+        r
+    } else if let Some(r) = url.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.starts_with('.')
+}
+
+fn truncate_mcp_text(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max_chars).collect();
+        out.push('…');
+        out
     }
 }
 

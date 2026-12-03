@@ -1,7 +1,9 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 
 use serde::Serialize;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 const MAX_FILE_BYTES: usize = 128 * 1024;
@@ -93,11 +95,31 @@ pub struct HostStatsResponse {
     pub running_agents: Vec<String>,
 }
 
-/// Resolves a relative file path strictly inside `cwd`, rejecting path traversal attempts.
-pub fn resolve_contained_path(cwd: &Path, rel_path: &str) -> Result<PathBuf, String> {
-    if rel_path.is_empty() || rel_path.starts_with('/') || rel_path.contains('\0') {
+/// Validates that `rel_path` is a safe relative path with no traversal (`..`), drive prefixes,
+/// root components, or NUL bytes. Safe for both existing and deleted git paths.
+pub(crate) fn validate_relative_path(rel_path: &str) -> Result<(), String> {
+    if rel_path.is_empty() || rel_path.contains('\0') {
         return Err("invalid relative path".to_owned());
     }
+    let mut saw_normal = false;
+    for comp in Path::new(rel_path).components() {
+        match comp {
+            Component::Normal(_) => saw_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("path escapes workspace root".to_owned());
+            }
+        }
+    }
+    if !saw_normal {
+        return Err("invalid relative path".to_owned());
+    }
+    Ok(())
+}
+
+/// Resolves a relative file path strictly inside `cwd`, rejecting path traversal attempts.
+pub fn resolve_contained_path(cwd: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    validate_relative_path(rel_path)?;
     let canonical_cwd =
         std::fs::canonicalize(cwd).map_err(|err| format!("invalid workspace directory: {err}"))?;
     let candidate = canonical_cwd.join(rel_path);
@@ -107,6 +129,106 @@ pub fn resolve_contained_path(cwd: &Path, rel_path: &str) -> Result<PathBuf, Str
         return Err("path escapes workspace root".to_owned());
     }
     Ok(canonical_target)
+}
+
+async fn resolve_contained_path_async(cwd: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    validate_relative_path(rel_path)?;
+    let canonical_cwd = tokio::fs::canonicalize(cwd)
+        .await
+        .map_err(|err| format!("invalid workspace directory: {err}"))?;
+    let candidate = canonical_cwd.join(rel_path);
+    let canonical_target = tokio::fs::canonicalize(&candidate)
+        .await
+        .map_err(|err| format!("file not found: {err}"))?;
+    if !canonical_target.starts_with(&canonical_cwd) {
+        return Err("path escapes workspace root".to_owned());
+    }
+    Ok(canonical_target)
+}
+
+async fn read_regular_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool, u64), String> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|err| format!("failed opening file: {err}"))?;
+    let meta = file
+        .metadata()
+        .await
+        .map_err(|err| format!("failed reading metadata: {err}"))?;
+    if !meta.is_file() {
+        return Err("path is not a regular file".to_owned());
+    }
+    let size_bytes = meta.len();
+    let mut buf = Vec::with_capacity(
+        usize::try_from(size_bytes)
+            .unwrap_or(max_bytes)
+            .min(max_bytes + 1),
+    );
+    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|err| format!("failed reading file: {err}"))?;
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        buf.truncate(max_bytes);
+    }
+    Ok((buf, truncated, size_bytes))
+}
+
+pub(crate) async fn run_git_stdout_bounded(
+    mut cmd: Command,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("failed spawning git: {err}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "git stdout not piped".to_owned())?;
+    let stderr = child.stderr.take();
+
+    let stderr_task = tokio::spawn(async move {
+        let mut err_buf = Vec::new();
+        if let Some(s) = stderr {
+            let _ = s.take(16 * 1024).read_to_end(&mut err_buf).await;
+        }
+        err_buf
+    });
+
+    let mut out = Vec::new();
+    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
+    stdout
+        .take(limit)
+        .read_to_end(&mut out)
+        .await
+        .map_err(|err| format!("failed reading git stdout: {err}"))?;
+
+    let truncated = out.len() > max_bytes;
+    if truncated {
+        out.truncate(max_bytes);
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        stderr_task.abort();
+        return Ok((out, true));
+    }
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|err| format!("failed waiting for git: {err}"))?;
+    let err_bytes = stderr_task.await.unwrap_or_default();
+    if !status.success() {
+        return Err(String::from_utf8_lossy(&err_bytes).trim().to_owned());
+    }
+    Ok((out, false))
 }
 
 /// Collects git branch, ahead/behind counts, and changed file list with line stats.
@@ -160,40 +282,37 @@ pub async fn git_status_summary(cwd: &Path) -> GitStatusResponse {
 
 /// Returns the unified diff for a single file inside `cwd` (including synthetic diff for untracked files).
 pub async fn git_file_diff(cwd: &Path, rel_path: &str) -> Result<GitDiffResponse, String> {
-    if rel_path.is_empty() || rel_path.starts_with('/') || rel_path.contains("..") {
-        return Err("invalid file path".to_owned());
-    }
+    validate_relative_path(rel_path)?;
 
     let mut diff_text = String::new();
-    if let Ok(out) = Command::new("git")
-        .arg("-C")
+    let mut was_truncated = false;
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(cwd)
-        .args(["diff", "HEAD", "--", rel_path])
-        .output()
-        .await
-        && out.status.success()
-    {
-        diff_text = String::from_utf8_lossy(&out.stdout).into_owned();
+        .args(["--literal-pathspecs", "diff", "HEAD", "--", rel_path]);
+    if let Ok((bytes, truncated)) = run_git_stdout_bounded(cmd, MAX_FILE_BYTES).await {
+        diff_text = String::from_utf8_lossy(&bytes).into_owned();
+        was_truncated = truncated;
     }
 
-    if diff_text.trim().is_empty()
-        && let Ok(out) = Command::new("git")
-            .arg("-C")
+    if diff_text.trim().is_empty() {
+        let mut cmd2 = Command::new("git");
+        cmd2.arg("-C")
             .arg(cwd)
-            .args(["diff", "--", rel_path])
-            .output()
-            .await
-        && out.status.success()
-    {
-        diff_text = String::from_utf8_lossy(&out.stdout).into_owned();
+            .args(["--literal-pathspecs", "diff", "--", rel_path]);
+        if let Ok((bytes, truncated)) = run_git_stdout_bounded(cmd2, MAX_FILE_BYTES).await {
+            diff_text = String::from_utf8_lossy(&bytes).into_owned();
+            was_truncated = truncated;
+        }
     }
 
     // For untracked files, synthesize a unified diff from the file contents.
     if diff_text.trim().is_empty()
-        && let Ok(path) = resolve_contained_path(cwd, rel_path)
-        && let Ok(bytes) = tokio::fs::read(&path).await
+        && let Ok(path) = resolve_contained_path_async(cwd, rel_path).await
+        && let Ok((bytes, truncated, _)) = read_regular_file_bounded(&path, MAX_FILE_BYTES).await
     {
-        let preview = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_FILE_BYTES)]);
+        was_truncated = truncated;
+        let preview = String::from_utf8_lossy(&bytes);
         let mut synth = format!("--- /dev/null\n+++ b/{rel_path}\n");
         for line in preview.lines() {
             synth.push('+');
@@ -203,11 +322,11 @@ pub async fn git_file_diff(cwd: &Path, rel_path: &str) -> Result<GitDiffResponse
         diff_text = synth;
     }
 
-    let (diff, truncated) = truncate_utf8(&diff_text, MAX_FILE_BYTES);
+    let (diff, extra_truncated) = truncate_utf8(&diff_text, MAX_FILE_BYTES);
     Ok(GitDiffResponse {
         path: rel_path.to_owned(),
         diff,
-        truncated,
+        truncated: was_truncated || extra_truncated,
     })
 }
 
@@ -223,21 +342,22 @@ pub async fn list_workspace_files(
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase);
 
-    let all_files = if let Ok(out) = Command::new("git")
+    let mut ls_cmd = Command::new("git");
+    ls_cmd
         .arg("-C")
         .arg(cwd)
-        .args(["ls-files", "--cached", "--others", "--exclude-standard"])
-        .output()
-        .await
-        && out.status.success()
-    {
-        String::from_utf8_lossy(&out.stdout)
+        .args(["ls-files", "--cached", "--others", "--exclude-standard"]);
+    let all_files = if let Ok((stdout, _)) = run_git_stdout_bounded(ls_cmd, 2 * 1024 * 1024).await {
+        String::from_utf8_lossy(&stdout)
             .lines()
             .filter(|l| !l.trim().is_empty())
             .map(ToOwned::to_owned)
             .collect::<Vec<_>>()
     } else {
-        walk_directory_bounded(cwd, 4, 2000)
+        let cwd_owned = cwd.to_path_buf();
+        tokio::task::spawn_blocking(move || walk_directory_bounded(&cwd_owned, 4, 2000))
+            .await
+            .unwrap_or_default()
     };
 
     let mut matched = Vec::new();
@@ -315,16 +435,10 @@ pub async fn read_workspace_file(
     cwd: &Path,
     rel_path: &str,
 ) -> Result<WorkspaceFileContentResponse, String> {
-    let path = resolve_contained_path(cwd, rel_path)?;
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .map_err(|err| format!("failed reading metadata: {err}"))?;
-    let size_bytes = meta.len();
+    let path = resolve_contained_path_async(cwd, rel_path).await?;
     let mime_type = infer_mime_type(rel_path).to_owned();
 
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|err| format!("failed reading file: {err}"))?;
+    let (bytes, truncated, size_bytes) = read_regular_file_bounded(&path, MAX_FILE_BYTES).await?;
     if is_likely_binary(rel_path, &bytes) {
         return Ok(WorkspaceFileContentResponse {
             path: rel_path.to_owned(),
@@ -337,9 +451,7 @@ pub async fn read_workspace_file(
         });
     }
 
-    let truncated = bytes.len() > MAX_FILE_BYTES;
-    let slice = &bytes[..bytes.len().min(MAX_FILE_BYTES)];
-    let content = String::from_utf8_lossy(slice).into_owned();
+    let content = String::from_utf8_lossy(&bytes).into_owned();
     let line_count = content.lines().count();
     Ok(WorkspaceFileContentResponse {
         path: rel_path.to_owned(),
@@ -357,16 +469,12 @@ pub async fn read_workspace_raw_file(
     cwd: &Path,
     rel_path: &str,
 ) -> Result<(Vec<u8>, &'static str), String> {
-    let path = resolve_contained_path(cwd, rel_path)?;
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .map_err(|err| format!("failed reading metadata: {err}"))?;
-    if meta.len() > MAX_RAW_MEDIA_BYTES as u64 {
+    let path = resolve_contained_path_async(cwd, rel_path).await?;
+    let (bytes, truncated, size_bytes) =
+        read_regular_file_bounded(&path, MAX_RAW_MEDIA_BYTES).await?;
+    if truncated || size_bytes > MAX_RAW_MEDIA_BYTES as u64 {
         return Err("file exceeds 8 MB raw preview limit".to_owned());
     }
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|err| format!("failed reading file: {err}"))?;
     Ok((bytes, infer_mime_type(rel_path)))
 }
 
@@ -459,7 +567,7 @@ pub(crate) fn parse_porcelain_status(output: &str) -> GitStatusResponse {
             }
             continue;
         }
-        if line.len() < 4 {
+        if line.len() < 4 || !line.is_char_boundary(2) || !line.is_char_boundary(3) {
             continue;
         }
         let code = &line[..2];
@@ -542,11 +650,19 @@ fn walk_directory_bounded(root: &Path, max_depth: usize, max_entries: usize) -> 
             if IGNORED.contains(&name.as_str()) {
                 continue;
             }
-            if path.is_dir() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
                 if depth < max_depth {
                     stack.push((path, depth + 1));
                 }
-            } else if let Ok(rel) = path.strip_prefix(root) {
+            } else if file_type.is_file()
+                && let Ok(rel) = path.strip_prefix(root)
+            {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
         }

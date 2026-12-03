@@ -239,20 +239,24 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 RedstartTurnService.stop(context)
             }
             RedstartNotifications.ACTION_PERMISSION_APPROVE -> {
-                val reqId = intent.getLongExtra(RedstartNotifications.EXTRA_REQUEST_ID, -1L)
-                val optionId = intent.getStringExtra(RedstartNotifications.EXTRA_OPTION_ID)
-                if (reqId >= 0L) {
-                    val uId = reqId.toULong()
-                    RedstartNotifications.dismissPermissionNotification(context, uId)
-                    TurnActionBridge.onPermissionDecision?.invoke(uId, optionId)
+                if (intent.hasExtra(RedstartNotifications.EXTRA_REQUEST_ID)) {
+                    val uId = intent.getLongExtra(RedstartNotifications.EXTRA_REQUEST_ID, 0L).toULong()
+                    val optionId = intent.getStringExtra(RedstartNotifications.EXTRA_OPTION_ID)
+                    val handler = TurnActionBridge.onPermissionDecision
+                    if (handler != null) {
+                        RedstartNotifications.dismissPermissionNotification(context, uId)
+                        handler.invoke(uId, optionId)
+                    }
                 }
             }
             RedstartNotifications.ACTION_PERMISSION_DENY -> {
-                val reqId = intent.getLongExtra(RedstartNotifications.EXTRA_REQUEST_ID, -1L)
-                if (reqId >= 0L) {
-                    val uId = reqId.toULong()
-                    RedstartNotifications.dismissPermissionNotification(context, uId)
-                    TurnActionBridge.onPermissionDecision?.invoke(uId, null)
+                if (intent.hasExtra(RedstartNotifications.EXTRA_REQUEST_ID)) {
+                    val uId = intent.getLongExtra(RedstartNotifications.EXTRA_REQUEST_ID, 0L).toULong()
+                    val handler = TurnActionBridge.onPermissionDecision
+                    if (handler != null) {
+                        RedstartNotifications.dismissPermissionNotification(context, uId)
+                        handler.invoke(uId, null)
+                    }
                 }
             }
         }

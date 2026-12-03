@@ -414,8 +414,214 @@ internal fun extractLiveThoughtTicker(thought: String): String? {
     return line.take(120)
 }
 
+internal sealed interface WellKnownToolView {
+    data class Checklist(val steps: List<StepItem>) : WellKnownToolView {
+        data class StepItem(val title: String, val status: String)
+        val completedCount: Int get() = steps.count { it.status == "done" || it.status == "completed" }
+    }
+
+    data class Subagent(
+        val role: String?,
+        val typeName: String?,
+        val model: String?,
+        val prompt: String?,
+    ) : WellKnownToolView
+
+    data class KeyValueSummary(
+        val badges: List<String>,
+        val body: String?,
+    ) : WellKnownToolView
+}
+
+internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnownToolView? {
+    if (detail.isNullOrBlank()) return null
+    val lowerTitle = title.lowercase()
+    val trimmed = detail.trim()
+
+    // 1. Checklist tools (`update_steps`, `todo_write`, `TodoWrite`, or any payload with a `steps`/`todos` list)
+    if (lowerTitle.contains("update_steps") || lowerTitle.contains("todo") || trimmed.startsWith("steps:") || trimmed.startsWith("todos:") || trimmed.startsWith("{\"steps\"") || trimmed.startsWith("{\"todos\"")) {
+        parseChecklistDetail(trimmed)?.takeIf { it.isNotEmpty() }?.let {
+            return WellKnownToolView.Checklist(it)
+        }
+    }
+
+    // 2. Subagent tools (`invoke_subagent`, `Agent`, `Task`)
+    if (lowerTitle.contains("invoke_subagent") || lowerTitle.contains("subagent") || lowerTitle == "run agent" || lowerTitle == "run task") {
+        val kv = extractFlatKeyValues(trimmed)
+        val role = kv["Role"] ?: kv["role"] ?: kv["description"]
+        val typeName = kv["TypeName"] ?: kv["typeName"] ?: kv["subagent_type"]
+        val model = kv["Model"] ?: kv["model"]
+        val prompt = kv["Prompt"] ?: kv["prompt"]
+        if (role != null || typeName != null || prompt != null) {
+            return WellKnownToolView.Subagent(role = role, typeName = typeName, model = model, prompt = prompt)
+        }
+    }
+
+    // 3. Message / Search / Phone MCP tools
+    if (lowerTitle.contains("send_message")) {
+        val kv = extractFlatKeyValues(trimmed)
+        val recipient = kv["Recipient"] ?: kv["recipient"]
+        val message = kv["Message"] ?: kv["message"]
+        if (recipient != null || message != null) {
+            return WellKnownToolView.KeyValueSummary(
+                badges = listOfNotNull(recipient?.let { "To: ${it.take(12)}" }),
+                body = message,
+            )
+        }
+    }
+    if (lowerTitle.contains("search_web") || lowerTitle.contains("web_search")) {
+        val kv = extractFlatKeyValues(trimmed)
+        val query = kv["query"] ?: kv["Query"]
+        val domain = kv["domain"] ?: kv["Domain"]
+        if (query != null) {
+            return WellKnownToolView.KeyValueSummary(
+                badges = listOfNotNull("Web search", domain?.let { "site:$it" }),
+                body = query,
+            )
+        }
+    }
+    if (lowerTitle.contains("notify_phone") || lowerTitle.contains("open_url_on_phone")) {
+        val kv = extractFlatKeyValues(trimmed)
+        val titleVal = kv["title"] ?: kv["label"]
+        val bodyVal = kv["body"] ?: kv["url"]
+        if (titleVal != null || bodyVal != null) {
+            return WellKnownToolView.KeyValueSummary(
+                badges = listOfNotNull(titleVal),
+                body = bodyVal,
+            )
+        }
+    }
+
+    return null
+}
+
+private fun parseChecklistDetail(trimmed: String): List<WellKnownToolView.Checklist.StepItem>? {
+    // Try strict JSON first
+    if (trimmed.startsWith("{")) {
+        val core = trimmed
+            .removeSuffix("\n… (truncated)")
+            .removeSuffix("\n... (truncated)")
+            .removeSuffix("... (truncated)")
+            .trim()
+        val obj = parseJsonValue(core) as? Map<*, *>
+        val arr = (obj?.get("steps") ?: obj?.get("todos")) as? List<*>
+        if (arr != null && arr.isNotEmpty()) {
+            return buildList {
+                for (rawItem in arr) {
+                    val item = rawItem as? Map<*, *> ?: continue
+                    val stepTitle = (item["title"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: (item["content"] as? String).orEmpty()
+                    val status = (item["status"] as? String)?.lowercase().orEmpty().ifBlank { "pending" }
+                    if (stepTitle.isNotBlank()) {
+                        add(WellKnownToolView.Checklist.StepItem(title = stepTitle, status = status))
+                    }
+                }
+            }
+        }
+    }
+    // Parse structured KV format emitted by redstart-protocol:
+    // steps:
+    //   - status: done
+    //     title: Audit codebase
+    val items = mutableListOf<WellKnownToolView.Checklist.StepItem>()
+    var curStatus: String? = null
+    var curTitle: String? = null
+    fun flush() {
+        val t = curTitle?.takeIf { it.isNotBlank() } ?: return
+        items.add(WellKnownToolView.Checklist.StepItem(title = t, status = (curStatus ?: "pending").lowercase()))
+        curStatus = null
+        curTitle = null
+    }
+    for (line in trimmed.lines()) {
+        val s = line.trim()
+        if (s.startsWith("- ")) {
+            flush()
+            val rest = s.removePrefix("- ").trim()
+            val colon = rest.indexOf(':')
+            if (colon > 0) {
+                val k = rest.substring(0, colon).trim().lowercase()
+                val v = rest.substring(colon + 1).trim()
+                when (k) {
+                    "status" -> curStatus = v
+                    "title", "content" -> curTitle = v
+                }
+            }
+        } else {
+            val colon = s.indexOf(':')
+            if (colon > 0) {
+                val k = s.substring(0, colon).trim().lowercase()
+                val v = s.substring(colon + 1).trim()
+                when (k) {
+                    "status" -> curStatus = v
+                    "title", "content" -> curTitle = v
+                }
+            }
+        }
+    }
+    flush()
+    return items.takeIf { it.isNotEmpty() }
+}
+
+private fun extractFlatKeyValues(trimmed: String): Map<String, String> {
+    if (trimmed.startsWith("{")) {
+        val core = trimmed
+            .removeSuffix("\n… (truncated)")
+            .removeSuffix("\n... (truncated)")
+            .removeSuffix("... (truncated)")
+            .trim()
+        val obj = parseJsonValue(core) as? Map<*, *>
+        if (obj != null) {
+            val map = linkedMapOf<String, String>()
+            for ((k, v) in obj) {
+                val str = v?.toString().orEmpty()
+                if (str.isNotBlank()) map[k.toString()] = str
+            }
+            return map
+        }
+        // Fallback for truncated JSON via formatToolJsonToKv
+        val formatted = formatToolJsonToKv(trimmed) ?: return emptyMap()
+        return parseKvLines(formatted)
+    }
+    return parseKvLines(trimmed)
+}
+
+private fun parseKvLines(text: String): Map<String, String> {
+    val map = linkedMapOf<String, String>()
+    var currentKey: String? = null
+    val currentVal = StringBuilder()
+    fun flush() {
+        val k = currentKey ?: return
+        val v = currentVal.toString().trim()
+        if (v.isNotEmpty()) map[k] = v
+        currentKey = null
+        currentVal.clear()
+    }
+    for (line in text.lines()) {
+        if (line.startsWith("  ") && currentKey != null) {
+            if (currentVal.isNotEmpty()) currentVal.append('\n')
+            currentVal.append(line.trimStart())
+            continue
+        }
+        val colon = line.indexOf(':')
+        if (colon in 1..40 && line.substring(0, colon).all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+            flush()
+            currentKey = line.substring(0, colon)
+            currentVal.append(line.substring(colon + 1).trim())
+        } else if (currentKey != null) {
+            if (currentVal.isNotEmpty()) currentVal.append('\n')
+            currentVal.append(line)
+        }
+    }
+    flush()
+    return map
+}
+
 @Composable
-fun ToolCallCard(item: TimelineItem.Tool) {
+fun ToolCallCard(
+    item: TimelineItem.Tool,
+    sessionCwd: String = "",
+    loadMediaBytes: (suspend (cwd: String, path: String) -> ByteArray?)? = null,
+) {
     var expanded by remember { mutableStateOf(false) }
     val isRunning = item.status == "in_progress" || item.status == "pending"
     val statusColor = when (item.status) {
@@ -435,7 +641,19 @@ fun ToolCallCard(item: TimelineItem.Tool) {
     val diffStats = remember(detail, isDiff) {
         if (isDiff && detail != null) summarizeDiff(detail) else null
     }
+    val mediaTarget = remember(item.title, item.kind, detail, sessionCwd) {
+        if (!isDiff) resolveToolMediaTarget(item.title, item.kind, detail, sessionCwd) else null
+    }
+    val wellKnown = remember(item.title, detail, isDiff, mediaTarget) {
+        if (!isDiff && mediaTarget == null) parseWellKnownToolDetail(item.title, detail) else null
+    }
     val lineCount = remember(detail) { detail?.lines()?.size ?: 0 }
+    val hasExpandableBody = detail != null || mediaTarget != null
+    val headerTitle = if (!expanded && mediaTarget != null) {
+        "File ${mediaTarget.fileName}"
+    } else {
+        item.title
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -443,7 +661,7 @@ fun ToolCallCard(item: TimelineItem.Tool) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = detail != null) { expanded = !expanded },
+            .clickable(enabled = hasExpandableBody) { expanded = !expanded },
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(
@@ -470,7 +688,7 @@ fun ToolCallCard(item: TimelineItem.Tool) {
                     )
                 }
                 Text(
-                    text = item.title,
+                    text = headerTitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     maxLines = if (expanded) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
@@ -493,6 +711,27 @@ fun ToolCallCard(item: TimelineItem.Tool) {
                             )
                         }
                     }
+                } else if (mediaTarget != null) {
+                    Text(
+                        text = mediaTarget.badgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else if (wellKnown is WellKnownToolView.Checklist) {
+                    val allDone = wellKnown.completedCount == wellKnown.steps.size
+                    Text(
+                        text = "${wellKnown.completedCount}/${wellKnown.steps.size}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = if (allDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary,
+                    )
+                } else if (wellKnown is WellKnownToolView.Subagent && !wellKnown.role.isNullOrBlank() && !expanded) {
+                    Text(
+                        text = wellKnown.role.take(20),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 } else if (detail != null && lineCount > 1 && !expanded) {
                     Text(
                         text = "${lineCount}L",
@@ -500,7 +739,7 @@ fun ToolCallCard(item: TimelineItem.Tool) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     )
                 }
-                if (detail != null) {
+                if (hasExpandableBody) {
                     Icon(
                         imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                         contentDescription = if (expanded) "Collapse details" else "Expand details",
@@ -509,12 +748,181 @@ fun ToolCallCard(item: TimelineItem.Tool) {
                     )
                 }
             }
-            if (expanded && detail != null) {
-                CodeBlockCard(
-                    language = if (isDiff) "diff" else (item.kind ?: "output"),
-                    code = detail,
+            if (expanded && mediaTarget != null) {
+                ToolMediaPreviewCard(
+                    target = mediaTarget,
+                    fallbackDetail = detail.orEmpty(),
+                    loadMediaBytes = loadMediaBytes,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+            } else if (expanded && detail != null) {
+                when (wellKnown) {
+                    is WellKnownToolView.Checklist -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                wellKnown.steps.forEach { step ->
+                                    val (sIcon, sTint) = when (step.status) {
+                                        "done", "completed" -> Icons.Default.Check to Color(0xFF4ADE80)
+                                        "in_progress" -> Icons.AutoMirrored.Filled.KeyboardArrowRight to MaterialTheme.colorScheme.primary
+                                        "failed", "error" -> Icons.Default.Close to MaterialTheme.colorScheme.error
+                                        else -> Icons.Default.RadioButtonUnchecked to MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = sIcon,
+                                            contentDescription = step.status,
+                                            tint = sTint,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = step.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (step.status == "skipped") {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is WellKnownToolView.Subagent -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val pills = listOfNotNull(
+                                    wellKnown.role,
+                                    wellKnown.typeName,
+                                    wellKnown.model?.takeIf { it != "inherit" },
+                                )
+                                if (pills.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        pills.forEachIndexed { idx, pill ->
+                                            Surface(
+                                                color = if (idx == 0) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = pill,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = if (idx == 0) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                wellKnown.prompt?.takeIf { it.isNotBlank() }?.let { promptText ->
+                                    Text(
+                                        text = promptText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is WellKnownToolView.KeyValueSummary -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (wellKnown.badges.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        wellKnown.badges.forEach { badge ->
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                shape = RoundedCornerShape(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = badge,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                wellKnown.body?.takeIf { it.isNotBlank() }?.let { bodyText ->
+                                    Text(
+                                        text = bodyText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    null -> {
+                        val formattedKv = remember(detail, isDiff) {
+                            if (!isDiff) formatToolJsonToKv(detail) else null
+                        }
+                        val displayCode = formattedKv ?: detail
+                        val displayLang = when {
+                            isDiff -> "diff"
+                            formattedKv != null -> item.kind?.takeIf { it.isNotBlank() && it != "other" } ?: "details"
+                            else -> item.kind ?: "output"
+                        }
+                        val isStructuredKv = formattedKv != null || (
+                            !isDiff &&
+                                (item.kind == "other" || item.kind == null) &&
+                                displayCode.lineSequence().take(4).any { l ->
+                                    val t = l.trimStart().removePrefix("- ")
+                                    val c = t.indexOf(':')
+                                    c in 1..32 && t.substring(0, c).all { it.isLetterOrDigit() || it == '_' || it == '-' }
+                                }
+                            )
+                        val syntaxHint = when {
+                            isStructuredKv -> "yaml"
+                            else -> item.title.ifBlank { displayLang }
+                        }
+                        CodeBlockCard(
+                            language = displayLang,
+                            code = displayCode,
+                            syntaxHint = syntaxHint,
+                            softWrap = isStructuredKv,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
             }
         }
     }

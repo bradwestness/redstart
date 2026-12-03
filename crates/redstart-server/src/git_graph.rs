@@ -3,7 +3,7 @@ use std::path::Path;
 use serde::Serialize;
 use tokio::process::Command;
 
-use crate::workspace::resolve_contained_path;
+use crate::workspace::{run_git_stdout_bounded, validate_relative_path};
 
 const DEFAULT_HISTORY_LIMIT: usize = 80;
 const MAX_HISTORY_LIMIT: usize = 250;
@@ -94,10 +94,10 @@ pub async fn git_history_graph(
         .map(ToOwned::to_owned);
 
     if let Some(rel) = clean_path.as_deref()
-        && resolve_contained_path(cwd, rel).is_err()
+        && validate_relative_path(rel).is_err()
     {
         return GitHistoryResponse {
-            is_repo: true,
+            is_repo: false,
             path: clean_path,
             max_lanes: 0,
             commits: Vec::new(),
@@ -105,7 +105,7 @@ pub async fn git_history_graph(
     }
 
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(cwd).arg("log");
+    cmd.arg("-C").arg(cwd).arg("--literal-pathspecs").arg("log");
     if clean_path.is_some() {
         // Preserve merge topology for file-scoped history so parallel branches still render cleanly.
         cmd.args(["--topo-order", "--full-history", "--simplify-merges"]);
@@ -119,7 +119,7 @@ pub async fn git_history_graph(
         cmd.arg("--").arg(rel);
     }
 
-    let Ok(out) = cmd.output().await else {
+    let Ok((stdout_bytes, _)) = run_git_stdout_bounded(cmd, 1024 * 1024).await else {
         return GitHistoryResponse {
             is_repo: false,
             path: clean_path,
@@ -127,16 +127,8 @@ pub async fn git_history_graph(
             commits: Vec::new(),
         };
     };
-    if !out.status.success() {
-        return GitHistoryResponse {
-            is_repo: false,
-            path: clean_path,
-            max_lanes: 0,
-            commits: Vec::new(),
-        };
-    }
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     let raw = parse_git_log_output(&stdout);
     let (max_lanes, commits) = compute_commit_graph(raw);
     GitHistoryResponse {
@@ -230,7 +222,7 @@ pub async fn git_commit_diff(
     }
     let clean_path = path_filter.map(str::trim).filter(|s| !s.is_empty());
     if let Some(rel) = clean_path {
-        let _ = resolve_contained_path(cwd, rel)?;
+        validate_relative_path(rel)?;
     }
 
     let meta_out = Command::new("git")
@@ -251,37 +243,38 @@ pub async fn git_commit_diff(
     let meta = parse_commit_metadata(&String::from_utf8_lossy(&meta_out.stdout), trimmed);
 
     let mut stat_cmd = Command::new("git");
-    stat_cmd
-        .arg("-C")
-        .arg(cwd)
-        .args(["show", "--numstat", "--format=", trimmed]);
+    stat_cmd.arg("-C").arg(cwd).args([
+        "--literal-pathspecs",
+        "show",
+        "--numstat",
+        "--format=",
+        trimmed,
+    ]);
     if let Some(rel) = clean_path {
         stat_cmd.arg("--").arg(rel);
     }
-    let files = match stat_cmd.output().await {
-        Ok(out) if out.status.success() => {
-            parse_numstat_output(&String::from_utf8_lossy(&out.stdout))
-        }
-        _ => Vec::new(),
+    let files = match run_git_stdout_bounded(stat_cmd, 512 * 1024).await {
+        Ok((bytes, _)) => parse_numstat_output(&String::from_utf8_lossy(&bytes)),
+        Err(_) => Vec::new(),
     };
 
     let mut patch_cmd = Command::new("git");
-    patch_cmd
-        .arg("-C")
-        .arg(cwd)
-        .args(["show", "--format=", "--patch", "--no-color", trimmed]);
+    patch_cmd.arg("-C").arg(cwd).args([
+        "--literal-pathspecs",
+        "show",
+        "--format=",
+        "--patch",
+        "--no-color",
+        trimmed,
+    ]);
     if let Some(rel) = clean_path {
         patch_cmd.arg("--").arg(rel);
     }
-    let patch_out = patch_cmd
-        .output()
-        .await
-        .map_err(|err| format!("failed to run git show patch: {err}"))?;
-    if !patch_out.status.success() {
-        return Err(String::from_utf8_lossy(&patch_out.stderr).trim().to_owned());
-    }
-    let text = String::from_utf8_lossy(&patch_out.stdout);
-    let (diff, truncated) = truncate_utf8_local(&text, MAX_COMMIT_DIFF_BYTES);
+    let (patch_bytes, was_truncated) =
+        run_git_stdout_bounded(patch_cmd, MAX_COMMIT_DIFF_BYTES).await?;
+    let text = String::from_utf8_lossy(&patch_bytes);
+    let (diff, extra_truncated) = truncate_utf8_local(&text, MAX_COMMIT_DIFF_BYTES);
+    let truncated = was_truncated || extra_truncated;
     let short_hash: String = meta.hash.chars().take(7).collect();
 
     Ok(GitCommitDetailResponse {

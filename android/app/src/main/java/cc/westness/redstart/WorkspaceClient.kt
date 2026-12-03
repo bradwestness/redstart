@@ -89,7 +89,34 @@ data class FilePreviewUi(
     val sizeBytes: Long = 0L,
     val rawBytes: ByteArray? = null,
     val commitDetail: CommitDetailUi? = null,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is FilePreviewUi) return false
+        return path == other.path &&
+            content == other.content &&
+            isDiff == other.isDiff &&
+            truncated == other.truncated &&
+            isBinary == other.isBinary &&
+            mimeType == other.mimeType &&
+            sizeBytes == other.sizeBytes &&
+            rawBytes.contentEquals(other.rawBytes) &&
+            commitDetail == other.commitDetail
+    }
+
+    override fun hashCode(): Int {
+        var result = path.hashCode()
+        result = 31 * result + content.hashCode()
+        result = 31 * result + isDiff.hashCode()
+        result = 31 * result + truncated.hashCode()
+        result = 31 * result + isBinary.hashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + sizeBytes.hashCode()
+        result = 31 * result + (rawBytes?.contentHashCode() ?: 0)
+        result = 31 * result + (commitDetail?.hashCode() ?: 0)
+        return result
+    }
+}
 
 data class GraphEdgeUi(
     val fromCol: Int,
@@ -366,6 +393,11 @@ object WorkspaceClient {
         )
     }
 
+    fun fetchRawMedia(wsUrl: String, token: String?, cwd: String, path: String): ByteArray? {
+        val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
+        return getBytes(wsUrl, token, "/workspace/raw", qs)
+    }
+
     fun fetchHostStats(wsUrl: String, token: String?, cwd: String): HostStatsUi? {
         val qs = "cwd=${enc(cwd)}"
         val json = getJson(wsUrl, token, "/host/stats", qs) ?: return null
@@ -500,26 +532,51 @@ object WorkspaceClient {
 
     private fun enc(raw: String): String = URLEncoder.encode(raw, "UTF-8")
 
+    private const val MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
+    private const val MAX_RAW_RESPONSE_BYTES = 8 * 1024 * 1024
+
+    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     private fun getBytes(wsUrl: String, token: String?, endpoint: String, queryString: String): ByteArray? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
+            var authRejected = false
             val bytes = runCatching {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 4000
                     readTimeout = 8000
+                    instanceFollowRedirects = false
                     if (!token.isNullOrBlank()) {
                         setRequestProperty("Authorization", "Bearer $token")
                     }
                 }
                 try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    conn.inputStream.use { it.readBytes() }
+                    val code = conn.responseCode
+                    if (code == 401 || code == 403) {
+                        authRejected = true
+                        return@runCatching null
+                    }
+                    if (code !in 200..299) return@runCatching null
+                    conn.inputStream.use { readBounded(it, MAX_RAW_RESPONSE_BYTES) }
                 } finally {
                     conn.disconnect()
                 }
             }.getOrNull()
             if (bytes != null) return bytes
+            if (authRejected) return null
         }
         return null
     }
@@ -527,37 +584,48 @@ object WorkspaceClient {
     private fun getJsonArray(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONArray? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
+            var authRejected = false
             val parsed = runCatching {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 3500
                     readTimeout = 4500
+                    instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
                     if (!token.isNullOrBlank()) {
                         setRequestProperty("Authorization", "Bearer $token")
                     }
                 }
                 try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    JSONArray(body)
+                    val code = conn.responseCode
+                    if (code == 401 || code == 403) {
+                        authRejected = true
+                        return@runCatching null
+                    }
+                    if (code !in 200..299) return@runCatching null
+                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }
+                        ?: return@runCatching null
+                    JSONArray(String(raw, Charsets.UTF_8))
                 } finally {
                     conn.disconnect()
                 }
             }.getOrNull()
             if (parsed != null) return parsed
+            if (authRejected) return null
         }
         return null
     }
 
     private fun postJson(wsUrl: String, token: String?, endpoint: String, body: String): JSONObject? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            var authRejected = false
             val parsed = runCatching {
                 val conn = (URL(base).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 3500
                     readTimeout = 4500
+                    instanceFollowRedirects = false
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "application/json")
                     if (!token.isNullOrBlank()) {
@@ -566,14 +634,21 @@ object WorkspaceClient {
                 }
                 try {
                     conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    val resp = conn.inputStream.bufferedReader().use { it.readText() }
-                    JSONObject(resp)
+                    val code = conn.responseCode
+                    if (code == 401 || code == 403) {
+                        authRejected = true
+                        return@runCatching null
+                    }
+                    if (code !in 200..299) return@runCatching null
+                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }
+                        ?: return@runCatching null
+                    JSONObject(String(raw, Charsets.UTF_8))
                 } finally {
                     conn.disconnect()
                 }
             }.getOrNull()
             if (parsed != null) return parsed
+            if (authRejected) return null
         }
         return null
     }
@@ -581,25 +656,34 @@ object WorkspaceClient {
     private fun getJson(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONObject? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
+            var authRejected = false
             val parsed = runCatching {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 3500
                     readTimeout = 4500
+                    instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
                     if (!token.isNullOrBlank()) {
                         setRequestProperty("Authorization", "Bearer $token")
                     }
                 }
                 try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    JSONObject(body)
+                    val code = conn.responseCode
+                    if (code == 401 || code == 403) {
+                        authRejected = true
+                        return@runCatching null
+                    }
+                    if (code !in 200..299) return@runCatching null
+                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }
+                        ?: return@runCatching null
+                    JSONObject(String(raw, Charsets.UTF_8))
                 } finally {
                     conn.disconnect()
                 }
             }.getOrNull()
             if (parsed != null) return parsed
+            if (authRejected) return null
         }
         return null
     }

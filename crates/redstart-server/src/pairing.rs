@@ -1,5 +1,7 @@
 use std::fmt::Write as _;
-use std::process::Command;
+use std::io::Read as _;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
@@ -19,17 +21,47 @@ pub struct TailscaleHost {
     pub host_name: String,
 }
 
-/// Attempts to query the local Tailscale daemon for this machine's `MagicDNS` name and hostname.
+/// Attempts to query the local Tailscale daemon for this machine's `MagicDNS` name and hostname,
+/// timing out after 3 seconds so a hung `tailscaled` never stalls server startup.
 #[must_use]
 pub fn detect_tailscale_host() -> Option<TailscaleHost> {
-    let output = Command::new("tailscale")
+    let mut child = Command::new("tailscale")
         .args(["status", "--self", "--json"])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    if !output.status.success() {
-        return None;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => return None,
+        }
     }
-    let parsed: Value = serde_json::from_slice(&output.stdout).ok()?;
+
+    let mut stdout = Vec::new();
+    child
+        .stdout
+        .take()?
+        .take(256 * 1024)
+        .read_to_end(&mut stdout)
+        .ok()?;
+    let parsed: Value = serde_json::from_slice(&stdout).ok()?;
     let self_node = parsed.get("Self")?;
     let dns_name = self_node
         .get("DNSName")?
@@ -60,6 +92,20 @@ pub fn resolve_pairing_uri(
     token: Option<String>,
     path: &str,
 ) -> PairingUri {
+    resolve_pairing_uri_with_port(explicit_url, explicit_name, cwd, token, path, 9123)
+}
+
+/// Resolves the `PairingUri` using explicit overrides or auto-detected Tailscale `MagicDNS`,
+/// falling back to `ws://127.0.0.1:<fallback_port><path>` when Tailscale is unavailable.
+#[must_use]
+pub fn resolve_pairing_uri_with_port(
+    explicit_url: Option<String>,
+    explicit_name: Option<String>,
+    cwd: Option<String>,
+    token: Option<String>,
+    path: &str,
+    fallback_port: u16,
+) -> PairingUri {
     let normalized_path = if path.starts_with('/') {
         path.to_owned()
     } else {
@@ -71,16 +117,17 @@ pub fn resolve_pairing_uri(
         if let Some(ts) = &detected {
             format!("wss://{}{normalized_path}", ts.dns_name)
         } else {
-            format!("ws://127.0.0.1:9123{normalized_path}")
+            format!("ws://127.0.0.1:{fallback_port}{normalized_path}")
         }
     });
     let name = explicit_name.or_else(|| detected.map(|ts| ts.host_name));
+    let clean_token = token.filter(|t| !t.trim().is_empty());
 
     PairingUri {
         url,
         name,
         cwd,
-        token,
+        token: clean_token,
     }
 }
 
@@ -239,6 +286,7 @@ fn html_escape(input: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 #[cfg(test)]

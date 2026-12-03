@@ -52,20 +52,52 @@ class SpeechChunker {
             if (splitAt >= 0) {
                 val segment = buffer.substring(0, splitAt)
                 buffer.delete(0, splitAt)
-                cleanMarkdownForSpeech(segment).takeIf { it.isNotBlank() }?.let(emitted::add)
+                emitSplitChunks(cleanMarkdownForSpeech(segment), emitted)
+                continue
+            }
+
+            if (buffer.length >= MAX_UTTERANCE_CHARS) {
+                val softBreak = buffer.lastIndexOf(' ', MAX_UTTERANCE_CHARS).let {
+                    if (it > MAX_UTTERANCE_CHARS / 2) it + 1 else MAX_UTTERANCE_CHARS
+                }
+                val segment = buffer.substring(0, softBreak)
+                buffer.delete(0, softBreak)
+                emitSplitChunks(cleanMarkdownForSpeech(segment), emitted)
                 continue
             }
 
             if (flushAll && buffer.isNotEmpty()) {
                 val remaining = buffer.toString()
                 buffer.clear()
-                cleanMarkdownForSpeech(remaining).takeIf { it.isNotBlank() }?.let(emitted::add)
+                emitSplitChunks(cleanMarkdownForSpeech(remaining), emitted)
             }
             return emitted
         }
     }
 
+    private fun emitSplitChunks(cleaned: String, out: MutableList<String>) {
+        if (cleaned.isBlank()) return
+        if (cleaned.length <= MAX_UTTERANCE_CHARS) {
+            out.add(cleaned)
+            return
+        }
+        var start = 0
+        while (start < cleaned.length) {
+            val hardEnd = (start + MAX_UTTERANCE_CHARS).coerceAtMost(cleaned.length)
+            val end = if (hardEnd < cleaned.length) {
+                val space = cleaned.lastIndexOf(' ', hardEnd)
+                if (space > start + MAX_UTTERANCE_CHARS / 2) space else hardEnd
+            } else {
+                hardEnd
+            }
+            val piece = cleaned.substring(start, end).trim()
+            if (piece.isNotEmpty()) out.add(piece)
+            start = if (end < cleaned.length && cleaned[end] == ' ') end + 1 else end
+        }
+    }
+
     companion object {
+        private const val MAX_UTTERANCE_CHARS = 1500
         internal fun findSentenceBoundary(buf: StringBuilder): Int {
             for (i in 0 until buf.length - 1) {
                 val c = buf[i]

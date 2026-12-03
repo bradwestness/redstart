@@ -1,0 +1,399 @@
+use std::collections::HashMap;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+
+use redstart_core::{RedstartClient, RedstartEvent, RedstartEventListener};
+use redstart_server::agent::AgentHandle;
+use redstart_server::registry::AgentRegistry;
+use redstart_server::server::{AppState, build_router};
+use tokio::net::TcpListener;
+
+struct CollectingListener {
+    events: Arc<Mutex<Vec<RedstartEvent>>>,
+}
+
+impl RedstartEventListener for CollectingListener {
+    fn on_event(&self, event: RedstartEvent) {
+        self.events.lock().expect("lock").push(event);
+    }
+}
+
+/// Parameterized mock ACP server reproducing real-world wire format differences across
+/// all discovered ACP agent dialects (`agy`, `qwen`, `claude`, `codex`, `gemini`, `opencode`, `goose`).
+const DIALECT_MOCK_SCRIPT: &str = r#"
+import sys, json
+
+dialect = sys.argv[1]
+initialized = False
+
+def send(obj):
+    print(json.dumps(obj), flush=True)
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+
+    if method == "initialize":
+        if dialect == "claude" and initialized:
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "already initialized"}})
+            continue
+        initialized = True
+        caps = {
+            "loadSession": dialect not in ("opencode", "goose"),
+            "sessionCapabilities": {
+                "list": {} if dialect not in ("opencode", "goose") else None,
+                "fork": {} if dialect == "claude" else None,
+                "resume": {} if dialect == "claude" else None,
+            },
+            "promptCapabilities": {"image": True, "audio": dialect == "agy", "embeddedContext": True},
+        }
+        resp = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": f"Mock-{dialect}", "version": "1.2.3"},
+                "agentCapabilities": caps,
+            },
+        }
+        if dialect == "qwen":
+            resp["error"] = None
+        send(resp)
+
+    elif method == "session/list":
+        if dialect == "codex":
+            sessions = [{"sessionId": None, "id": "codex-s1", "title": "Codex Session", "cwd": "/tmp"}]
+        else:
+            sessions = [{"sessionId": f"{dialect}-s1", "title": f"{dialect} Session", "cwd": "/tmp"}]
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessions": sessions}})
+
+    elif method == "session/new":
+        sid = f"{dialect}-new-1"
+        result = {"sessionId": sid}
+        if dialect == "qwen":
+            # Legacy models + modes shape instead of configOptions
+            result["models"] = {
+                "currentModelId": "qwen3-coder",
+                "availableModels": [{"modelId": "qwen3-coder", "name": "Qwen 3 Coder"}],
+            }
+            result["modes"] = {
+                "currentModeId": "default",
+                "availableModes": [{"id": "default", "name": "Default"}],
+            }
+        elif dialect == "claude":
+            # Grouped ACP SessionConfigSelectGroup shape
+            result["configOptions"] = [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "currentValue": "claude-sonnet",
+                "options": [{
+                    "group": "anthropic",
+                    "name": "Anthropic",
+                    "options": [{"value": "claude-sonnet", "name": "Claude Sonnet"}],
+                }],
+            }]
+        else:
+            result["configOptions"] = [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "currentValue": f"{dialect}-pro",
+                "options": [{"value": f"{dialect}-pro", "name": f"{dialect} Pro"}],
+            }]
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": result}
+        if dialect == "qwen":
+            resp["error"] = None
+        send(resp)
+
+    elif method == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        if dialect in ("agy", "gemini"):
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Analyzing..."}}
+                }
+            })
+        if dialect == "agy":
+            # Tool call with structured JSON rawInput (update_steps) and partial tool_call_update
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-steps",
+                        "title": "Run update_steps",
+                        "kind": "other",
+                        "status": "in_progress",
+                        "rawInput": {"steps": [{"status": "done", "title": "Check protocol"}]}
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "tc-steps",
+                        "status": "completed"
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "session_info_update", "title": "Updated Title"}
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "usage_update", "used": 1200, "size": 128000}
+                }
+            })
+        if dialect == "qwen":
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [{"name": "compact", "description": "Compact context"}]
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "id": 9001,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": sid,
+                    "options": [{"optionId": "proceed_once", "name": "Submit", "kind": "allow_once"}],
+                    "toolCall": {
+                        "title": "Ask user",
+                        "_meta": {
+                            "qwenQuestions": [{
+                                "question": "Pick target?",
+                                "header": "Target",
+                                "multiSelect": None,
+                                "multi_select": True,
+                                "options": [{"label": "Rust"}, {"label": "Android"}]
+                            }]
+                        }
+                    }
+                }
+            })
+        if dialect == "codex":
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "plan",
+                        "entries": [{"content": "Run tests", "status": "completed"}]
+                    }
+                }
+            })
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"Hello from {dialect}"}}
+            }
+        })
+        prompt_result = {"stopReason": "max_tokens" if dialect == "gemini" else "end_turn"}
+        if dialect == "codex":
+            prompt_result["usage"] = {"totalTokens": None, "inputTokens": 350, "contextWindow": None, "size": 64000}
+        send({"jsonrpc": "2.0", "id": req_id, "result": prompt_result})
+"#;
+
+#[allow(clippy::too_many_lines)]
+async fn run_dialect_conformance(dialect: &str) {
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            DIALECT_MOCK_SCRIPT.to_owned(),
+            dialect.to_owned(),
+        ],
+        None,
+    );
+    let state = AppState {
+        registry: AgentRegistry::single(dialect, format!("Mock {dialect}"), agent.clone()),
+        token: None,
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(state)).await;
+    });
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = RedstartClient::new(
+        format!("ws://{addr}/acp/{dialect}"),
+        None,
+        Box::new(CollectingListener {
+            events: Arc::clone(&events),
+        }),
+    );
+
+    client.connect().await.expect("connect");
+    let init = client.initialize().await.expect("initialize");
+    assert!(init.contains(&format!("Mock-{dialect}")));
+
+    if !matches!(dialect, "opencode" | "goose") {
+        let sessions = client.list_sessions_parsed().await.expect("list_sessions");
+        assert_eq!(sessions.len(), 1, "dialect {dialect} session list");
+        assert_eq!(sessions[0].id, format!("{dialect}-s1"));
+    }
+
+    let sid = client
+        .new_session("/tmp".to_owned())
+        .await
+        .expect("new_session");
+    assert_eq!(sid, format!("{dialect}-new-1"));
+
+    let _ = client
+        .send_prompt(sid.clone(), "Ping".to_owned())
+        .await
+        .expect("send_prompt");
+
+    // Allow FIFO event dispatcher task to drain all frames.
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    let captured = events.lock().expect("lock").clone();
+    assert!(
+        !captured
+            .iter()
+            .any(|e| matches!(e, RedstartEvent::ProtocolError { .. })),
+        "dialect {dialect} produced unexpected ProtocolError: {captured:?}"
+    );
+    assert!(
+        captured.iter().any(|e| matches!(
+            e,
+            RedstartEvent::AgentInitialized { name, .. } if name == &format!("Mock-{dialect}")
+        )),
+        "dialect {dialect} missing AgentInitialized"
+    );
+    assert!(
+        captured.iter().any(|e| matches!(
+            e,
+            RedstartEvent::ConfigOptionsUpdated { options } if !options.is_empty() && !options[0].options.is_empty()
+        )),
+        "dialect {dialect} failed to parse configOptions / legacy models"
+    );
+    assert!(
+        captured.iter().any(|e| matches!(
+            e,
+            RedstartEvent::TextDelta { text, .. } if text == &format!("Hello from {dialect}")
+        )),
+        "dialect {dialect} missing TextDelta"
+    );
+    assert!(
+        captured
+            .iter()
+            .any(|e| matches!(e, RedstartEvent::TurnFinished { .. })),
+        "dialect {dialect} missing TurnFinished"
+    );
+
+    match dialect {
+        "agy" => {
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::ToolCall { tool_call_id, detail: Some(d), .. }
+                    if tool_call_id == "tc-steps" && d.contains("steps:") && !d.starts_with('{')
+            )));
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::ToolCall { tool_call_id, title, status, .. }
+                    if tool_call_id == "tc-steps" && title.is_empty() && status == "completed"
+            )));
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::SessionInfoUpdated { title, .. } if title == "Updated Title"
+            )));
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::UsageUpdated {
+                    used_tokens: 1200,
+                    max_tokens: 128_000
+                }
+            )));
+        }
+        "qwen" => {
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::AvailableCommands { commands, .. } if commands.len() == 1 && commands[0].name == "compact"
+            )));
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::PermissionRequest { request_id: 9001, questions, .. }
+                    if questions.len() == 1 && questions[0].multi_select
+            )));
+            // Verify responding with structured answers succeeds cleanly.
+            let mut ans = HashMap::new();
+            ans.insert("0".to_owned(), "Rust, Android".to_owned());
+            client
+                .respond_permission_with_answers(9001, Some("proceed_once".to_owned()), ans)
+                .await
+                .expect("respond_permission_with_answers");
+        }
+        "codex" => {
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::PlanUpdate { steps, .. } if steps.len() == 1 && steps[0].status == "completed"
+            )));
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::UsageUpdated {
+                    used_tokens: 350,
+                    max_tokens: 64_000
+                }
+            )));
+        }
+        "gemini" => {
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::ThoughtDelta { text, .. } if text == "Analyzing..."
+            )));
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::TurnFinished { stop_reason: Some(r), .. } if r == "max_tokens"
+            )));
+        }
+        _ => {}
+    }
+
+    client.disconnect().await;
+    agent.shutdown();
+}
+
+#[tokio::test]
+async fn all_known_acp_agent_dialects_conform_end_to_end() {
+    for dialect in [
+        "agy", "qwen", "claude", "codex", "gemini", "opencode", "goose",
+    ] {
+        run_dialect_conformance(dialect).await;
+    }
+}

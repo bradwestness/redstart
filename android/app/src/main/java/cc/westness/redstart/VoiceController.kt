@@ -109,19 +109,37 @@ class VoiceController(
     fun previewVoice(sample: String = "Redstart is ready on your tailnet.") {
         stopSpeaking()
         synchronized(ttsLock) {
+            val engine = tts ?: return
             if (!ttsReady) return
             val id = "redstart-tts-preview-${utteranceCounter.getAndIncrement()}"
-            tts?.speak(sample, TextToSpeech.QUEUE_FLUSH, null, id)
+            activeUtterances.incrementAndGet()
+            _state.update { it.copy(isSpeaking = true) }
+            val rc = engine.speak(sample, TextToSpeech.QUEUE_FLUSH, null, id)
+            if (rc != TextToSpeech.SUCCESS) {
+                activeUtterances.set(0)
+                _state.update { it.copy(isSpeaking = false) }
+            }
         }
     }
 
+    private var released = false
+
     private fun initTts() {
-        tts = TextToSpeech(context.applicationContext) { status ->
+        var createdEngine: TextToSpeech? = null
+        createdEngine = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.getDefault()
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                val engine = synchronized(ttsLock) {
+                    if (released) {
+                        runCatching { createdEngine?.shutdown() }
+                        return@TextToSpeech
+                    }
+                    tts = createdEngine
+                    createdEngine
+                } ?: return@TextToSpeech
+
+                engine.language = Locale.getDefault()
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        activeUtterances.incrementAndGet()
                         _state.update { it.copy(isSpeaking = true) }
                     }
 
@@ -133,6 +151,13 @@ class VoiceController(
                             if (!isPreview) {
                                 mainHandler.post { onSpeechDrained?.invoke() }
                             }
+                        }
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        if (activeUtterances.decrementAndGet() <= 0) {
+                            activeUtterances.set(0)
+                            _state.update { it.copy(isSpeaking = false) }
                         }
                     }
 
@@ -151,15 +176,27 @@ class VoiceController(
                         }
                     }
                 })
-                val voices = loadVoiceOptions()
+                val voices = loadVoiceOptions(engine)
                 _state.update { it.copy(availableVoices = voices) }
                 synchronized(ttsLock) {
+                    if (released) {
+                        runCatching { engine.shutdown() }
+                        tts = null
+                        return@TextToSpeech
+                    }
                     ttsReady = true
                     applyTtsSettingsLocked()
                     while (pendingUtterances.isNotEmpty()) {
                         speakCleanedLocked(pendingUtterances.removeFirst())
                     }
                 }
+            }
+        }
+        synchronized(ttsLock) {
+            if (released) {
+                runCatching { createdEngine.shutdown() }
+            } else {
+                tts = createdEngine
             }
         }
     }
@@ -179,8 +216,7 @@ class VoiceController(
         }
     }
 
-    private fun loadVoiceOptions(): List<TtsVoiceOption> {
-        val engine = tts ?: return emptyList()
+    private fun loadVoiceOptions(engine: TextToSpeech): List<TtsVoiceOption> {
         val rawVoices = runCatching { engine.voices }.getOrNull().orEmpty()
         if (rawVoices.isEmpty()) return emptyList()
 
@@ -321,23 +357,34 @@ class VoiceController(
     }
 
     fun stopSpeaking() {
-        synchronized(ttsLock) {
+        val engine = synchronized(ttsLock) {
             speechChunker.reset()
             pendingUtterances.clear()
+            activeUtterances.set(0)
+            tts
         }
-        activeUtterances.set(0)
-        runCatching { tts?.stop() }
+        runCatching { engine?.stop() }
         _state.update { it.copy(isSpeaking = false) }
     }
 
     fun release() {
-        stopSpeaking()
+        val engine = synchronized(ttsLock) {
+            released = true
+            ttsReady = false
+            speechChunker.reset()
+            pendingUtterances.clear()
+            activeUtterances.set(0)
+            val prev = tts
+            tts = null
+            prev
+        }
+        _state.update { it.copy(isSpeaking = false) }
         mainHandler.post {
             runCatching { speechRecognizer?.destroy() }
             speechRecognizer = null
         }
-        runCatching { tts?.shutdown() }
-        tts = null
+        runCatching { engine?.stop() }
+        runCatching { engine?.shutdown() }
     }
 
     private fun ensureRecognizer(): SpeechRecognizer {
@@ -441,7 +488,18 @@ class VoiceController(
     }
 
     private fun speakCleanedLocked(text: String) {
+        val engine = tts ?: return
         val id = "redstart-tts-${utteranceCounter.getAndIncrement()}"
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, id)
+        // Increment BEFORE enqueueing so multi-sentence QUEUE_ADD streams never drop to 0
+        // between sentence 1's onDone and sentence 2's onStart.
+        activeUtterances.incrementAndGet()
+        _state.update { it.copy(isSpeaking = true) }
+        val rc = engine.speak(text, TextToSpeech.QUEUE_ADD, null, id)
+        if (rc != TextToSpeech.SUCCESS) {
+            if (activeUtterances.decrementAndGet() <= 0) {
+                activeUtterances.set(0)
+                _state.update { it.copy(isSpeaking = false) }
+            }
+        }
     }
 }

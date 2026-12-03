@@ -46,7 +46,8 @@ impl ServerDb {
                 .await
                 .with_context(|| format!("failed creating db directory {}", parent.display()))?;
         }
-        let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display()))?
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal);
         let pool = SqlitePoolOptions::new()
@@ -132,9 +133,10 @@ impl ServerDb {
 
     /// Reads the shared last-active agent, session, cwd, and per-agent last sessions.
     pub async fn get_client_state(&self) -> Result<ClientState> {
-        let rows = sqlx::query("SELECT key, value FROM client_state")
-            .fetch_all(&self.pool)
-            .await?;
+        let rows =
+            sqlx::query("SELECT key, value FROM client_state ORDER BY updated_at DESC LIMIT 1000")
+                .fetch_all(&self.pool)
+                .await?;
         let mut state = ClientState::default();
         for row in rows {
             let key: String = row.try_get("key")?;
@@ -166,34 +168,33 @@ impl ServerDb {
         active_cwd: Option<&str>,
     ) -> Result<ClientState> {
         let now = now_epoch_secs();
-        if let Some(agent) = active_agent_id.map(str::trim).filter(|s| !s.is_empty()) {
-            self.set_state_kv("active_agent_id", agent, now).await?;
-            if let Some(sid) = active_session_id.map(str::trim).filter(|s| !s.is_empty()) {
-                self.set_state_kv(&format!("last_session:{agent}"), sid, now)
-                    .await?;
+        let mut tx = self.pool.begin().await?;
+        if let Some(agent) = active_agent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+        {
+            set_state_kv_tx(&mut tx, "active_agent_id", agent, now).await?;
+            if let Some(sid) = active_session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+            {
+                set_state_kv_tx(&mut tx, &format!("last_session:{agent}"), sid, now).await?;
             }
         }
-        if let Some(sid) = active_session_id.map(str::trim).filter(|s| !s.is_empty()) {
-            self.set_state_kv("active_session_id", sid, now).await?;
+        if let Some(sid) = active_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+        {
+            set_state_kv_tx(&mut tx, "active_session_id", sid, now).await?;
         }
-        if let Some(cwd) = active_cwd.map(str::trim).filter(|s| !s.is_empty()) {
-            self.set_state_kv("active_cwd", cwd, now).await?;
+        if let Some(cwd) = active_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 4096)
+        {
+            set_state_kv_tx(&mut tx, "active_cwd", cwd, now).await?;
         }
+        tx.commit().await?;
         self.get_client_state().await
-    }
-
-    async fn set_state_kv(&self, key: &str, value: &str, now: i64) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO client_state (key, value, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        )
-        .bind(key)
-        .bind(value)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 
     /// Lists all stored session metadata records.
@@ -201,7 +202,8 @@ impl ServerDb {
         let rows = sqlx::query(
             "SELECT session_id, pinned, archived, title, cwd, updated_at
              FROM session_meta
-             ORDER BY pinned DESC, updated_at DESC",
+             ORDER BY pinned DESC, updated_at DESC
+             LIMIT 1000",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -228,11 +230,19 @@ impl ServerDb {
         title: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<SessionMeta> {
+        let trimmed_id = session_id.trim();
+        if trimmed_id.is_empty() || trimmed_id.len() > 256 {
+            anyhow::bail!("session_id must be 1..=256 bytes");
+        }
+        let clipped_title = title.map(|t| truncate_utf8_bytes(t, 512));
+        let clipped_cwd = cwd.map(|c| truncate_utf8_bytes(c, 4096));
+
+        let mut tx = self.pool.begin().await?;
         let existing = sqlx::query(
             "SELECT pinned, archived, title, cwd FROM session_meta WHERE session_id = ?",
         )
-        .bind(session_id)
-        .fetch_optional(&self.pool)
+        .bind(trimmed_id)
+        .fetch_optional(&mut *tx)
         .await?;
 
         let prev_pinned = existing
@@ -246,8 +256,8 @@ impl ServerDb {
 
         let next_pinned = pinned.unwrap_or(prev_pinned);
         let next_archived = archived.unwrap_or(prev_archived);
-        let next_title = title.map(ToOwned::to_owned).or(prev_title);
-        let next_cwd = cwd.map(ToOwned::to_owned).or(prev_cwd);
+        let next_title = clipped_title.map(ToOwned::to_owned).or(prev_title);
+        let next_cwd = clipped_cwd.map(ToOwned::to_owned).or(prev_cwd);
         let now = now_epoch_secs();
 
         sqlx::query(
@@ -260,17 +270,19 @@ impl ServerDb {
                 cwd = excluded.cwd,
                 updated_at = excluded.updated_at",
         )
-        .bind(session_id)
+        .bind(trimmed_id)
         .bind(i64::from(next_pinned))
         .bind(i64::from(next_archived))
         .bind(&next_title)
         .bind(&next_cwd)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
+        tx.commit().await?;
+
         Ok(SessionMeta {
-            session_id: session_id.to_owned(),
+            session_id: trimmed_id.to_owned(),
             pinned: next_pinned,
             archived: next_archived,
             title: next_title,
@@ -313,15 +325,16 @@ impl ServerDb {
             "SELECT session_id, snippet(session_turns_fts, 2, '', '', '…', 14) AS snip
              FROM session_turns_fts
              WHERE body MATCH ?
+             ORDER BY bm25(session_turns_fts)
              LIMIT ?",
         )
         .bind(fts_query)
-        .bind(cap * 3)
+        .bind(cap * 10)
         .fetch_all(&self.pool)
         .await?;
 
         let mut seen = std::collections::HashSet::new();
-        let mut hits = Vec::new();
+        let mut hits = Vec::with_capacity(usize::try_from(cap).unwrap_or(10));
         for row in rows {
             let sid: String = row.get("session_id");
             if !seen.insert(sid.clone()) {
@@ -341,6 +354,36 @@ impl ServerDb {
         }
         Ok(hits)
     }
+}
+
+async fn set_state_kv_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    key: &str,
+    value: &str,
+    now: i64,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO client_state (key, value, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 fn now_epoch_secs() -> i64 {

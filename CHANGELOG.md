@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Server, Protocol, Core & Android Antagonistic Security Hardening (`redstart-protocol`, `redstart-core`, `redstart-server`, `android/`):**
+  - Enforced authentication and `Cache-Control: no-store` on `/pair` and `/pair.svg` (with authenticated blob loading in the Web UI), strict loopback + no-proxy + no-`Origin` checks on `POST /mcp`, same-origin `Origin` validation on WebSocket upgrades (CSWSH protection), constant-time token comparison, private `0600` permissions on `--svg` output, and `--no-mdns` opt-out.
+  - Eliminated stored/reflected XSS in the Web UI Markdown renderer (`renderInlineMd` placeholder tokenization) and permission question forms, added `X-Content-Type-Options: nosniff` + `Content-Security-Policy: default-src 'none'; sandbox` + `Content-Disposition: attachment` on active `/workspace/raw` MIME types, rejected NDJSON multi-line smuggling in `normalize_inbound_message` / `AgentHandle::send_line`, and hardened `workspace.rs` / `git_graph.rs` with `--literal-pathspecs`, bounded regular-file & git stdout reads, and non-symlink-following directory walks.
+  - Hardened Android against drive-by prompt injection and host/token hijacking: added explicit user confirmation dialogs for `redstart://trigger`, external `redstart://connect`, and workstation `open_url_on_phone` requests; prevented cross-host bearer token forwarding across mDNS/QR/settings flows; refused cleartext `ws://` bearer token transmission to non-loopback hosts in `redstart-core`; disabled `android:allowBackup`; gated external Markdown image fetches behind explicit tap with bounded/downsampled bitmap decoding; and disabled redirects / auth-retry leaks in `WorkspaceClient`.
+
+### Changed
+- **Redesigned Brand Logo, Android Adaptive + Monochrome Icon & Web Favicon (`assets/`, `android/`, `redstart-server`):**
+  - Replaced the legacy outlined bird badge with a modern minimalist flowing soaring redstart mark (pure white wings/body + flame-orange forked tail on a smooth radial midnight-navy background) with generous circular safe-zone padding.
+  - Added Android 13+ Material You `<monochrome>` adaptive icon layer (`mipmap-*/ic_launcher_monochrome.png`), vector radial gradient `<background>` (`drawable/ic_launcher_background.xml`), updated in-app dark/light header medallions, and synchronized `assets/icon.png`, `assets/logo.png`, and `assets/qr-emblem.png` across the Web UI and `/pair` QR page.
+
+### Added
+- **Inline Media Previews in Tool Cards (`redstart-protocol`, `redstart-server`, `android/`):**
+  - Replaced raw `"Showing binary file of type ..."` placeholders in `read` tool cards with inline image previews (lazy authenticated fetch from `/workspace/raw`, bounded downsampled decoding, LRU caching, pixel dimension & MIME badges, compact collapsed filenames, and tap-to-zoom fullscreen lightbox on Android; matching inline `<img>`, `<audio>`, and `<video>` previews in the Web UI).
+  - Normalized ACP inline `image` tool content blocks in `redstart-protocol` so media tool responses render consistently across agents.
+- **Live Tailscale VPN Detection & Auto-Reconnect (`android/`):**
+  - Added `TailscaleVpnMonitor` (`ConnectivityManager.NetworkCallback` + `.ts.net` / `100.64.0.0/10` / `fd7a:115c:a1e0::/48` detection) so Android shows a friendly **"Connect to Tailscale first"** card with one-tap **Open Tailscale** (falling back to system VPN settings) and **Retry** on startup or when a server is unreachable, and automatically reconnects the moment Tailscale VPN comes back up.
+- **ACP Agent Compatibility Test Bed & Live `redstart-server probe` (`redstart-server`, `redstart-core`):**
+  - Added `crates/redstart-core/tests/agent_compat.rs` exercising end-to-end protocol conformance across all 7 discovered ACP agent dialects (`agy`, `qwen`, `claude`, `codex`, `gemini`, `opencode`, `goose`), including legacy `models`/`modes`, grouped `configOptions`, `qwenQuestions` `AskUserQuestion`, `"error": null`, partial `tool_call_update`, and `session/list` `id` fallbacks.
+  - Added `redstart-server probe [--agent <id>] [--prompt]` (`crates/redstart-server/src/probe.rs`) to test installed ACP CLIs on the host and report handshake, capability, session, config, and unhandled notification status.
+- **Structured Tool Call Formatting & Syntax Highlighting Polish (`redstart-protocol`, `redstart-server`, `android/`):**
+  - Formatted arbitrary JSON tool payloads into readable `Key: Value` per-line output across `redstart-protocol`, Android, and the Web UI, with dedicated visual cards for well-known tools (`update_steps`/`todo_write` checklists with `N/M` progress badges, `invoke_subagent` role/type pills, `search_web`, `send_message`, and phone actions).
+  - Fixed syntax highlighting for line-numbered `read` tool outputs, file-scoped `edit` cards, and git history / commit diff views across both Android and the Web UI.
+
+### Fixed
+- **Reliability, Concurrency & Lifecycle Fixes (`redstart-core`, `redstart-server`, `android/`):**
+  - Fixed self-referential `call_rpc` permanent deadlock on `disconnect()` / reconnect, FFI re-entrancy deadlocks (dedicated FIFO event dispatcher), connect/disconnect epoch races, `"error": null` handling, and missing `Drop` cleanup in `RedstartClient`.
+  - Fixed `terminal/wait_for_exit` head-of-line deadlock and lost-wakeup race (`watch::channel`), `agent.rs` 100% CPU busy-spin on handle drop, bidirectional stdin/stdout pipe deadlock, non-UTF-8 stdout/stderr reader crashes, `server.rs` `phone_action_rx` close busy-spin, replay duplication, and non-blocking deduplicated SQLite FTS5 indexing + transactional `ServerDb` upserts.
+  - Fixed Android multi-sentence TTS cutoff (`VoiceController`), API 33+ `Geocoder` hang (`DeviceCaptureHelpers`), `SyntaxHighlighter` $O(N^2)$ main-thread allocations, Android 15 `RedstartTurnService` `onTimeout()`, `LanDiscovery` callback leaks, `RedstartViewModel` thread-safety/replay races/unpin sync/cleanup, large transcript export (`FileProvider`), and top bar folder icon staying highlighted after closing the Workspace sheet.
+
 ### Changed
 - **Renamed `redstart-bridge` → `redstart-server` & Made Web UI Default (`redstart-server`, `android/`, `docs/`):**
   - Renamed crate, binary, systemd unit, and MCP server from `redstart-bridge` to `redstart-server` (`crates/redstart-server/`, `deploy/redstart-server.service`, `docs/Redstart-Server.md`, `ServerDb`, `ServerConfig`, `ServerUrlResolver`).

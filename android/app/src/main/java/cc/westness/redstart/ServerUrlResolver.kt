@@ -28,7 +28,18 @@ object ServerUrlResolver {
                 curPath.isEmpty() -> "/acp/$agentId"
                 else -> "$curPath/acp/$agentId"
             }
-            URI(uri.scheme, uri.userInfo, uri.host, uri.port, newPath, uri.query, uri.fragment).toString()
+            val base = URI(uri.scheme, uri.userInfo, uri.host, uri.port, newPath, null, null).toString()
+            buildString {
+                append(base)
+                if (!uri.rawQuery.isNullOrEmpty()) {
+                    append('?')
+                    append(uri.rawQuery)
+                }
+                if (!uri.rawFragment.isNullOrEmpty()) {
+                    append('#')
+                    append(uri.rawFragment)
+                }
+            }
         }.getOrDefault(currentWsUrl)
     }
 

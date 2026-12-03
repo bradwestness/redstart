@@ -71,17 +71,22 @@ class AudioClipRecorder(
         }
 
         return runCatching {
-            val bytes = file.readBytes()
-            if (bytes.isEmpty() || bytes.size > MAX_CLIP_BYTES) {
+            val fileLen = file.length()
+            if (fileLen <= 0L || fileLen > MAX_CLIP_BYTES.toLong()) {
                 null
             } else {
-                RecordedAudioClip(
-                    attachment = PromptAudioAttachment(
-                        mimeType = "audio/mp4",
-                        dataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
-                    ),
-                    durationMs = durationMs,
-                )
+                val bytes = file.readBytes()
+                if (bytes.isEmpty() || bytes.size > MAX_CLIP_BYTES) {
+                    null
+                } else {
+                    RecordedAudioClip(
+                        attachment = PromptAudioAttachment(
+                            mimeType = "audio/mp4",
+                            dataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                        ),
+                        durationMs = durationMs,
+                    )
+                }
             }
         }.getOrNull().also {
             file.delete()

@@ -318,3 +318,235 @@ async fn server_caches_initialize_for_strict_single_init_agents() {
     client2.disconnect().await;
     agent.shutdown();
 }
+
+const HANGING_PROMPT_ACP_SCRIPT: &str = r#"
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {"protocolVersion": 1, "agentInfo": {"name": "Slow", "version": "1.0"}}
+        }), flush=True)
+    # Intentionally never reply to session/new so caller stays in-flight
+"#;
+
+#[tokio::test]
+async fn disconnect_unblocks_inflight_rpc_without_deadlock() {
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            HANGING_PROMPT_ACP_SCRIPT.to_owned(),
+        ],
+        None,
+    );
+    let state = AppState {
+        registry: AgentRegistry::single("slow", "Slow", agent.clone()),
+        token: None,
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(state)).await;
+    });
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = RedstartClient::new(
+        format!("ws://{addr}/acp"),
+        None,
+        Box::new(RecordingListener {
+            events: Arc::clone(&events),
+        }),
+    );
+    client.connect().await.expect("connect");
+    let _ = client.initialize().await.expect("initialize");
+
+    let client_for_rpc = Arc::clone(&client);
+    let rpc_task = tokio::spawn(async move { client_for_rpc.new_session("/tmp".to_owned()).await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    client.disconnect().await;
+
+    let res = tokio::time::timeout(std::time::Duration::from_secs(2), rpc_task)
+        .await
+        .expect("in-flight RPC must not deadlock after disconnect")
+        .expect("join rpc task");
+    assert!(res.is_err());
+
+    agent.shutdown();
+}
+
+#[tokio::test]
+async fn refuses_bearer_token_over_cleartext_non_loopback_ws() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = RedstartClient::new(
+        "ws://example.com:9123/acp".to_owned(),
+        Some("super-secret-token".to_owned()),
+        Box::new(RecordingListener { events }),
+    );
+    let err = client
+        .connect()
+        .await
+        .expect_err("must refuse cleartext ws:// token to non-loopback host");
+    assert!(err.to_string().contains("unencrypted ws://"));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn server_enforces_auth_on_pair_mcp_and_ws_origin() {
+    use redstart_protocol::PairingUri;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.expect("connect");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write request");
+        stream.shutdown().await.expect("shutdown write");
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.expect("read response");
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            STRICT_INIT_ACP_SCRIPT.to_owned(),
+        ],
+        None,
+    );
+    let state = AppState {
+        registry: AgentRegistry::single("strict", "Strict", agent.clone()),
+        token: Some(Arc::new("top-secret".to_owned())),
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: Some(PairingUri {
+            url: "wss://box.ts.net/acp".to_owned(),
+            name: Some("box".to_owned()),
+            cwd: Some("/tmp".to_owned()),
+            token: Some("top-secret".to_owned()),
+        }),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(state)).await;
+    });
+
+    // 1. /pair and /pair.svg MUST require auth when token is configured.
+    let resp = raw_http(
+        addr,
+        "GET /pair HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        resp.starts_with("HTTP/1.1 401"),
+        "expected 401 on /pair, got: {resp}"
+    );
+
+    let resp = raw_http(
+        addr,
+        "GET /pair.svg HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        resp.starts_with("HTTP/1.1 401"),
+        "expected 401 on /pair.svg, got: {resp}"
+    );
+
+    let resp = raw_http(
+        addr,
+        "GET /pair HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        resp.starts_with("HTTP/1.1 200"),
+        "expected 200 on auth /pair, got: {resp}"
+    );
+    assert!(
+        resp.to_ascii_lowercase()
+            .contains("cache-control: no-store")
+    );
+
+    // 2. /mcp rejects Host spoofing (`localhost.attacker.tld`), browser Origin, and proxy headers.
+    let mcp_body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let len = mcp_body.len();
+    let resp = raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: localhost.attacker.tld\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{mcp_body}"
+        ),
+    )
+    .await;
+    assert!(
+        resp.starts_with("HTTP/1.1 401"),
+        "expected 401 on spoofed host, got: {resp}"
+    );
+
+    let resp = raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{mcp_body}",
+            addr.port()
+        ),
+    )
+    .await;
+    assert!(
+        resp.starts_with("HTTP/1.1 403"),
+        "expected 403 on cross-origin /mcp, got: {resp}"
+    );
+
+    let resp = raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Forwarded-For: 100.64.0.2\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{mcp_body}",
+            addr.port()
+        ),
+    )
+    .await;
+    assert!(
+        resp.starts_with("HTTP/1.1 401"),
+        "expected 401 on proxied /mcp, got: {resp}"
+    );
+
+    // Direct local agent without Origin/proxy headers succeeds.
+    let resp = raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{mcp_body}",
+            addr.port()
+        ),
+    )
+    .await;
+    assert!(
+        resp.starts_with("HTTP/1.1 200"),
+        "expected 200 on local /mcp, got: {resp}"
+    );
+
+    // 3. Cross-origin WebSocket upgrade (CSWSH) must be rejected with 403.
+    let resp = raw_http(
+        addr,
+        &format!(
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: https://evil.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer top-secret\r\n\r\n",
+            addr.port()
+        ),
+    )
+    .await;
+    assert!(
+        resp.starts_with("HTTP/1.1 403"),
+        "expected 403 on cross-origin WS, got: {resp}"
+    );
+
+    agent.shutdown();
+}

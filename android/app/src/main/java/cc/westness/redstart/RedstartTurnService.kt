@@ -35,6 +35,12 @@ class RedstartTurnService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        shouldStayRunning = false
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         isRunning = false
         super.onDestroy()
@@ -42,14 +48,19 @@ class RedstartTurnService : Service() {
 
     private fun promoteToForeground(title: String, status: String) {
         val notification = RedstartNotifications.buildOngoingTurnNotification(this, title, status)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                RedstartNotifications.ONGOING_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(RedstartNotifications.ONGOING_NOTIFICATION_ID, notification)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    RedstartNotifications.ONGOING_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(RedstartNotifications.ONGOING_NOTIFICATION_ID, notification)
+            }
+        }.onFailure {
+            shouldStayRunning = false
+            stopSelf()
         }
     }
 
@@ -73,11 +84,7 @@ class RedstartTurnService : Service() {
                 putExtra(EXTRA_STATUS, status)
             }
             runCatching {
-                if (isRunning) {
-                    context.startService(intent)
-                } else {
-                    ContextCompat.startForegroundService(context, intent)
-                }
+                ContextCompat.startForegroundService(context, intent)
             }
         }
 

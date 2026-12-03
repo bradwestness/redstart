@@ -99,9 +99,16 @@ class MediaButtonController(
                         @Suppress("DEPRECATION")
                         mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
                     }
-                    if (event != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                        onKeyCode(event.keyCode)
-                        return true
+                    if (event != null) {
+                        if (event.action == KeyEvent.ACTION_DOWN) {
+                            if (event.repeatCount == 0) {
+                                onKeyCode(event.keyCode)
+                            }
+                            return true
+                        }
+                        if (event.action == KeyEvent.ACTION_UP) {
+                            return true
+                        }
                     }
                     return super.onMediaButtonEvent(mediaButtonIntent)
                 }

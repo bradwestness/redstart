@@ -63,4 +63,61 @@ class SyntaxHighlighterTest {
             assertEquals(sample, out.text)
         }
     }
+
+    @Test
+    fun resolvesLanguageFromCommitLabelsAndToolTitles() {
+        assertEquals(
+            HighlightLanguage.RUST,
+            resolveHighlightLanguage("crates/redstart-server/src/web.rs  +24 -3", "@@ -1,3 +1,5 @@\n+pub fn x() {}"),
+        )
+        assertEquals(
+            HighlightLanguage.RUST,
+            resolveHighlightLanguage("lib.rs"),
+        )
+        assertEquals(
+            HighlightLanguage.KOTLIN,
+            resolveHighlightLanguage("diff", "diff --git a/MainActivity.kt b/MainActivity.kt\nindex 123..456\n@@ -1 +1 @@\n+val x = 1"),
+        )
+    }
+
+    @Test
+    fun highlightsLineNumberedReadOutput() {
+        val line = "599: pub fn build_permission_response(id: u64)"
+        val out = highlightCodeLine(line, HighlightLanguage.RUST)
+        assertEquals(line, out.text)
+        assertTrue(out.spanStyles.any { it.item.color == SyntaxPalette.Dark.comment && it.start == 0 && it.end == 5 })
+        assertTrue(out.spanStyles.any { it.item.color == SyntaxPalette.Dark.keyword })
+    }
+
+    @Test
+    fun formatsArbitraryAndTruncatedToolJsonToKv() {
+        val raw = """{"Role":"Auditor","TypeName":"research","steps":[{"status":"done","title":"Audit"}]}"""
+        val formatted = formatToolJsonToKv(raw)
+        assertTrue(formatted != null && formatted.contains("Role: Auditor"))
+        assertTrue(formatted!!.contains("- status: done"))
+
+        val truncated = """{"Prompt":"Perform a ruthless audit of the codebase\n… (truncated)"""
+        val partial = formatToolJsonToKv(truncated)
+        assertTrue(partial != null && partial.contains("Prompt: Perform a ruthless audit"))
+    }
+
+    @Test
+    fun parsesWellKnownChecklistAndSubagentTools() {
+        val checklistJson = """{"steps":[{"status":"done","title":"Step A"},{"status":"in_progress","title":"Step B"}]}"""
+        val parsed = parseWellKnownToolDetail("Run update_steps", checklistJson) as WellKnownToolView.Checklist
+        assertEquals(2, parsed.steps.size)
+        assertEquals(1, parsed.completedCount)
+        assertEquals("Step A", parsed.steps[0].title)
+
+        val checklistKv = "steps:\n  - status: done\n    title: Step One\n  - status: pending\n    title: Step Two"
+        val parsedKv = parseWellKnownToolDetail("Run update_steps", checklistKv) as WellKnownToolView.Checklist
+        assertEquals(2, parsedKv.steps.size)
+        assertEquals(1, parsedKv.completedCount)
+
+        val subagentKv = "Role: Code Auditor\nTypeName: research\nPrompt: Check all files"
+        val parsedSub = parseWellKnownToolDetail("Run invoke_subagent", subagentKv) as WellKnownToolView.Subagent
+        assertEquals("Code Auditor", parsedSub.role)
+        assertEquals("research", parsedSub.typeName)
+        assertEquals("Check all files", parsedSub.prompt)
+    }
 }

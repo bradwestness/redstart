@@ -1,23 +1,33 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, watch};
 use tracing::{debug, warn};
 
 const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 64 * 1024;
+const MAX_OUTPUT_BYTE_LIMIT: usize = 2 * 1024 * 1024;
+const MAX_CONCURRENT_TERMINALS: usize = 32;
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug)]
+enum ExitState {
+    Running,
+    Exited(Option<i32>),
+}
 
 struct TerminalEntry {
-    output: String,
+    output: VecDeque<u8>,
     truncated: bool,
     exit_code: Option<i32>,
     exited: bool,
     kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    exit_notify: Arc<Notify>,
+    exit_rx: watch::Receiver<ExitState>,
 }
 
 /// Workstation-side ACP `terminal/*` capability manager (`terminal/create`, `terminal/output`,
@@ -29,6 +39,36 @@ pub struct TerminalManager {
 }
 
 impl TerminalManager {
+    /// Returns `true` if an outbound agent JSON-RPC line is a `terminal/*` request with a non-null
+    /// `id` that should be handled by this manager instead of broadcast to clients.
+    #[must_use]
+    pub fn is_terminal_request(line: &str) -> bool {
+        if !line.contains("\"terminal/") {
+            return false;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        let Some(method) = value.get("method").and_then(Value::as_str) else {
+            return false;
+        };
+        method.starts_with("terminal/") && value.get("id").is_some_and(|id| !id.is_null())
+    }
+
+    /// Terminates and removes all active terminal subprocesses (e.g., on agent restart/shutdown).
+    pub async fn kill_all(&self) {
+        let entries: Vec<Arc<Mutex<TerminalEntry>>> = {
+            let mut map = self.entries.lock().await;
+            map.drain().map(|(_, entry)| entry).collect()
+        };
+        for entry in entries {
+            let mut guard = entry.lock().await;
+            if let Some(tx) = guard.kill_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
     /// Checks if an outbound JSON-RPC line from the ACP agent is a `terminal/*` request.
     /// If so, executes it on the workstation and returns the JSON-RPC response string to
     /// write back to the agent's stdin.
@@ -67,7 +107,14 @@ impl TerminalManager {
         Some(response.to_string())
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn handle_create(&self, params: &Value) -> Result<Value, String> {
+        if self.entries.lock().await.len() >= MAX_CONCURRENT_TERMINALS {
+            return Err(format!(
+                "maximum concurrent terminals ({MAX_CONCURRENT_TERMINALS}) reached; release completed terminals first"
+            ));
+        }
+
         let command = params
             .get("command")
             .and_then(Value::as_str)
@@ -88,10 +135,12 @@ impl TerminalManager {
             .get("outputByteLimit")
             .and_then(Value::as_u64)
             .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or(DEFAULT_OUTPUT_BYTE_LIMIT);
+            .unwrap_or(DEFAULT_OUTPUT_BYTE_LIMIT)
+            .clamp(1024, MAX_OUTPUT_BYTE_LIMIT);
 
         let mut cmd = Command::new(command);
         cmd.args(&args)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -120,15 +169,15 @@ impl TerminalManager {
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let term_id = format!("term-{seq}");
         let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
-        let exit_notify = Arc::new(Notify::new());
+        let (exit_tx, exit_rx) = watch::channel(ExitState::Running);
 
         let entry = Arc::new(Mutex::new(TerminalEntry {
-            output: String::new(),
+            output: VecDeque::new(),
             truncated: false,
             exit_code: None,
             exited: false,
             kill_tx: Some(kill_tx),
-            exit_notify: Arc::clone(&exit_notify),
+            exit_rx,
         }));
 
         self.entries
@@ -138,8 +187,8 @@ impl TerminalManager {
 
         debug!(terminal_id = %term_id, command, ?args, "Spawned ACP terminal command");
 
-        let stdout_task = spawn_pipe_reader(stdout, Arc::clone(&entry), byte_limit);
-        let stderr_task = spawn_pipe_reader(stderr, Arc::clone(&entry), byte_limit);
+        let mut stdout_task = spawn_pipe_reader(stdout, Arc::clone(&entry), byte_limit);
+        let mut stderr_task = spawn_pipe_reader(stderr, Arc::clone(&entry), byte_limit);
 
         tokio::spawn(async move {
             let status = tokio::select! {
@@ -149,13 +198,28 @@ impl TerminalManager {
                     child.wait().await.ok()
                 }
             };
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
-            let mut guard = entry.lock().await;
-            guard.exited = true;
-            guard.exit_code = status.and_then(|s| s.code());
-            guard.kill_tx = None;
-            exit_notify.notify_waiters();
+            // Give pipe readers a short bounded window to flush final output, then abort so a
+            // detached grandchild holding stdout/stderr open cannot hang `wait_for_exit` forever.
+            if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut stdout_task)
+                .await
+                .is_err()
+            {
+                stdout_task.abort();
+            }
+            if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut stderr_task)
+                .await
+                .is_err()
+            {
+                stderr_task.abort();
+            }
+            let exit_code = status.and_then(|s| s.code());
+            {
+                let mut guard = entry.lock().await;
+                guard.exited = true;
+                guard.exit_code = exit_code;
+                guard.kill_tx = None;
+            }
+            let _ = exit_tx.send(ExitState::Exited(exit_code));
         });
 
         Ok(json!({ "terminalId": term_id }))
@@ -165,8 +229,10 @@ impl TerminalManager {
         let term_id = extract_terminal_id(params)?;
         let entry = self.get_entry(&term_id).await?;
         let guard = entry.lock().await;
+        let bytes: Vec<u8> = guard.output.iter().copied().collect();
+        let output = String::from_utf8_lossy(&bytes).into_owned();
         let mut out = json!({
-            "output": guard.output,
+            "output": output,
             "truncated": guard.truncated,
         });
         if guard.exited
@@ -183,16 +249,26 @@ impl TerminalManager {
     async fn handle_wait_for_exit(&self, params: &Value) -> Result<Value, String> {
         let term_id = extract_terminal_id(params)?;
         let entry = self.get_entry(&term_id).await?;
-        loop {
-            let notify = {
-                let guard = entry.lock().await;
-                if guard.exited {
-                    return Ok(json!({ "exitCode": guard.exit_code }));
-                }
-                Arc::clone(&guard.exit_notify)
-            };
-            notify.notified().await;
-        }
+        let mut exit_rx = {
+            let guard = entry.lock().await;
+            if guard.exited {
+                return Ok(json!({ "exitCode": guard.exit_code }));
+            }
+            guard.exit_rx.clone()
+        };
+        let waited = exit_rx
+            .wait_for(|state| matches!(state, ExitState::Exited(_)))
+            .await
+            .ok()
+            .and_then(|val| match *val {
+                ExitState::Exited(code) => Some(code),
+                ExitState::Running => None,
+            });
+        let exit_code = match waited {
+            Some(code) => code,
+            None => entry.lock().await.exit_code,
+        };
+        Ok(json!({ "exitCode": exit_code }))
     }
 
     async fn handle_kill(&self, params: &Value) -> Result<Value, String> {
@@ -260,18 +336,23 @@ where
 }
 
 async fn append_output(entry: &Arc<Mutex<TerminalEntry>>, chunk: &[u8], limit: usize) {
-    let text = String::from_utf8_lossy(chunk);
     let mut guard = entry.lock().await;
-    guard.output.push_str(&text);
-    if guard.output.len() > limit {
-        let drop_at = guard.output.len() - limit;
-        let mut boundary = drop_at;
-        while boundary < guard.output.len() && !guard.output.is_char_boundary(boundary) {
-            boundary += 1;
-        }
-        guard.output.drain(..boundary);
+    if chunk.len() >= limit {
+        guard.output.clear();
+        guard.output.extend(&chunk[chunk.len() - limit..]);
+        guard.truncated = true;
+        return;
+    }
+    let overflow = guard
+        .output
+        .len()
+        .saturating_add(chunk.len())
+        .saturating_sub(limit);
+    if overflow > 0 {
+        guard.output.drain(..overflow);
         guard.truncated = true;
     }
+    guard.output.extend(chunk);
 }
 
 #[cfg(test)]
