@@ -311,21 +311,48 @@ pub fn build_list_sessions_request(id: u64) -> String {
     .to_string()
 }
 
+/// Base64-encoded image attachment included in a multimodal ACP `session/prompt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptImage {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
 /// Builds a JSON-RPC 2.0 `session/prompt` request with a single text block.
 #[must_use]
 pub fn build_prompt_request(id: u64, session_id: &str, text: &str) -> String {
+    build_prompt_request_with_images(id, session_id, text, &[])
+}
+
+/// Builds a JSON-RPC 2.0 `session/prompt` request with optional image content blocks.
+#[must_use]
+pub fn build_prompt_request_with_images(
+    id: u64,
+    session_id: &str,
+    text: &str,
+    images: &[PromptImage],
+) -> String {
+    let mut blocks = Vec::with_capacity(images.len() + 1);
+    for img in images {
+        blocks.push(json!({
+            "type": "image",
+            "mimeType": img.mime_type,
+            "data": img.data_base64
+        }));
+    }
+    if !text.is_empty() || blocks.is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": text
+        }));
+    }
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/prompt",
         "params": {
             "sessionId": session_id,
-            "prompt": [
-                {
-                    "type": "text",
-                    "text": text
-                }
-            ]
+            "prompt": blocks
         }
     })
     .to_string()

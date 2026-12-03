@@ -4,14 +4,17 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
@@ -49,12 +52,16 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -154,9 +161,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        val data = intent?.dataString ?: return
-        if (data.startsWith("redstart://connect")) {
+        if (intent == null) return
+        val data = intent.dataString
+        if (data != null && data.startsWith("redstart://connect")) {
             vm.applyPairingPayload(data)
+            return
+        }
+        if (intent.action == Intent.ACTION_SEND) {
+            val type = intent.type.orEmpty()
+            if (type.startsWith("image/")) {
+                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (uri != null) {
+                    vm.attachImageUri(uri)
+                }
+            }
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (!sharedText.isNullOrBlank()) {
+                vm.applySharedText(sharedText)
+            }
         }
     }
 
@@ -199,11 +226,25 @@ fun RedstartApp(
             vm.dismissBanner()
         }
     }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            vm.attachImageUri(uri)
+        }
+    }
 
     var urlInput by remember(state.url) { mutableStateOf(state.url) }
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
     var additionalDirsInput by remember(state.additionalDirs) { mutableStateOf(state.additionalDirs) }
     var promptInput by remember { mutableStateOf("") }
+    LaunchedEffect(state.sharedDraftText) {
+        val incoming = state.sharedDraftText
+        if (!incoming.isNullOrBlank()) {
+            promptInput = if (promptInput.isBlank()) incoming else "$promptInput\n$incoming"
+            vm.consumeSharedDraftText()
+        }
+    }
     var showAllSessions by remember { mutableStateOf(false) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
@@ -911,6 +952,48 @@ fun RedstartApp(
                     }
                 }
 
+                if (state.pendingImages.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.pendingImages, key = { it.id }) { img ->
+                            val bmp = remember(img.id) {
+                                BitmapFactory.decodeByteArray(img.previewBytes, 0, img.previewBytes.size)
+                            }
+                            Box(modifier = Modifier.size(62.dp)) {
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = img.label,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(MaterialTheme.shapes.small),
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(20.dp)
+                                        .clickable { vm.removePendingImage(img.id) },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Remove image",
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -919,6 +1002,21 @@ fun RedstartApp(
                     OutlinedTextField(
                         value = promptInput,
                         onValueChange = { promptInput = it },
+                        leadingIcon = {
+                            IconButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = "Attach image",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
                         placeholder = {
                             Text(
                                 if (state.isGenerating) {
@@ -930,7 +1028,7 @@ fun RedstartApp(
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    if (state.isGenerating && promptInput.isBlank()) {
+                    if (state.isGenerating && promptInput.isBlank() && state.pendingImages.isEmpty()) {
                         FilledIconButton(
                             onClick = vm::cancelActiveTurn,
                             modifier = Modifier.size(50.dp),
@@ -939,7 +1037,7 @@ fun RedstartApp(
                         }
                     } else {
                         FilledIconButton(
-                            enabled = canSend && promptInput.isNotBlank(),
+                            enabled = canSend && (promptInput.isNotBlank() || state.pendingImages.isNotEmpty()),
                             onClick = {
                                 vm.sendPrompt(promptInput)
                                 promptInput = ""

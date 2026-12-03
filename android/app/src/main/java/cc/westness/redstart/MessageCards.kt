@@ -117,11 +117,22 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
                     ),
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Text(
-                    text = item.body,
-                    style = MaterialTheme.typography.bodyMedium,
+                Column(
                     modifier = Modifier.weight(1f),
-                )
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = item.body,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (item.imageCount > 0) {
+                        Text(
+                            text = if (item.imageCount == 1) "📎 1 image attached" else "📎 ${item.imageCount} images attached",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
         }
         return

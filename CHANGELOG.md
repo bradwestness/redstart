@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Multimodal Image Prompts, Android Share Sheet, Turn Stats, Interrupt/Steer & About/OSS Sheets (`redstart-protocol`, `redstart-core`, `android/`):**
+  - Added ACP `image` content block support (`PromptImage`, `send_prompt_with_images`), native `PickVisualMedia` photo attachment with 1280px JPEG downscaling and preview thumbnails, and Android `ACTION_SEND` Share Sheet integration for sharing screenshots and text/links directly from any app into Redstart.
+  - Added visualized per-turn thinking-vs-reply token bars, elapsed duration, tool call counts, one-tap reply copy, long-press context menus, and mid-turn voice/text interrupt & steer.
+  - Added **About Redstart** and dynamically build-time-generated **Open Source Software** (Rust crates + Android libraries) bottom sheets, unified all flyouts onto Material 3 `ModalBottomSheet`, and added JVM + Robolectric Compose UI tests to CI.
 - **LAN mDNS Auto-Discovery, Missed-Event Replay Buffer, Session Close & Additional Directories (`redstart-protocol`, `redstart-bridge`, `redstart-core`, `android/`):**
   - Advertised `_redstart._tcp.local.` over LAN mDNS (`mdns-sd`) carrying the host's Tailscale `wss://` endpoint, and added Android `NsdManager` discovery (`LanDiscovery.kt`) for one-tap home onboarding in Connection Settings.
   - Added a 512-frame `EventRingBuffer` in `redstart-bridge` keyed by monotonic sequence IDs (`latest_seq` in `/agents`, `?after=<seq>` replay on WebSocket reconnect).

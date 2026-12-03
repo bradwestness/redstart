@@ -2,6 +2,7 @@ package cc.westness.redstart
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cc.westness.redstart.ui.theme.ThemePreference
@@ -21,6 +22,7 @@ import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.ConnectionState
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.PlanStep
+import uniffi.redstart_core.PromptImageAttachment
 import uniffi.redstart_core.RedstartClient
 import uniffi.redstart_core.RedstartEvent
 import uniffi.redstart_core.RedstartEventListener
@@ -45,6 +47,7 @@ sealed interface TimelineItem {
         val body: String,
         val thought: String = "",
         val stats: TurnStats? = null,
+        val imageCount: Int = 0,
     ) : TimelineItem
 
     data class Tool(
@@ -94,6 +97,8 @@ data class RedstartUiState(
     val planSteps: List<PlanStep> = emptyList(),
     val slashCommands: List<SlashCommandInfo> = emptyList(),
     val items: List<TimelineItem> = emptyList(),
+    val pendingImages: List<PendingImageAttachment> = emptyList(),
+    val sharedDraftText: String? = null,
     val sessionRenderRevision: Int = 0,
     val showConnectionEditor: Boolean = false,
     val bannerMessage: String? = null,
@@ -303,6 +308,32 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun updateAdditionalDirs(raw: String) {
         prefs.edit().putString("additional_dirs", raw).apply()
         _state.update { it.copy(additionalDirs = raw) }
+    }
+
+    fun attachImageUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val encoded = ImageAttachmentEncoder.encodeFromUri(getApplication(), uri)
+            if (encoded == null) {
+                _state.update { it.copy(bannerMessage = "Could not load selected image") }
+            } else {
+                _state.update { it.copy(pendingImages = it.pendingImages + encoded) }
+            }
+        }
+    }
+
+    fun removePendingImage(id: String) {
+        _state.update { it.copy(pendingImages = it.pendingImages.filterNot { img -> img.id == id }) }
+    }
+
+    fun applySharedText(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isNotEmpty()) {
+            _state.update { it.copy(sharedDraftText = trimmed) }
+        }
+    }
+
+    fun consumeSharedDraftText() {
+        _state.update { it.copy(sharedDraftText = null) }
     }
 
     private fun activeSessionTitle(): String {
@@ -796,7 +827,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val activeClient = client ?: return
         val sessionId = _state.value.sessionId ?: return
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        val imagesToSend = _state.value.pendingImages
+        if (trimmed.isEmpty() && imagesToSend.isEmpty()) return
 
         val wasGenerating = _state.value.isGenerating
         val prevPromptJob = activePromptJob
@@ -811,12 +843,24 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         turnThoughtChars = 0
         turnOutputChars = 0
         updateTurnServiceStatus(if (wasGenerating) "Steering…" else "Thinking…")
+        val displayBody = trimmed.ifEmpty {
+            if (imagesToSend.size == 1) "[Image attached]" else "[${imagesToSend.size} images attached]"
+        }
         _state.update {
             it.copy(
                 isGenerating = true,
                 activityLabel = if (wasGenerating) "Steering…" else "Thinking…",
-                items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = trimmed),
+                pendingImages = emptyList(),
+                items = it.items + TimelineItem.Chat(
+                    id = msgId,
+                    sender = "You",
+                    body = displayBody,
+                    imageCount = imagesToSend.size,
+                ),
             )
+        }
+        val wireImages = imagesToSend.map {
+            PromptImageAttachment(mimeType = it.mimeType, dataBase64 = it.dataBase64)
         }
         activePromptJob = viewModelScope.launch(Dispatchers.IO) {
             if (wasGenerating) {
@@ -827,7 +871,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             var succeeded = true
             runCatching {
-                activeClient.sendPrompt(sessionId, trimmed)
+                activeClient.sendPromptWithImages(sessionId, trimmed, wireImages)
             }.onFailure { err ->
                 if (myTurnGen != turnGeneration) return@onFailure
                 succeeded = false

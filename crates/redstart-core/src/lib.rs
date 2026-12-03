@@ -4,10 +4,10 @@ use std::sync::{Arc, Once};
 
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
-    PairingUri, build_cancel_notification, build_close_session_request, build_initialize_request,
-    build_list_sessions_request, build_load_session_request_with_dirs,
+    PairingUri, PromptImage, build_cancel_notification, build_close_session_request,
+    build_initialize_request, build_list_sessions_request, build_load_session_request_with_dirs,
     build_new_session_request_with_dirs, build_permission_response, build_ping_request,
-    build_prompt_request, build_set_config_option_request, parse_agent_info,
+    build_prompt_request_with_images, build_set_config_option_request, parse_agent_info,
     parse_available_commands, parse_config_options, parse_context_usage, parse_permission_request,
     parse_plan_update, parse_session_list, parse_session_text_delta, parse_session_thought_delta,
     parse_tool_call_update, parse_user_text_delta,
@@ -73,6 +73,13 @@ pub struct SessionInfo {
 pub struct PlanStep {
     pub content: String,
     pub status: String,
+}
+
+/// Image attachment passed across `UniFFI` for multimodal ACP `session/prompt` calls.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PromptImageAttachment {
+    pub mime_type: String,
+    pub data_base64: String,
 }
 
 /// A slash command advertised by the connected ACP agent.
@@ -481,9 +488,30 @@ impl RedstartClient {
         session_id: String,
         prompt: String,
     ) -> Result<String, RedstartError> {
+        self.send_prompt_with_images(session_id, prompt, Vec::new())
+            .await
+    }
+
+    /// Sends a multimodal prompt (text + optional base64 images) to `session_id`.
+    pub async fn send_prompt_with_images(
+        &self,
+        session_id: String,
+        prompt: String,
+        images: Vec<PromptImageAttachment>,
+    ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mapped: Vec<PromptImage> = images
+            .into_iter()
+            .map(|img| PromptImage {
+                mime_type: img.mime_type,
+                data_base64: img.data_base64,
+            })
+            .collect();
         let resp = self
-            .call_rpc(id, build_prompt_request(id, &session_id, &prompt))
+            .call_rpc(
+                id,
+                build_prompt_request_with_images(id, &session_id, &prompt, &mapped),
+            )
             .await?;
         if let Some(usage) = parse_context_usage(&resp) {
             self.listener.on_event(RedstartEvent::UsageUpdated {

@@ -5,7 +5,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 ## Now
 
 - **Prebuilt bridge binaries & container images** — Publish tagged multi-platform `redstart-bridge` binaries (Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, Windows `x86_64`) via GitHub Releases with a one-line installer script (and `cargo-binstall` / Homebrew support), plus prebuilt multi-arch OCI images on GHCR so users don't need a Rust toolchain installed.
-- **Multimodal image prompts & Android Share Sheet (`promptCapabilities.image` & `embeddedContext`)** — Attach screenshots/camera photos or share images and links from any Android app straight into an active ACP session.
 
 ## Next
 
