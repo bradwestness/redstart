@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,7 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -43,10 +44,12 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -176,6 +179,7 @@ fun RedstartApp(
     var urlInput by remember(state.url) { mutableStateOf(state.url) }
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
     var promptInput by remember { mutableStateOf("") }
+    var isTypingMode by remember { mutableStateOf(false) }
     var showAllSessions by remember { mutableStateOf(false) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
@@ -757,42 +761,82 @@ fun RedstartApp(
 
                 val canSend = state.sessionId != null && state.isConnected
                 val pttScale by animateFloatAsState(
-                    targetValue = if (state.isListening) 1.14f else 1f,
+                    targetValue = if (state.isListening) 1.02f else 1f,
                     label = "pttScale",
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = promptInput,
-                        onValueChange = { promptInput = it },
-                        placeholder = { Text("Hold mic to talk, or type…") },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (state.isGenerating) {
-                        FilledIconButton(
-                            onClick = vm::cancelActiveTurn,
+                if (state.isGenerating) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .clickable(onClick = vm::cancelActiveTurn),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = "Stop turn",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = "Stop response",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                } else if (isTypingMode || promptInput.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = { isTypingMode = false },
                             modifier = Modifier.size(50.dp),
                         ) {
-                            Icon(Icons.Default.Stop, contentDescription = "Stop turn")
+                            Icon(Icons.Default.Mic, contentDescription = "Switch to Push-to-Talk")
                         }
-                    } else if (promptInput.isNotBlank()) {
+                        OutlinedTextField(
+                            value = promptInput,
+                            onValueChange = { promptInput = it },
+                            placeholder = { Text("Type a prompt or /command…") },
+                            modifier = Modifier.weight(1f),
+                        )
                         FilledIconButton(
-                            enabled = canSend,
+                            enabled = canSend && promptInput.isNotBlank(),
                             onClick = {
                                 vm.sendPrompt(promptInput)
                                 promptInput = ""
+                                isTypingMode = false
                             },
                             modifier = Modifier.size(50.dp),
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                         }
-                    } else {
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = { isTypingMode = true },
+                            modifier = Modifier.size(56.dp),
+                        ) {
+                            Icon(Icons.Default.Keyboard, contentDescription = "Type a prompt")
+                        }
                         Surface(
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(22.dp),
                             color = if (state.isListening) {
                                 MaterialTheme.colorScheme.primary
                             } else if (canSend) {
@@ -801,9 +845,10 @@ fun RedstartApp(
                                 MaterialTheme.colorScheme.surfaceVariant
                             },
                             tonalElevation = if (state.isListening) 6.dp else 2.dp,
-                            shadowElevation = if (state.isListening) 8.dp else 2.dp,
+                            shadowElevation = if (state.isListening) 8.dp else 3.dp,
                             modifier = Modifier
-                                .size(52.dp)
+                                .weight(1f)
+                                .height(64.dp)
                                 .scale(pttScale)
                                 .pointerInput(canSend, state.sessionId) {
                                     awaitEachGesture {
@@ -832,7 +877,11 @@ fun RedstartApp(
                                     }
                                 },
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Mic,
                                     contentDescription = "Hold to talk",
@@ -841,7 +890,20 @@ fun RedstartApp(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    modifier = Modifier.size(24.dp),
+                                    modifier = Modifier.size(26.dp),
+                                )
+                                Text(
+                                    text = if (state.isListening) {
+                                        "Listening… Release to Send"
+                                    } else {
+                                        "Hold to Talk"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (canSend) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                 )
                             }
                         }
