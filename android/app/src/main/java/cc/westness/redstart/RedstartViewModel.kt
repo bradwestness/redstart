@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cc.westness.redstart.ui.theme.ThemePreference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,6 +92,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     private var client: RedstartClient? = null
     private var nextLocalId = 1
+    private var connectionEpoch = 0L
+    private var connectJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt = 0
 
     init {
         val initial = _state.value
@@ -216,8 +222,67 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        reconnectJob?.cancel()
+        connectJob?.cancel()
         voice.release()
         super.onCleared()
+    }
+
+    fun reconnectNow() {
+        val s = _state.value
+        if (s.url.isBlank()) return
+        reconnectJob?.cancel()
+        reconnectAttempt = 0
+        connect(
+            url = s.url,
+            cwd = s.cwd,
+            token = s.token,
+            hostName = s.hostName,
+            preferredSessionId = s.sessionId,
+            isAutoReconnect = false,
+        )
+    }
+
+    fun onAppForegrounded() {
+        val s = _state.value
+        if (s.url.isNotBlank() && !s.isConnected && connectJob?.isActive != true) {
+            reconnectJob?.cancel()
+            reconnectAttempt = 0
+            connect(
+                url = s.url,
+                cwd = s.cwd,
+                token = s.token,
+                hostName = s.hostName,
+                preferredSessionId = s.sessionId,
+                isAutoReconnect = true,
+            )
+        }
+    }
+
+    private fun scheduleAutoReconnect() {
+        val s = _state.value
+        if (s.url.isBlank() || reconnectJob?.isActive == true) return
+        val delayMs = when (reconnectAttempt) {
+            0 -> 1_500L
+            1 -> 3_000L
+            2 -> 6_000L
+            else -> 10_000L
+        }
+        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(5)
+        reconnectJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            val current = _state.value
+            if (!current.isConnected && current.url.isNotBlank()) {
+                connect(
+                    url = current.url,
+                    cwd = current.cwd,
+                    token = current.token,
+                    hostName = current.hostName,
+                    preferredSessionId = current.sessionId,
+                    isAutoReconnect = true,
+                )
+            }
+        }
     }
 
     private fun persistConnection(
@@ -289,9 +354,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         token: String? = _state.value.token,
         hostName: String = _state.value.hostName,
         preferredSessionId: String? = null,
+        isAutoReconnect: Boolean = false,
     ) {
         val trimmedUrl = url.trim()
         if (trimmedUrl.isEmpty()) return
+
+        reconnectJob?.cancel()
+        connectJob?.cancel()
+        val epoch = ++connectionEpoch
 
         _state.update {
             it.copy(
@@ -299,16 +369,20 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 cwd = cwd.trim().ifEmpty { "/home/brad/source/repos" },
                 token = token?.takeIf { t -> t.isNotBlank() },
                 hostName = hostName,
-                showConnectionEditor = false,
+                connectionState = if (isAutoReconnect) "Reconnecting…" else "Connecting…",
+                showConnectionEditor = if (isAutoReconnect) it.showConnectionEditor else false,
                 bannerMessage = null,
             )
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            client?.disconnect()
+        connectJob = viewModelScope.launch(Dispatchers.IO) {
+            val previousClient = client
+            client = null
+            runCatching { previousClient?.disconnect() }
+
             val listener = object : RedstartEventListener {
                 override fun onEvent(event: RedstartEvent) {
-                    handleEvent(event)
+                    handleEvent(epoch, event)
                 }
             }
             val nextClient = RedstartClient(
@@ -322,6 +396,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 nextClient.initialize()
                 val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
                 val activeSession = if (preferredSessionId != null && sessions.any { it.id == preferredSessionId }) {
+                    // Clear existing items right before loadSession so replayed history does not duplicate.
+                    _state.update { it.copy(items = emptyList(), planSteps = emptyList()) }
                     nextClient.loadSession(preferredSessionId, _state.value.cwd)
                     preferredSessionId
                 } else {
@@ -329,6 +405,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 val updatedSessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(sessions)
 
+                reconnectAttempt = 0
                 persistConnection(
                     url = trimmedUrl,
                     hostName = hostName,
@@ -340,16 +417,23 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         sessions = updatedSessions,
                         sessionId = activeSession,
+                        isConnected = true,
                     )
                 }
             }.onFailure { err ->
+                if (epoch != connectionEpoch) return@onFailure
                 _state.update {
                     it.copy(
-                        connectionState = "Connection failed",
+                        connectionState = if (isAutoReconnect) "Disconnected" else "Connection failed",
                         isConnected = false,
-                        showConnectionEditor = true,
-                        errorDialogMessage = err.message ?: err.toString(),
+                        isGenerating = false,
+                        activityLabel = null,
+                        showConnectionEditor = if (isAutoReconnect) it.showConnectionEditor else true,
+                        errorDialogMessage = if (isAutoReconnect) it.errorDialogMessage else (err.message ?: err.toString()),
                     )
+                }
+                if (isAutoReconnect) {
+                    scheduleAutoReconnect()
                 }
             }
         }
@@ -501,12 +585,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun handleEvent(event: RedstartEvent) {
+    private fun handleEvent(epoch: Long, event: RedstartEvent) {
+        if (epoch != connectionEpoch) return
         when (event) {
             is RedstartEvent.ConnectionChanged -> {
                 val (label, connected, errMsg) = when (val s = event.state) {
                     ConnectionState.Disconnected -> Triple("Disconnected", false, null)
-                    ConnectionState.Connecting -> Triple("Connecting...", false, null)
+                    ConnectionState.Connecting -> Triple("Connecting…", false, null)
                     ConnectionState.Connected -> Triple("Connected", true, null)
                     is ConnectionState.Error -> Triple("Connection failed", false, s.message)
                 }
@@ -514,8 +599,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         connectionState = label,
                         isConnected = connected,
+                        isGenerating = if (!connected) false else it.isGenerating,
+                        activityLabel = if (!connected) null else it.activityLabel,
                         errorDialogMessage = errMsg ?: it.errorDialogMessage,
                     )
+                }
+                if (event.state is ConnectionState.Disconnected) {
+                    scheduleAutoReconnect()
                 }
             }
             is RedstartEvent.AgentInitialized -> {
