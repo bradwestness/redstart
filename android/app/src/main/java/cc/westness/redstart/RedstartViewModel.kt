@@ -143,6 +143,7 @@ data class RedstartUiState(
     val handsFreeEnabled: Boolean = false,
     val rawAudioPromptsEnabled: Boolean = false,
     val volumeKeyPttEnabled: Boolean = false,
+    val mediaButtonEnabled: Boolean = false,
     val isListening: Boolean = false,
     val isRecordingAudioClip: Boolean = false,
     val partialTranscript: String = "",
@@ -168,6 +169,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val voice = VoiceController(application)
     private val audioRecorder = AudioClipRecorder(application)
     private val lanDiscovery = LanDiscovery(application)
+    private val mediaButton = MediaButtonController(application) { keyCode ->
+        handleMediaButtonKey(keyCode)
+    }
     private val searchIndex = SessionSearchIndex(application)
     private var pttAudioDraftPrefix: String = ""
     private var pttAudioOnSent: (() -> Unit)? = null
@@ -271,6 +275,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedHandsFree = prefs.getBoolean("hands_free_loop", false)
         val savedRawAudio = prefs.getBoolean("raw_audio_prompts", false)
         val savedVolumeKeyPtt = prefs.getBoolean("volume_key_ptt_enabled", false)
+        val savedMediaButton = prefs.getBoolean("media_button_enabled", false)
+        mediaButton.setEnabled(savedMediaButton)
         val savedVoiceName = prefs.getString("tts_voice_name", null)
         val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
         val savedSpeechPitch = prefs.getFloat("tts_speech_pitch", 1.0f)
@@ -295,6 +301,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             handsFreeEnabled = savedHandsFree,
             rawAudioPromptsEnabled = savedRawAudio,
             volumeKeyPttEnabled = savedVolumeKeyPtt,
+            mediaButtonEnabled = savedMediaButton,
             selectedVoiceName = savedVoiceName,
             speechRate = savedSpeechRate,
             speechPitch = savedSpeechPitch,
@@ -373,6 +380,44 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun setVolumeKeyPttEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("volume_key_ptt_enabled", enabled).apply()
         _state.update { it.copy(volumeKeyPttEnabled = enabled) }
+    }
+
+    fun setMediaButtonEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("media_button_enabled", enabled).apply()
+        _state.update { it.copy(mediaButtonEnabled = enabled) }
+        mediaButton.setEnabled(enabled)
+    }
+
+    private fun handleMediaButtonKey(keyCode: Int) {
+        val s = _state.value
+        if (!s.mediaButtonEnabled) return
+        when (resolveMediaButtonAction(keyCode, s.isSpeaking, s.isListening || s.isRecordingAudioClip)) {
+            MediaButtonAction.INTERRUPT_SPEAKING -> {
+                stopSpeaking()
+                mediaButton.updateState(isActive = false)
+            }
+            MediaButtonAction.STOP_LISTENING -> {
+                stopPushToTalk()
+                mediaButton.updateState(isActive = false)
+            }
+            MediaButtonAction.START_LISTENING -> {
+                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                    getApplication(),
+                    android.Manifest.permission.RECORD_AUDIO,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (hasMic && s.isConnected && s.sessionId != null) {
+                    startPushToTalk()
+                    mediaButton.updateState(isActive = true)
+                }
+            }
+            MediaButtonAction.CANCEL_OR_STOP -> {
+                if (s.isSpeaking) stopSpeaking()
+                if (s.isListening || s.isRecordingAudioClip) cancelPushToTalk()
+                if (s.isGenerating) cancelActiveTurn()
+                mediaButton.updateState(isActive = false)
+            }
+            MediaButtonAction.IGNORE -> Unit
+        }
     }
 
     fun toggleSpeakTurn(itemId: String, body: String) {
@@ -454,6 +499,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         TurnActionBridge.onPermissionDecision = null
         RedstartTurnService.stop(getApplication())
         lanDiscovery.release()
+        mediaButton.release()
         voice.release()
         super.onCleared()
     }

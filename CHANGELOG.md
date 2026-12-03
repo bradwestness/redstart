@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added a **Pair Phone** QR modal (`<dialog>`) in the Web UI top bar that automatically opens once as a first-run experience (`localStorage`-backed).
 
 ### Added
+- **Bluetooth / Pixel Buds Media Button & Multi-Branch Git History Rail Graph (`redstart-server`, `android/`):**
+  - Added opt-in **Bluetooth / Earbuds Button** control (`MediaButtonController.kt`, `MediaSession`) inside **Session Audio** so tapping Pixel Buds or a Bluetooth headset starts/stops voice prompts or interrupts spoken TTS replies hands-free, with unit tests in `MediaButtonControllerTest.kt`.
+  - Added server-computed multi-branch Git DAG rail-line history (`crates/redstart-server/src/git_graph.rs`, `/workspace/history`, `/workspace/commit`) with SVG Bézier rails in the Web UI and Compose `Canvas` rails on Android for both full-repo and per-file history.
+  - Added full GitHub Flavored Markdown (tables, images, blockquotes, task lists, horizontal rules, clickable links), theme-aware Web UI syntax highlighting, inline Lucide SVG icons, interactive `AskUserQuestion` cards, cross-platform multi-GPU host stats via `sysinfo`, and server-owned `/api/state` session resume across Web and Android.
 - **Android Camera, ML Kit Document Scanner, On-Device OCR, Location Context, Volume-Key PTT & NFC Triggers (`android/`):**
   - Replaced the composer's single image icon with an **Attach & Capture** (`+`) bottom sheet (`AttachActionBottomSheet` in `StatusStrip.kt`) offering **Take Photo** (`FileProvider` + `TakePicture`), **Scan Document** (Google ML Kit Document Scanner with auto-edge detection, perspective deskew, and multi-page capture), **Scan Text (OCR)** (on-device ML Kit Latin Text Recognition inserting extracted text straight into the prompt), **Photo Library**, and **Attach Location** (one-tap opt-in coarse GPS + reverse-geocoded city context, never background-tracked).
   - Added **Volume-Key Push-to-Talk** toggle to **Session Audio** so holding Volume Up or Volume Down triggers hands-free voice capture while Redstart is open.

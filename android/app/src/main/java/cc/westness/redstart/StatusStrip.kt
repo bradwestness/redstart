@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HeadsetMic
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
@@ -279,12 +280,14 @@ fun SessionAudioBottomSheet(
     handsFreeEnabled: Boolean,
     rawAudioPromptsEnabled: Boolean,
     volumeKeyPttEnabled: Boolean,
+    mediaButtonEnabled: Boolean,
     agentSupportsAudio: Boolean,
     isSpeaking: Boolean,
     onToggleVoiceReplies: () -> Unit,
     onHandsFreeChange: (Boolean) -> Unit,
     onRawAudioChange: (Boolean) -> Unit,
     onVolumeKeyPttChange: (Boolean) -> Unit,
+    onMediaButtonChange: (Boolean) -> Unit,
     onStopSpeaking: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -423,6 +426,33 @@ fun SessionAudioBottomSheet(
                 Switch(
                     checked = volumeKeyPttEnabled,
                     onCheckedChange = onVolumeKeyPttChange,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onMediaButtonChange(!mediaButtonEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.HeadsetMic,
+                    contentDescription = null,
+                    tint = if (mediaButtonEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Bluetooth / Earbuds Button", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Tap Pixel Buds or headset button to talk or interrupt TTS",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = mediaButtonEnabled,
+                    onCheckedChange = onMediaButtonChange,
                 )
             }
 
