@@ -4,10 +4,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **Wave 2 — Multi-Host & Repo Ergonomics**
-  - **Saved workstation profiles** — Switch between multiple Tailscale hosts/containers from the drawer, each remembering URL, token, default `cwd`, and last active agent.
-  - **Quick repo (`cwd`) switcher** — Pick a recent or preset project directory directly when starting a new session.
-  - **Session search & pinning** — Filter drawer sessions by title/path and pin favorite threads to the top alongside local Archiving.
 - **Wave 3 — Voice & Hands-Free Upgrades**
   - **Hands-free conversation loop** — Optional mode that listens → sends → speaks the reply → automatically listens again.
   - **Raw audio prompts (`audio` ACP block)** — Record and send direct audio clips for agents advertising `promptCapabilities.audio`.

@@ -89,7 +89,10 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
 }
 
 @Composable
-fun ChatMessageCard(item: TimelineItem.Chat) {
+fun ChatMessageCard(
+    item: TimelineItem.Chat,
+    isLive: Boolean = false,
+) {
     if (item.sender == "You") {
         // TUI-style user prompt row with flame-orange ❯ prompt chevron
         Surface(
@@ -176,7 +179,8 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                         val chevron = if (showThought) "▾" else "▸"
-                        val isActivelyThinking = item.thoughtDurationMs == null &&
+                        val isActivelyThinking = isLive &&
+                            item.thoughtDurationMs == null &&
                             item.body.isBlank() &&
                             item.stats == null
                         val thoughtLabel = when {

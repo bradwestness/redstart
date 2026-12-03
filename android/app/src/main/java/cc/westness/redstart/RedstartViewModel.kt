@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URI
@@ -82,6 +83,20 @@ data class BridgeAgentInfo(
     val running: Boolean,
 )
 
+enum class SessionFilter {
+    ACTIVE,
+    PINNED,
+    ARCHIVED,
+    ALL,
+}
+
+data class HostProfile(
+    val name: String,
+    val url: String,
+    val cwd: String,
+    val token: String? = null,
+)
+
 data class RedstartUiState(
     val hostName: String = "Redstart",
     val url: String = "",
@@ -89,6 +104,8 @@ data class RedstartUiState(
     val additionalDirs: String = "",
     val mcpServersRaw: String = "",
     val token: String? = null,
+    val savedHosts: List<HostProfile> = emptyList(),
+    val recentCwds: List<String> = emptyList(),
     val discoveredHosts: List<DiscoveredLanHost> = emptyList(),
     val connectionState: String = "Not connected",
     val isConnected: Boolean = false,
@@ -102,7 +119,11 @@ data class RedstartUiState(
     val maxTokens: ULong? = null,
     val sessionId: String? = null,
     val sessions: List<SessionInfo> = emptyList(),
+    val pinnedSessionIds: Set<String> = emptySet(),
     val archivedSessionIds: Set<String> = emptySet(),
+    val sessionFilter: SessionFilter = SessionFilter.ACTIVE,
+    val sessionSearchQuery: String = "",
+    val searchSnippets: Map<String, String> = emptyMap(),
     val planSteps: List<PlanStep> = emptyList(),
     val slashCommands: List<SlashCommandInfo> = emptyList(),
     val items: List<TimelineItem> = emptyList(),
@@ -129,6 +150,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val prefs = application.getSharedPreferences("redstart_prefs", Context.MODE_PRIVATE)
     private val voice = VoiceController(application)
     private val lanDiscovery = LanDiscovery(application)
+    private val searchIndex = SessionSearchIndex(application)
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<RedstartUiState> = _state.asStateFlow()
 
@@ -137,6 +159,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var connectionEpoch = 0L
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
+    private var searchJob: Job? = null
     private var reconnectAttempt = 0
     private var suppressErrorDialog = false
     private val replayLock = Any()
@@ -210,7 +233,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedVoiceName = prefs.getString("tts_voice_name", null)
         val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
         val savedSpeechPitch = prefs.getFloat("tts_speech_pitch", 1.0f)
+        val savedPinned = prefs.getStringSet("pinned_session_ids", emptySet())?.toSet() ?: emptySet()
         val savedArchived = prefs.getStringSet("archived_session_ids", emptySet())?.toSet() ?: emptySet()
+        val savedHosts = loadSavedHosts()
+        val savedRecentCwds = loadRecentCwds(savedCwd)
         return RedstartUiState(
             hostName = savedName,
             url = savedUrl,
@@ -218,7 +244,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             additionalDirs = savedAdditionalDirs,
             mcpServersRaw = savedMcpServers,
             token = savedToken,
+            savedHosts = savedHosts,
+            recentCwds = savedRecentCwds,
             sessionId = savedSession,
+            pinnedSessionIds = savedPinned,
             archivedSessionIds = savedArchived,
             themePreference = savedTheme,
             voiceRepliesEnabled = savedVoiceReplies,
@@ -470,6 +499,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         token: String?,
         sessionId: String?,
     ) {
+        val nextHosts = upsertHostProfile(
+            HostProfile(name = hostName, url = url, cwd = cwd, token = token),
+        )
+        val nextCwds = recordRecentCwd(cwd)
         prefs.edit()
             .putString("url", url)
             .putString("host_name", hostName)
@@ -477,6 +510,109 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             .putString("token", token)
             .putString("session_id", sessionId)
             .apply()
+        _state.update { it.copy(savedHosts = nextHosts, recentCwds = nextCwds) }
+    }
+
+    private fun loadSavedHosts(): List<HostProfile> {
+        val raw = prefs.getString("saved_hosts_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val u = obj.optString("url").trim()
+                    if (u.isEmpty()) continue
+                    add(
+                        HostProfile(
+                            name = obj.optString("name").ifBlank { "Redstart" },
+                            url = u,
+                            cwd = obj.optString("cwd").ifBlank { "/home/brad/source/repos" },
+                            token = obj.optString("token").takeIf { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveHostProfiles(hosts: List<HostProfile>) {
+        val arr = JSONArray()
+        hosts.take(10).forEach { h ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", h.name)
+                    put("url", h.url)
+                    put("cwd", h.cwd)
+                    if (!h.token.isNullOrBlank()) put("token", h.token)
+                },
+            )
+        }
+        prefs.edit().putString("saved_hosts_json", arr.toString()).apply()
+    }
+
+    private fun upsertHostProfile(profile: HostProfile): List<HostProfile> {
+        val current = _state.value.savedHosts.filterNot {
+            it.url.equals(profile.url, ignoreCase = true) ||
+                it.name.equals(profile.name, ignoreCase = true)
+        }
+        val updated = (listOf(profile) + current).take(10)
+        saveHostProfiles(updated)
+        return updated
+    }
+
+    private fun loadRecentCwds(defaultCwd: String): List<String> {
+        val raw = prefs.getString("recent_cwds", null).orEmpty()
+        val parsed = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return (listOf(defaultCwd) + parsed).distinct().take(12)
+    }
+
+    private fun recordRecentCwd(cwd: String): List<String> {
+        val trimmed = cwd.trim()
+        if (trimmed.isEmpty()) return _state.value.recentCwds
+        val updated = (listOf(trimmed) + _state.value.recentCwds).distinct().take(12)
+        prefs.edit().putString("recent_cwds", updated.joinToString("\n")).apply()
+        return updated
+    }
+
+    fun selectHostProfile(profile: HostProfile) {
+        connect(
+            url = profile.url,
+            cwd = profile.cwd,
+            token = profile.token,
+            hostName = profile.name,
+            preferredSessionId = null,
+        )
+    }
+
+    fun removeHostProfile(url: String) {
+        val updated = _state.value.savedHosts.filterNot { it.url.equals(url, ignoreCase = true) }
+        saveHostProfiles(updated)
+        _state.update { it.copy(savedHosts = updated) }
+    }
+
+    fun setSessionFilter(filter: SessionFilter) {
+        _state.update { it.copy(sessionFilter = filter) }
+    }
+
+    fun updateSessionSearch(query: String) {
+        _state.update { it.copy(sessionSearchQuery = query) }
+        searchJob?.cancel()
+        if (query.trim().length < 2) {
+            _state.update { it.copy(searchSnippets = emptyMap()) }
+            return
+        }
+        searchJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(120)
+            val hits = searchIndex.search(query)
+            _state.update { it.copy(searchSnippets = hits) }
+        }
+    }
+
+    fun togglePinSession(session: SessionInfo) {
+        val current = _state.value.pinnedSessionIds
+        val updated = if (session.id in current) current - session.id else current + session.id
+        prefs.edit().putStringSet("pinned_session_ids", updated).apply()
+        _state.update { it.copy(pinnedSessionIds = updated) }
     }
 
     fun setThemePreference(preference: ThemePreference) {
@@ -613,6 +749,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             throw err
                         }
                         val restored = finishReplayBuffer()
+                        searchIndex.indexSession(preferredSessionId, restored)
                         _state.update {
                             it.copy(
                                 items = restored,
@@ -811,6 +948,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 activeClient.loadSessionFull(session.id, targetCwd, parsedAdditionalDirs(), parsedMcpServers())
                 val restored = finishReplayBuffer()
+                searchIndex.indexSession(session.id, restored)
                 persistConnection(
                     url = _state.value.url,
                     hostName = _state.value.hostName,
@@ -847,20 +985,26 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startNewSession() {
+        startNewSessionInCwd(_state.value.cwd)
+    }
+
+    fun startNewSessionInCwd(targetCwd: String) {
         val activeClient = client ?: return
+        val cleanCwd = targetCwd.trim().ifEmpty { _state.value.cwd }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val id = activeClient.newSessionFull(_state.value.cwd, parsedAdditionalDirs(), parsedMcpServers())
+                val id = activeClient.newSessionFull(cleanCwd, parsedAdditionalDirs(), parsedMcpServers())
                 val sessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
                 persistConnection(
                     url = _state.value.url,
                     hostName = _state.value.hostName,
-                    cwd = _state.value.cwd,
+                    cwd = cleanCwd,
                     token = _state.value.token,
                     sessionId = id,
                 )
                 _state.update {
                     it.copy(
+                        cwd = cleanCwd,
                         sessionId = id,
                         sessions = sessions,
                         items = emptyList(),
@@ -1387,6 +1531,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.TurnFinished -> {
+                val snapshot = _state.value.items
+                val sid = event.sessionId
+                viewModelScope.launch(Dispatchers.IO) {
+                    searchIndex.indexSession(sid, snapshot)
+                }
                 val reason = event.stopReason?.takeIf { it != "end_turn" } ?: return
                 _state.update { current ->
                     val list = current.items.toMutableList()

@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -645,9 +647,11 @@ internal fun ConnectionSettingsContent(
 @Composable
 fun SessionActionsBottomSheet(
     session: SessionInfo,
+    isPinned: Boolean,
     isArchived: Boolean,
     canFork: Boolean,
     canClose: Boolean,
+    onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onFork: () -> Unit,
     onClose: () -> Unit,
@@ -656,9 +660,14 @@ fun SessionActionsBottomSheet(
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SessionActionsContent(
             session = session,
+            isPinned = isPinned,
             isArchived = isArchived,
             canFork = canFork,
             canClose = canClose,
+            onTogglePin = {
+                onTogglePin()
+                onDismiss()
+            },
             onToggleArchive = {
                 onToggleArchive()
                 onDismiss()
@@ -678,9 +687,11 @@ fun SessionActionsBottomSheet(
 @Composable
 internal fun SessionActionsContent(
     session: SessionInfo,
+    isPinned: Boolean,
     isArchived: Boolean,
     canFork: Boolean,
     canClose: Boolean,
+    onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onFork: () -> Unit,
     onClose: () -> Unit,
@@ -713,6 +724,36 @@ internal fun SessionActionsContent(
             }
         }
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onTogglePin)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.PushPin,
+                contentDescription = null,
+                tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isPinned) "Unpin session" else "Pin to top",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = if (isPinned) {
+                        "Remove from pinned threads"
+                    } else {
+                        "Keep this session at the top of your list"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
 
         Row(
             modifier = Modifier
@@ -798,6 +839,96 @@ internal fun SessionActionsContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NewSessionRepoBottomSheet(
+    currentCwd: String,
+    knownCwds: List<String>,
+    onStartInCwd: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var customCwd by remember(currentCwd) { mutableStateOf(currentCwd) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = "New Session Directory",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            knownCwds.forEach { path ->
+                val shortLabel = path.trimEnd('/').substringAfterLast('/').ifBlank { path }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onStartInCwd(path)
+                            onDismiss()
+                        }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Folder,
+                        contentDescription = null,
+                        tint = if (path == currentCwd) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = shortLabel,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = path,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = customCwd,
+                    onValueChange = { customCwd = it },
+                    label = { Text("Custom path") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    enabled = customCwd.isNotBlank(),
+                    onClick = {
+                        onStartInCwd(customCwd.trim())
+                        onDismiss()
+                    },
+                ) {
+                    Text("Start")
                 }
             }
         }

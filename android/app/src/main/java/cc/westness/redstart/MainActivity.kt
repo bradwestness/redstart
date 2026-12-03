@@ -61,7 +61,9 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.ui.draw.clip
@@ -253,7 +255,7 @@ fun RedstartApp(
         }
     }
     var showAllSessions by remember { mutableStateOf(false) }
-    var showArchivedSessions by remember { mutableStateOf(false) }
+    var showNewSessionRepoSheet by remember { mutableStateOf(false) }
     var sessionActionsTarget by remember { mutableStateOf<uniffi.redstart_core.SessionInfo?>(null) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
@@ -272,17 +274,53 @@ fun RedstartApp(
         ThemePreference.DARK -> true
     }
     val birdRes = if (isDark) R.drawable.ic_redstart_bird_dark else R.drawable.ic_redstart_bird_light
-    val nonArchivedSessions = remember(state.sessions, state.archivedSessionIds) {
-        state.sessions.filterNot { it.id in state.archivedSessionIds }
+    val knownCwds = remember(state.cwd, state.recentCwds, state.sessions) {
+        (listOf(state.cwd) + state.recentCwds + state.sessions.mapNotNull { it.cwd })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(12)
     }
-    val archivedSessions = remember(state.sessions, state.archivedSessionIds) {
-        state.sessions.filter { it.id in state.archivedSessionIds }
+    val pinnedCount = remember(state.sessions, state.pinnedSessionIds, state.archivedSessionIds) {
+        state.sessions.count { it.id in state.pinnedSessionIds && it.id !in state.archivedSessionIds }
     }
-    val visibleSessions = remember(nonArchivedSessions, state.sessionId, showAllSessions) {
-        val active = nonArchivedSessions.filter { it.id == state.sessionId }
-        val others = nonArchivedSessions.filterNot { it.id == state.sessionId }
-        val combined = active + others
-        if (showAllSessions) combined else combined.take(8)
+    val archivedCount = remember(state.sessions, state.archivedSessionIds) {
+        state.sessions.count { it.id in state.archivedSessionIds }
+    }
+    val filteredSessions = remember(
+        state.sessions,
+        state.sessionId,
+        state.pinnedSessionIds,
+        state.archivedSessionIds,
+        state.sessionFilter,
+        state.sessionSearchQuery,
+        state.searchSnippets,
+    ) {
+        val q = state.sessionSearchQuery.trim()
+        val base = if (q.isNotEmpty()) {
+            state.sessions.filter { s ->
+                s.title?.contains(q, ignoreCase = true) == true ||
+                    s.cwd?.contains(q, ignoreCase = true) == true ||
+                    s.id.contains(q, ignoreCase = true) ||
+                    s.id in state.searchSnippets
+            }
+        } else {
+            when (state.sessionFilter) {
+                SessionFilter.ACTIVE -> state.sessions.filterNot { it.id in state.archivedSessionIds }
+                SessionFilter.PINNED -> state.sessions.filter {
+                    it.id in state.pinnedSessionIds && it.id !in state.archivedSessionIds
+                }
+                SessionFilter.ARCHIVED -> state.sessions.filter { it.id in state.archivedSessionIds }
+                SessionFilter.ALL -> state.sessions
+            }
+        }
+        val pinned = base.filter { it.id in state.pinnedSessionIds }
+        val rest = base.filterNot { it.id in state.pinnedSessionIds }
+        val activeFirst = rest.filter { it.id == state.sessionId } + rest.filterNot { it.id == state.sessionId }
+        pinned + activeFirst
+    }
+    val visibleSessions = remember(filteredSessions, showAllSessions, state.sessionSearchQuery) {
+        if (showAllSessions || state.sessionSearchQuery.isNotBlank()) filteredSessions else filteredSessions.take(8)
     }
 
     ModalNavigationDrawer(
@@ -307,19 +345,52 @@ fun RedstartApp(
                     )
                     IconButton(
                         onClick = {
-                            vm.startNewSession()
-                            scope.launch { drawerState.close() }
+                            if (knownCwds.size > 1) {
+                                showNewSessionRepoSheet = true
+                            } else {
+                                vm.startNewSession()
+                                scope.launch { drawerState.close() }
+                            }
                         },
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "New session")
                     }
                 }
                 HorizontalDivider()
+                if (state.savedHosts.size > 1) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Workstations",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.savedHosts, key = { it.url }) { host ->
+                                FilterChip(
+                                    selected = host.url.equals(state.url, ignoreCase = true),
+                                    onClick = {
+                                        if (!host.url.equals(state.url, ignoreCase = true)) {
+                                            vm.selectHostProfile(host)
+                                        }
+                                        scope.launch { drawerState.close() }
+                                    },
+                                    label = { Text(host.name) },
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
                 if (state.availableAgents.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
@@ -346,17 +417,124 @@ fun RedstartApp(
                     }
                     HorizontalDivider()
                 }
-                if (visibleSessions.isEmpty() && archivedSessions.isEmpty()) {
+                // Compact search + Active / Pinned / Archived / All filter bar.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            TextField(
+                                value = state.sessionSearchQuery,
+                                onValueChange = vm::updateSessionSearch,
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        "Search sessions & messages…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    disabledContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    disabledIndicatorColor = Color.Transparent,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (state.sessionSearchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { vm.updateSessionSearch("") },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.sessionSearchQuery.isBlank() && (pinnedCount > 0 || archivedCount > 0)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FilterChip(
+                                selected = state.sessionFilter == SessionFilter.ACTIVE,
+                                onClick = { vm.setSessionFilter(SessionFilter.ACTIVE) },
+                                label = { Text("Active") },
+                            )
+                            if (pinnedCount > 0) {
+                                FilterChip(
+                                    selected = state.sessionFilter == SessionFilter.PINNED,
+                                    onClick = { vm.setSessionFilter(SessionFilter.PINNED) },
+                                    label = { Text("Pinned ($pinnedCount)") },
+                                )
+                            }
+                            if (archivedCount > 0) {
+                                FilterChip(
+                                    selected = state.sessionFilter == SessionFilter.ARCHIVED,
+                                    onClick = { vm.setSessionFilter(SessionFilter.ARCHIVED) },
+                                    label = { Text("Archived ($archivedCount)") },
+                                )
+                                FilterChip(
+                                    selected = state.sessionFilter == SessionFilter.ALL,
+                                    onClick = { vm.setSessionFilter(SessionFilter.ALL) },
+                                    label = { Text("All") },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (visibleSessions.isEmpty()) {
                     Text(
-                        text = "No saved sessions yet.",
+                        text = when {
+                            state.sessionSearchQuery.isNotBlank() -> "No matching sessions or messages."
+                            state.sessionFilter == SessionFilter.ARCHIVED -> "No archived sessions."
+                            state.sessionFilter == SessionFilter.PINNED -> "No pinned sessions."
+                            else -> "No active sessions yet."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 } else {
                     @OptIn(ExperimentalFoundationApi::class)
                     LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                         items(visibleSessions, key = { it.id }) { session ->
                             val isSelected = session.id == state.sessionId
+                            val isPinned = session.id in state.pinnedSessionIds
+                            val snippet = if (state.sessionSearchQuery.isNotBlank()) {
+                                state.searchSnippets[session.id]
+                            } else {
+                                null
+                            }
                             Surface(
                                 shape = RoundedCornerShape(24.dp),
                                 color = if (isSelected) {
@@ -384,20 +562,41 @@ fun RedstartApp(
                                         .fillMaxWidth()
                                         .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text(
-                                        text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    if (isPinned) {
+                                        Icon(
+                                            imageVector = Icons.Default.PushPin,
+                                            contentDescription = "Pinned",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    Column(
                                         modifier = Modifier.weight(1f),
-                                    )
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (snippet != null) {
+                                            Text(
+                                                text = snippet,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = { sessionActionsTarget = session },
                                         modifier = Modifier.size(30.dp),
@@ -413,7 +612,7 @@ fun RedstartApp(
                             }
                         }
 
-                        if (nonArchivedSessions.size > 8) {
+                        if (state.sessionSearchQuery.isBlank() && filteredSessions.size > 8) {
                             item(key = "toggle_all_sessions") {
                                 TextButton(
                                     onClick = { showAllSessions = !showAllSessions },
@@ -423,82 +622,9 @@ fun RedstartApp(
                                         if (showAllSessions) {
                                             "Show recent only"
                                         } else {
-                                            "Show all (${nonArchivedSessions.size})"
+                                            "Show all (${filteredSessions.size})"
                                         },
                                     )
-                                }
-                            }
-                        }
-
-                        if (archivedSessions.isNotEmpty()) {
-                            item(key = "archived_header") {
-                                val chevron = if (showArchivedSessions) "▾" else "▸"
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { showArchivedSessions = !showArchivedSessions }
-                                        .padding(horizontal = 24.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "$chevron Archived (${archivedSessions.size})",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            if (showArchivedSessions) {
-                                items(archivedSessions, key = { "arch-${it.id}" }) { session ->
-                                    Surface(
-                                        shape = RoundedCornerShape(24.dp),
-                                        color = if (session.id == state.sessionId) {
-                                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 1.dp)
-                                            .clip(RoundedCornerShape(24.dp))
-                                            .combinedClickable(
-                                                onClick = {
-                                                    vm.selectSession(session)
-                                                    scope.launch { drawerState.close() }
-                                                },
-                                                onLongClick = {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    sessionActionsTarget = session
-                                                },
-                                            ),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Text(
-                                                text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            IconButton(
-                                                onClick = { sessionActionsTarget = session },
-                                                modifier = Modifier.size(28.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.MoreVert,
-                                                    contentDescription = "Session options",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                                    modifier = Modifier.size(17.dp),
-                                                )
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -864,9 +990,13 @@ fun RedstartApp(
                                     }
                                 }
                             }
+                            val lastVisibleId = visibleItems.lastOrNull()?.id
                             items(visibleItems, key = { it.id }) { item ->
                                 when (item) {
-                                    is TimelineItem.Chat -> ChatMessageCard(item)
+                                    is TimelineItem.Chat -> ChatMessageCard(
+                                        item = item,
+                                        isLive = state.isGenerating && item.id == lastVisibleId,
+                                    )
                                     is TimelineItem.Tool -> ToolCallCard(item)
                                     is TimelineItem.Permission -> PermissionRequestCard(
                                         item = item,
@@ -916,12 +1046,15 @@ fun RedstartApp(
                 }
 
                 sessionActionsTarget?.let { target ->
+                    val isPinned = target.id in state.pinnedSessionIds
                     val isArchived = target.id in state.archivedSessionIds
                     SessionActionsBottomSheet(
                         session = target,
+                        isPinned = isPinned,
                         isArchived = isArchived,
                         canFork = state.agentCapabilities?.forkSession == true,
                         canClose = state.agentCapabilities?.closeSession == true,
+                        onTogglePin = { vm.togglePinSession(target) },
                         onToggleArchive = {
                             if (isArchived) {
                                 vm.unarchiveSession(target)
@@ -935,6 +1068,18 @@ fun RedstartApp(
                         },
                         onClose = { vm.closeSession(target) },
                         onDismiss = { sessionActionsTarget = null },
+                    )
+                }
+
+                if (showNewSessionRepoSheet) {
+                    NewSessionRepoBottomSheet(
+                        currentCwd = state.cwd,
+                        knownCwds = knownCwds,
+                        onStartInCwd = { path ->
+                            vm.startNewSessionInCwd(path)
+                            scope.launch { drawerState.close() }
+                        },
+                        onDismiss = { showNewSessionRepoSheet = false },
                     )
                 }
 

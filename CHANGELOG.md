@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Wave 2 — Multi-Host Profiles, Repo Switcher, Filter Chips & Full-Text Conversation Search (`android/`):**
+  - Added on-device SQLite `FTS4` conversation search (`SessionSearchIndex.kt`) that automatically indexes loaded and live session turns, surfacing matching 1-line message snippets right inside the drawer search results alongside title and `cwd` matching.
+  - Replaced the collapsible archived list with a clean drawer search bar + `Active` (default) / `Pinned` / `Archived` / `All` filter chips and local session pinning (`Pin to top` in `SessionActionsBottomSheet`).
+  - Added saved workstation profiles (`HostProfile`) in the drawer and a `NewSessionRepoBottomSheet` quick `cwd` directory picker when starting a new session.
 - **Wave 1 UX Polish — Tool/Diff Visibility, Composer Dock & Local Session Archiving (`redstart-protocol`, `redstart-core`, `android/`):**
   - Added full-width row-tinted unified diff rendering (`+`/`-`/`@@`), `+N -M` diff summary chips on collapsed tool cards, line-count badges, horizontal scroll (`softWrap = false`), and copy confirmation feedback on fenced code & tool output blocks.
   - Added a live 1-line reasoning ticker inside the collapsed `Thinking…` pill while an agent is actively thinking.
