@@ -112,6 +112,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         div class="rs-timeline" id="rs-timeline" {}
 
                         footer class="rs-composer-dock" {
+                            div class="rs-slash-popup" id="rs-slash-popup" hidden {}
                             div class="rs-status-strip" id="rs-status-strip" {
                                 span class="rs-activity-pill" id="rs-activity-pill" hidden {}
                                 span class="rs-branch-pill rs-mono" id="rs-branch-pill" hidden {}
@@ -153,7 +154,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     div class="rs-drawer-backdrop" id="rs-drawer-backdrop" {}
                 }
                 dialog id="rs-new-session-dialog" {
-                    article style="max-width: 480px; width: 92vw;" {
+                    article style="max-width: 560px; width: 92vw;" {
                         header {
                             button type="button" aria-label="Close" rel="prev" id="rs-new-session-close" {}
                             strong { "New Session" }
@@ -161,7 +162,17 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         form id="rs-new-session-form" style="margin:0;display:flex;flex-direction:column;gap:0.7rem;" {
                             label style="margin:0;" {
                                 "Working directory"
-                                input type="text" id="rs-new-cwd-input" class="rs-mono" placeholder="/path/to/repo" autocomplete="off" style="margin-top:0.3rem;margin-bottom:0;font-size:0.85rem;";
+                                input type="text" id="rs-new-cwd-input" class="rs-mono" placeholder="/path/to/repo (Tab to autocomplete)" autocomplete="off" style="margin-top:0.3rem;margin-bottom:0;font-size:0.85rem;";
+                            }
+                            div class="rs-dir-browser" id="rs-dir-browser" {
+                                div class="rs-dir-bar" {
+                                    span id="rs-dir-current" class="rs-mono rs-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" { "/" }
+                                    div style="display:flex;gap:0.3rem;flex-shrink:0;" {
+                                        button type="button" class="outline secondary rs-mini-btn" id="rs-dir-up-btn" title="Parent directory" { "↑ Up" }
+                                        button type="button" class="outline secondary rs-mini-btn" id="rs-dir-home-btn" title="Home directory" { "~" }
+                                    }
+                                }
+                                div class="rs-dir-list" id="rs-dir-list" {}
                             }
                             div id="rs-recent-cwds-wrap" {
                                 div class="rs-section-label" { "Recent Directories" }
@@ -497,6 +508,39 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   .rs-viewer-article { width: 96vw; max-height: 92vh; }
   .rs-viewer-body { padding: 0.7rem; }
 }
+.rs-dir-browser {
+  border: 1px solid var(--rs-border); border-radius: 0.55rem; overflow: hidden;
+  background: rgba(148, 163, 184, 0.04); display: flex; flex-direction: column;
+}
+.rs-dir-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--rs-border);
+  background: rgba(148, 163, 184, 0.08); font-size: 0.74rem;
+}
+.rs-dir-list { max-height: 210px; overflow-y: auto; display: flex; flex-direction: column; }
+.rs-dir-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  padding: 0.38rem 0.65rem; border: 0; border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  background: transparent; color: inherit; cursor: pointer; text-align: left; width: 100%; margin: 0;
+  font-size: 0.8rem; font-family: ui-monospace, monospace;
+}
+.rs-dir-row:last-child { border-bottom: 0; }
+.rs-dir-row:hover { background: rgba(148, 163, 184, 0.12); }
+.rs-git-badge {
+  font-size: 0.64rem; padding: 0.05rem 0.35rem; border-radius: 0.3rem;
+  background: rgba(240, 90, 40, 0.18); border: 1px solid rgba(240, 90, 40, 0.45);
+  color: var(--rs-accent); flex-shrink: 0;
+}
+.rs-slash-popup {
+  border: 1px solid var(--rs-border); border-radius: 0.55rem; background: var(--rs-bg);
+  max-height: 180px; overflow-y: auto; display: flex; flex-direction: column;
+}
+.rs-slash-item {
+  display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.65rem;
+  background: transparent; border: 0; color: inherit; cursor: pointer; text-align: left; width: 100%; margin: 0;
+  font-size: 0.8rem;
+}
+.rs-slash-item:hover { background: rgba(148, 163, 184, 0.12); }
 "#;
 
 const WEB_UI_JS: &str = r#"
@@ -521,9 +565,12 @@ const WEB_UI_JS: &str = r#"
     inspectorTab: 'changes',
     gitStatus: null,
     wsFiles: [],
+    wsFileQuery: '',
     gitHistory: null,
     historyPath: null,
     hostStats: null,
+    slashCommands: [],
+    dirListing: null,
     ws: null,
     rpcId: 1,
     pendingRpc: new Map(),
@@ -1371,13 +1418,44 @@ const WEB_UI_JS: &str = r#"
         body.appendChild(r);
       }
     } else if (state.inspectorTab === 'files') {
-      for (const f of state.wsFiles.slice(0, 150)) {
-        const r = document.createElement('div');
-        r.className = 'rs-file-row';
-        r.textContent = f;
-        r.onclick = () => previewFile(f);
-        body.appendChild(r);
-      }
+      const searchInp = document.createElement('input');
+      searchInp.type = 'search';
+      searchInp.placeholder = 'Filter workspace files…';
+      searchInp.value = state.wsFileQuery || '';
+      searchInp.style.cssText = 'margin:0 0 0.35rem 0;padding:0.3rem 0.6rem;font-size:0.78rem;height:auto;';
+      const listWrap = document.createElement('div');
+      listWrap.style.cssText = 'display:flex;flex-direction:column;';
+      const renderFileRows = (files) => {
+        listWrap.innerHTML = '';
+        if (!files.length) {
+          listWrap.innerHTML = '<div class="rs-muted">No matching files.</div>';
+          return;
+        }
+        for (const f of files.slice(0, 150)) {
+          const r = document.createElement('div');
+          r.className = 'rs-file-row';
+          r.textContent = f;
+          r.onclick = () => previewFile(f);
+          listWrap.appendChild(r);
+        }
+      };
+      let fileSearchTimer = null;
+      searchInp.oninput = (ev) => {
+        state.wsFileQuery = ev.target.value;
+        const q = state.wsFileQuery.trim().toLowerCase();
+        renderFileRows(q ? state.wsFiles.filter((f) => f.toLowerCase().includes(q)) : state.wsFiles);
+        clearTimeout(fileSearchTimer);
+        fileSearchTimer = setTimeout(async () => {
+          try {
+            const res = await apiGet(`/workspace/files?cwd=${encodeURIComponent(state.cwd)}${q ? `&q=${encodeURIComponent(state.wsFileQuery.trim())}` : ''}`);
+            if (res && Array.isArray(res.files)) renderFileRows(res.files);
+          } catch {}
+        }, 160);
+      };
+      body.appendChild(searchInp);
+      body.appendChild(listWrap);
+      const q0 = (state.wsFileQuery || '').trim().toLowerCase();
+      renderFileRows(q0 ? state.wsFiles.filter((f) => f.toLowerCase().includes(q0)) : state.wsFiles);
     } else if (state.inspectorTab === 'history') {
       if (state.historyPath) {
         const pill = document.createElement('div');
@@ -1457,6 +1535,14 @@ const WEB_UI_JS: &str = r#"
     $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
   }
 
+  function attachWorkspaceFileToPrompt(path) {
+    closeViewerDialog();
+    const inp = $('rs-prompt-input');
+    const prefix = inp.value && !inp.value.endsWith(' ') ? ' ' : '';
+    inp.value = `${inp.value}${prefix}@${path} `;
+    inp.focus();
+  }
+
   async function previewFile(path) {
     openViewerDialog({
       title: path,
@@ -1468,34 +1554,39 @@ const WEB_UI_JS: &str = r#"
     const metaSub = data.is_binary
       ? `${data.mime_type} · ${sizeLabel}`
       : `${data.line_count} lines · ${sizeLabel}${data.truncated ? ' · truncated' : ''}`;
+    const askBtn = '<button type="button" class="rs-sm-btn" id="rs-viewer-ask-btn" style="background:var(--rs-accent);border-color:var(--rs-accent);color:#fff;">Ask</button>';
+    const wireCommon = () => {
+      $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
+      $('rs-viewer-ask-btn').onclick = () => attachWorkspaceFileToPrompt(path);
+    };
 
     if (data.is_binary && data.mime_type.startsWith('image/')) {
       const rawUrl = withToken(`${basePrefix}/workspace/raw?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
       openViewerDialog({
         title: path,
         subtitle: metaSub,
-        actionsHtml: '<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>',
+        actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
         bodyHtml: `<div style="display:flex;justify-content:center;"><img src="${rawUrl}" style="max-width:100%;max-height:72vh;border-radius:0.5rem;"></div>`,
       });
-      $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
+      wireCommon();
     } else if (data.is_binary) {
       openViewerDialog({
         title: path,
         subtitle: metaSub,
-        actionsHtml: '<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>',
+        actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
         bodyHtml: `<div class="rs-muted">Binary file (${escapeHtml(data.mime_type)}, ${escapeHtml(sizeLabel)})</div>`,
       });
-      $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
+      wireCommon();
     } else if (/\.(md|markdown|mdx)$/i.test(path)) {
       let rendered = true;
       const drawMd = () => {
         openViewerDialog({
           title: path,
           subtitle: metaSub,
-          actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button>`,
+          actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button>${askBtn}`,
           bodyHtml: rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || ''),
         });
-        $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
+        wireCommon();
         $('rs-md-mode-btn').onclick = () => { rendered = !rendered; drawMd(); };
       };
       drawMd();
@@ -1504,10 +1595,10 @@ const WEB_UI_JS: &str = r#"
       openViewerDialog({
         title: path,
         subtitle: metaSub,
-        actionsHtml: '<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>',
+        actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
         bodyHtml: renderCodeCard(ext, data.content || ''),
       });
-      $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
+      wireCommon();
     }
   }
 
@@ -1577,6 +1668,53 @@ const WEB_UI_JS: &str = r#"
     refreshInspector();
   }
 
+  let dirFetchSeq = 0;
+  async function loadDirSuggestions(rawPath) {
+    const seq = ++dirFetchSeq;
+    const listEl = $('rs-dir-list');
+    try {
+      const res = await apiGet(`/workspace/dirs?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(rawPath || '')}`);
+      if (seq !== dirFetchSeq) return;
+      state.dirListing = res;
+      const curEl = $('rs-dir-current');
+      curEl.textContent = res.current_dir || '/';
+      curEl.title = res.current_dir || '/';
+      const upBtn = $('rs-dir-up-btn');
+      upBtn.disabled = !res.parent_dir;
+      upBtn.onclick = () => {
+        if (!res.parent_dir) return;
+        $('rs-new-cwd-input').value = res.parent_dir;
+        loadDirSuggestions(res.parent_dir);
+      };
+      listEl.innerHTML = '';
+      const entries = (res && res.entries) || [];
+      if (!entries.length) {
+        listEl.innerHTML = `<div class="rs-muted" style="padding:0.55rem 0.65rem;font-size:0.78rem;">${res.filter ? `No folders matching "${escapeHtml(res.filter)}"` : 'No subdirectories'}</div>`;
+        return;
+      }
+      for (const e of entries) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'rs-dir-row';
+        row.title = e.path;
+        row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📁 ${escapeHtml(e.name)}</span>${e.is_git_repo ? '<span class="rs-git-badge">git</span>' : ''}`;
+        row.onclick = () => {
+          $('rs-new-cwd-input').value = e.path;
+          loadDirSuggestions(e.path);
+        };
+        row.ondblclick = () => {
+          $('rs-new-cwd-input').value = e.path;
+          $('rs-new-session-form').requestSubmit();
+        };
+        listEl.appendChild(row);
+      }
+    } catch {
+      if (seq === dirFetchSeq) {
+        listEl.innerHTML = '<div class="rs-muted" style="padding:0.55rem 0.65rem;font-size:0.78rem;">Unable to list directories</div>';
+      }
+    }
+  }
+
   function openNewSessionDialog() {
     const dlg = $('rs-new-session-dialog');
     const inp = $('rs-new-cwd-input');
@@ -1593,11 +1731,15 @@ const WEB_UI_JS: &str = r#"
       b.className = 'rs-chip rs-mono' + (dir === state.cwd ? ' active' : '');
       b.textContent = dir.split('/').filter(Boolean).slice(-2).join('/') || dir;
       b.title = dir;
-      b.onclick = () => { inp.value = dir; };
+      b.onclick = () => {
+        inp.value = dir;
+        loadDirSuggestions(dir);
+      };
       chips.appendChild(b);
     }
     $('rs-recent-cwds-wrap').hidden = candidates.length === 0;
     dlg.showModal();
+    loadDirSuggestions(inp.value);
   }
 
   async function refreshSessions() {
@@ -1666,7 +1808,44 @@ const WEB_UI_JS: &str = r#"
       } else if (kind === 'config_option_update' && u.configOptions) {
         state.configOptions = u.configOptions;
         renderConfigOptions();
+      } else if (kind === 'available_commands_update' && Array.isArray(u.availableCommands)) {
+        state.slashCommands = u.availableCommands.map((c) => ({
+          name: String(c.name || '').startsWith('/') ? String(c.name) : `/${c.name || ''}`,
+          description: c.description || '',
+        })).filter((c) => c.name.length > 1);
+        renderSlashPopup();
       }
+    }
+  }
+
+  function renderSlashPopup() {
+    const popup = $('rs-slash-popup');
+    const val = $('rs-prompt-input').value || '';
+    if (!val.startsWith('/') || val.includes(' ') || !state.slashCommands.length) {
+      popup.hidden = true;
+      popup.innerHTML = '';
+      return;
+    }
+    const q = val.trim().toLowerCase();
+    const matches = state.slashCommands.filter((c) => c.name.toLowerCase().startsWith(q)).slice(0, 6);
+    if (!matches.length) {
+      popup.hidden = true;
+      popup.innerHTML = '';
+      return;
+    }
+    popup.hidden = false;
+    popup.innerHTML = '';
+    for (const cmd of matches) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rs-slash-item';
+      btn.innerHTML = `<span class="rs-mono" style="color:var(--rs-accent);font-weight:600;">${escapeHtml(cmd.name)}</span><span class="rs-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cmd.description)}</span>`;
+      btn.onclick = () => {
+        $('rs-prompt-input').value = `${cmd.name} `;
+        $('rs-prompt-input').focus();
+        renderSlashPopup();
+      };
+      popup.appendChild(btn);
     }
   }
 
@@ -1782,9 +1961,11 @@ const WEB_UI_JS: &str = r#"
     }
   };
 
+  $('rs-prompt-input').addEventListener('input', renderSlashPopup);
   $('rs-prompt-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      $('rs-slash-popup').hidden = true;
       $('rs-composer-form').requestSubmit();
     }
   });
@@ -1872,6 +2053,23 @@ const WEB_UI_JS: &str = r#"
   $('rs-new-session-btn').onclick = openNewSessionDialog;
   $('rs-new-session-close').onclick = () => $('rs-new-session-dialog').close();
   $('rs-new-session-cancel').onclick = () => $('rs-new-session-dialog').close();
+  $('rs-dir-home-btn').onclick = () => {
+    $('rs-new-cwd-input').value = '~';
+    loadDirSuggestions('~');
+  };
+  let dirInputTimer = null;
+  $('rs-new-cwd-input').addEventListener('input', (ev) => {
+    clearTimeout(dirInputTimer);
+    dirInputTimer = setTimeout(() => loadDirSuggestions(ev.target.value), 120);
+  });
+  $('rs-new-cwd-input').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Tab' && state.dirListing && state.dirListing.entries && state.dirListing.entries.length) {
+      ev.preventDefault();
+      const top = state.dirListing.entries[0];
+      $('rs-new-cwd-input').value = top.path;
+      loadDirSuggestions(top.path);
+    }
+  });
   $('rs-new-session-form').onsubmit = async (ev) => {
     ev.preventDefault();
     const dir = $('rs-new-cwd-input').value.trim();

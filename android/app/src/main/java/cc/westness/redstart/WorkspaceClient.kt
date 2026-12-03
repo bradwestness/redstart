@@ -46,6 +46,39 @@ data class HostStatsUi(
     val runningAgents: List<String>,
 )
 
+data class CommitFileStatUi(
+    val path: String,
+    val added: Int,
+    val removed: Int,
+    val binary: Boolean,
+)
+
+data class CommitDetailUi(
+    val hash: String,
+    val shortHash: String,
+    val parents: List<String>,
+    val author: String,
+    val authorEmail: String,
+    val timestamp: Long,
+    val subject: String,
+    val body: String,
+    val files: List<CommitFileStatUi>,
+)
+
+data class DirectoryEntryUi(
+    val name: String,
+    val path: String,
+    val isGitRepo: Boolean,
+)
+
+data class DirectoryListUi(
+    val currentDir: String,
+    val parentDir: String?,
+    val filter: String,
+    val exists: Boolean,
+    val entries: List<DirectoryEntryUi>,
+)
+
 data class FilePreviewUi(
     val path: String,
     val content: String,
@@ -55,6 +88,7 @@ data class FilePreviewUi(
     val mimeType: String = "text/plain",
     val sizeBytes: Long = 0L,
     val rawBytes: ByteArray? = null,
+    val commitDetail: CommitDetailUi? = null,
 )
 
 data class GraphEdgeUi(
@@ -198,11 +232,87 @@ object WorkspaceClient {
         }
         val json = getJson(wsUrl, token, "/workspace/commit", qs) ?: return null
         val diff = json.optString("diff", "")
+        val commitHash = json.optString("hash", hash).ifBlank { hash }
+        val parentsArr = json.optJSONArray("parents")
+        val parents = buildList {
+            if (parentsArr != null) {
+                for (i in 0 until parentsArr.length()) {
+                    parentsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+        val filesArr = json.optJSONArray("files")
+        val files = buildList {
+            if (filesArr != null) {
+                for (i in 0 until filesArr.length()) {
+                    val f = filesArr.optJSONObject(i) ?: continue
+                    val fPath = f.optString("path")
+                    if (fPath.isBlank()) continue
+                    add(
+                        CommitFileStatUi(
+                            path = fPath,
+                            added = f.optInt("added", 0),
+                            removed = f.optInt("removed", 0),
+                            binary = f.optBoolean("binary", false),
+                        ),
+                    )
+                }
+            }
+        }
+        val detail = if (json.has("subject") || json.has("author")) {
+            CommitDetailUi(
+                hash = commitHash,
+                shortHash = json.optString("short_hash", commitHash.take(7)).ifBlank { commitHash.take(7) },
+                parents = parents,
+                author = json.optString("author", ""),
+                authorEmail = json.optString("author_email", ""),
+                timestamp = json.optLong("timestamp", 0L),
+                subject = json.optString("subject", ""),
+                body = json.optString("body", ""),
+                files = files,
+            )
+        } else {
+            null
+        }
         return FilePreviewUi(
             path = json.optString("path", hash.take(7)),
             content = diff,
             isDiff = true,
             truncated = json.optBoolean("truncated", false),
+            commitDetail = detail,
+        )
+    }
+
+    fun fetchDirectories(wsUrl: String, token: String?, cwd: String, path: String? = null): DirectoryListUi? {
+        val qs = buildString {
+            append("cwd=").append(enc(cwd))
+            if (!path.isNullOrBlank()) append("&path=").append(enc(path))
+        }
+        val json = getJson(wsUrl, token, "/workspace/dirs", qs) ?: return null
+        val arr = json.optJSONArray("entries")
+        val entries = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("name")
+                    val entryPath = o.optString("path")
+                    if (name.isBlank() || entryPath.isBlank()) continue
+                    add(
+                        DirectoryEntryUi(
+                            name = name,
+                            path = entryPath,
+                            isGitRepo = o.optBoolean("is_git_repo", false),
+                        ),
+                    )
+                }
+            }
+        }
+        return DirectoryListUi(
+            currentDir = json.optString("current_dir", cwd),
+            parentDir = json.optString("parent_dir").takeIf { it.isNotBlank() && it != "null" },
+            filter = json.optString("filter", ""),
+            exists = json.optBoolean("exists", false),
+            entries = entries,
         )
     }
 

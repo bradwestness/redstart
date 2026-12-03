@@ -29,8 +29,8 @@ use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_ht
 use crate::registry::{AgentRegistry, AgentsResponse};
 use crate::web::{HTMX_JS, PICO_CSS, render_web_ui};
 use crate::workspace::{
-    collect_host_stats, git_file_diff, git_status_summary, list_workspace_files,
-    read_workspace_file, read_workspace_raw_file,
+    collect_host_stats, git_file_diff, git_status_summary, list_host_directories,
+    list_workspace_files, read_workspace_file, read_workspace_raw_file,
 };
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -124,6 +124,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/acp/workspace/commit", get(workspace_commit_handler))
         .route("/acp/workspace/diff", get(workspace_diff_handler))
         .route("/acp/workspace/files", get(workspace_files_handler))
+        .route("/acp/workspace/dirs", get(workspace_dirs_handler))
         .route("/acp/workspace/file", get(workspace_file_handler))
         .route("/acp/workspace/raw", get(workspace_raw_handler))
         .route("/acp/host/stats", get(host_stats_handler))
@@ -147,6 +148,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/workspace/commit", get(workspace_commit_handler))
         .route("/workspace/diff", get(workspace_diff_handler))
         .route("/workspace/files", get(workspace_files_handler))
+        .route("/workspace/dirs", get(workspace_dirs_handler))
         .route("/workspace/file", get(workspace_file_handler))
         .route("/workspace/raw", get(workspace_raw_handler))
         .route("/host/stats", get(host_stats_handler))
@@ -501,6 +503,19 @@ async fn workspace_files_handler(
     let needle = query.get("q").map(String::as_str);
     let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok());
     Json(list_workspace_files(&cwd, needle, limit).await).into_response()
+}
+
+async fn workspace_dirs_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let fallback = resolve_query_cwd(&query);
+    let path = query.get("path").map(String::as_str);
+    Json(list_host_directories(path, &fallback).await).into_response()
 }
 
 async fn workspace_file_handler(

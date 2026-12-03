@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cc.westness.redstart.ui.theme.ThemePreference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1213,6 +1214,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     workspaceLoading = false,
                 )
             }
+        }
+    }
+
+    suspend fun browseDirectories(path: String): DirectoryListUi? {
+        val s = _state.value
+        if (s.url.isBlank()) return null
+        return withContext(Dispatchers.IO) {
+            WorkspaceClient.fetchDirectories(s.url, s.token, s.cwd, path)
         }
     }
 

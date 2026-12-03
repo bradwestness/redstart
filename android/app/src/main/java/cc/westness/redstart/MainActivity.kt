@@ -57,6 +57,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
@@ -68,7 +69,6 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -1028,7 +1028,7 @@ fun RedstartApp(
                                 },
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Share,
+                                    imageVector = Icons.Default.Download,
                                     contentDescription = "Export transcript",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1401,6 +1401,7 @@ fun RedstartApp(
                             scope.launch { drawerState.close() }
                         },
                         onDismiss = { showNewSessionRepoSheet = false },
+                        onBrowseDirs = vm::browseDirectories,
                     )
                 }
 

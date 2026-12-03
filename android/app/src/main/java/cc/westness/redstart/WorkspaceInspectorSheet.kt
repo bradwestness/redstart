@@ -7,7 +7,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -29,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
@@ -65,10 +70,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,6 +130,7 @@ fun WorkspaceInspectorBottomSheet(
                     } else {
                         null
                     },
+                    onOpenCommit = onOpenCommit,
                     onAttach = {
                         onAttachFile(activePreview.path)
                         onDismiss()
@@ -225,16 +235,21 @@ fun WorkspaceInspectorBottomSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FilePreviewPane(
     preview: FilePreviewUi,
     onBack: () -> Unit,
     onOpenHistory: (() -> Unit)? = null,
+    onOpenCommit: ((String) -> Unit)? = null,
     onAttach: () -> Unit,
 ) {
     val ext = preview.path.substringAfterLast('.', "").lowercase()
     val isMarkdown = !preview.isDiff && !preview.isBinary && (ext == "md" || ext == "markdown" || ext == "mdx")
     var renderMarkdown by remember(preview.path) { mutableStateOf(true) }
+    val commit = preview.commitDetail
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -248,7 +263,7 @@ private fun FilePreviewPane(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
             Text(
-                text = preview.path,
+                text = commit?.shortHash ?: preview.path,
                 style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -262,16 +277,18 @@ private fun FilePreviewPane(
                     )
                 }
             }
-            Button(
-                onClick = onAttach,
-                modifier = Modifier.padding(end = 8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AttachFile,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text("Ask", modifier = Modifier.padding(start = 4.dp))
+            if (commit == null) {
+                Button(
+                    onClick = onAttach,
+                    modifier = Modifier.padding(end = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AttachFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text("Ask", modifier = Modifier.padding(start = 4.dp))
+                }
             }
         }
         if (isMarkdown) {
@@ -349,6 +366,38 @@ private fun FilePreviewPane(
                         )
                     }
                 }
+                commit != null -> {
+                    CommitDetailHeaderCard(
+                        commit = commit,
+                        onCopyHash = { clipboard.setText(AnnotatedString(commit.hash)) },
+                        onOpenCommit = onOpenCommit,
+                    )
+                    val fileSections = remember(preview.content) { splitUnifiedDiffByFile(preview.content) }
+                    if (fileSections.isEmpty()) {
+                        Text(
+                            text = "No diff hunks in this commit.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        val statsMap = remember(commit.files) { commit.files.associateBy { it.path } }
+                        fileSections.forEach { section ->
+                            val st = statsMap[section.path]
+                            val label = buildString {
+                                append(section.path)
+                                if (st != null && !st.binary) {
+                                    append("  +${st.added} -${st.removed}")
+                                } else if (st?.binary == true) {
+                                    append("  binary")
+                                }
+                            }
+                            CodeBlockCard(
+                                language = label,
+                                code = section.patch.ifBlank { "(no text changes)" },
+                            )
+                        }
+                    }
+                }
                 else -> {
                     val langHint = if (preview.isDiff) "diff" else ext
                     CodeBlockCard(
@@ -416,6 +465,206 @@ private fun formatFileSize(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
+}
+
+private data class DiffFileSection(
+    val path: String,
+    val patch: String,
+)
+
+private fun splitUnifiedDiffByFile(rawDiff: String): List<DiffFileSection> {
+    val trimmed = rawDiff.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    val sections = mutableListOf<DiffFileSection>()
+    var currentPath: String? = null
+    val currentLines = mutableListOf<String>()
+    fun flush() {
+        val p = currentPath ?: return
+        sections.add(DiffFileSection(path = p, patch = currentLines.joinToString("\n")))
+        currentLines.clear()
+    }
+    for (line in trimmed.lines()) {
+        if (line.startsWith("diff --git ")) {
+            flush()
+            val match = Regex("^diff --git a/(.+?) b/(.+)$").find(line)
+            currentPath = match?.groupValues?.getOrNull(2) ?: line.removePrefix("diff --git ").trim()
+            continue
+        }
+        if (currentPath == null) currentPath = "diff"
+        if (line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
+            continue
+        }
+        currentLines.add(line)
+    }
+    flush()
+    return sections
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CommitDetailHeaderCard(
+    commit: CommitDetailUi,
+    onCopyHash: () -> Unit,
+    onOpenCommit: ((String) -> Unit)?,
+) {
+    val initials = remember(commit.author) {
+        val parts = commit.author.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        when {
+            parts.isEmpty() -> "?"
+            parts.size == 1 -> parts[0].take(2).uppercase()
+            else -> "${parts.first().first()}${parts.last().first()}".uppercase()
+        }
+    }
+    val formattedDate = remember(commit.timestamp) {
+        if (commit.timestamp > 0L) {
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                .format(Date(commit.timestamp * 1000L))
+        } else {
+            ""
+        }
+    }
+    val totalAdded = remember(commit.files) { commit.files.sumOf { it.added } }
+    val totalRemoved = remember(commit.files) { commit.files.sumOf { it.removed } }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = commit.subject.ifBlank { commit.shortHash },
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            )
+            if (commit.body.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = commit.body,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = initials,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = commit.author.ifBlank { "Unknown" },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    )
+                    if (formattedDate.isNotBlank() || commit.authorEmail.isNotBlank()) {
+                        Text(
+                            text = listOf(commit.authorEmail, formattedDate).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.clickable(onClick = onCopyHash),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = commit.shortHash,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy commit hash",
+                            modifier = Modifier.size(13.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (commit.parents.isNotEmpty() || commit.files.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (commit.files.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = "${commit.files.size} file${if (commit.files.size == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "+$totalAdded",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = Color(0xFF4ADE80),
+                                )
+                                Text(
+                                    text = "-$totalRemoved",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = Color(0xFFF87171),
+                                )
+                            }
+                        }
+                    }
+                    commit.parents.forEach { parentHash ->
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.clickable(enabled = onOpenCommit != null) {
+                                onOpenCommit?.invoke(parentHash)
+                            },
+                        ) {
+                            Text(
+                                text = "parent ${parentHash.take(7)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added a **Pair Phone** QR modal (`<dialog>`) in the Web UI top bar that automatically opens once as a first-run experience (`localStorage`-backed).
 
 ### Added
+- **Working Directory Folder Picker & Web/Android Parity Baseline (`redstart-server`, `android/`, `AGENTS.md`):**
+  - Added `/workspace/dirs` (with `/acp/workspace/dirs` alias) for host directory browsing, `~` expansion, partial-path prefix autocomplete, and `.git` repo detection, wired into both Web UI's New Session dialog (`Tab` autocomplete, `↑ Up` / `~` navigation, git badges) and Android's `NewSessionRepoBottomSheet`.
+  - Upgraded `/workspace/commit` to return structured commit metadata (`author`, `author_email`, `timestamp`, `subject`, `body`, `parents`, per-file `+added`/`-removed`/`binary` stats, and clean patches) rendered in a wide modal viewer on Web UI (with line-numbered diff tables) and a rich Material 3 commit header + per-file diff view on Android.
+  - Closed Web/Android parity gaps: added live Workspace → Files search, file-preview `"Ask"` prompt reference insertion, and slash-command autocomplete popup to the Web UI; aligned Android's Export Transcript icon to Download; codified the Web UI ↔ Android feature parity invariant in `AGENTS.md`.
 - **Bluetooth / Pixel Buds Media Button & Multi-Branch Git History Rail Graph (`redstart-server`, `android/`):**
   - Added opt-in **Bluetooth / Earbuds Button** control (`MediaButtonController.kt`, `MediaSession`) inside **Session Audio** so tapping Pixel Buds or a Bluetooth headset starts/stops voice prompts or interrupts spoken TTS replies hands-free, with unit tests in `MediaButtonControllerTest.kt`.
   - Added server-computed multi-branch Git DAG rail-line history (`crates/redstart-server/src/git_graph.rs`, `/workspace/history`, `/workspace/commit`) with SVG Bézier rails in the Web UI and Compose `Canvas` rails on Android for both full-repo and per-file history.

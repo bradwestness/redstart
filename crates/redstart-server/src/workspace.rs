@@ -40,6 +40,22 @@ pub struct WorkspaceFilesResponse {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub path: String,
+    pub is_git_repo: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DirectoryListResponse {
+    pub current_dir: String,
+    pub parent_dir: Option<String>,
+    pub filter: String,
+    pub exists: bool,
+    pub entries: Vec<DirectoryEntry>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceFileContentResponse {
     pub path: String,
@@ -795,6 +811,116 @@ async fn read_platform_gpu_stats() -> Vec<GpuStats> {
     Vec::new()
 }
 
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~"
+        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
+        return PathBuf::from(home);
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Lists subdirectories for folder browsing and live path autocomplete on the host.
+pub async fn list_host_directories(
+    raw_path: Option<&str>,
+    fallback_cwd: &Path,
+) -> DirectoryListResponse {
+    let raw_owned = raw_path.map_or_default(str::trim).to_owned();
+    let fallback_owned = fallback_cwd.to_path_buf();
+    tokio::task::spawn_blocking(move || list_host_directories_sync(&raw_owned, &fallback_owned))
+        .await
+        .unwrap_or_else(|_| DirectoryListResponse {
+            current_dir: fallback_cwd.display().to_string(),
+            parent_dir: None,
+            filter: String::new(),
+            exists: false,
+            entries: Vec::new(),
+        })
+}
+
+fn list_host_directories_sync(raw_path: &str, fallback_cwd: &Path) -> DirectoryListResponse {
+    let candidate = if raw_path.is_empty() {
+        fallback_cwd.to_path_buf()
+    } else {
+        expand_tilde_path(raw_path)
+    };
+
+    let (browse_dir, filter, exists) = if candidate.is_dir() {
+        (candidate, String::new(), true)
+    } else if let Some(parent) = candidate.parent()
+        && parent.is_dir()
+    {
+        let prefix = candidate
+            .file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned());
+        (parent.to_path_buf(), prefix, false)
+    } else {
+        return DirectoryListResponse {
+            current_dir: candidate.display().to_string(),
+            parent_dir: candidate.parent().map(|p| p.display().to_string()),
+            filter: String::new(),
+            exists: false,
+            entries: Vec::new(),
+        };
+    };
+
+    let filter_lower = filter.to_lowercase();
+    let show_hidden = filter.starts_with('.');
+    let mut entries = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(&browse_dir) {
+        for entry in read_dir.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let is_dir = ft.is_dir() || (ft.is_symlink() && entry.path().is_dir());
+            if !is_dir {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !show_hidden && name.starts_with('.') {
+                continue;
+            }
+            if !filter_lower.is_empty() && !name.to_lowercase().contains(&filter_lower) {
+                continue;
+            }
+            let full_path = entry.path();
+            let is_git_repo = full_path.join(".git").exists();
+            entries.push(DirectoryEntry {
+                name,
+                path: full_path.display().to_string(),
+                is_git_repo,
+            });
+        }
+    }
+
+    entries.sort_by(|a, b| {
+        let a_prefix = !filter_lower.is_empty() && a.name.to_lowercase().starts_with(&filter_lower);
+        let b_prefix = !filter_lower.is_empty() && b.name.to_lowercase().starts_with(&filter_lower);
+        b_prefix
+            .cmp(&a_prefix)
+            .then_with(|| b.is_git_repo.cmp(&a.is_git_repo))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    entries.truncate(100);
+
+    let parent_dir = browse_dir.parent().map(|p| p.display().to_string());
+    DirectoryListResponse {
+        current_dir: browse_dir.display().to_string(),
+        parent_dir,
+        filter,
+        exists,
+        entries,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -857,5 +983,20 @@ NVIDIA GeForce RTX 4060 Ti, 45.29, 50, 7605, 16380
         assert_eq!(gpus[1].name, "NVIDIA GeForce RTX 4060 Ti");
         assert_eq!(gpus[1].temp_c, Some(45));
         assert_eq!(gpus[1].util_pct, Some(50));
+    }
+
+    #[test]
+    fn lists_and_autocompletes_host_directories() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let listing = list_host_directories_sync(&cwd.display().to_string(), &cwd);
+        assert!(listing.exists);
+        assert_eq!(listing.filter, "");
+        assert_ne!(listing.entries.len(), 0);
+
+        let partial = cwd.join("sr").display().to_string();
+        let filtered = list_host_directories_sync(&partial, &cwd);
+        assert!(!filtered.exists);
+        assert_eq!(filtered.filter, "sr");
+        assert!(filtered.entries.iter().any(|e| e.name == "src"));
     }
 }
