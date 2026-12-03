@@ -170,6 +170,7 @@ async function refreshInspector() {
       state.wsExpandedDirs = new Set();
     }
     state.wsFiles = (files && files.files) || [];
+    if (typeof renderSlashPopup === 'function') renderSlashPopup();
     const panels = ensureInspectorPanels();
     const activePanel = panels.files;
     const typingInFiles = state.inspectorTab === 'files'

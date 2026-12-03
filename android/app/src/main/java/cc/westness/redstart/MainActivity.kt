@@ -141,7 +141,6 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
 import uniffi.redstart_core.ConfigOptionInfo
-import uniffi.redstart_core.SlashCommandInfo
 
 class MainActivity : ComponentActivity() {
     private val vm: RedstartViewModel by viewModels()
@@ -1834,49 +1833,16 @@ fun RedstartApp(
                     )
                 }
 
-                val filteredCommands = remember(promptInput, state.slashCommands) {
-                    filterSlashCommands(promptInput, state.slashCommands)
-                }
-
-                if (filteredCommands.isNotEmpty()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.medium,
-                        tonalElevation = 4.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                            filteredCommands.take(8).forEach { cmd ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { vm.updateComposerDraft("${cmd.name} ") }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = cmd.name,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    if (cmd.description.isNotBlank()) {
-                                        Text(
-                                            text = cmd.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                ComposerAutocompletePopup(
+                    promptInput = promptInput,
+                    slashCommands = state.slashCommands,
+                    workspaceFiles = state.workspaceFiles,
+                    gitStatus = state.gitStatus,
+                    serverUrl = state.url,
+                    token = state.token,
+                    cwd = state.cwd,
+                    onUpdateDraft = vm::updateComposerDraft,
+                )
 
                 AnimatedVisibility(visible = state.isListening || state.isRecordingAudioClip) {
                     Surface(
@@ -2124,7 +2090,7 @@ fun RedstartApp(
                                                 if (state.isGenerating) {
                                                     "Steer or interrupt…"
                                                 } else {
-                                                    "Message or /command…"
+                                                    "Message, /command, or @file…"
                                                 },
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                             )
@@ -2337,29 +2303,4 @@ private val PanelRightCloseIcon: ImageVector by lazy {
             lineTo(8f, 15f)
         }
     }.build()
-}
-
-internal fun filterSlashCommands(
-    promptInput: String,
-    commands: List<SlashCommandInfo>,
-): List<SlashCommandInfo> {
-    if (!promptInput.startsWith("/") || promptInput.contains(' ') || promptInput.contains('\n')) {
-        return emptyList()
-    }
-    val query = promptInput.trim().lowercase()
-    val normalized = commands.mapNotNull { cmd ->
-        val trimmed = cmd.name.trim()
-        if (trimmed.isEmpty()) {
-            null
-        } else {
-            val withSlash = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
-            cmd.copy(name = withSlash)
-        }
-    }
-    val prefixMatches = normalized.filter { it.name.lowercase().startsWith(query) }
-    val substringMatches = normalized.filter {
-        val low = it.name.lowercase()
-        !low.startsWith(query) && low.contains(query.removePrefix("/"))
-    }
-    return prefixMatches + substringMatches
 }

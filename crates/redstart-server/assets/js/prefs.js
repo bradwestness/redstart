@@ -1,8 +1,8 @@
 function applyPrefsUI() {
   promptInputEl.setAttribute('enterkeyhint', prefs.enterToSend ? 'send' : 'enter');
   promptInputEl.placeholder = prefs.enterToSend
-    ? 'Message or /command…'
-    : 'Message or /command… (Ctrl/Cmd+Enter to send)';
+    ? 'Message, /command, or @file…'
+    : 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)';
   const ttsBtn = $('rs-tts-btn');
   if (ttsBtn) {
     ttsBtn.hidden = !hasSpeechSynthesis;

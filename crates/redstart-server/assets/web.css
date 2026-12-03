@@ -581,8 +581,15 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   max-height: 180px; overflow-y: auto; display: flex; flex-direction: column;
 }
 .rs-slash-item {
-  display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.65rem;
+  display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.65rem;
   background: transparent; border: 0; color: inherit; cursor: pointer; text-align: left; width: 100%; margin: 0;
   font-size: 0.8rem;
 }
 .rs-slash-item:hover, .rs-slash-item.active { background: rgba(var(--rs-accent-rgb), 0.14); }
+.rs-mention-icon { display: inline-flex; color: var(--rs-muted); flex-shrink: 0; }
+.rs-mention-dir { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; font-size: 0.74rem; }
+.rs-mention-badge {
+  font-size: 0.64rem; font-family: ui-monospace, monospace; padding: 0.04rem 0.32rem;
+  border-radius: 0.3rem; background: rgba(var(--rs-accent-rgb), 0.18);
+  border: 1px solid rgba(var(--rs-accent-rgb), 0.45); color: var(--rs-accent); flex-shrink: 0;
+}

@@ -202,6 +202,7 @@ $('rs-composer-form').onsubmit = async (e) => {
 let promptShiftHeld = false;
 applyPrefsUI();
 promptInputEl.addEventListener('input', renderSlashPopup);
+promptInputEl.addEventListener('click', renderSlashPopup);
 promptInputEl.addEventListener('keydown', (e) => {
   if (e.key === 'Shift') promptShiftHeld = true;
   const popup = $('rs-slash-popup');
@@ -218,15 +219,14 @@ promptInputEl.addEventListener('keydown', (e) => {
       renderSlashPopup();
       return;
     }
-    if (e.key === 'Tab') {
+    if (e.key === 'Tab' || ((e.key === 'Enter' || e.keyCode === 13) && !e.shiftKey && !e.isComposing)) {
       e.preventDefault();
       acceptSlashMatch(slashSelectedIdx);
       return;
     }
     if (e.key === 'Escape') {
       e.preventDefault();
-      popup.hidden = true;
-      slashMatches = [];
+      hideAutocompletePopup(popup);
       return;
     }
   }
@@ -244,6 +244,11 @@ promptInputEl.addEventListener('blur', () => { promptShiftHeld = false; });
 promptInputEl.addEventListener('beforeinput', (e) => {
   if (prefs.enterToSend && e.inputType === 'insertLineBreak' && !promptShiftHeld && !e.isComposing) {
     e.preventDefault();
+    const popup = $('rs-slash-popup');
+    if (popup && !popup.hidden && slashMatches.length) {
+      acceptSlashMatch(slashSelectedIdx);
+      return;
+    }
     $('rs-slash-popup').hidden = true;
     $('rs-composer-form').requestSubmit();
   }

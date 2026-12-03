@@ -197,58 +197,6 @@ function handleWsMessage(raw) {
   }
 }
 
-let slashSelectedIdx = 0;
-let slashMatches = [];
-
-function acceptSlashMatch(idx) {
-  const cmd = slashMatches[idx];
-  if (!cmd) return false;
-  $('rs-prompt-input').value = `${cmd.name} `;
-  $('rs-prompt-input').focus();
-  renderSlashPopup();
-  return true;
-}
-
-function renderSlashPopup() {
-  const popup = $('rs-slash-popup');
-  const val = $('rs-prompt-input').value || '';
-  if (!val.startsWith('/') || val.includes(' ') || val.includes('\n') || !state.slashCommands.length) {
-    slashMatches = [];
-    slashSelectedIdx = 0;
-    popup.hidden = true;
-    popup.innerHTML = '';
-    return;
-  }
-  const q = val.trim().toLowerCase();
-  const qBare = q.slice(1);
-  const prefix = state.slashCommands.filter((c) => c.name.toLowerCase().startsWith(q));
-  const substr = qBare
-    ? state.slashCommands.filter((c) => {
-        const low = c.name.toLowerCase();
-        return !low.startsWith(q) && low.includes(qBare);
-      })
-    : [];
-  const matches = prefix.concat(substr).slice(0, 8);
-  slashMatches = matches;
-  if (!matches.length) {
-    slashSelectedIdx = 0;
-    popup.hidden = true;
-    popup.innerHTML = '';
-    return;
-  }
-  if (slashSelectedIdx >= matches.length) slashSelectedIdx = 0;
-  popup.hidden = false;
-  popup.innerHTML = '';
-  matches.forEach((cmd, idx) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'rs-slash-item' + (idx === slashSelectedIdx ? ' active' : '');
-    btn.innerHTML = `<span class="rs-mono" style="color:var(--rs-accent);font-weight:600;">${escapeHtml(cmd.name)}</span><span class="rs-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cmd.description)}</span>`;
-    btn.onclick = () => acceptSlashMatch(idx);
-    popup.appendChild(btn);
-  });
-}
-
 function rejectPendingRpcs(reason) {
   for (const [, pending] of state.pendingRpc.entries()) {
     pending.reject(new Error(reason));

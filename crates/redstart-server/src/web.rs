@@ -180,7 +180,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                     input type="file" id="rs-image-input" multiple hidden;
                                     (lucide(ICON_IMAGE_PLUS, 18))
                                 }
-                                textarea id="rs-prompt-input" rows="2" enterkeyhint="send" placeholder="Message or /command…" {}
+                                textarea id="rs-prompt-input" rows="2" enterkeyhint="send" placeholder="Message, /command, or @file…" {}
                                 button type="button" id="rs-ptt-btn" class="outline secondary rs-ptt-btn" title="Push-to-Talk (hold or click)" aria-label="Push-to-Talk" { (lucide(ICON_MIC, 19)) }
                                 button type="submit" id="rs-send-btn" class="rs-primary-btn" title="Send" aria-label="Send" { (lucide(ICON_SEND, 20)) }
                                 button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" title="Stop turn" aria-label="Stop turn" hidden { (lucide(ICON_SQUARE, 18)) }
