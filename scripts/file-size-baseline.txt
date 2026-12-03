@@ -1,0 +1,25 @@
+# Ratcheting file-size baseline for legacy files > 500 lines.
+# Format: <max_lines> <repo-relative-path>
+# New files MUST be <= 500 lines; these legacy caps may only go DOWN, never up.
+2365 android/app/src/main/java/cc/westness/redstart/MainActivity.kt
+1104 android/app/src/main/java/cc/westness/redstart/MarkdownText.kt
+1417 android/app/src/main/java/cc/westness/redstart/MessageCards.kt
+3012 android/app/src/main/java/cc/westness/redstart/RedstartViewModel.kt
+1609 android/app/src/main/java/cc/westness/redstart/StatusStrip.kt
+725 android/app/src/main/java/cc/westness/redstart/SyntaxHighlighter.kt
+508 android/app/src/main/java/cc/westness/redstart/ToolMediaPreview.kt
+505 android/app/src/main/java/cc/westness/redstart/VoiceController.kt
+943 android/app/src/main/java/cc/westness/redstart/WorkspaceClient.kt
+1447 android/app/src/main/java/cc/westness/redstart/WorkspaceInspectorSheet.kt
+1211 crates/redstart-core/src/lib.rs
+1937 crates/redstart-protocol/src/lib.rs
+1058 crates/redstart-server/src/agent.rs
+1380 crates/redstart-server/src/db.rs
+636 crates/redstart-server/src/git_graph.rs
+564 crates/redstart-server/src/homelab.rs
+1242 crates/redstart-server/src/mcp.rs
+542 crates/redstart-server/src/registry.rs
+655 crates/redstart-server/src/scheduler.rs
+1709 crates/redstart-server/src/server.rs
+5690 crates/redstart-server/src/web.rs
+1118 crates/redstart-server/src/workspace.rs

@@ -1,0 +1,6 @@
+# Workspace Clippy complexity & function-size guardrails (enforced via `-D warnings`).
+# Note: `tracing` macros expand to several internal branches, so 38 keeps real logic tight
+# without false positives on standard instrumented async functions.
+cognitive-complexity-threshold = 38
+too-many-lines-threshold = 100
+too-many-arguments-threshold = 7

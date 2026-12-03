@@ -1,0 +1,72 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>CyclomaticComplexMethod:DeviceCaptureHelpers.kt$DeviceCaptureHelpers$fun parseTriggerUri(rawUri: String?): RedstartTriggerPayload?</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable fun RedstartApp( vm: RedstartViewModel, onScanQr: () -&gt; Unit, )</ID>
+    <ID>CyclomaticComplexMethod:MarkdownText.kt$@Composable fun CodeBlockCard( language: String, code: String, modifier: Modifier = Modifier, syntaxHint: String = language, softWrap: Boolean = false, )</ID>
+    <ID>CyclomaticComplexMethod:MarkdownText.kt$internal fun parseMarkdownBlocks(raw: String): List&lt;MdBlock&gt;</ID>
+    <ID>CyclomaticComplexMethod:MarkdownText.kt$private fun AnnotatedString.Builder.appendFormattedRuns( line: String, codeBg: Color, primaryColor: Color, onOpenUrl: ((String) -&gt; Unit)? = null, )</ID>
+    <ID>CyclomaticComplexMethod:MarkdownText.kt$private suspend fun loadMarkdownBitmap(url: String): Bitmap?</ID>
+    <ID>CyclomaticComplexMethod:MessageCards.kt$@Composable fun ChatMessageCard( item: TimelineItem.Chat, isLive: Boolean = false, isSpeakingThis: Boolean = false, onToggleSpeak: (() -&gt; Unit)? = null, )</ID>
+    <ID>CyclomaticComplexMethod:MessageCards.kt$@Composable fun PlanTrackerBanner(steps: List&lt;PlanStep&gt;)</ID>
+    <ID>CyclomaticComplexMethod:MessageCards.kt$@Composable fun ToolCallCard( item: TimelineItem.Tool, sessionCwd: String = "", hasSubsequentUserMessage: Boolean = false, isAgentGenerating: Boolean = false, onAnswerQuestion: ((String) -&gt; Unit)? = null, loadMediaBytes: (suspend (cwd: String, path: String) -&gt; ByteArray?)? = null, )</ID>
+    <ID>CyclomaticComplexMethod:MessageCards.kt$@Composable private fun AgentTurnFooter( stats: TurnStats, justCopied: Boolean, isSpeakingThis: Boolean, onToggleSpeak: (() -&gt; Unit)?, onCopy: () -&gt; Unit, )</ID>
+    <ID>CyclomaticComplexMethod:MessageCards.kt$@Composable private fun AskUserQuestionCard( item: TimelineItem.Permission, onRespond: (ULong, PermissionOption?, Map&lt;String, String&gt;) -&gt; Unit, )</ID>
+    <ID>CyclomaticComplexMethod:MessageCards.kt$internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnownToolView?</ID>
+    <ID>CyclomaticComplexMethod:MessageCards.kt$private fun parseChecklistDetail(trimmed: String): List&lt;WellKnownToolView.Checklist.StepItem&gt;?</ID>
+    <ID>CyclomaticComplexMethod:MessageCards.kt$private fun parseKvLines(text: String): Map&lt;String, String&gt;</ID>
+    <ID>CyclomaticComplexMethod:RedstartViewModel.kt$RedstartViewModel$fun confirmPendingTrigger()</ID>
+    <ID>CyclomaticComplexMethod:RedstartViewModel.kt$RedstartViewModel$fun connect( url: String, cwd: String, token: String? = _state.value.token, hostName: String = _state.value.hostName, preferredSessionId: String? = null, isAutoReconnect: Boolean = false, )</ID>
+    <ID>CyclomaticComplexMethod:RedstartViewModel.kt$RedstartViewModel$fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null)</ID>
+    <ID>CyclomaticComplexMethod:RedstartViewModel.kt$RedstartViewModel$private fun fetchServerAgents( wsUrl: String, token: String?, ): Pair&lt;String, List&lt;ServerAgentInfo&gt;&gt;?</ID>
+    <ID>CyclomaticComplexMethod:RedstartViewModel.kt$RedstartViewModel$private fun handleEvent(epoch: Long, event: RedstartEvent)</ID>
+    <ID>CyclomaticComplexMethod:RedstartViewModel.kt$RedstartViewModel$private fun handleRawPhoneAction(rawJson: String)</ID>
+    <ID>CyclomaticComplexMethod:SchedulesBottomSheet.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable fun SchedulesBottomSheet( schedules: List&lt;ScheduledTaskUi&gt;, availableAgents: List&lt;ServerAgentInfo&gt;, defaultAgentId: String?, defaultCwd: String, knownCwds: List&lt;String&gt;, errorMessage: String?, onRefresh: () -&gt; Unit, onSave: ( id: String?, name: String, prompt: String, cronExpr: String, agentId: String?, cwd: String, reuseSession: Boolean, enabled: Boolean, ) -&gt; Unit, onToggleEnabled: (ScheduledTaskUi, Boolean) -&gt; Unit, onRunNow: (String) -&gt; Unit, onDelete: (String) -&gt; Unit, onOpenSession: (String) -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
+    <ID>CyclomaticComplexMethod:SessionHistoryReconciler.kt$SessionHistoryReconciler$private fun mergeTailItems( base: List&lt;TimelineItem&gt;, extra: List&lt;TimelineItem&gt;, ): MutableList&lt;TimelineItem&gt;</ID>
+    <ID>CyclomaticComplexMethod:SpeechChunker.kt$SpeechChunker$private fun drain(flushAll: Boolean): List&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:StatusStrip.kt$@Composable fun TuiStatusStrip( activityLabel: String?, configOptions: List&lt;ConfigOptionInfo&gt;, usedTokens: ULong?, maxTokens: ULong?, onSelectConfig: (ConfigOptionInfo) -&gt; Unit, modifier: Modifier = Modifier, gitBranchLabel: String? = null, onOpenWorkspace: (() -&gt; Unit)? = null, planBadgeLabel: String? = null, planVisible: Boolean = false, planAllDone: Boolean = false, onTogglePlan: (() -&gt; Unit)? = null, )</ID>
+    <ID>CyclomaticComplexMethod:SyntaxHighlighter.kt$SimpleJsonParser$private fun parseNumber(): Any?</ID>
+    <ID>CyclomaticComplexMethod:SyntaxHighlighter.kt$internal fun highlightCodeLine( line: String, language: HighlightLanguage, isDark: Boolean = true, defaultColor: Color? = null, ): AnnotatedString</ID>
+    <ID>CyclomaticComplexMethod:SyntaxHighlighter.kt$private fun AnnotatedString.Builder.highlightXmlLine( line: String, palette: SyntaxPalette, defaultColor: Color, )</ID>
+    <ID>CyclomaticComplexMethod:SyntaxHighlighter.kt$private fun appendJsonKv(value: Any?, indent: Int, out: StringBuilder)</ID>
+    <ID>CyclomaticComplexMethod:ToolAskQuestionCard.kt$@Composable internal fun ToolAskQuestionCard( toolCallId: String, questions: List&lt;WellKnownToolView.QuestionPrompt.QuestionItem&gt;, onSubmit: (String) -&gt; Unit, )</ID>
+    <ID>CyclomaticComplexMethod:ToolAskQuestionCard.kt$internal fun parseAskQuestionDetail(detail: String?): List&lt;WellKnownToolView.QuestionPrompt.QuestionItem&gt;?</ID>
+    <ID>CyclomaticComplexMethod:ToolMediaPreview.kt$@Composable internal fun ToolMediaPreviewCard( target: ToolMediaTarget, fallbackDetail: String, loadMediaBytes: (suspend (cwd: String, path: String) -&gt; ByteArray?)?, modifier: Modifier = Modifier, )</ID>
+    <ID>CyclomaticComplexMethod:ToolMediaPreview.kt$internal fun resolveToolMediaTarget( title: String, kind: String?, detail: String?, sessionCwd: String, ): ToolMediaTarget?</ID>
+    <ID>CyclomaticComplexMethod:WorkspaceClient.kt$WorkspaceClient$fun fetchGitHistory(wsUrl: String, token: String?, cwd: String, path: String? = null): GitHistoryUi?</ID>
+    <ID>CyclomaticComplexMethod:WorkspaceClient.kt$WorkspaceClient$fun fetchHostStats(wsUrl: String, token: String?, cwd: String): HostStatsUi?</ID>
+    <ID>CyclomaticComplexMethod:WorkspaceClient.kt$WorkspaceClient$private fun postJsonResult(wsUrl: String, token: String?, endpoint: String, body: String): Result&lt;JSONObject&gt;</ID>
+    <ID>CyclomaticComplexMethod:WorkspaceInspectorSheet.kt$@Composable private fun HostStatsTab(hostStats: HostStatsUi?)</ID>
+    <ID>CyclomaticComplexMethod:WorkspaceInspectorSheet.kt$@Composable private fun WorkspaceFilesTab( cwd: String, files: List&lt;String&gt;, gitStatus: GitStatusUi?, query: String, onSearchChange: (String) -&gt; Unit, onOpenFile: (String) -&gt; Unit, onAttachFile: (String) -&gt; Unit, )</ID>
+    <ID>CyclomaticComplexMethod:WorkspaceInspectorSheet.kt$@OptIn(ExperimentalLayoutApi::class) @Composable private fun FilePreviewPane( preview: FilePreviewUi, onBack: () -&gt; Unit, onOpenHistory: (() -&gt; Unit)? = null, onOpenCommit: ((String) -&gt; Unit)? = null, onAttach: () -&gt; Unit, )</ID>
+    <ID>LargeClass:RedstartViewModel.kt$RedstartViewModel : AndroidViewModel</ID>
+    <ID>LargeClass:WorkspaceClient.kt$WorkspaceClient</ID>
+    <ID>LongMethod:MarkdownText.kt$internal fun parseMarkdownBlocks(raw: String): List&lt;MdBlock&gt;</ID>
+    <ID>LongMethod:MarkdownText.kt$private fun AnnotatedString.Builder.appendFormattedRuns( line: String, codeBg: Color, primaryColor: Color, onOpenUrl: ((String) -&gt; Unit)? = null, )</ID>
+    <ID>LongMethod:MessageCards.kt$internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnownToolView?</ID>
+    <ID>LongMethod:RedstartViewModel.kt$RedstartViewModel$fun connect( url: String, cwd: String, token: String? = _state.value.token, hostName: String = _state.value.hostName, preferredSessionId: String? = null, isAutoReconnect: Boolean = false, )</ID>
+    <ID>LongMethod:RedstartViewModel.kt$RedstartViewModel$fun selectSession(session: SessionInfo)</ID>
+    <ID>LongMethod:RedstartViewModel.kt$RedstartViewModel$fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null)</ID>
+    <ID>LongMethod:RedstartViewModel.kt$RedstartViewModel$private fun handleEvent(epoch: Long, event: RedstartEvent)</ID>
+    <ID>LongMethod:SyntaxHighlighter.kt$internal fun highlightCodeLine( line: String, language: HighlightLanguage, isDark: Boolean = true, defaultColor: Color? = null, ): AnnotatedString</ID>
+    <ID>LongMethod:ToolAskQuestionCard.kt$internal fun parseAskQuestionDetail(detail: String?): List&lt;WellKnownToolView.QuestionPrompt.QuestionItem&gt;?</ID>
+    <ID>LongMethod:ToolMediaPreview.kt$internal fun resolveToolMediaTarget( title: String, kind: String?, detail: String?, sessionCwd: String, ): ToolMediaTarget?</ID>
+    <ID>LongParameterList:RedstartViewModel.kt$RedstartViewModel$( id: String?, name: String, prompt: String, cronExpr: String, agentId: String?, cwd: String, reuseSession: Boolean, enabled: Boolean, )</ID>
+    <ID>LongParameterList:WorkspaceClient.kt$WorkspaceClient$( wsUrl: String, token: String?, id: String?, name: String, prompt: String, cronExpr: String, agentId: String?, cwd: String, reuseSession: Boolean, enabled: Boolean, )</ID>
+    <ID>NestedBlockDepth:MarkdownText.kt$internal fun parseMarkdownBlocks(raw: String): List&lt;MdBlock&gt;</ID>
+    <ID>NestedBlockDepth:MarkdownText.kt$private fun AnnotatedString.Builder.appendFormattedRuns( line: String, codeBg: Color, primaryColor: Color, onOpenUrl: ((String) -&gt; Unit)? = null, )</ID>
+    <ID>NestedBlockDepth:MessageCards.kt$private fun extractFlatKeyValues(trimmed: String): Map&lt;String, String&gt;</ID>
+    <ID>NestedBlockDepth:MessageCards.kt$private fun parseChecklistDetail(trimmed: String): List&lt;WellKnownToolView.Checklist.StepItem&gt;?</ID>
+    <ID>NestedBlockDepth:RedstartViewModel.kt$RedstartViewModel$private fun handleEvent(epoch: Long, event: RedstartEvent)</ID>
+    <ID>NestedBlockDepth:SessionSearchIndex.kt$SessionSearchIndex$fun indexSessionMessages(sessionId: String, messages: List&lt;Pair&lt;String, String&gt;&gt;)</ID>
+    <ID>NestedBlockDepth:SpeechChunker.kt$SpeechChunker$private fun drain(flushAll: Boolean): List&lt;String&gt;</ID>
+    <ID>NestedBlockDepth:SyntaxHighlighter.kt$SimpleJsonParser$private fun parseString(): String?</ID>
+    <ID>NestedBlockDepth:SyntaxHighlighter.kt$private fun AnnotatedString.Builder.highlightXmlLine( line: String, palette: SyntaxPalette, defaultColor: Color, )</ID>
+    <ID>NestedBlockDepth:SyntaxHighlighter.kt$private fun appendJsonKv(value: Any?, indent: Int, out: StringBuilder)</ID>
+    <ID>NestedBlockDepth:ToolAskQuestionCard.kt$internal fun parseAskQuestionDetail(detail: String?): List&lt;WellKnownToolView.QuestionPrompt.QuestionItem&gt;?</ID>
+    <ID>NestedBlockDepth:ToolMediaPreview.kt$internal fun resolveToolMediaTarget( title: String, kind: String?, detail: String?, sessionCwd: String, ): ToolMediaTarget?</ID>
+    <ID>TooManyFunctions:RedstartViewModel.kt$RedstartViewModel : AndroidViewModel</ID>
+    <ID>TooManyFunctions:WorkspaceClient.kt$WorkspaceClient</ID>
+  </CurrentIssues>
+</SmellBaseline>

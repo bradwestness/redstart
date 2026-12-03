@@ -1247,7 +1247,7 @@ async fn replay_missed_events(
     Some(last_seq)
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 async fn handle_socket(
     socket: WebSocket,
     agent: AgentHandle,

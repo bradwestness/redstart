@@ -1465,12 +1465,36 @@ const WEB_UI_JS: &str = r#"
       || low.includes('write_todos');
   }
 
+  let planBarDelegated = false;
+  function ensurePlanBarStructure(bar) {
+    if (!bar) return null;
+    if (!planBarDelegated) {
+      planBarDelegated = true;
+      bar.addEventListener('click', (ev) => {
+        if (ev.target.closest('.rs-plan-hdr')) {
+          state.planExpanded = !state.planExpanded;
+          renderPlanBar();
+        }
+      });
+    }
+    if (!bar.querySelector('.rs-plan-hdr')) {
+      bar.innerHTML = '<div class="rs-plan-hdr" id="rs-plan-toggle"><span class="rs-plan-chev"></span><strong class="rs-mono rs-plan-count" style="flex-shrink:0;"></strong><span class="rs-plan-summary" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span></div><div class="rs-plan-progress-track"><div class="rs-plan-progress-fill"></div></div><div class="rs-plan-steps" hidden></div>';
+    }
+    return {
+      chev: bar.querySelector('.rs-plan-chev'),
+      count: bar.querySelector('.rs-plan-count'),
+      summary: bar.querySelector('.rs-plan-summary'),
+      fill: bar.querySelector('.rs-plan-progress-fill'),
+      stepsEl: bar.querySelector('.rs-plan-steps'),
+    };
+  }
+
   function renderPlanBar() {
     const bar = $('rs-plan-bar');
     const chip = $('rs-plan-chip');
     const steps = state.planSteps || [];
     if (!steps.length) {
-      if (bar) { bar.hidden = true; bar.innerHTML = ''; }
+      if (bar) bar.hidden = true;
       if (chip) { chip.hidden = true; chip.textContent = ''; }
       return;
     }
@@ -1490,18 +1514,36 @@ const WEB_UI_JS: &str = r#"
     if (!bar) return;
     if (!showBar) {
       bar.hidden = true;
-      bar.innerHTML = '';
       return;
     }
     bar.hidden = false;
+    const parts = ensurePlanBarStructure(bar);
+    if (!parts) return;
     const active = steps.find((s) => s.status === 'in_progress') || steps.find((s) => s.status !== 'done' && s.status !== 'completed');
     const pct = Math.round((done / steps.length) * 100);
-    const activeSummary = active
-      ? `<span class="rs-muted" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">· ${escapeHtml(active.title)}</span>`
-      : '<span style="flex:1;color:#4ade80;font-weight:500;">· All steps complete</span>';
-    const chev = lucideSvg(state.planExpanded ? 'chevronDown' : 'chevronRight', 14);
-    const listHtml = state.planExpanded
-      ? `<div class="rs-plan-steps">${steps.map((s) => {
+    const accent = allDone ? '#4ade80' : 'var(--rs-accent)';
+    const chevHtml = lucideSvg(state.planExpanded ? 'chevronDown' : 'chevronRight', 14);
+    if (parts.chev && parts.chev.innerHTML !== chevHtml) parts.chev.innerHTML = chevHtml;
+    if (parts.count) {
+      const countText = `Plan ${done}/${steps.length}`;
+      if (parts.count.textContent !== countText) parts.count.textContent = countText;
+      parts.count.style.color = accent;
+    }
+    if (parts.summary) {
+      const summaryText = active ? `· ${active.title}` : '· All steps complete';
+      if (parts.summary.textContent !== summaryText) parts.summary.textContent = summaryText;
+      parts.summary.className = active ? 'rs-plan-summary rs-muted' : 'rs-plan-summary';
+      parts.summary.style.color = active ? '' : '#4ade80';
+      parts.summary.style.fontWeight = active ? '' : '500';
+    }
+    if (parts.fill) {
+      parts.fill.style.width = `${pct}%`;
+      parts.fill.style.background = accent;
+    }
+    if (parts.stepsEl) {
+      parts.stepsEl.hidden = !state.planExpanded;
+      if (state.planExpanded) {
+        const stepsHtml = steps.map((s) => {
           const isDone = s.status === 'done' || s.status === 'completed';
           const isActive = s.status === 'in_progress';
           const isFailed = s.status === 'failed';
@@ -1510,15 +1552,9 @@ const WEB_UI_JS: &str = r#"
             : (isActive ? '<span style="color:var(--rs-accent)">▸</span>' : (isFailed ? '<span style="color:#f87171">✕</span>' : '<span class="rs-muted">○</span>'));
           const cls = isDone ? 'rs-plan-step done' : (isActive ? 'rs-plan-step active' : 'rs-plan-step');
           return `<div class="${cls}">${mark}<span>${escapeHtml(s.title)}</span></div>`;
-        }).join('')}</div>`
-      : '';
-    bar.innerHTML = `<div class="rs-plan-hdr" id="rs-plan-toggle">${chev}<strong class="rs-mono" style="color:${allDone ? '#4ade80' : 'var(--rs-accent)'};flex-shrink:0;">Plan ${done}/${steps.length}</strong>${activeSummary}</div><div class="rs-plan-progress-track"><div class="rs-plan-progress-fill" style="width:${pct}%;background:${allDone ? '#4ade80' : 'var(--rs-accent)'}"></div></div>${listHtml}`;
-    const toggle = $('rs-plan-toggle');
-    if (toggle) {
-      toggle.onclick = () => {
-        state.planExpanded = !state.planExpanded;
-        renderPlanBar();
-      };
+        }).join('');
+        if (parts.stepsEl.innerHTML !== stepsHtml) parts.stepsEl.innerHTML = stepsHtml;
+      }
     }
   }
 
@@ -2322,23 +2358,51 @@ const WEB_UI_JS: &str = r#"
 
   function renderConfigOptions() {
     const wrap = $('rs-config-chips');
-    wrap.innerHTML = '';
-    for (const opt of state.configOptions) {
-      if (!opt.options || !opt.options.length) continue;
-      const sel = document.createElement('select');
-      sel.title = opt.name;
-      for (const ch of opt.options) {
-        const o = document.createElement('option');
-        o.value = ch.value; o.textContent = `${opt.name}: ${ch.name}`;
-        o.selected = ch.value === opt.currentValue;
-        sel.appendChild(o);
+    const valid = (state.configOptions || []).filter((o) => o && o.options && o.options.length);
+    const existing = new Map();
+    wrap.querySelectorAll(':scope > select[data-config-id]').forEach((el) => {
+      existing.set(el.dataset.configId, el);
+    });
+    const desiredIds = new Set(valid.map((o) => String(o.id)));
+    existing.forEach((el, id) => {
+      if (!desiredIds.has(id)) {
+        el.remove();
+        existing.delete(id);
       }
-      sel.onchange = async () => {
-        if (!state.sessionId) return;
-        const r = await rpcCall('session/set_config_option', { sessionId: state.sessionId, configId: opt.id, value: sel.value });
-        if (r && r.configOptions) { state.configOptions = r.configOptions; renderConfigOptions(); }
-      };
-      wrap.appendChild(sel);
+    });
+    let cursor = wrap.firstElementChild;
+    for (const opt of valid) {
+      const id = String(opt.id);
+      let sel = existing.get(id);
+      if (!sel) {
+        sel = document.createElement('select');
+        sel.dataset.configId = id;
+        sel.onchange = async () => {
+          if (!state.sessionId) return;
+          const r = await rpcCall('session/set_config_option', { sessionId: state.sessionId, configId: id, value: sel.value });
+          if (r && r.configOptions) { state.configOptions = r.configOptions; renderConfigOptions(); }
+        };
+      }
+      sel.title = opt.name;
+      const optSig = opt.options.map((ch) => `${ch.value}:${opt.name}:${ch.name}`).join('|');
+      if (sel.dataset.optSig !== optSig && document.activeElement !== sel) {
+        sel.dataset.optSig = optSig;
+        sel.innerHTML = '';
+        for (const ch of opt.options) {
+          const o = document.createElement('option');
+          o.value = ch.value;
+          o.textContent = `${opt.name}: ${ch.name}`;
+          sel.appendChild(o);
+        }
+      }
+      if (document.activeElement !== sel && opt.currentValue !== undefined && sel.value !== String(opt.currentValue)) {
+        sel.value = String(opt.currentValue);
+      }
+      if (sel !== cursor) {
+        wrap.insertBefore(sel, cursor);
+      } else {
+        cursor = cursor.nextElementSibling;
+      }
     }
   }
 
@@ -2357,11 +2421,12 @@ const WEB_UI_JS: &str = r#"
   }
 
   function openFileHistory(path) {
-    state.inspectorTab = 'history';
-    $('rs-inspector-tabs').querySelectorAll('.rs-chip').forEach((c) => {
-      c.classList.toggle('active', c.dataset.tab === 'history');
-    });
-    $('rs-inspector-body').innerHTML = '<div class="rs-muted">Loading git history…</div>';
+    switchInspectorTab('history');
+    const panels = ensureInspectorPanels();
+    if (panels && panels.history) {
+      panels.history.innerHTML = '<div class="rs-muted">Loading git history…</div>';
+      state.inspectorPanelSigs.history = '';
+    }
     loadHistory(path);
   }
 

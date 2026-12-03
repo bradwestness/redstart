@@ -18,6 +18,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/check-file-sizes.sh
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -60,10 +61,10 @@ jobs:
             --language kotlin \
             --out-dir android/app/src/main/java
           cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build -p redstart-core --release
-      - name: Run Android Unit & Compose UI Tests and Build Debug APK
+      - name: Run Android Detekt, Unit & Compose UI Tests and Build Debug APK
         working-directory: android
         run: |
-          ./gradlew testDebugUnitTest assembleDebug || ./gradlew testDebugUnitTest assembleDebug
+          ./gradlew detekt testDebugUnitTest assembleDebug || ./gradlew detekt testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: redstart-debug-apk
