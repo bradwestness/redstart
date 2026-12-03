@@ -2767,8 +2767,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.AvailableCommands -> {
-                if (!matchesActiveSession(event.sessionId)) return
-                _state.update { it.copy(slashCommands = event.commands) }
+                val curSid = _state.value.sessionId
+                if (curSid != null && !matchesActiveSession(event.sessionId)) return
+                val normalized = event.commands.mapNotNull { cmd ->
+                    val trimmed = cmd.name.trim()
+                    if (trimmed.isEmpty()) {
+                        null
+                    } else {
+                        val withSlash = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+                        cmd.copy(name = withSlash)
+                    }
+                }
+                _state.update { it.copy(slashCommands = normalized) }
             }
             is RedstartEvent.ConfigOptionsUpdated -> {
                 if (bgIndexSessionId != null) return

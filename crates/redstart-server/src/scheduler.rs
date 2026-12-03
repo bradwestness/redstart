@@ -410,13 +410,13 @@ impl SchedulerHandle {
     }
 }
 
-async fn run_acp_prompt(
+pub(crate) async fn prepare_agent_session(
     agent: &AgentHandle,
-    task: &ScheduledTask,
-    run_seq: u64,
-) -> Result<(String, String), String> {
+    existing_session_id: Option<&str>,
+    cwd: &str,
+    prefix: &str,
+) -> Result<(String, broadcast::Receiver<crate::agent::OutboundFrame>), String> {
     let mut rx = agent.subscribe();
-    let prefix = format!("sched-{run_seq}");
 
     // 1. Ensure ACP initialize has completed (reuses cached response if already initialized).
     let init_id = format!("{prefix}-init");
@@ -427,7 +427,7 @@ async fn run_acp_prompt(
         "params": {
             "protocolVersion": 1,
             "clientCapabilities": {},
-            "clientInfo": { "name": "redstart-scheduler", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "redstart-server", "version": env!("CARGO_PKG_VERSION") }
         }
     })
     .to_string();
@@ -441,10 +441,7 @@ async fn run_acp_prompt(
 
     // 2. Reuse previous session if requested, otherwise open a fresh session.
     let mut session_id = None;
-    if task.reuse_session
-        && let Some(prev_sid) = task.last_session_id.as_deref()
-        && !prev_sid.is_empty()
-    {
+    if let Some(prev_sid) = existing_session_id.filter(|s| !s.is_empty()) {
         let load_id = format!("{prefix}-load");
         let load_req = json!({
             "jsonrpc": "2.0",
@@ -452,16 +449,17 @@ async fn run_acp_prompt(
             "method": "session/load",
             "params": {
                 "sessionId": prev_sid,
-                "cwd": task.cwd,
+                "cwd": cwd,
                 "mcpServers": []
             }
         })
         .to_string();
-        if agent.send_line(load_req).await.is_ok()
-            && wait_for_rpc_response(&mut rx, &load_id, None, RPC_SETUP_TIMEOUT)
-                .await
-                .is_ok()
-        {
+        let loaded_ok = agent.try_handle_active_session_load(&load_req).is_some()
+            || (agent.send_line(load_req).await.is_ok()
+                && wait_for_rpc_response(&mut rx, &load_id, None, RPC_SETUP_TIMEOUT)
+                    .await
+                    .is_ok());
+        if loaded_ok {
             session_id = Some(prev_sid.to_owned());
         }
     }
@@ -475,7 +473,7 @@ async fn run_acp_prompt(
             "id": new_id,
             "method": "session/new",
             "params": {
-                "cwd": task.cwd,
+                "cwd": cwd,
                 "mcpServers": []
             }
         })
@@ -493,7 +491,17 @@ async fn run_acp_prompt(
             .ok_or_else(|| "session/new response missing sessionId".to_owned())?
     };
 
-    // 3. Dispatch the scheduled prompt and collect agent reply text until completion.
+    Ok((session_id, rx))
+}
+
+pub(crate) async fn send_and_collect_prompt(
+    agent: &AgentHandle,
+    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
+    session_id: &str,
+    prompt: &str,
+    prefix: &str,
+    timeout: Duration,
+) -> Result<String, String> {
     let prompt_id = format!("{prefix}-prompt");
     let prompt_req = json!({
         "jsonrpc": "2.0",
@@ -501,7 +509,7 @@ async fn run_acp_prompt(
         "method": "session/prompt",
         "params": {
             "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": task.prompt }]
+            "prompt": [{ "type": "text", "text": prompt }]
         }
     })
     .to_string();
@@ -511,14 +519,32 @@ async fn run_acp_prompt(
         .map_err(|err| format!("failed sending session/prompt: {err}"))?;
 
     let mut reply_buf = String::new();
-    let _ = wait_for_rpc_response(
+    let _ =
+        wait_for_rpc_response(rx, &prompt_id, Some((session_id, &mut reply_buf)), timeout).await?;
+    Ok(reply_buf)
+}
+
+async fn run_acp_prompt(
+    agent: &AgentHandle,
+    task: &ScheduledTask,
+    run_seq: u64,
+) -> Result<(String, String), String> {
+    let prefix = format!("sched-{run_seq}");
+    let existing = if task.reuse_session {
+        task.last_session_id.as_deref()
+    } else {
+        None
+    };
+    let (session_id, mut rx) = prepare_agent_session(agent, existing, &task.cwd, &prefix).await?;
+    let reply_buf = send_and_collect_prompt(
+        agent,
         &mut rx,
-        &prompt_id,
-        Some((&session_id, &mut reply_buf)),
+        &session_id,
+        &task.prompt,
+        &prefix,
         PROMPT_EXEC_TIMEOUT,
     )
     .await?;
-
     Ok((session_id, reply_buf))
 }
 

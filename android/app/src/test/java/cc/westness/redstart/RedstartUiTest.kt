@@ -16,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import uniffi.redstart_core.ConfigOptionChoice
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.PermissionOption
+import uniffi.redstart_core.SlashCommandInfo
 
 @RunWith(RobolectricTestRunner::class)
 class RedstartUiTest {
@@ -204,5 +205,22 @@ class RedstartUiTest {
         composeRule.onNodeWithText("Thought for 1m 2s").assertIsDisplayed()
         composeRule.onNodeWithText("All tests are green.").assertIsDisplayed()
         composeRule.onNodeWithText("4.2s · ~180 think · ~240 out · 2 tools").assertIsDisplayed()
+    }
+
+    @Test
+    fun filterSlashCommandsNormalizesMissingSlashAndHidesAfterSpace() {
+        val commands = listOf(
+            SlashCommandInfo(name = "compact", description = "Compact context"),
+            SlashCommandInfo(name = "/plan", description = "Plan work"),
+            SlashCommandInfo(name = "grill-me", description = "Interview plan"),
+        )
+        val all = filterSlashCommands("/", commands)
+        assertEquals(listOf("/compact", "/plan", "/grill-me"), all.map { it.name })
+
+        val partial = filterSlashCommands("/co", commands)
+        assertEquals(listOf("/compact"), partial.map { it.name })
+
+        val afterSpace = filterSlashCommands("/compact now", commands)
+        assertTrue(afterSpace.isEmpty())
     }
 }

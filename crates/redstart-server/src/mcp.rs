@@ -1,15 +1,23 @@
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::db::{ServerDb, UpsertScheduledTask};
-use crate::scheduler::{SchedulerHandle, compute_next_run};
+use crate::homelab::{
+    collect_homelab_services, list_active_previews, start_tailscale_preview, stop_tailscale_preview,
+};
+use crate::registry::AgentRegistry;
+use crate::scheduler::{
+    SchedulerHandle, compute_next_run, prepare_agent_session, send_and_collect_prompt,
+};
 use crate::workspace::{collect_host_stats, git_file_diff, git_status_summary};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+static DELEGATE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Shared runtime services available to MCP tool handlers.
 pub struct McpContext<'a> {
@@ -18,6 +26,7 @@ pub struct McpContext<'a> {
     pub phone_action_tx: &'a broadcast::Sender<String>,
     pub db: Option<&'a ServerDb>,
     pub scheduler: Option<&'a SchedulerHandle>,
+    pub registry: Option<&'a AgentRegistry>,
 }
 
 /// Handles a single JSON-RPC 2.0 MCP Streamable HTTP request (`POST /mcp`).
@@ -235,6 +244,94 @@ fn tool_definitions() -> Value {
                     "pinned": { "type": "boolean", "description": "Set pinned state." },
                     "archived": { "type": "boolean", "description": "Set archived state." },
                     "title": { "type": "string", "description": "Optional new title for the session." }
+                }
+            }
+        },
+        {
+            "name": "list_agents",
+            "description": "Lists all configured and live-discovered ACP agents on redstart-server along with any active in-flight turns across sessions.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "read_session_history",
+            "description": "Reads structured conversation history (messages, tool calls, latest plan, and active turn status) for a Redstart session ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string", "description": "Session ID to inspect (from list_sessions, search_sessions, or delegate_prompt)." },
+                    "limit": { "type": "integer", "description": "Maximum number of recent timeline events to return (default 40, max 200)." }
+                },
+                "required": ["session_id"]
+            }
+        },
+        {
+            "name": "delegate_prompt",
+            "description": "Starts a new session or sends a prompt to an existing session on any configured/discovered ACP agent (enabling cross-agent collaboration across agy, qwen, claude, codex, gemini, opencode, goose). Supports waiting for the reply (wait=true) or running asynchronously in the background (wait=false).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "description": "Prompt or task to send to the target agent session." },
+                    "agent_id": { "type": "string", "description": "Optional target ACP agent ID (from list_agents, e.g. 'qwen', 'claude', 'codex', 'agy'). Defaults to the server default agent." },
+                    "session_id": { "type": "string", "description": "Optional existing session ID to message. Omit to start a brand-new session." },
+                    "cwd": { "type": "string", "description": "Optional working directory for a new session." },
+                    "title": { "type": "string", "description": "Optional friendly session title when starting a new session." },
+                    "wait": { "type": "boolean", "description": "If true (default), wait for the agent's reply and return it. If false, start the turn in the background and return session_id immediately." },
+                    "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds when wait=true (default 180, range 10..600)." }
+                },
+                "required": ["prompt"]
+            }
+        },
+        {
+            "name": "memory_store",
+            "description": "Saves, updates, or deletes a persistent shared memory entry in redstart-server's SQLite store so all ACP agents on this workstation (agy, qwen, claude, codex, etc.) share homelab notes, repo conventions, and deployment quirks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Short unique memory key within its scope (e.g. 'android-jdk', 'tailscale-port')." },
+                    "content": { "type": "string", "description": "Memory content to store. Omit or set delete=true to remove the key." },
+                    "scope": { "type": "string", "description": "Optional scope: 'global' (default) or a workspace/repo path." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional tags for searchability." },
+                    "delete": { "type": "boolean", "description": "Set true to delete the memory entry for (scope, key)." }
+                },
+                "required": ["key"]
+            }
+        },
+        {
+            "name": "memory_search",
+            "description": "Searches or lists persistent shared cross-agent memories stored on redstart-server.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional space-separated keywords to filter memories (omit to list recent entries)." },
+                    "scope": { "type": "string", "description": "Optional workspace/repo path (returns matching scope + global), 'global', or 'all'." },
+                    "limit": { "type": "integer", "description": "Maximum results to return (default 25, max 100)." }
+                }
+            }
+        },
+        {
+            "name": "homelab_services",
+            "description": "Returns a structured read-only snapshot of systemd services and Podman/Docker containers on the homelab host, with optional tail logs for a specific service or container.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "filter": { "type": "string", "description": "Optional service/container name substring filter (also selects target when logs_lines > 0)." },
+                    "include_system": { "type": "boolean", "description": "If true, also include system-level systemd services in addition to user services." },
+                    "logs_lines": { "type": "integer", "description": "Optional number of recent log lines (1..100) to fetch for the filtered service or container." }
+                }
+            }
+        },
+        {
+            "name": "expose_preview",
+            "description": "Temporarily exposes a local loopback dev server (127.0.0.1:<local_port>) privately on your Tailscale tailnet via `tailscale serve` with automatic TTL cleanup, and optionally sends an open_url prompt to your connected phone.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "'start' (default), 'stop', or 'list'." },
+                    "local_port": { "type": "integer", "description": "Localhost TCP port to proxy (1024..65535). Required when action='start'." },
+                    "https_port": { "type": "integer", "description": "Optional Tailscale HTTPS port (8445..8999). Auto-selected on start; required on stop." },
+                    "ttl_minutes": { "type": "integer", "description": "Auto-cleanup TTL in minutes (default 30, range 1..240)." },
+                    "label": { "type": "string", "description": "Optional human-friendly preview label." },
+                    "open_on_phone": { "type": "boolean", "description": "If true, immediately send an open_url_on_phone action with the preview URL." }
                 }
             }
         }
@@ -505,8 +602,371 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
             broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
             serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())
         }
+        "list_agents" => handle_list_agents(ctx),
+        "read_session_history" => handle_read_session_history(args, ctx).await,
+        "delegate_prompt" => handle_delegate_prompt(args, &cwd, ctx).await,
+        "memory_store" => handle_memory_store(args, ctx).await,
+        "memory_search" => handle_memory_search(args, ctx).await,
+        "homelab_services" => handle_homelab_services(args).await,
+        "expose_preview" => handle_expose_preview(args, ctx).await,
         _ => Err(format!("unknown tool `{name}`")),
     }
+}
+
+async fn handle_memory_store(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    let db = ctx
+        .db
+        .ok_or_else(|| "database unavailable for memory_store".to_owned())?;
+    let key = args
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing required `key` argument".to_owned())?;
+    let scope = args
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("global");
+    let delete = args.get("delete").and_then(Value::as_bool).unwrap_or(false);
+    if delete {
+        let deleted = db
+            .delete_memory(scope, key)
+            .await
+            .map_err(|e| format!("failed deleting memory: {e}"))?;
+        return serde_json::to_string_pretty(
+            &json!({ "deleted": deleted, "scope": scope, "key": key }),
+        )
+        .map_err(|e| e.to_string());
+    }
+    let content = args
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing required `content` argument (or set delete=true)".to_owned())?;
+    let tags: Vec<String> = args
+        .get("tags")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        });
+    let saved = db
+        .upsert_memory(scope, key, content, &tags)
+        .await
+        .map_err(|e| format!("failed saving memory: {e}"))?;
+    serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())
+}
+
+async fn handle_memory_search(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    let db = ctx
+        .db
+        .ok_or_else(|| "database unavailable for memory_search".to_owned())?;
+    let query = args.get("query").and_then(Value::as_str);
+    let scope = args.get("scope").and_then(Value::as_str);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(25)
+        .clamp(1, 100);
+    let memories = db
+        .search_memories(query, scope, limit)
+        .await
+        .map_err(|e| format!("failed searching memories: {e}"))?;
+    serde_json::to_string_pretty(&json!({
+        "count": memories.len(),
+        "memories": memories
+    }))
+    .map_err(|e| e.to_string())
+}
+
+async fn handle_homelab_services(args: &Value) -> Result<String, String> {
+    let filter = args.get("filter").and_then(Value::as_str);
+    let include_system = args
+        .get("include_system")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let logs_lines = args
+        .get("logs_lines")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok());
+    let snap = collect_homelab_services(filter, include_system, logs_lines).await?;
+    serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())
+}
+
+async fn handle_expose_preview(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("start");
+    match action {
+        "list" => {
+            let previews = list_active_previews();
+            serde_json::to_string_pretty(&json!({ "previews": previews }))
+                .map_err(|e| e.to_string())
+        }
+        "stop" => {
+            let https_port = args
+                .get("https_port")
+                .and_then(Value::as_u64)
+                .and_then(|p| u16::try_from(p).ok())
+                .ok_or_else(|| "missing required `https_port` argument for stop".to_owned())?;
+            let tracked = stop_tailscale_preview(https_port).await?;
+            serde_json::to_string_pretty(&json!({
+                "stopped": true,
+                "https_port": https_port,
+                "was_tracked": tracked
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "start" => {
+            let local_port = args
+                .get("local_port")
+                .and_then(Value::as_u64)
+                .and_then(|p| u16::try_from(p).ok())
+                .ok_or_else(|| "missing required `local_port` argument (1024..65535)".to_owned())?;
+            let https_port = args
+                .get("https_port")
+                .and_then(Value::as_u64)
+                .and_then(|p| u16::try_from(p).ok());
+            let ttl_minutes = args
+                .get("ttl_minutes")
+                .and_then(Value::as_u64)
+                .unwrap_or(30);
+            let label = args.get("label").and_then(Value::as_str);
+            let open_on_phone = args
+                .get("open_on_phone")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let preview =
+                start_tailscale_preview(local_port, https_port, ttl_minutes, label).await?;
+            if open_on_phone {
+                let frame = json!({
+                    "jsonrpc": "2.0",
+                    "method": "redstart/phone_action",
+                    "params": {
+                        "action": "open_url",
+                        "url": preview.url,
+                        "label": preview.label
+                    }
+                })
+                .to_string();
+                let _ = ctx.phone_action_tx.send(frame);
+            }
+            serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())
+        }
+        other => Err(format!(
+            "invalid action `{other}` (expected 'start', 'stop', or 'list')"
+        )),
+    }
+}
+
+fn handle_list_agents(ctx: &McpContext<'_>) -> Result<String, String> {
+    let Some(registry) = ctx.registry else {
+        return serde_json::to_string_pretty(&json!({
+            "running_agents": ctx.running_agents,
+            "agents": [],
+            "active_turns": []
+        }))
+        .map_err(|e| e.to_string());
+    };
+    let catalog = registry.list_agents();
+    let active_turns = registry.active_turns();
+    serde_json::to_string_pretty(&json!({
+        "default": catalog.default,
+        "agents": catalog.agents,
+        "active_turns": active_turns
+    }))
+    .map_err(|e| e.to_string())
+}
+
+async fn handle_read_session_history(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    let db = ctx
+        .db
+        .ok_or_else(|| "database unavailable for read_session_history".to_owned())?;
+    let session_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing required `session_id` argument".to_owned())?;
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(40)
+        .clamp(1, 200);
+    let events = db
+        .list_session_events(session_id, limit)
+        .await
+        .map_err(|e| format!("failed reading session history: {e}"))?;
+    let plan_json = db.latest_plan_json(session_id).await.ok().flatten();
+    let active_turn = ctx.registry.and_then(|reg| {
+        reg.active_turns()
+            .into_iter()
+            .find(|t| t.session_id == session_id)
+    });
+    let compact_events: Vec<Value> = events
+        .into_iter()
+        .filter(|e| e.kind != "plan")
+        .map(|e| {
+            json!({
+                "kind": e.kind,
+                "title": e.title,
+                "status": e.status,
+                "body": truncate_mcp_text(&e.body, 4000),
+                "updated_at": e.updated_at
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&json!({
+        "session_id": session_id,
+        "active_turn": active_turn,
+        "plan_json": plan_json,
+        "events": compact_events
+    }))
+    .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_lines)]
+async fn handle_delegate_prompt(
+    args: &Value,
+    cwd: &Path,
+    ctx: &McpContext<'_>,
+) -> Result<String, String> {
+    let registry = ctx
+        .registry
+        .ok_or_else(|| "agent registry unavailable for delegate_prompt".to_owned())?;
+    let prompt = args
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing required `prompt` argument".to_owned())?
+        .to_owned();
+    let requested_agent = args
+        .get("agent_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (agent_id, agent_handle) = if let Some(aid) = requested_agent {
+        let handle = registry.get_or_spawn(aid).ok_or_else(|| {
+            format!("unknown ACP agent `{aid}` (call `list_agents` to see available agents)")
+        })?;
+        (aid.to_owned(), handle)
+    } else {
+        let def_id = registry.list_agents().default;
+        (def_id, registry.default_agent())
+    };
+    let existing_sid = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_mcp_text(s, 120));
+    let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(true);
+    let timeout_secs = args
+        .get("timeout_secs")
+        .and_then(Value::as_u64)
+        .unwrap_or(180)
+        .clamp(10, 600);
+
+    let seq = DELEGATE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let prefix = format!("delegate-{seq}");
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let (session_id, mut rx) =
+        prepare_agent_session(&agent_handle, existing_sid, &cwd_str, &prefix).await?;
+
+    if let Some(db) = ctx.db {
+        if existing_sid.is_none() || title.is_some() {
+            let _ = db
+                .upsert_meta(&session_id, None, None, title.as_deref(), Some(&cwd_str))
+                .await;
+        }
+        let _ = db
+            .append_session_message(&session_id, "user", "", &prompt, true)
+            .await;
+        if prompt.len() >= 4 {
+            let _ = db.index_turn(&session_id, "You", &prompt).await;
+        }
+    }
+    broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
+
+    if !wait {
+        let bg_sid = session_id.clone();
+        let bg_agent_id = agent_id.clone();
+        let bg_db = ctx.db.cloned();
+        let bg_tx = ctx.phone_action_tx.clone();
+        tokio::spawn(async move {
+            match send_and_collect_prompt(
+                &agent_handle,
+                &mut rx,
+                &bg_sid,
+                &prompt,
+                &prefix,
+                Duration::from_secs(timeout_secs),
+            )
+            .await
+            {
+                Ok(reply) => {
+                    if let Some(db) = bg_db.as_ref()
+                        && !reply.trim().is_empty()
+                    {
+                        let _ = db
+                            .append_session_message(&bg_sid, "agent", "", &reply, false)
+                            .await;
+                        let _ = db.index_turn(&bg_sid, "Agent", &reply).await;
+                    }
+                    broadcast_client_refresh(&bg_tx, "refresh_sessions");
+                }
+                Err(err) => {
+                    warn!(agent = %bg_agent_id, session_id = %bg_sid, error = %err, "Async delegated prompt failed");
+                }
+            }
+        });
+        return serde_json::to_string_pretty(&json!({
+            "status": "started",
+            "agent_id": agent_id,
+            "session_id": session_id,
+            "cwd": cwd_str
+        }))
+        .map_err(|e| e.to_string());
+    }
+
+    let reply = send_and_collect_prompt(
+        &agent_handle,
+        &mut rx,
+        &session_id,
+        &prompt,
+        &prefix,
+        Duration::from_secs(timeout_secs),
+    )
+    .await?;
+    if let Some(db) = ctx.db
+        && !reply.trim().is_empty()
+    {
+        let _ = db
+            .append_session_message(&session_id, "agent", "", &reply, false)
+            .await;
+        let _ = db.index_turn(&session_id, "Agent", &reply).await;
+    }
+    broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
+    serde_json::to_string_pretty(&json!({
+        "status": "completed",
+        "agent_id": agent_id,
+        "session_id": session_id,
+        "cwd": cwd_str,
+        "reply": truncate_mcp_text(&reply, 16_000)
+    }))
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn broadcast_client_refresh(phone_action_tx: &broadcast::Sender<String>, action: &str) {
@@ -577,6 +1037,7 @@ mod tests {
             phone_action_tx: &tx,
             db: Some(&db),
             scheduler: None,
+            registry: None,
         };
 
         let list_resp = handle_mcp_request(
@@ -590,6 +1051,13 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "notify_phone"));
         assert!(tools.iter().any(|t| t["name"] == "save_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "manage_session"));
+        assert!(tools.iter().any(|t| t["name"] == "list_agents"));
+        assert!(tools.iter().any(|t| t["name"] == "read_session_history"));
+        assert!(tools.iter().any(|t| t["name"] == "delegate_prompt"));
+        assert!(tools.iter().any(|t| t["name"] == "memory_store"));
+        assert!(tools.iter().any(|t| t["name"] == "memory_search"));
+        assert!(tools.iter().any(|t| t["name"] == "homelab_services"));
+        assert!(tools.iter().any(|t| t["name"] == "expose_preview"));
 
         let call_resp = handle_mcp_request(
             &json!({
@@ -657,5 +1125,118 @@ mod tests {
         assert_eq!(all_meta.len(), 1);
         assert!(all_meta[0].archived);
         assert_eq!(all_meta[0].title.as_deref(), Some("Archived Chat"));
+    }
+
+    #[tokio::test]
+    async fn reads_session_history_via_mcp_tool() {
+        let (tx, _rx) = broadcast::channel::<String>(4);
+        let cwd = std::env::current_dir().expect("cwd");
+        let db = ServerDb::open_in_memory().await.expect("mem db");
+        db.append_session_message("sess-collab", "user", "", "Review auth module", true)
+            .await
+            .expect("append user");
+        db.append_session_message("sess-collab", "agent", "", "Looks solid overall.", false)
+            .await
+            .expect("append agent");
+        let ctx = McpContext {
+            default_cwd: &cwd,
+            running_agents: vec!["Antigravity".to_owned()],
+            phone_action_tx: &tx,
+            db: Some(&db),
+            scheduler: None,
+            registry: None,
+        };
+        let hist_resp = handle_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/call",
+                "params": {
+                    "name": "read_session_history",
+                    "arguments": { "session_id": "sess-collab", "limit": 10 }
+                }
+            }),
+            &ctx,
+        )
+        .await
+        .expect("history response");
+        assert_eq!(hist_resp["result"]["isError"], false);
+        let hist_text = hist_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("history text");
+        assert!(hist_text.contains("Review auth module"));
+        assert!(hist_text.contains("Looks solid overall."));
+    }
+
+    #[tokio::test]
+    async fn stores_and_searches_shared_memories_via_mcp_tools() {
+        let (tx, _rx) = broadcast::channel::<String>(4);
+        let cwd = std::env::current_dir().expect("cwd");
+        let db = ServerDb::open_in_memory().await.expect("mem db");
+        let ctx = McpContext {
+            default_cwd: &cwd,
+            running_agents: vec!["Antigravity".to_owned()],
+            phone_action_tx: &tx,
+            db: Some(&db),
+            scheduler: None,
+            registry: None,
+        };
+        let store_resp = handle_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_store",
+                    "arguments": {
+                        "scope": "global",
+                        "key": "homelab-nas",
+                        "content": "Synology NAS mounts at /mnt/nas over Tailscale",
+                        "tags": ["homelab", "storage"]
+                    }
+                }
+            }),
+            &ctx,
+        )
+        .await
+        .expect("store resp");
+        assert_eq!(store_resp["result"]["isError"], false);
+
+        let search_resp = handle_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_search",
+                    "arguments": { "query": "synology tailscale" }
+                }
+            }),
+            &ctx,
+        )
+        .await
+        .expect("search resp");
+        assert_eq!(search_resp["result"]["isError"], false);
+        let text = search_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("search text");
+        assert!(text.contains("homelab-nas"));
+        assert!(text.contains("/mnt/nas"));
+
+        let list_previews_resp = handle_mcp_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "expose_preview",
+                    "arguments": { "action": "list" }
+                }
+            }),
+            &ctx,
+        )
+        .await
+        .expect("previews resp");
+        assert_eq!(list_previews_resp["result"]["isError"], false);
     }
 }

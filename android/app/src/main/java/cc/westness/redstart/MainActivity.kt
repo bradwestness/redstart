@@ -141,6 +141,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
 import uniffi.redstart_core.ConfigOptionInfo
+import uniffi.redstart_core.SlashCommandInfo
 
 class MainActivity : ComponentActivity() {
     private val vm: RedstartViewModel by viewModels()
@@ -1834,12 +1835,7 @@ fun RedstartApp(
                 }
 
                 val filteredCommands = remember(promptInput, state.slashCommands) {
-                    if (promptInput.startsWith("/")) {
-                        val query = promptInput.trim().lowercase()
-                        state.slashCommands.filter { it.name.lowercase().startsWith(query) }
-                    } else {
-                        emptyList()
-                    }
+                    filterSlashCommands(promptInput, state.slashCommands)
                 }
 
                 if (filteredCommands.isNotEmpty()) {
@@ -1850,7 +1846,7 @@ fun RedstartApp(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                            filteredCommands.take(6).forEach { cmd ->
+                            filteredCommands.take(8).forEach { cmd ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2341,4 +2337,29 @@ private val PanelRightCloseIcon: ImageVector by lazy {
             lineTo(8f, 15f)
         }
     }.build()
+}
+
+internal fun filterSlashCommands(
+    promptInput: String,
+    commands: List<SlashCommandInfo>,
+): List<SlashCommandInfo> {
+    if (!promptInput.startsWith("/") || promptInput.contains(' ') || promptInput.contains('\n')) {
+        return emptyList()
+    }
+    val query = promptInput.trim().lowercase()
+    val normalized = commands.mapNotNull { cmd ->
+        val trimmed = cmd.name.trim()
+        if (trimmed.isEmpty()) {
+            null
+        } else {
+            val withSlash = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+            cmd.copy(name = withSlash)
+        }
+    }
+    val prefixMatches = normalized.filter { it.name.lowercase().startsWith(query) }
+    val substringMatches = normalized.filter {
+        val low = it.name.lowercase()
+        !low.startsWith(query) && low.contains(query.removePrefix("/"))
+    }
+    return prefixMatches + substringMatches
 }

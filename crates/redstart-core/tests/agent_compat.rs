@@ -344,7 +344,7 @@ async fn run_dialect_conformance(dialect: &str) {
         "qwen" => {
             assert!(captured.iter().any(|e| matches!(
                 e,
-                RedstartEvent::AvailableCommands { commands, .. } if commands.len() == 1 && commands[0].name == "compact"
+                RedstartEvent::AvailableCommands { commands, .. } if commands.len() == 1 && commands[0].name == "/compact"
             )));
             assert!(captured.iter().any(|e| matches!(
                 e,

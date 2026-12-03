@@ -1149,7 +1149,15 @@ pub fn parse_available_commands(notification: &Value) -> Option<(String, Vec<Sla
         .as_array()?
         .iter()
         .filter_map(|item| {
-            let name = item.get("name")?.as_str()?.to_owned();
+            let raw = item.get("name")?.as_str()?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let name = if raw.starts_with('/') {
+                raw.to_owned()
+            } else {
+                format!("/{raw}")
+            };
             let description = item
                 .get("description")
                 .and_then(Value::as_str)
@@ -1901,5 +1909,29 @@ mod tests {
             parsed.detail.as_deref(),
             Some("Showing binary file of type image/png")
         );
+    }
+
+    #[test]
+    fn normalizes_slash_commands_with_or_without_leading_slash() {
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-1",
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [
+                        { "name": "compact", "description": "Compact context" },
+                        { "name": "/plan", "description": "Plan work" },
+                        { "name": "   ", "description": "Blank ignored" }
+                    ]
+                }
+            }
+        });
+        let (sid, cmds) = parse_available_commands(&notif).expect("commands");
+        assert_eq!(sid, "s-1");
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds[0].name, "/compact");
+        assert_eq!(cmds[1].name, "/plan");
     }
 }

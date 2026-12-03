@@ -615,6 +615,10 @@ async fn mcp_handler(
                     | "list_sessions"
                     | "search_sessions"
                     | "manage_session"
+                    | "read_session_history"
+                    | "delegate_prompt"
+                    | "memory_store"
+                    | "memory_search"
             )
         );
     let db = if needs_db { state.db().await } else { None };
@@ -624,6 +628,7 @@ async fn mcp_handler(
         phone_action_tx: &state.phone_action_tx,
         db,
         scheduler: Some(&state.scheduler),
+        registry: Some(&state.app.registry),
     };
     match handle_mcp_request(&payload, &mcp_ctx).await {
         Some(resp) => Json(resp).into_response(),

@@ -69,6 +69,17 @@ pub struct ScheduledTask {
     pub updated_at: i64,
 }
 
+/// A shared cross-agent memory entry persisted in `SQLite` so all ACP agents on the host
+/// can share homelab notes, repository conventions, and deployment tips.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentMemory {
+    pub scope: String,
+    pub key: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub updated_at: i64,
+}
+
 /// Input parameters for creating or updating a [`ScheduledTask`].
 #[derive(Debug, Clone)]
 pub struct UpsertScheduledTask {
@@ -226,6 +237,20 @@ impl ServerDb {
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_session_events_sid_id
              ON session_events(session_id, id)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS agent_memories (
+                scope TEXT NOT NULL,
+                key TEXT NOT NULL,
+                content TEXT NOT NULL,
+                tags TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (scope, key)
+            )",
         )
         .execute(&self.pool)
         .await?;
@@ -790,6 +815,140 @@ impl ServerDb {
         Ok(merged)
     }
 
+    /// Creates or updates a shared cross-agent memory entry under `(scope, key)`.
+    pub async fn upsert_memory(
+        &self,
+        scope: &str,
+        key: &str,
+        content: &str,
+        tags: &[String],
+    ) -> Result<AgentMemory> {
+        let norm_scope = normalize_memory_scope(scope);
+        let norm_key = key.trim();
+        let norm_content = truncate_utf8_bytes(content.trim(), 32 * 1024);
+        let clean_tags: Vec<String> = tags
+            .iter()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty())
+            .take(16)
+            .collect();
+        let tags_joined = clean_tags.join(",");
+        let now = now_epoch_secs();
+        sqlx::query(
+            "INSERT INTO agent_memories (scope, key, content, tags, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(scope, key) DO UPDATE SET
+                content = excluded.content,
+                tags = excluded.tags,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&norm_scope)
+        .bind(norm_key)
+        .bind(norm_content)
+        .bind(&tags_joined)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(AgentMemory {
+            scope: norm_scope,
+            key: norm_key.to_owned(),
+            content: norm_content.to_owned(),
+            tags: clean_tags,
+            updated_at: now,
+        })
+    }
+
+    /// Deletes a shared cross-agent memory entry by `(scope, key)`.
+    pub async fn delete_memory(&self, scope: &str, key: &str) -> Result<bool> {
+        let norm_scope = normalize_memory_scope(scope);
+        let res = sqlx::query("DELETE FROM agent_memories WHERE scope = ? AND key = ?")
+            .bind(&norm_scope)
+            .bind(key.trim())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Searches or lists shared cross-agent memories, optionally filtered by `query` and `scope`.
+    /// When `scope` is provided (and not `"all"`), returns memories from that scope plus `"global"`.
+    pub async fn search_memories(
+        &self,
+        query: Option<&str>,
+        scope: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<AgentMemory>> {
+        let cap = limit.clamp(1, 100);
+        let rows = match scope
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all")
+        {
+            Some(s) => {
+                let norm = normalize_memory_scope(s);
+                sqlx::query(
+                    "SELECT scope, key, content, tags, updated_at
+                     FROM agent_memories
+                     WHERE scope = ? OR scope = 'global'
+                     ORDER BY CASE WHEN scope = ? THEN 0 ELSE 1 END, updated_at DESC
+                     LIMIT 500",
+                )
+                .bind(&norm)
+                .bind(&norm)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            None => {
+                sqlx::query(
+                    "SELECT scope, key, content, tags, updated_at
+                     FROM agent_memories
+                     ORDER BY updated_at DESC
+                     LIMIT 500",
+                )
+                .fetch_all(&self.pool)
+                .await?
+            }
+        };
+        let terms: Vec<String> = query
+            .unwrap_or("")
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .filter(|t| !t.is_empty())
+            .collect();
+        let mut out = Vec::new();
+        for row in rows {
+            let entry = AgentMemory {
+                scope: row.try_get("scope")?,
+                key: row.try_get("key")?,
+                content: row.try_get("content")?,
+                tags: row
+                    .try_get::<String, _>("tags")?
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect(),
+                updated_at: row.try_get("updated_at")?,
+            };
+            if !terms.is_empty() {
+                let hay = format!(
+                    "{} {} {} {}",
+                    entry.scope.to_lowercase(),
+                    entry.key.to_lowercase(),
+                    entry.content.to_lowercase(),
+                    entry.tags.join(" ").to_lowercase()
+                );
+                if !terms.iter().all(|t| hay.contains(t.as_str())) {
+                    continue;
+                }
+            }
+            out.push(entry);
+            if i64::try_from(out.len()).unwrap_or(i64::MAX) >= cap {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// Lists all scheduled tasks ordered by enabled status and most recent update.
     pub async fn list_scheduled_tasks(&self) -> Result<Vec<ScheduledTask>> {
         let rows = sqlx::query(
@@ -1001,6 +1160,15 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+fn normalize_memory_scope(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("global") {
+        "global".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn now_epoch_secs() -> i64 {
     #[allow(clippy::cast_possible_wrap)]
     SystemTime::now()
@@ -1159,5 +1327,54 @@ mod tests {
         assert_eq!(events[2].kind, "tool");
         assert_eq!(events[2].tool_call_id.as_deref(), Some("tc-1"));
         assert_eq!(events[2].status.as_deref(), Some("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn stores_searches_and_deletes_shared_agent_memories() {
+        let db = ServerDb::open_in_memory().await.expect("in-memory db");
+        db.upsert_memory(
+            "global",
+            "tailscale-port",
+            "Redstart serves on Tailscale HTTPS port 8444",
+            &["homelab".to_owned(), "tailscale".to_owned()],
+        )
+        .await
+        .expect("upsert global");
+        db.upsert_memory(
+            "/repos/redstart",
+            "android-jdk",
+            "Use JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@17 for Gradle",
+            &["android".to_owned(), "build".to_owned()],
+        )
+        .await
+        .expect("upsert repo");
+
+        let repo_hits = db
+            .search_memories(None, Some("/repos/redstart/"), 10)
+            .await
+            .expect("search repo");
+        assert_eq!(repo_hits.len(), 2);
+        assert_eq!(repo_hits[0].key, "android-jdk");
+        assert_eq!(repo_hits[1].key, "tailscale-port");
+
+        let kw_hits = db
+            .search_memories(Some("gradle jdk"), Some("/repos/redstart"), 10)
+            .await
+            .expect("keyword search");
+        assert_eq!(kw_hits.len(), 1);
+        assert_eq!(kw_hits[0].key, "android-jdk");
+
+        assert!(
+            db.delete_memory("global", "tailscale-port")
+                .await
+                .expect("delete")
+        );
+        assert_eq!(
+            db.search_memories(None, Some("all"), 10)
+                .await
+                .expect("remaining")
+                .len(),
+            1
+        );
     }
 }

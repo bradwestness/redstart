@@ -1026,7 +1026,7 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   background: transparent; border: 0; color: inherit; cursor: pointer; text-align: left; width: 100%; margin: 0;
   font-size: 0.8rem;
 }
-.rs-slash-item:hover { background: rgba(148, 163, 184, 0.12); }
+.rs-slash-item:hover, .rs-slash-item.active { background: rgba(var(--rs-accent-rgb), 0.14); }
 "#;
 
 const WEB_UI_JS: &str = r#"
@@ -2134,8 +2134,43 @@ const WEB_UI_JS: &str = r#"
     renderSessions();
   }
 
+  let sessionListDelegated = false;
+  function ensureSessionListDelegation(list) {
+    if (sessionListDelegated || !list) return;
+    sessionListDelegated = true;
+    list.addEventListener('click', async (ev) => {
+      const moreBtn = ev.target.closest('.rs-session-more-btn');
+      if (moreBtn) {
+        setSessionFilter('all');
+        return;
+      }
+      const row = ev.target.closest('.rs-session-row[data-session-id]');
+      if (!row) return;
+      const sid = row.dataset.sessionId;
+      if (!sid) return;
+      const pinBtn = ev.target.closest('button[data-action="pin"]');
+      if (pinBtn) {
+        ev.stopPropagation();
+        const m = state.meta[sid] || {};
+        await updateMeta(sid, { pinned: !m.pinned });
+        return;
+      }
+      const archBtn = ev.target.closest('button[data-action="archive"]');
+      if (archBtn) {
+        ev.stopPropagation();
+        const m = state.meta[sid] || {};
+        await updateMeta(sid, { archived: !m.archived });
+        return;
+      }
+      const target = state.sessions.find((x) => x.sessionId === sid) || { sessionId: sid };
+      shell.classList.remove('show-mobile-sidebar');
+      selectSession(target);
+    });
+  }
+
   function renderSessions() {
     const list = $('rs-session-list');
+    ensureSessionListDelegation(list);
     const q = state.searchQuery.trim().toLowerCase();
     const matched = state.sessions.filter((s) => {
       const m = state.meta[s.sessionId] || {};
@@ -2164,54 +2199,118 @@ const WEB_UI_JS: &str = r#"
       if (current) visible.push(current);
     }
 
-    list.innerHTML = '';
     if (!visible.length) {
       const emptyMsg = q
         ? 'No sessions match.'
         : (state.filter === 'archived'
           ? 'No archived sessions.'
           : (state.filter === 'pinned' ? 'No pinned sessions.' : 'No recent sessions yet.'));
-      list.innerHTML = `<div class="rs-muted" style="padding:0.5rem">${emptyMsg}</div>`;
+      const html = `<div class="rs-muted" style="padding:0.5rem">${emptyMsg}</div>`;
+      if (list.innerHTML !== html) list.innerHTML = html;
       return;
     }
+
+    // Index existing session rows by sessionId so live badge updates patch in-place
+    // without tearing down DOM nodes mid-click.
+    const existingRows = new Map();
+    list.querySelectorAll(':scope > .rs-session-row[data-session-id]').forEach((el) => {
+      existingRows.set(el.dataset.sessionId, el);
+    });
+    let moreBtn = list.querySelector(':scope > .rs-session-more-btn');
+    // Remove any non-row placeholder (e.g. "Connecting…")
+    Array.from(list.children).forEach((ch) => {
+      if (!ch.classList.contains('rs-session-row') && !ch.classList.contains('rs-session-more-btn')) {
+        ch.remove();
+      }
+    });
+
+    const desiredIds = new Set(visible.map((s) => s.sessionId));
+    existingRows.forEach((el, sid) => {
+      if (!desiredIds.has(sid)) {
+        el.remove();
+        existingRows.delete(sid);
+      }
+    });
+
+    let cursor = list.firstElementChild;
     for (const s of visible) {
       const m = state.meta[s.sessionId] || {};
-      const row = document.createElement('div');
-      row.className = 'rs-session-row' + (s.sessionId === state.sessionId ? ' active' : '');
-      const metaDiv = document.createElement('div');
-      metaDiv.className = 'rs-session-meta';
+      let row = existingRows.get(s.sessionId);
+      if (!row) {
+        row = document.createElement('div');
+        row.className = 'rs-session-row';
+        row.dataset.sessionId = s.sessionId;
+        row.innerHTML = `<div class="rs-session-meta"><div class="rs-session-title"></div><div class="rs-session-live" hidden></div><div class="rs-session-snippet" hidden></div></div><div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn" data-action="pin"></button><button type="button" class="rs-mini-icon-btn" data-action="archive"></button></div>`;
+      }
+      row.classList.toggle('active', s.sessionId === state.sessionId);
+
       const title = s.title || (m.title && m.title.trim()) || (s.sessionId === state.sessionId ? 'New session' : s.sessionId.slice(0, 12));
       const pinPrefix = m.pinned ? `<span style="color:var(--rs-accent);margin-right:0.25rem">${lucideSvg('pin', 12)}</span>` : '';
+      const titleHtml = `${pinPrefix}${escapeHtml(title)}`;
+      const titleEl = row.querySelector('.rs-session-title');
+      if (titleEl && titleEl.innerHTML !== titleHtml) titleEl.innerHTML = titleHtml;
+
       const activeTurn = state.activeTurns.get(s.sessionId);
-      const liveBadge = activeTurn
-        ? `<div class="rs-session-live"><span class="rs-live-dot" aria-hidden="true"></span><span>${escapeHtml(activeTurn.label || 'Working…')}</span></div>`
-        : '';
-      metaDiv.innerHTML = `<div class="rs-session-title">${pinPrefix}${escapeHtml(title)}</div>`
-        + liveBadge
-        + (state.searchSnippets[s.sessionId] ? `<div class="rs-session-snippet">${escapeHtml(state.searchSnippets[s.sessionId])}</div>` : '');
-      metaDiv.onclick = () => {
-        shell.classList.remove('show-mobile-sidebar');
-        selectSession(s);
-      };
-      const actions = document.createElement('div');
-      actions.className = 'rs-row-actions';
-      const pinBtn = document.createElement('button');
-      pinBtn.type = 'button'; pinBtn.className = 'rs-mini-icon-btn' + (m.pinned ? ' active' : ''); pinBtn.title = m.pinned ? 'Unpin session' : 'Pin session'; pinBtn.innerHTML = lucideSvg('pin', 14);
-      pinBtn.onclick = async (e) => { e.stopPropagation(); await updateMeta(s.sessionId, { pinned: !m.pinned }); };
-      const archBtn = document.createElement('button');
-      archBtn.type = 'button'; archBtn.className = 'rs-mini-icon-btn'; archBtn.title = m.archived ? 'Restore session' : 'Archive session'; archBtn.innerHTML = lucideSvg(m.archived ? 'archiveRestore' : 'archive', 14);
-      archBtn.onclick = async (e) => { e.stopPropagation(); await updateMeta(s.sessionId, { archived: !m.archived }); };
-      actions.append(pinBtn, archBtn);
-      row.append(metaDiv, actions);
-      list.appendChild(row);
+      const liveEl = row.querySelector('.rs-session-live');
+      if (liveEl) {
+        if (activeTurn) {
+          const liveHtml = `<span class="rs-live-dot" aria-hidden="true"></span><span>${escapeHtml(activeTurn.label || 'Working…')}</span>`;
+          if (liveEl.innerHTML !== liveHtml) liveEl.innerHTML = liveHtml;
+          liveEl.hidden = false;
+        } else {
+          if (!liveEl.hidden) liveEl.hidden = true;
+        }
+      }
+
+      const snippet = state.searchSnippets[s.sessionId] || '';
+      const snipEl = row.querySelector('.rs-session-snippet');
+      if (snipEl) {
+        if (snippet) {
+          if (snipEl.textContent !== snippet) snipEl.textContent = snippet;
+          snipEl.hidden = false;
+        } else {
+          if (!snipEl.hidden) snipEl.hidden = true;
+        }
+      }
+
+      const pinBtn = row.querySelector('button[data-action="pin"]');
+      if (pinBtn) {
+        pinBtn.classList.toggle('active', Boolean(m.pinned));
+        const pinTitle = m.pinned ? 'Unpin session' : 'Pin session';
+        if (pinBtn.title !== pinTitle) {
+          pinBtn.title = pinTitle;
+          pinBtn.innerHTML = lucideSvg('pin', 14);
+        } else if (!pinBtn.innerHTML) {
+          pinBtn.innerHTML = lucideSvg('pin', 14);
+        }
+      }
+      const archBtn = row.querySelector('button[data-action="archive"]');
+      if (archBtn) {
+        const archTitle = m.archived ? 'Restore session' : 'Archive session';
+        if (archBtn.title !== archTitle || !archBtn.innerHTML) {
+          archBtn.title = archTitle;
+          archBtn.innerHTML = lucideSvg(m.archived ? 'archiveRestore' : 'archive', 14);
+        }
+      }
+
+      if (row !== cursor) {
+        list.insertBefore(row, cursor);
+      } else {
+        cursor = cursor.nextElementSibling;
+      }
     }
+
     if (isCappedRecent) {
-      const moreBtn = document.createElement('button');
-      moreBtn.type = 'button';
-      moreBtn.className = 'rs-session-more-btn';
-      moreBtn.textContent = `Show all (${matched.length})…`;
-      moreBtn.onclick = () => setSessionFilter('all');
-      list.appendChild(moreBtn);
+      if (!moreBtn) {
+        moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'rs-session-more-btn';
+      }
+      const label = `Show all (${matched.length})…`;
+      if (moreBtn.textContent !== label) moreBtn.textContent = label;
+      if (moreBtn !== list.lastElementChild) list.appendChild(moreBtn);
+    } else if (moreBtn) {
+      moreBtn.remove();
     }
   }
 
@@ -3982,35 +4081,56 @@ const WEB_UI_JS: &str = r#"
     }
   }
 
+  let slashSelectedIdx = 0;
+  let slashMatches = [];
+
+  function acceptSlashMatch(idx) {
+    const cmd = slashMatches[idx];
+    if (!cmd) return false;
+    $('rs-prompt-input').value = `${cmd.name} `;
+    $('rs-prompt-input').focus();
+    renderSlashPopup();
+    return true;
+  }
+
   function renderSlashPopup() {
     const popup = $('rs-slash-popup');
     const val = $('rs-prompt-input').value || '';
-    if (!val.startsWith('/') || val.includes(' ') || !state.slashCommands.length) {
+    if (!val.startsWith('/') || val.includes(' ') || val.includes('\n') || !state.slashCommands.length) {
+      slashMatches = [];
+      slashSelectedIdx = 0;
       popup.hidden = true;
       popup.innerHTML = '';
       return;
     }
     const q = val.trim().toLowerCase();
-    const matches = state.slashCommands.filter((c) => c.name.toLowerCase().startsWith(q)).slice(0, 6);
+    const qBare = q.slice(1);
+    const prefix = state.slashCommands.filter((c) => c.name.toLowerCase().startsWith(q));
+    const substr = qBare
+      ? state.slashCommands.filter((c) => {
+          const low = c.name.toLowerCase();
+          return !low.startsWith(q) && low.includes(qBare);
+        })
+      : [];
+    const matches = prefix.concat(substr).slice(0, 8);
+    slashMatches = matches;
     if (!matches.length) {
+      slashSelectedIdx = 0;
       popup.hidden = true;
       popup.innerHTML = '';
       return;
     }
+    if (slashSelectedIdx >= matches.length) slashSelectedIdx = 0;
     popup.hidden = false;
     popup.innerHTML = '';
-    for (const cmd of matches) {
+    matches.forEach((cmd, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'rs-slash-item';
+      btn.className = 'rs-slash-item' + (idx === slashSelectedIdx ? ' active' : '');
       btn.innerHTML = `<span class="rs-mono" style="color:var(--rs-accent);font-weight:600;">${escapeHtml(cmd.name)}</span><span class="rs-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cmd.description)}</span>`;
-      btn.onclick = () => {
-        $('rs-prompt-input').value = `${cmd.name} `;
-        $('rs-prompt-input').focus();
-        renderSlashPopup();
-      };
+      btn.onclick = () => acceptSlashMatch(idx);
       popup.appendChild(btn);
-    }
+    });
   }
 
   function rejectPendingRpcs(reason) {
@@ -5040,6 +5160,32 @@ const WEB_UI_JS: &str = r#"
   promptInputEl.addEventListener('input', renderSlashPopup);
   promptInputEl.addEventListener('keydown', (e) => {
     if (e.key === 'Shift') promptShiftHeld = true;
+    const popup = $('rs-slash-popup');
+    if (popup && !popup.hidden && slashMatches.length) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        slashSelectedIdx = (slashSelectedIdx + 1) % slashMatches.length;
+        renderSlashPopup();
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        slashSelectedIdx = (slashSelectedIdx - 1 + slashMatches.length) % slashMatches.length;
+        renderSlashPopup();
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        acceptSlashMatch(slashSelectedIdx);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        popup.hidden = true;
+        slashMatches = [];
+        return;
+      }
+    }
     const isEnter = (e.key === 'Enter' || e.keyCode === 13) && !e.isComposing;
     if (isEnter && ((prefs.enterToSend && !e.shiftKey) || (!prefs.enterToSend && (e.ctrlKey || e.metaKey)))) {
       e.preventDefault();
