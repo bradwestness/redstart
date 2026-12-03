@@ -4,10 +4,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **Wave 3 — Voice & Hands-Free Upgrades**
-  - **Hands-free conversation loop** — Optional mode that listens → sends → speaks the reply → automatically listens again.
-  - **Raw audio prompts (`audio` ACP block)** — Record and send direct audio clips for agents advertising `promptCapabilities.audio`.
-  - **Read-aloud per turn** — Tap a speaker icon on any reply to hear it spoken on demand even when auto-TTS is muted.
 - **Wave 4 — Android System Integration**
   - **Quick Settings Tile & Home-Screen Shortcut** — One-tap voice prompt straight from the Android notification shade or launcher.
   - **Export / Share transcript** — Share the current session as clean Markdown to Notes, Obsidian, or email.

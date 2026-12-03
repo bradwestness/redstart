@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -92,6 +94,8 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
 fun ChatMessageCard(
     item: TimelineItem.Chat,
     isLive: Boolean = false,
+    isSpeakingThis: Boolean = false,
+    onToggleSpeak: (() -> Unit)? = null,
 ) {
     if (item.sender == "You") {
         // TUI-style user prompt row with flame-orange ❯ prompt chevron
@@ -237,6 +241,8 @@ fun ChatMessageCard(
                 AgentTurnFooter(
                     stats = effectiveStats,
                     justCopied = justCopied,
+                    isSpeakingThis = isSpeakingThis,
+                    onToggleSpeak = onToggleSpeak,
                     onCopy = { copyToClipboard("reply", item.body) },
                 )
             }
@@ -247,6 +253,8 @@ fun ChatMessageCard(
 private fun AgentTurnFooter(
     stats: TurnStats,
     justCopied: Boolean,
+    isSpeakingThis: Boolean,
+    onToggleSpeak: (() -> Unit)?,
     onCopy: () -> Unit,
 ) {
     val totalEst = (stats.thoughtTokens + stats.outputTokens).coerceAtLeast(1)
@@ -306,6 +314,23 @@ private fun AgentTurnFooter(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (onToggleSpeak != null) {
+            IconButton(
+                onClick = onToggleSpeak,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = if (isSpeakingThis) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (isSpeakingThis) "Stop reading" else "Read reply aloud",
+                    tint = if (isSpeakingThis) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
         IconButton(
             onClick = onCopy,
             modifier = Modifier.size(28.dp),

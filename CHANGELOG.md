@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Wave 3 — Voice & Hands-Free Upgrades + Idle Background Session Indexing (`android/`):**
+  - Added **Hands-Free Conversation Loop** in **Voice & Speech** (auto-rearms listening cleanly after each spoken reply finishes) and **Direct Audio Prompts** (`AudioClipRecorder.kt` recording AAC/M4A `audio/mp4` clips for ACP agents advertising `promptCapabilities.audio`).
+  - Added a per-turn read-aloud speaker button next to the copy icon on every agent reply footer (`MessageCards.kt`) so any individual turn can be spoken on demand.
+  - Added polite idle background session indexing (`SessionSearchIndex.kt` + `RedstartViewModel.kt`) that silently indexes unindexed historical sessions when connected and idle, cancelling immediately whenever you type, speak, or switch sessions.
 - **Wave 2 — Multi-Host Profiles, Repo Switcher, Filter Chips & Full-Text Conversation Search (`android/`):**
   - Added on-device SQLite `FTS4` conversation search (`SessionSearchIndex.kt`) that automatically indexes loaded and live session turns, surfacing matching 1-line message snippets right inside the drawer search results alongside title and `cwd` matching.
   - Replaced the collapsible archived list with a clean drawer search bar + `Active` (default) / `Pinned` / `Archived` / `All` filter chips and local session pinning (`Pin to top` in `SessionActionsBottomSheet`).

@@ -996,6 +996,12 @@ fun RedstartApp(
                                     is TimelineItem.Chat -> ChatMessageCard(
                                         item = item,
                                         isLive = state.isGenerating && item.id == lastVisibleId,
+                                        isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
+                                        onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
+                                            { vm.toggleSpeakTurn(item.id, item.body) }
+                                        } else {
+                                            null
+                                        },
                                     )
                                     is TimelineItem.Tool -> ToolCallCard(item)
                                     is TimelineItem.Permission -> PermissionRequestCard(
@@ -1029,6 +1035,11 @@ fun RedstartApp(
                         selectedVoiceName = state.selectedVoiceName,
                         speechRate = state.speechRate,
                         speechPitch = state.speechPitch,
+                        handsFreeEnabled = state.handsFreeEnabled,
+                        rawAudioPromptsEnabled = state.rawAudioPromptsEnabled,
+                        agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
+                        onHandsFreeChange = vm::setHandsFreeEnabled,
+                        onRawAudioChange = vm::setRawAudioPromptsEnabled,
                         onSelectVoice = vm::selectVoice,
                         onSpeechRateChange = vm::setSpeechRate,
                         onSpeechPitchChange = vm::setSpeechPitch,
@@ -1132,7 +1143,7 @@ fun RedstartApp(
                     }
                 }
 
-                AnimatedVisibility(visible = state.isListening) {
+                AnimatedVisibility(visible = state.isListening || state.isRecordingAudioClip) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                         shape = MaterialTheme.shapes.medium,
@@ -1154,7 +1165,11 @@ fun RedstartApp(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = "Listening… release to send",
+                                    text = if (state.isRecordingAudioClip) {
+                                        "Recording audio clip… release to send"
+                                    } else {
+                                        "Listening… release to send"
+                                    },
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontFamily = FontFamily.Monospace,
                                     ),

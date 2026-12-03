@@ -136,10 +136,14 @@ data class RedstartUiState(
     val errorDialogMessage: String? = null,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val voiceRepliesEnabled: Boolean = false,
+    val handsFreeEnabled: Boolean = false,
+    val rawAudioPromptsEnabled: Boolean = false,
     val isListening: Boolean = false,
+    val isRecordingAudioClip: Boolean = false,
     val partialTranscript: String = "",
     val voiceRmsDb: Float = 0f,
     val isSpeaking: Boolean = false,
+    val speakingItemId: String? = null,
     val availableVoices: List<TtsVoiceOption> = emptyList(),
     val selectedVoiceName: String? = null,
     val speechRate: Float = 1.05f,
@@ -149,8 +153,11 @@ data class RedstartUiState(
 class RedstartViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("redstart_prefs", Context.MODE_PRIVATE)
     private val voice = VoiceController(application)
+    private val audioRecorder = AudioClipRecorder(application)
     private val lanDiscovery = LanDiscovery(application)
     private val searchIndex = SessionSearchIndex(application)
+    private var pttAudioDraftPrefix: String = ""
+    private var pttAudioOnSent: (() -> Unit)? = null
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<RedstartUiState> = _state.asStateFlow()
 
@@ -160,6 +167,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
     private var searchJob: Job? = null
+    private var bgIndexJob: Job? = null
+    private val bgIndexLock = Any()
+    @Volatile
+    private var bgIndexSessionId: String? = null
+    private var bgIndexMessages = mutableListOf<Pair<String, String>>()
     private var reconnectAttempt = 0
     private var suppressErrorDialog = false
     private val replayLock = Any()
@@ -187,6 +199,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             rate = initial.speechRate,
             pitch = initial.speechPitch,
         )
+        voice.onSpeechDrained = {
+            _state.update { it.copy(speakingItemId = null) }
+            val s = _state.value
+            if (s.handsFreeEnabled && s.isConnected && !s.isGenerating && s.sessionId != null && !s.isListening) {
+                viewModelScope.launch {
+                    delay(350)
+                    val cur = _state.value
+                    if (cur.handsFreeEnabled && cur.isConnected && !cur.isGenerating && !cur.isListening && !cur.isSpeaking) {
+                        startPushToTalk(allowRawAudio = false)
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             voice.state.collect { v ->
                 _state.update {
@@ -230,6 +255,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedSession = prefs.getString("session_id", null)
         val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
         val savedVoiceReplies = prefs.getBoolean("voice_replies_enabled", false)
+        val savedHandsFree = prefs.getBoolean("hands_free_loop", false)
+        val savedRawAudio = prefs.getBoolean("raw_audio_prompts", false)
         val savedVoiceName = prefs.getString("tts_voice_name", null)
         val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
         val savedSpeechPitch = prefs.getFloat("tts_speech_pitch", 1.0f)
@@ -251,6 +278,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             archivedSessionIds = savedArchived,
             themePreference = savedTheme,
             voiceRepliesEnabled = savedVoiceReplies,
+            handsFreeEnabled = savedHandsFree,
+            rawAudioPromptsEnabled = savedRawAudio,
             selectedVoiceName = savedVoiceName,
             speechRate = savedSpeechRate,
             speechPitch = savedSpeechPitch,
@@ -293,15 +322,71 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (!next) {
             voice.stopSpeaking()
         }
-        _state.update { it.copy(voiceRepliesEnabled = next) }
+        _state.update {
+            it.copy(
+                voiceRepliesEnabled = next,
+                handsFreeEnabled = if (!next) false else it.handsFreeEnabled,
+                speakingItemId = if (!next) null else it.speakingItemId,
+            )
+        }
+        if (!next) {
+            prefs.edit().putBoolean("hands_free_loop", false).apply()
+        }
+    }
+
+    fun setHandsFreeEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean("hands_free_loop", enabled)
+            .apply { if (enabled) putBoolean("voice_replies_enabled", true) }
+            .apply()
+        if (!enabled) {
+            voice.cancelListening()
+        }
+        _state.update {
+            it.copy(
+                handsFreeEnabled = enabled,
+                voiceRepliesEnabled = if (enabled) true else it.voiceRepliesEnabled,
+            )
+        }
+    }
+
+    fun setRawAudioPromptsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("raw_audio_prompts", enabled).apply()
+        _state.update { it.copy(rawAudioPromptsEnabled = enabled) }
+    }
+
+    fun toggleSpeakTurn(itemId: String, body: String) {
+        val current = _state.value
+        if (current.speakingItemId == itemId && current.isSpeaking) {
+            voice.stopSpeaking()
+            _state.update { it.copy(speakingItemId = null) }
+        } else {
+            _state.update { it.copy(speakingItemId = itemId) }
+            voice.speakFullText(body)
+        }
     }
 
     fun stopSpeaking() {
         voice.stopSpeaking()
+        _state.update { it.copy(speakingItemId = null) }
     }
 
-    fun startPushToTalk(draftPrefix: String = "", onSent: () -> Unit = {}) {
-        if (_state.value.sessionId == null || !_state.value.isConnected) return
+    fun startPushToTalk(
+        draftPrefix: String = "",
+        allowRawAudio: Boolean = true,
+        onSent: () -> Unit = {},
+    ) {
+        val s = _state.value
+        if (s.sessionId == null || !s.isConnected) return
+        if (allowRawAudio && s.rawAudioPromptsEnabled && s.agentCapabilities?.audioPrompt == true) {
+            voice.stopSpeaking()
+            if (audioRecorder.start()) {
+                pttAudioDraftPrefix = draftPrefix
+                pttAudioOnSent = onSent
+                _state.update { it.copy(isRecordingAudioClip = true, speakingItemId = null) }
+                return
+            }
+        }
         voice.startListening(
             onFinalResult = { spoken ->
                 val combined = if (draftPrefix.isBlank()) spoken else "${draftPrefix.trim()} $spoken"
@@ -315,10 +400,30 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun stopPushToTalk() {
+        if (_state.value.isRecordingAudioClip) {
+            val clip = audioRecorder.stop()
+            val prefix = pttAudioDraftPrefix
+            val onSent = pttAudioOnSent
+            pttAudioDraftPrefix = ""
+            pttAudioOnSent = null
+            _state.update { it.copy(isRecordingAudioClip = false) }
+            if (clip != null) {
+                onSent?.invoke()
+                sendPrompt(prefix, audioClip = clip)
+            }
+            return
+        }
         voice.stopListening()
     }
 
     fun cancelPushToTalk() {
+        if (_state.value.isRecordingAudioClip) {
+            audioRecorder.cancel()
+            pttAudioDraftPrefix = ""
+            pttAudioOnSent = null
+            _state.update { it.copy(isRecordingAudioClip = false) }
+            return
+        }
         voice.cancelListening()
     }
 
@@ -790,6 +895,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 refreshAvailableAgents()
+                scheduleIdleBackgroundIndexing()
             }.onFailure { err ->
                 if (epoch != connectionEpoch) return@onFailure
                 _state.update {
@@ -805,6 +911,60 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (isAutoReconnect) {
                     scheduleAutoReconnect()
                 }
+            }
+        }
+    }
+
+    private fun cancelIdleBackgroundIndexing() {
+        bgIndexJob?.cancel()
+        bgIndexJob = null
+        synchronized(bgIndexLock) {
+            bgIndexSessionId = null
+            bgIndexMessages = mutableListOf()
+        }
+    }
+
+    private fun scheduleIdleBackgroundIndexing() {
+        bgIndexJob?.cancel()
+        bgIndexJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(5_000)
+            var indexedCount = 0
+            while (indexedCount < 5) {
+                val activeClient = client ?: break
+                val s = _state.value
+                if (!s.isConnected || s.isGenerating || s.isListening) break
+                val alreadyIndexed = searchIndex.getIndexedSessionIds()
+                val candidate = s.sessions.firstOrNull {
+                    it.id != s.sessionId && it.id !in alreadyIndexed
+                } ?: break
+
+                synchronized(bgIndexLock) {
+                    bgIndexSessionId = candidate.id
+                    bgIndexMessages = mutableListOf()
+                }
+                val loadedOk = runCatching {
+                    activeClient.loadSessionFull(
+                        candidate.id,
+                        candidate.cwd ?: s.cwd,
+                        parsedAdditionalDirs(),
+                        parsedMcpServers(),
+                    )
+                }.isSuccess
+                val captured = synchronized(bgIndexLock) {
+                    val out = bgIndexMessages.toList()
+                    bgIndexSessionId = null
+                    bgIndexMessages = mutableListOf()
+                    out
+                }
+                if (loadedOk) {
+                    searchIndex.indexSessionMessages(candidate.id, captured)
+                    indexedCount++
+                } else {
+                    // Mark failed/unreadable session so we don't spin on it.
+                    searchIndex.indexSessionMessages(candidate.id, emptyList())
+                    break
+                }
+                delay(1_500)
             }
         }
     }
@@ -929,6 +1089,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
         // Buffer replayed history off-UI while loadSession is in flight so long conversations
         // commit in a single frame instead of scrolling hundreds of chunks past the viewport.
+        cancelIdleBackgroundIndexing()
         voice.stopSpeaking()
         beginReplayBuffer()
         _state.update {
@@ -1080,19 +1241,20 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun sendPrompt(text: String) {
+    fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null) {
         val activeClient = client ?: return
         val sessionId = _state.value.sessionId ?: return
         val trimmed = text.trim()
         val imagesToSend = _state.value.pendingImages
         val resourcesToSend = _state.value.pendingResources
-        if (trimmed.isEmpty() && imagesToSend.isEmpty() && resourcesToSend.isEmpty()) return
+        if (trimmed.isEmpty() && imagesToSend.isEmpty() && resourcesToSend.isEmpty() && audioClip == null) return
 
         val wasGenerating = _state.value.isGenerating
         val prevPromptJob = activePromptJob
         val myTurnGen = ++turnGeneration
 
         val msgId = "u-${nextLocalId++}"
+        cancelIdleBackgroundIndexing()
         voice.stopSpeaking()
         lastServiceStatus = null
         turnStartedAtMs = System.currentTimeMillis()
@@ -1104,6 +1266,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         updateTurnServiceStatus(if (wasGenerating) "Steering…" else "Thinking…")
         val displayBody = trimmed.ifEmpty {
             when {
+                audioClip != null -> "[Voice clip · ${(audioClip.durationMs / 1000L).coerceAtLeast(1)}s]"
                 imagesToSend.isNotEmpty() -> if (imagesToSend.size == 1) "[Image attached]" else "[${imagesToSend.size} images attached]"
                 else -> resourcesToSend.joinToString("\n") { it.uri }
             }
@@ -1112,6 +1275,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 isGenerating = true,
                 activityLabel = if (wasGenerating) "Steering…" else "Thinking…",
+                speakingItemId = null,
                 pendingImages = emptyList(),
                 pendingResources = emptyList(),
                 items = it.items + TimelineItem.Chat(
@@ -1125,6 +1289,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val wireImages = imagesToSend.map {
             PromptImageAttachment(mimeType = it.mimeType, dataBase64 = it.dataBase64)
         }
+        val wireAudio = listOfNotNull(audioClip?.attachment)
         activePromptJob = viewModelScope.launch(Dispatchers.IO) {
             if (wasGenerating) {
                 // Interrupt the in-flight turn before sending the steering prompt.
@@ -1134,7 +1299,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             var succeeded = true
             runCatching {
-                activeClient.sendPromptFull(sessionId, trimmed, wireImages, emptyList(), resourcesToSend)
+                activeClient.sendPromptFull(sessionId, trimmed, wireImages, wireAudio, resourcesToSend)
             }.onFailure { err ->
                 if (myTurnGen != turnGeneration) return@onFailure
                 succeeded = false
@@ -1368,6 +1533,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 _state.update { it.copy(agentCapabilities = event.capabilities) }
             }
             is RedstartEvent.UserTextDelta -> {
+                if (captureBackgroundIndexChunk(event.sessionId, "You", event.text)) return
                 if (!matchesActiveSession(event.sessionId)) return
                 mutateTimeline(
                     mutator = { list ->
@@ -1387,6 +1553,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             is RedstartEvent.TextDelta -> {
+                if (captureBackgroundIndexChunk(event.sessionId, "Agent", event.text)) return
                 if (!matchesActiveSession(event.sessionId)) return
                 if (_state.value.isGenerating) {
                     turnOutputChars += event.text.length
@@ -1507,6 +1674,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 _state.update { it.copy(slashCommands = event.commands) }
             }
             is RedstartEvent.ConfigOptionsUpdated -> {
+                if (bgIndexSessionId != null) return
                 _state.update { it.copy(configOptions = event.options) }
             }
             is RedstartEvent.UsageUpdated -> {
@@ -1586,6 +1754,21 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.RawNotification -> Unit
         }
+    }
+
+    private fun captureBackgroundIndexChunk(sessionId: String, sender: String, text: String): Boolean {
+        val target = bgIndexSessionId ?: return false
+        if (sessionId != target) return false
+        synchronized(bgIndexLock) {
+            if (bgIndexSessionId != sessionId) return false
+            val last = bgIndexMessages.lastOrNull()
+            if (last != null && last.first == sender) {
+                bgIndexMessages[bgIndexMessages.lastIndex] = sender to (last.second + text)
+            } else {
+                bgIndexMessages.add(sender to text)
+            }
+        }
+        return true
     }
 
     private fun formatError(err: Throwable): String = when (err) {

@@ -24,32 +24,84 @@ class SessionSearchIndex(context: Context) :
             )
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS indexed_sessions (
+                session_id TEXT PRIMARY KEY,
+                indexed_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS session_turns")
-        onCreate(db)
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS indexed_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    indexed_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+        }
+    }
+
+    fun getIndexedSessionIds(): Set<String> {
+        val out = HashSet<String>()
+        runCatching {
+            readableDatabase.rawQuery("SELECT session_id FROM indexed_sessions", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.let(out::add)
+                }
+            }
+        }
+        return out
     }
 
     /**
      * Replaces all indexed turns for [sessionId] in a single transaction.
      */
     fun indexSession(sessionId: String, items: List<TimelineItem>) {
+        val pairs = items.mapNotNull { item ->
+            if (item is TimelineItem.Chat && item.body.isNotBlank()) {
+                item.sender to item.body
+            } else {
+                null
+            }
+        }
+        indexSessionMessages(sessionId, pairs)
+    }
+
+    /**
+     * Replaces all indexed `(sender, body)` pairs for [sessionId] and marks it as indexed.
+     */
+    fun indexSessionMessages(sessionId: String, messages: List<Pair<String, String>>) {
         if (sessionId.isBlank()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
             db.delete("session_turns", "session_id = ?", arrayOf(sessionId))
-            items.forEach { item ->
-                if (item is TimelineItem.Chat && item.body.isNotBlank()) {
+            messages.forEach { (sender, body) ->
+                if (body.isNotBlank()) {
                     val values = ContentValues().apply {
                         put("session_id", sessionId)
-                        put("sender", item.sender)
-                        put("body", item.body.take(MAX_BODY_CHARS))
+                        put("sender", sender)
+                        put("body", body.take(MAX_BODY_CHARS))
                     }
                     db.insert("session_turns", null, values)
                 }
             }
+            val marker = ContentValues().apply {
+                put("session_id", sessionId)
+                put("indexed_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict(
+                "indexed_sessions",
+                null,
+                marker,
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -90,7 +142,7 @@ class SessionSearchIndex(context: Context) :
 
     companion object {
         private const val DB_NAME = "redstart_search.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val MAX_BODY_CHARS = 8_000
     }
 }

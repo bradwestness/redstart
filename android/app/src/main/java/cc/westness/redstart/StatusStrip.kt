@@ -41,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -219,6 +220,11 @@ fun VoiceSettingsBottomSheet(
     selectedVoiceName: String?,
     speechRate: Float,
     speechPitch: Float,
+    handsFreeEnabled: Boolean,
+    rawAudioPromptsEnabled: Boolean,
+    agentSupportsAudio: Boolean,
+    onHandsFreeChange: (Boolean) -> Unit,
+    onRawAudioChange: (Boolean) -> Unit,
     onSelectVoice: (String?) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onSpeechPitchChange: (Float) -> Unit,
@@ -245,6 +251,55 @@ fun VoiceSettingsBottomSheet(
                 TextButton(onClick = onPreview) {
                     Text("Preview")
                 }
+            }
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onHandsFreeChange(!handsFreeEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Hands-Free Loop", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "Auto-listen again after each spoken reply",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = handsFreeEnabled,
+                    onCheckedChange = onHandsFreeChange,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onRawAudioChange(!rawAudioPromptsEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Direct Audio Prompts", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = if (agentSupportsAudio) {
+                            "Send raw voice clips (supported by this agent)"
+                        } else {
+                            "Falls back to on-device STT until an audio-capable agent connects"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = rawAudioPromptsEnabled,
+                    onCheckedChange = onRawAudioChange,
+                )
             }
             HorizontalDivider()
 

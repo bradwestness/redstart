@@ -55,6 +55,7 @@ class VoiceController(
     private val pendingUtterances = ArrayDeque<String>()
     private val utteranceCounter = AtomicInteger(1)
     private val activeUtterances = AtomicInteger(0)
+    var onSpeechDrained: (() -> Unit)? = null
 
     // Streaming markdown-to-speech state (synchronized on ttsLock)
     private val ttsLock = Any()
@@ -128,6 +129,10 @@ class VoiceController(
                         if (activeUtterances.decrementAndGet() <= 0) {
                             activeUtterances.set(0)
                             _state.update { it.copy(isSpeaking = false) }
+                            val isPreview = utteranceId?.startsWith("redstart-tts-preview-") == true
+                            if (!isPreview) {
+                                mainHandler.post { onSpeechDrained?.invoke() }
+                            }
                         }
                     }
 
@@ -301,6 +306,16 @@ class VoiceController(
 
     fun flushResponseSpeech() {
         synchronized(ttsLock) {
+            speechChunker.flush().forEach { enqueueSpeechLocked(it) }
+        }
+    }
+
+    fun speakFullText(markdown: String) {
+        stopSpeaking()
+        if (markdown.isBlank()) return
+        synchronized(ttsLock) {
+            speechChunker.reset()
+            speechChunker.append(markdown).forEach { enqueueSpeechLocked(it) }
             speechChunker.flush().forEach { enqueueSpeechLocked(it) }
         }
     }
