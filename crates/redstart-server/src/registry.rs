@@ -99,6 +99,14 @@ pub struct AgentDescriptor {
 
 /// Response payload for `GET /agents`.
 #[derive(Debug, Clone, Serialize)]
+pub struct AgentActiveTurn {
+    pub agent_id: String,
+    pub session_id: String,
+    pub label: String,
+    pub started_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AgentsResponse {
     pub default: String,
     pub agents: Vec<AgentDescriptor>,
@@ -469,6 +477,27 @@ impl AgentRegistry {
             default: self.default_id.clone(),
             agents,
         }
+    }
+
+    /// Returns all currently in-flight prompt turns across spawned agent processes.
+    #[must_use]
+    pub fn active_turns(&self) -> Vec<AgentActiveTurn> {
+        let guard = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = Vec::new();
+        for (agent_id, handle) in guard.iter() {
+            for turn in handle.active_turns() {
+                out.push(AgentActiveTurn {
+                    agent_id: agent_id.clone(),
+                    session_id: turn.session_id,
+                    label: turn.label,
+                    started_at: turn.started_at,
+                });
+            }
+        }
+        out
     }
 
     /// Shuts down all spawned agent processes.

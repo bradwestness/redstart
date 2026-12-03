@@ -7,6 +7,7 @@ pub mod mdns;
 pub mod pairing;
 pub mod probe;
 pub mod registry;
+pub mod scheduler;
 pub mod server;
 pub mod terminal;
 pub mod web;

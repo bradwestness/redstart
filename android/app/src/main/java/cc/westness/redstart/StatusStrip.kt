@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
@@ -86,8 +88,19 @@ fun TuiStatusStrip(
     modifier: Modifier = Modifier,
     gitBranchLabel: String? = null,
     onOpenWorkspace: (() -> Unit)? = null,
+    planBadgeLabel: String? = null,
+    planVisible: Boolean = false,
+    planAllDone: Boolean = false,
+    onTogglePlan: (() -> Unit)? = null,
 ) {
-    if (activityLabel == null && configOptions.isEmpty() && usedTokens == null && gitBranchLabel == null) return
+    if (activityLabel == null &&
+        configOptions.isEmpty() &&
+        usedTokens == null &&
+        gitBranchLabel == null &&
+        planBadgeLabel == null
+    ) {
+        return
+    }
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -130,6 +143,26 @@ fun TuiStatusStrip(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (planBadgeLabel != null && onTogglePlan != null) {
+                val accentColor = if (planAllDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary
+                Surface(
+                    color = if (planVisible) accentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(
+                        1.dp,
+                        if (planVisible || planAllDone) accentColor.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
+                    ),
+                    modifier = Modifier.clickable(onClick = onTogglePlan),
+                ) {
+                    Text(
+                        text = planBadgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = if (planVisible || planAllDone) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                    )
+                }
+            }
             if (gitBranchLabel != null && onOpenWorkspace != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
@@ -284,6 +317,8 @@ fun SessionAudioBottomSheet(
     rawAudioPromptsEnabled: Boolean,
     volumeKeyPttEnabled: Boolean,
     mediaButtonEnabled: Boolean,
+    pttAutoSendEnabled: Boolean,
+    enterToSendEnabled: Boolean,
     agentSupportsAudio: Boolean,
     isSpeaking: Boolean,
     onToggleVoiceReplies: () -> Unit,
@@ -291,6 +326,8 @@ fun SessionAudioBottomSheet(
     onRawAudioChange: (Boolean) -> Unit,
     onVolumeKeyPttChange: (Boolean) -> Unit,
     onMediaButtonChange: (Boolean) -> Unit,
+    onPttAutoSendChange: (Boolean) -> Unit,
+    onEnterToSendChange: (Boolean) -> Unit,
     onStopSpeaking: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -299,6 +336,7 @@ fun SessionAudioBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp),
         ) {
             Row(
@@ -309,7 +347,7 @@ fun SessionAudioBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Session Audio",
+                    text = "Voice & Composer",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 if (isSpeaking) {
@@ -456,6 +494,60 @@ fun SessionAudioBottomSheet(
                 Switch(
                     checked = mediaButtonEnabled,
                     onCheckedChange = onMediaButtonChange,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onPttAutoSendChange(!pttAutoSendEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = null,
+                    tint = if (pttAutoSendEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-Send Push-to-Talk", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Send automatically when voice dictation finishes; turn off to edit first",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = pttAutoSendEnabled,
+                    onCheckedChange = onPttAutoSendChange,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onEnterToSendChange(!enterToSendEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardReturn,
+                    contentDescription = null,
+                    tint = if (enterToSendEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Send on Enter", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Enter key sends messages (Shift+Enter inserts a newline)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = enterToSendEnabled,
+                    onCheckedChange = onEnterToSendChange,
                 )
             }
 
@@ -816,6 +908,28 @@ internal fun AboutSheetContent(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = "Why Redstart?",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Named after the redstart—a songbird known for its bright flame-orange tail. The name comes from Old English rēadsteort (steort = \"tail\"), a nod to staying privately connected over your Tailscale tailnet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
         val links = listOf(

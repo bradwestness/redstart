@@ -37,6 +37,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,11 +64,36 @@ import kotlinx.coroutines.delay
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.PlanStep
 
+internal fun isChecklistToolTitle(title: String): Boolean {
+    val low = title.lowercase()
+    return low.contains("update_steps") ||
+        low.contains("update_plan") ||
+        low.contains("todo_write") ||
+        low.contains("todowrite") ||
+        low.contains("write_todos")
+}
+
+internal fun extractPlanStepsFromTool(title: String, detail: String?): List<PlanStep>? {
+    val parsed = parseWellKnownToolDetail(title, detail) as? WellKnownToolView.Checklist ?: return null
+    if (parsed.steps.isEmpty()) return null
+    return parsed.steps.map { step ->
+        val normalized = when (step.status.lowercase()) {
+            "done", "completed" -> "completed"
+            "in_progress", "in-progress", "active" -> "in_progress"
+            else -> step.status.lowercase()
+        }
+        PlanStep(content = step.title, status = normalized)
+    }
+}
+
 @Composable
 fun PlanTrackerBanner(steps: List<PlanStep>) {
     if (steps.isEmpty()) return
-    var expanded by remember { mutableStateOf(false) }
-    val completed = steps.count { it.status == "completed" }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val completed = steps.count { it.status == "completed" || it.status == "done" }
+    val activeStep = steps.firstOrNull { it.status == "in_progress" }
+        ?: steps.firstOrNull { it.status != "completed" && it.status != "done" }
+    val progress = (completed.toFloat() / steps.size.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -75,16 +102,34 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
             .fillMaxWidth()
             .clickable { expanded = !expanded },
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Plan: $completed / ${steps.size} steps",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    text = "Plan $completed/${steps.size}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
                     color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = activeStep?.content ?: "All steps complete",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (activeStep != null) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        Color(0xFF4ADE80)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
@@ -93,15 +138,26 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
                     modifier = Modifier.size(18.dp),
                 )
             }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                color = if (completed == steps.size) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            )
             if (expanded) {
                 steps.forEach { step ->
-                    val (icon, tint) = when (step.status) {
-                        "completed" -> Icons.Default.Check to Color(0xFF4ADE80)
-                        "in_progress" -> Icons.AutoMirrored.Filled.KeyboardArrowRight to MaterialTheme.colorScheme.primary
+                    val isDone = step.status == "completed" || step.status == "done"
+                    val isInProgress = step.status == "in_progress"
+                    val (icon, tint) = when {
+                        isDone -> Icons.Default.Check to Color(0xFF4ADE80)
+                        isInProgress -> Icons.AutoMirrored.Filled.KeyboardArrowRight to MaterialTheme.colorScheme.primary
                         else -> Icons.Default.RadioButtonUnchecked to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Row(
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -113,7 +169,14 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
                         )
                         Text(
                             text = step.content,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontWeight = if (isInProgress) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isDone) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                         )
                     }
                 }
@@ -185,7 +248,7 @@ fun ChatMessageCard(
     // Full-width TUI agent output stream with collapsible Thinking trace, rendered Markdown,
     // and compact visualized turn statistics + copy button.
     val context = LocalContext.current
-    var showThought by remember { mutableStateOf(false) }
+    var showThought by rememberSaveable(item.id) { mutableStateOf(false) }
     var justCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(justCopied) {
@@ -690,7 +753,7 @@ fun ToolCallCard(
     onAnswerQuestion: ((String) -> Unit)? = null,
     loadMediaBytes: (suspend (cwd: String, path: String) -> ByteArray?)? = null,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
     val detail = item.detail?.takeIf { it.isNotBlank() }
     val isDiff = remember(item.kind, detail) {
         detail != null && isUnifiedDiff(item.kind ?: "", detail)
@@ -725,12 +788,13 @@ fun ToolCallCard(
     val statusColor = when (effectiveStatus) {
         "completed" -> Color(0xFF4ADE80)
         "failed", "error" -> MaterialTheme.colorScheme.error
+        "cancelled", "canceled" -> MaterialTheme.colorScheme.onSurfaceVariant
         "waiting" -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.secondary
     }
     val statusIcon = when (effectiveStatus) {
         "completed" -> Icons.Default.Check
-        "failed", "error" -> Icons.Default.Close
+        "failed", "error", "cancelled", "canceled" -> Icons.Default.Close
         else -> Icons.AutoMirrored.Filled.KeyboardArrowRight
     }
     val lineCount = remember(detail) { detail?.lines()?.size ?: 0 }

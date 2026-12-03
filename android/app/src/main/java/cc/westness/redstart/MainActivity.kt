@@ -56,15 +56,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -72,14 +70,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.core.content.ContextCompat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -104,7 +113,9 @@ import cc.westness.redstart.ui.theme.ThemePreference
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -112,6 +123,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -144,7 +160,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by vm.state.collectAsState()
-            RedstartTheme(preference = state.themePreference) {
+            RedstartTheme(
+                preference = state.themePreference,
+                agentId = state.activeAgentId,
+            ) {
                 RedstartApp(
                     vm = vm,
                     onScanQr = ::launchQrScanner,
@@ -432,11 +451,12 @@ fun RedstartApp(
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
     var additionalDirsInput by remember(state.additionalDirs) { mutableStateOf(state.additionalDirs) }
     var mcpServersInput by remember(state.mcpServersRaw) { mutableStateOf(state.mcpServersRaw) }
-    var promptInput by remember { mutableStateOf("") }
+    val promptInput = state.composerDraft
     LaunchedEffect(state.sharedDraftText) {
         val incoming = state.sharedDraftText
         if (!incoming.isNullOrBlank()) {
-            promptInput = if (promptInput.isBlank()) incoming else "$promptInput\n$incoming"
+            val next = if (promptInput.isBlank()) incoming else "$promptInput\n$incoming"
+            vm.updateComposerDraft(next)
             vm.consumeSharedDraftText()
         }
     }
@@ -457,14 +477,13 @@ fun RedstartApp(
                 vm.startPushToTalk(
                     draftPrefix = promptInput,
                     allowRawAudio = false,
-                    onSent = { promptInput = "" },
+                    onSent = { vm.updateComposerDraft("") },
                 )
             } else {
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
     }
-    var showAllSessions by remember { mutableStateOf(false) }
     var showNewSessionRepoSheet by remember { mutableStateOf(false) }
     var sessionActionsTarget by remember { mutableStateOf<uniffi.redstart_core.SessionInfo?>(null) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
@@ -472,6 +491,7 @@ fun RedstartApp(
     var showWorkspaceSheet by remember { mutableStateOf(false) }
     var workspaceInitialTab by remember { mutableStateOf(0) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
+    var showSchedulesSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     val appVersion = remember(context) {
         runCatching {
@@ -522,7 +542,7 @@ fun RedstartApp(
             }
         } else {
             when (state.sessionFilter) {
-                SessionFilter.ACTIVE -> state.sessions.filterNot { it.id in state.archivedSessionIds }
+                SessionFilter.RECENT -> state.sessions.filterNot { it.id in state.archivedSessionIds }
                 SessionFilter.PINNED -> state.sessions.filter {
                     it.id in state.pinnedSessionIds && it.id !in state.archivedSessionIds
                 }
@@ -532,11 +552,22 @@ fun RedstartApp(
         }
         val pinned = base.filter { it.id in state.pinnedSessionIds }
         val rest = base.filterNot { it.id in state.pinnedSessionIds }
-        val activeFirst = rest.filter { it.id == state.sessionId } + rest.filterNot { it.id == state.sessionId }
-        pinned + activeFirst
+        pinned + rest
     }
-    val visibleSessions = remember(filteredSessions, showAllSessions, state.sessionSearchQuery) {
-        if (showAllSessions || state.sessionSearchQuery.isNotBlank()) filteredSessions else filteredSessions.take(8)
+    val recentLimit = 5
+    val isCappedRecent = state.sessionSearchQuery.isBlank() &&
+        state.sessionFilter == SessionFilter.RECENT &&
+        filteredSessions.size > recentLimit
+    val visibleSessions = remember(filteredSessions, isCappedRecent, state.sessionId) {
+        if (!isCappedRecent) {
+            filteredSessions
+        } else {
+            val top = filteredSessions.take(recentLimit)
+            val current = state.sessionId?.let { sid ->
+                if (top.any { it.id == sid }) null else filteredSessions.firstOrNull { it.id == sid }
+            }
+            if (current != null) top + current else top
+        }
     }
 
     ModalNavigationDrawer(
@@ -618,6 +649,7 @@ fun RedstartApp(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(state.availableAgents, key = { it.id }) { agent ->
+                                val agentBusy = state.activeTurns.values.any { it.agentId == agent.id }
                                 FilterChip(
                                     selected = agent.id == state.activeAgentId,
                                     onClick = {
@@ -627,6 +659,17 @@ fun RedstartApp(
                                         scope.launch { drawerState.close() }
                                     },
                                     label = { Text(agent.label) },
+                                    trailingIcon = if (agentBusy) {
+                                        {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(7.dp),
+                                            ) {}
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                         }
@@ -694,7 +737,9 @@ fun RedstartApp(
                         }
                     }
 
-                    if (state.sessionSearchQuery.isBlank() && (pinnedCount > 0 || archivedCount > 0)) {
+                    if (state.sessionSearchQuery.isBlank() &&
+                        (state.sessions.size > recentLimit || pinnedCount > 0 || archivedCount > 0)
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -702,9 +747,9 @@ fun RedstartApp(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             FilterChip(
-                                selected = state.sessionFilter == SessionFilter.ACTIVE,
-                                onClick = { vm.setSessionFilter(SessionFilter.ACTIVE) },
-                                label = { Text("Active") },
+                                selected = state.sessionFilter == SessionFilter.RECENT,
+                                onClick = { vm.setSessionFilter(SessionFilter.RECENT) },
+                                label = { Text("Recent") },
                             )
                             if (pinnedCount > 0) {
                                 FilterChip(
@@ -719,12 +764,12 @@ fun RedstartApp(
                                     onClick = { vm.setSessionFilter(SessionFilter.ARCHIVED) },
                                     label = { Text("Archived ($archivedCount)") },
                                 )
-                                FilterChip(
-                                    selected = state.sessionFilter == SessionFilter.ALL,
-                                    onClick = { vm.setSessionFilter(SessionFilter.ALL) },
-                                    label = { Text("All") },
-                                )
                             }
+                            FilterChip(
+                                selected = state.sessionFilter == SessionFilter.ALL,
+                                onClick = { vm.setSessionFilter(SessionFilter.ALL) },
+                                label = { Text("All (${state.sessions.size})") },
+                            )
                         }
                     }
                 }
@@ -734,7 +779,7 @@ fun RedstartApp(
                             state.sessionSearchQuery.isNotBlank() -> "No matching sessions or messages."
                             state.sessionFilter == SessionFilter.ARCHIVED -> "No archived sessions."
                             state.sessionFilter == SessionFilter.PINNED -> "No pinned sessions."
-                            else -> "No active sessions yet."
+                            else -> "No recent sessions yet."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -747,6 +792,7 @@ fun RedstartApp(
                             val isSelected = session.id == state.sessionId
                             val isPinned = session.id in state.pinnedSessionIds
                             val isAwaitingAttention = session.id in state.sessionsAwaitingAttention
+                            val activeTurn = state.activeTurns[session.id]
                             val snippet = if (state.sessionSearchQuery.isNotBlank()) {
                                 state.searchSnippets[session.id]
                             } else {
@@ -801,7 +847,8 @@ fun RedstartApp(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(
-                                            text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
+                                            text = session.title?.takeIf { it.isNotBlank() }
+                                                ?: if (isSelected) "New session" else session.id.take(12),
                                             style = MaterialTheme.typography.labelLarge,
                                             color = if (isSelected) {
                                                 MaterialTheme.colorScheme.onSecondaryContainer
@@ -811,6 +858,25 @@ fun RedstartApp(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (activeTurn != null) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(6.dp),
+                                                ) {}
+                                                Text(
+                                                    text = activeTurn.label.ifBlank { "Working…" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                         if (snippet != null) {
                                             Text(
                                                 text = snippet,
@@ -836,32 +902,43 @@ fun RedstartApp(
                             }
                         }
 
-                        if (state.sessionSearchQuery.isBlank() && filteredSessions.size > 8) {
+                        if (isCappedRecent) {
                             item(key = "toggle_all_sessions") {
                                 TextButton(
-                                    onClick = { showAllSessions = !showAllSessions },
+                                    onClick = { vm.setSessionFilter(SessionFilter.ALL) },
                                     modifier = Modifier.padding(horizontal = 12.dp),
                                 ) {
-                                    Text(
-                                        if (showAllSessions) {
-                                            "Show recent only"
-                                        } else {
-                                            "Show all (${filteredSessions.size})"
-                                        },
-                                    )
+                                    Text("Show all (${filteredSessions.size})…")
                                 }
                             }
                         }
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                val activeScheduleCount = state.schedules.count { it.enabled }
                 NavigationDrawerItem(
-                    icon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null) },
-                    label = { Text("Voice & Speech") },
-                    selected = showVoiceSettingsSheet,
+                    icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                    label = { Text("Scheduled Tasks") },
+                    badge = if (activeScheduleCount > 0) {
+                        { Text(activeScheduleCount.toString()) }
+                    } else {
+                        null
+                    },
+                    selected = showSchedulesSheet,
                     onClick = {
                         scope.launch { drawerState.close() }
-                        showVoiceSettingsSheet = true
+                        vm.refreshSchedules()
+                        showSchedulesSheet = true
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null) },
+                    label = { Text("Voice & Composer") },
+                    selected = showSessionAudioSheet || showVoiceSettingsSheet,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        showSessionAudioSheet = true
                     },
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                 )
@@ -1066,6 +1143,7 @@ fun RedstartApp(
                         IconButton(
                             onClick = {
                                 vm.refreshSessions()
+                                vm.syncActiveTurns()
                                 scope.launch { drawerState.open() }
                             },
                             modifier = Modifier
@@ -1103,12 +1181,29 @@ fun RedstartApp(
                         } else {
                             state.hostName
                         }
+                        val displayCwd = state.cwd
+                            .trim()
+                            .replace(Regex("^/(?:var/)?home/[^/]+(?=/|$)"), "~")
+                            .replace(Regex("^/Users/[^/]+(?=/|$)"), "~")
                         val subtitle = if (state.isConnected) {
-                            "${state.hostName} · ${state.connectionState}"
+                            listOfNotNull(
+                                displayCwd.takeIf { it.isNotBlank() },
+                                state.hostName.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ").ifBlank { state.connectionState }
                         } else {
                             state.connectionState
                         }
-                        Column {
+                        Column(
+                            modifier = if (state.isConnected) {
+                                Modifier.clickable {
+                                    workspaceInitialTab = 0
+                                    vm.refreshWorkspace()
+                                    showWorkspaceSheet = true
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ) {
                             Text(
                                 text = primaryTitle,
                                 maxLines = 1,
@@ -1116,7 +1211,13 @@ fun RedstartApp(
                             )
                             Text(
                                 text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = if (state.isConnected && displayCwd.isNotBlank()) {
+                                        FontFamily.Monospace
+                                    } else {
+                                        FontFamily.Default
+                                    },
+                                ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1124,25 +1225,6 @@ fun RedstartApp(
                         }
                     },
                     actions = {
-                        if (state.isConnected) {
-                            IconButton(
-                                onClick = {
-                                    workspaceInitialTab = 0
-                                    vm.refreshWorkspace()
-                                    showWorkspaceSheet = true
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FolderOpen,
-                                    contentDescription = "Workspace & host inspector",
-                                    tint = if (showWorkspaceSheet) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
-                        }
                         if (state.items.isNotEmpty()) {
                             IconButton(
                                 onClick = {
@@ -1191,25 +1273,47 @@ fun RedstartApp(
                                 )
                             }
                         }
-                        val audioActive = state.voiceRepliesEnabled ||
-                            state.handsFreeEnabled ||
-                            state.rawAudioPromptsEnabled
-                        val audioIcon = when {
-                            state.handsFreeEnabled -> Icons.Default.RecordVoiceOver
-                            state.voiceRepliesEnabled -> Icons.AutoMirrored.Filled.VolumeUp
-                            state.rawAudioPromptsEnabled -> Icons.Default.GraphicEq
-                            else -> Icons.AutoMirrored.Filled.VolumeOff
-                        }
-                        IconButton(onClick = { showSessionAudioSheet = true }) {
+                        IconButton(onClick = vm::toggleVoiceReplies) {
                             Icon(
-                                imageVector = audioIcon,
-                                contentDescription = "Session audio controls",
-                                tint = if (audioActive) {
+                                imageVector = if (state.voiceRepliesEnabled) {
+                                    Icons.AutoMirrored.Filled.VolumeUp
+                                } else {
+                                    Icons.AutoMirrored.Filled.VolumeOff
+                                },
+                                contentDescription = if (state.voiceRepliesEnabled) {
+                                    "Mute spoken replies"
+                                } else {
+                                    "Enable spoken replies"
+                                },
+                                tint = if (state.voiceRepliesEnabled) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                             )
+                        }
+                        if (state.isConnected) {
+                            IconButton(
+                                onClick = {
+                                    if (showWorkspaceSheet) {
+                                        showWorkspaceSheet = false
+                                    } else {
+                                        workspaceInitialTab = 0
+                                        vm.refreshWorkspace()
+                                        showWorkspaceSheet = true
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (showWorkspaceSheet) PanelRightCloseIcon else PanelRightOpenIcon,
+                                    contentDescription = if (showWorkspaceSheet) "Hide workspace panel" else "Show workspace panel",
+                                    tint = if (showWorkspaceSheet) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
                         }
                     },
                 )
@@ -1344,8 +1448,6 @@ fun RedstartApp(
                     )
                 }
 
-                PlanTrackerBanner(state.planSteps)
-
                 val listState = rememberLazyListState()
                 var visibleWindow by remember(state.sessionId, state.sessionRenderRevision) {
                     mutableStateOf(40)
@@ -1358,28 +1460,50 @@ fun RedstartApp(
                         state.items
                     }
                 }
-                val totalRowCount = visibleItems.size + if (hiddenCount > 0) 1 else 0
+                val totalRowCount = visibleItems.size +
+                    (if (hiddenCount > 0) 1 else 0) +
+                    (if (state.isGenerating) 1 else 0)
+
+                val isNearBottom by remember(totalRowCount) {
+                    derivedStateOf {
+                        if (totalRowCount <= 0) {
+                            true
+                        } else {
+                            val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                            lastVisibleIdx < 0 || lastVisibleIdx >= totalRowCount - 2
+                        }
+                    }
+                }
+                var unseenUpdates by remember(state.sessionRenderRevision) { mutableIntStateOf(0) }
+                var prevItemCount by remember(state.sessionRenderRevision) { mutableIntStateOf(visibleItems.size) }
+
+                LaunchedEffect(isNearBottom) {
+                    if (isNearBottom) unseenUpdates = 0
+                }
 
                 // Instant jump to bottom whenever a session finishes loading/restoring (no fast-scroll blur).
                 LaunchedEffect(state.sessionRenderRevision) {
+                    unseenUpdates = 0
+                    prevItemCount = visibleItems.size
                     if (totalRowCount > 0) {
                         listState.scrollToItem(totalRowCount - 1)
                     }
                 }
 
-                // During live streaming, gently follow the bottom only if the user is already near the bottom.
+                // During live streaming, follow the bottom ONLY when the user is already near the bottom;
+                // when scrolled up, preserve scroll position and count incoming updates for the jump chip.
                 val lastItemTail = (visibleItems.lastOrNull() as? TimelineItem.Chat)?.body?.length ?: 0
-                LaunchedEffect(visibleItems.size, lastItemTail) {
-                    if (totalRowCount > 0) {
-                        val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                        val nearBottom = lastVisibleIdx < 0 || lastVisibleIdx >= totalRowCount - 3
-                        if (nearBottom) {
-                            listState.scrollToItem(totalRowCount - 1)
-                        }
+                LaunchedEffect(visibleItems.size, lastItemTail, state.isGenerating) {
+                    if (visibleItems.size > prevItemCount && !isNearBottom) {
+                        unseenUpdates += (visibleItems.size - prevItemCount)
+                    }
+                    prevItemCount = visibleItems.size
+                    if (totalRowCount > 0 && isNearBottom) {
+                        listState.scrollToItem(totalRowCount - 1)
                     }
                 }
 
-                val canSend = state.sessionId != null && state.isConnected
+                val canSend = (state.sessionId != null && state.isConnected) || state.url.isNotBlank()
                 val pttScale by animateFloatAsState(
                     targetValue = if (state.isListening) 1.14f else 1f,
                     label = "pttScale",
@@ -1479,6 +1603,63 @@ fun RedstartApp(
                                     )
                                 }
                             }
+                            if (state.isGenerating) {
+                                item(key = "live_working_indicator") {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Text(
+                                                text = state.activityLabel ?: "Working…",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!isNearBottom && totalRowCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 10.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    unseenUpdates = 0
+                                    scope.launch {
+                                        if (totalRowCount > 0) {
+                                            listState.animateScrollToItem(totalRowCount - 1)
+                                        }
+                                    }
+                                },
+                        ) {
+                            Text(
+                                text = if (unseenUpdates > 0) {
+                                    "↓ View latest ${if (unseenUpdates == 1) "update" else "$unseenUpdates updates"}"
+                                } else {
+                                    "↓ Jump to latest"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
                         }
                     }
                 }
@@ -1529,6 +1710,8 @@ fun RedstartApp(
                         rawAudioPromptsEnabled = state.rawAudioPromptsEnabled,
                         volumeKeyPttEnabled = state.volumeKeyPttEnabled,
                         mediaButtonEnabled = state.mediaButtonEnabled,
+                        pttAutoSendEnabled = state.pttAutoSendEnabled,
+                        enterToSendEnabled = state.enterToSendEnabled,
                         agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
                         isSpeaking = state.isSpeaking,
                         onToggleVoiceReplies = vm::toggleVoiceReplies,
@@ -1536,6 +1719,8 @@ fun RedstartApp(
                         onRawAudioChange = vm::setRawAudioPromptsEnabled,
                         onVolumeKeyPttChange = vm::setVolumeKeyPttEnabled,
                         onMediaButtonChange = vm::setMediaButtonEnabled,
+                        onPttAutoSendChange = vm::setPttAutoSendEnabled,
+                        onEnterToSendChange = vm::setEnterToSendEnabled,
                         onStopSpeaking = vm::stopSpeaking,
                         onOpenVoiceSettings = { showVoiceSettingsSheet = true },
                         onDismiss = { showSessionAudioSheet = false },
@@ -1569,6 +1754,35 @@ fun RedstartApp(
                         onSpeechPitchChange = vm::setSpeechPitch,
                         onPreview = vm::previewVoice,
                         onDismiss = { showVoiceSettingsSheet = false },
+                    )
+                }
+
+                if (showSchedulesSheet) {
+                    SchedulesBottomSheet(
+                        schedules = state.schedules,
+                        availableAgents = state.availableAgents,
+                        defaultAgentId = state.activeAgentId,
+                        defaultCwd = state.cwd,
+                        knownCwds = knownCwds,
+                        errorMessage = state.scheduleError,
+                        onRefresh = vm::refreshSchedules,
+                        onSave = vm::saveSchedule,
+                        onToggleEnabled = { task, enabled ->
+                            vm.saveSchedule(
+                                id = task.id,
+                                name = task.name,
+                                prompt = task.prompt,
+                                cronExpr = task.cronExpr,
+                                agentId = task.agentId,
+                                cwd = task.cwd,
+                                reuseSession = task.reuseSession,
+                                enabled = enabled,
+                            )
+                        },
+                        onRunNow = vm::runScheduleNow,
+                        onDelete = vm::deleteSchedule,
+                        onOpenSession = vm::selectSessionById,
+                        onDismiss = { showSchedulesSheet = false },
                     )
                 }
 
@@ -1640,7 +1854,7 @@ fun RedstartApp(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { promptInput = "${cmd.name} " }
+                                        .clickable { vm.updateComposerDraft("${cmd.name} ") }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1722,11 +1936,28 @@ fun RedstartApp(
                 val gitBranchChip = state.gitStatus?.takeIf { it.isRepo && !it.branch.isNullOrBlank() }?.let { g ->
                     if (g.files.isNotEmpty()) "${g.branch}* ${g.files.size}" else g.branch
                 }
+                val planSteps = state.planSteps
+                val planDoneCount = remember(planSteps) {
+                    planSteps.count { it.status == "completed" || it.status == "done" }
+                }
+                val planAllDone = planSteps.isNotEmpty() && planDoneCount == planSteps.size
+                var planVisibleOverride by remember(state.sessionId, planAllDone) { mutableStateOf<Boolean?>(null) }
+                val showPlanCard = planSteps.isNotEmpty() && (planVisibleOverride ?: !planAllDone)
+                val planBadgeLabel = if (planSteps.isNotEmpty()) {
+                    if (planAllDone) "✓ Plan $planDoneCount/${planSteps.size}" else "Plan $planDoneCount/${planSteps.size}"
+                } else {
+                    null
+                }
                 val hasStatusStrip = statusActivity != null ||
+                    planBadgeLabel != null ||
                     state.configOptions.isNotEmpty() ||
                     state.usedTokens != null ||
                     gitBranchChip != null
                 val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
+
+                if (showPlanCard) {
+                    PlanTrackerBanner(planSteps)
+                }
 
                 Surface(
                     shape = RoundedCornerShape(22.dp),
@@ -1849,6 +2080,10 @@ fun RedstartApp(
                                             vm.refreshWorkspace()
                                             showWorkspaceSheet = true
                                         },
+                                        planBadgeLabel = planBadgeLabel,
+                                        planVisible = showPlanCard,
+                                        planAllDone = planAllDone,
+                                        onTogglePlan = { planVisibleOverride = !showPlanCard },
                                     )
                                     HorizontalDivider(
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -1871,10 +2106,23 @@ fun RedstartApp(
                                         )
                                     }
 
+                                    val sendCurrentDraft = {
+                                        if (canSend && (promptInput.isNotBlank() || hasAttachments)) {
+                                            vm.sendPrompt(promptInput)
+                                            vm.updateComposerDraft("")
+                                        }
+                                    }
                                     TextField(
                                         value = promptInput,
-                                        onValueChange = { promptInput = it },
+                                        onValueChange = vm::updateComposerDraft,
                                         maxLines = 4,
+                                        keyboardOptions = KeyboardOptions(
+                                            capitalization = KeyboardCapitalization.Sentences,
+                                            imeAction = if (state.enterToSendEnabled) ImeAction.Send else ImeAction.Default,
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onSend = { sendCurrentDraft() },
+                                        ),
                                         placeholder = {
                                             Text(
                                                 if (state.isGenerating) {
@@ -1893,7 +2141,20 @@ fun RedstartApp(
                                             unfocusedIndicatorColor = Color.Transparent,
                                             disabledIndicatorColor = Color.Transparent,
                                         ),
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .onPreviewKeyEvent { ev ->
+                                                if (state.enterToSendEnabled &&
+                                                    ev.type == KeyEventType.KeyDown &&
+                                                    (ev.key == Key.Enter || ev.key == Key.NumPadEnter) &&
+                                                    !ev.isShiftPressed
+                                                ) {
+                                                    sendCurrentDraft()
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            },
                                     )
                                 }
                             }
@@ -1913,7 +2174,7 @@ fun RedstartApp(
                                             .size(86.dp)
                                             .clickable(enabled = canSend) {
                                                 vm.sendPrompt(promptInput)
-                                                promptInput = ""
+                                                vm.updateComposerDraft("")
                                             },
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -1980,7 +2241,7 @@ fun RedstartApp(
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     vm.startPushToTalk(
                                                         draftPrefix = promptInput,
-                                                        onSent = { promptInput = "" },
+                                                        onSent = { vm.updateComposerDraft("") },
                                                     )
                                                     val up = waitForUpOrCancellation()
                                                     if (up != null) {
@@ -2012,4 +2273,72 @@ fun RedstartApp(
             }
         }
     }
+}
+
+private val PanelRightOpenIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "PanelRightOpen",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        val stroke = SolidColor(Color.Black)
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(5f, 3f)
+            horizontalLineTo(19f)
+            quadTo(21f, 3f, 21f, 5f)
+            verticalLineTo(19f)
+            quadTo(21f, 21f, 19f, 21f)
+            horizontalLineTo(5f)
+            quadTo(3f, 21f, 3f, 19f)
+            verticalLineTo(5f)
+            quadTo(3f, 3f, 5f, 3f)
+            close()
+            moveTo(15f, 3f)
+            verticalLineTo(21f)
+            moveTo(10f, 15f)
+            lineTo(7f, 12f)
+            lineTo(10f, 9f)
+        }
+    }.build()
+}
+
+private val PanelRightCloseIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "PanelRightClose",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        val stroke = SolidColor(Color.Black)
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(5f, 3f)
+            horizontalLineTo(19f)
+            quadTo(21f, 3f, 21f, 5f)
+            verticalLineTo(19f)
+            quadTo(21f, 21f, 19f, 21f)
+            horizontalLineTo(5f)
+            quadTo(3f, 21f, 3f, 19f)
+            verticalLineTo(5f)
+            quadTo(3f, 3f, 5f, 3f)
+            close()
+            moveTo(15f, 3f)
+            verticalLineTo(21f)
+            moveTo(8f, 9f)
+            lineTo(11f, 12f)
+            lineTo(8f, 15f)
+        }
+    }.build()
 }

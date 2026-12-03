@@ -4,6 +4,8 @@
 
 ## Why Redstart?
 
+The name **Redstart** comes from the songbird known for its bright flame-orange tail—from Old English *rēadsteort* (*steort* = **"tail"**), a nod to running privately over your **Tailscale tailnet** with zero third-party cloud relays.
+
 - **Zero third-party relays:** Everything stays private on your Tailnet via `127.0.0.1` + `tailscale serve`.
 - **Voice-first mobile UX:** Hold-to-talk Push-to-Talk input with live partial transcripts and streaming sentence-by-sentence Android TTS replies (with Markdown and code blocks stripped automatically).
 - **Agent-agnostic ACP:** Defaults to `agy acp`, and works with any stdio ACP agent (Claude Code, Codex, Gemini CLI, OpenCode, Goose, etc.).

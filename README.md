@@ -9,9 +9,13 @@
 
 **Tailscale-native ACP host server, Web UI, and Android Jetpack Compose client powered by Rust and UniFFI.**
 
-[Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
+[Website](https://redstart.westness.cc) · [Setup Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started) · [Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
 
-Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdio ACP server) from your Android phone over your private Tailscale tailnet—no third-party cloud relays, no SSH terminal juggling.
+Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdio ACP server) from your browser or Android phone over your private Tailscale tailnet—no third-party cloud relays, no SSH terminal juggling.
+
+## Why "Redstart"?
+
+A **redstart** is a small songbird known for its bright flame-orange tail. Its name comes from Old English *rēadsteort* (*steort* = **"tail"**)—a nod to staying privately connected to your workstation over your **Tailscale tailnet** with zero cloud relays.
 
 ## Workspace Layout
 
@@ -23,16 +27,18 @@ Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdi
 
 ## Quick Start (Redstart Server)
 
+> Looking for a complete step-by-step guide (Tailscale MagicDNS & HTTPS setup, `systemd --user` daemon, multi-agent discovery, and troubleshooting)? See the full **[Getting Started Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started)**.
+
 ```bash
-cargo install --path crates/redstart-server
-redstart-server --bind 127.0.0.1:9123 --cwd ~/source/repos -- agy acp
-tailscale serve --bg --set-path /acp http://127.0.0.1:9123
+cargo install --git https://github.com/bradwestness/redstart redstart-server
+redstart-server --bind 127.0.0.1:9123 --cwd ~/source/repos
+tailscale serve --bg --https=8444 http://127.0.0.1:9123
 
 # Print a cross-platform terminal QR code (auto-detects your Tailscale MagicDNS URL)
 redstart-server pair --cwd ~/source/repos
 
-# Or open the built-in branded QR page (with embedded Redstart logo) in your browser:
-# http://127.0.0.1:9123/pair  (or https://<your-node>.ts.net/acp/pair)
+# Open the built-in Web UI (or /pair for a branded QR page):
+# https://<your-node>.ts.net:8444/  (or http://127.0.0.1:9123/)
 ```
 
 ## Generating Kotlin UniFFI Bindings & Building the Android Library

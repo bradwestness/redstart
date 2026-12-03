@@ -1,11 +1,12 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -224,6 +225,300 @@ impl InitCache {
     }
 }
 
+/// Snapshot of an in-flight ACP prompt turn tracked on the server so reconnecting Web/Mobile
+/// clients immediately recover live working/thinking status after refresh or backgrounding.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ActiveTurnInfo {
+    pub session_id: String,
+    pub label: String,
+    pub started_at: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveTurnEntry {
+    prompt_ids: Vec<Value>,
+    label: String,
+    started_at: u64,
+}
+
+#[derive(Clone, Default)]
+struct ActiveTurnTracker {
+    inner: Arc<Mutex<HashMap<String, ActiveTurnEntry>>>,
+    loading_sessions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
+}
+
+impl ActiveTurnTracker {
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+
+    fn observe_stdin_line(&self, line: &str) {
+        if !line.contains("\"session/prompt\"")
+            && !line.contains("\"session/cancel\"")
+            && !line.contains("\"session/load\"")
+        {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let Some(method) = value.get("method").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(session_id) = value
+            .get("params")
+            .and_then(|p| p.get("sessionId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+
+        if method == "session/load" {
+            let id = value.get("id").cloned().unwrap_or(Value::Null);
+            let mut loads = self
+                .loading_sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ids = loads.entry(session_id.to_owned()).or_default();
+            if !id.is_null() && !ids.contains(&id) {
+                ids.push(id);
+            }
+            return;
+        }
+
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match method {
+            "session/prompt" => {
+                let id = value.get("id").cloned().unwrap_or(Value::Null);
+                let entry = guard
+                    .entry(session_id.to_owned())
+                    .or_insert_with(|| ActiveTurnEntry {
+                        prompt_ids: Vec::new(),
+                        label: "Thinking…".to_owned(),
+                        started_at: Self::now_secs(),
+                    });
+                if !id.is_null() && !entry.prompt_ids.contains(&id) {
+                    entry.prompt_ids.push(id);
+                }
+                "Thinking…".clone_into(&mut entry.label);
+            }
+            "session/cancel" => {
+                if let Some(entry) = guard.get_mut(session_id) {
+                    "Stopping…".clone_into(&mut entry.label);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn observe_stdout_notification(&self, method: &str, value: &Value) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match method {
+            "session/update" => {
+                let Some(params) = value.get("params") else {
+                    return;
+                };
+                let Some(sid) = params.get("sessionId").and_then(Value::as_str) else {
+                    return;
+                };
+                let Some(entry) = guard.get_mut(sid) else {
+                    return;
+                };
+                let Some(update) = params.get("update") else {
+                    return;
+                };
+                let kind = update
+                    .get("sessionUpdate")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match kind {
+                    "agent_thought_chunk" => "Thinking…".clone_into(&mut entry.label),
+                    "agent_message_chunk" => "Responding…".clone_into(&mut entry.label),
+                    "tool_call" | "tool_call_update" => {
+                        let status = update
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("in_progress");
+                        if matches!(status, "completed" | "failed" | "error") {
+                            "Working…".clone_into(&mut entry.label);
+                        } else {
+                            let title = update
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool");
+                            let short: String = title.chars().take(32).collect();
+                            entry.label = format!("Running {short}…");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "session/request_permission" => {
+                if let Some(sid) = value
+                    .get("params")
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(Value::as_str)
+                    && let Some(entry) = guard.get_mut(sid)
+                {
+                    "Waiting for input…".clone_into(&mut entry.label);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn observe_stdout_line(&self, line: &str) {
+        let has_active = {
+            !self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        };
+        let has_loading = {
+            !self
+                .loading_sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        };
+        if !has_active && !has_loading {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+
+        if value.get("method").is_none()
+            && let Some(resp_id) = value.get("id")
+            && has_loading
+        {
+            let mut loads = self
+                .loading_sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loads.retain(|_, ids| {
+                ids.retain(|id| id != resp_id);
+                !ids.is_empty()
+            });
+        }
+        if !has_active {
+            return;
+        }
+
+        if let Some(method) = value.get("method").and_then(Value::as_str) {
+            self.observe_stdout_notification(method, &value);
+            return;
+        }
+
+        // JSON-RPC response: check if it resolves a tracked `session/prompt` request.
+        let id = value.get("id");
+        let has_stop_reason = value
+            .get("result")
+            .and_then(|r| r.get("stopReason"))
+            .and_then(Value::as_str)
+            .is_some();
+
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut matched_by_id = false;
+        if let Some(resp_id) = id {
+            guard.retain(|_, entry| {
+                if let Some(pos) = entry.prompt_ids.iter().position(|p| p == resp_id) {
+                    matched_by_id = true;
+                    entry.prompt_ids.remove(pos);
+                    return !entry.prompt_ids.is_empty();
+                }
+                true
+            });
+        }
+        if !matched_by_id && has_stop_reason && guard.len() == 1 {
+            guard.clear();
+        }
+    }
+
+    fn snapshot(&self) -> Vec<ActiveTurnInfo> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .iter()
+            .map(|(session_id, entry)| ActiveTurnInfo {
+                session_id: session_id.clone(),
+                label: entry.label.clone(),
+                started_at: entry.started_at,
+            })
+            .collect()
+    }
+
+    fn is_loading_session(&self, session_id: &str) -> bool {
+        self.loading_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(session_id)
+    }
+
+    fn has_active_turn(&self, session_id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(session_id)
+    }
+
+    /// Prevents `session/load` from being forwarded to an ACP subprocess while that session
+    /// already has an in-flight `session/prompt` turn (some ACP agents such as `agy acp`
+    /// treat `session/load` on an active session as a force-cancel/reset). Returns a synthetic
+    /// JSON-RPC success response so clients can hydrate from cached/persisted history without
+    /// interrupting the running turn.
+    fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
+        if !line.contains("\"session/load\"") {
+            return None;
+        }
+        let value = serde_json::from_str::<Value>(line).ok()?;
+        if value.get("method").and_then(Value::as_str) != Some("session/load") {
+            return None;
+        }
+        let session_id = value
+            .get("params")
+            .and_then(|p| p.get("sessionId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())?;
+        if !self.has_active_turn(session_id) {
+            return None;
+        }
+        let id = value.get("id")?.clone();
+        serde_json::to_string(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "_redstartActiveTurn": true }
+        }))
+        .ok()
+    }
+
+    fn reset(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.loading_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
 /// Handle to a supervised, persistent ACP stdio subprocess.
 #[derive(Clone)]
 pub struct AgentHandle {
@@ -233,6 +528,7 @@ pub struct AgentHandle {
     shutdown_tx: watch::Sender<bool>,
     init_cache: InitCache,
     replay_ring: EventRingBuffer,
+    active_turns: ActiveTurnTracker,
 }
 
 impl AgentHandle {
@@ -245,6 +541,7 @@ impl AgentHandle {
         let running = Arc::new(AtomicBool::new(false));
         let init_cache = InitCache::default();
         let replay_ring = EventRingBuffer::default();
+        let active_turns = ActiveTurnTracker::default();
 
         let handle = Self {
             stdin_tx: stdin_tx.clone(),
@@ -253,6 +550,7 @@ impl AgentHandle {
             shutdown_tx,
             init_cache: init_cache.clone(),
             replay_ring: replay_ring.clone(),
+            active_turns: active_turns.clone(),
         };
 
         tokio::spawn(supervise_agent(
@@ -266,6 +564,7 @@ impl AgentHandle {
             shutdown_rx,
             init_cache,
             replay_ring,
+            active_turns,
         ));
 
         handle
@@ -289,6 +588,25 @@ impl AgentHandle {
         self.replay_ring.latest_seq()
     }
 
+    /// Returns currently in-flight prompt turns for this agent process.
+    #[must_use]
+    pub fn active_turns(&self) -> Vec<ActiveTurnInfo> {
+        self.active_turns.snapshot()
+    }
+
+    /// Returns whether `session_id` currently has an in-flight `session/load` replay.
+    #[must_use]
+    pub fn is_loading_session(&self, session_id: &str) -> bool {
+        self.active_turns.is_loading_session(session_id)
+    }
+
+    /// Short-circuits `session/load` requests for sessions that currently have an active
+    /// in-flight prompt turn so switching tabs/sessions never cancels running agent work.
+    #[must_use]
+    pub fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
+        self.active_turns.try_handle_active_session_load(line)
+    }
+
     /// Sends a single NDJSON-safe JSON-RPC line to the ACP child process's stdin.
     pub async fn send_line(&self, line: String) -> Result<()> {
         if line.contains('\n') || line.contains('\r') {
@@ -296,6 +614,7 @@ impl AgentHandle {
                 "refusing to write multi-line payload to NDJSON ACP stdin"
             ));
         }
+        self.active_turns.observe_stdin_line(&line);
         self.stdin_tx
             .send(line)
             .await
@@ -341,6 +660,7 @@ async fn supervise_agent(
     mut shutdown_rx: watch::Receiver<bool>,
     init_cache: InitCache,
     replay_ring: EventRingBuffer,
+    active_turns: ActiveTurnTracker,
 ) {
     let terminal_mgr = TerminalManager::default();
     loop {
@@ -349,6 +669,7 @@ async fn supervise_agent(
         }
 
         init_cache.reset();
+        active_turns.reset();
 
         match run_once(
             &command,
@@ -361,6 +682,7 @@ async fn supervise_agent(
             &mut shutdown_rx,
             &init_cache,
             &replay_ring,
+            &active_turns,
             &terminal_mgr,
         )
         .await
@@ -371,6 +693,7 @@ async fn supervise_agent(
 
         running.store(false, Ordering::Relaxed);
         init_cache.reset();
+        active_turns.reset();
         terminal_mgr.kill_all().await;
         drain_stale_stdin(&stdin_rx).await;
 
@@ -464,6 +787,7 @@ async fn run_once(
     shutdown_rx: &mut watch::Receiver<bool>,
     init_cache: &InitCache,
     replay_ring: &EventRingBuffer,
+    active_turns: &ActiveTurnTracker,
     terminal_mgr: &TerminalManager,
 ) -> Result<()> {
     let mut cmd = Command::new(command);
@@ -514,6 +838,7 @@ async fn run_once(
     let stdout_sender = stdout_tx.clone();
     let stdout_init_cache = init_cache.clone();
     let stdout_replay_ring = replay_ring.clone();
+    let stdout_active_turns = active_turns.clone();
     let stdout_term_mgr = terminal_mgr.clone();
     let stdout_stdin_tx = stdin_tx.clone();
     let mut stdout_task = tokio::spawn(async move {
@@ -538,6 +863,7 @@ async fn run_once(
                 continue;
             }
             stdout_init_cache.observe_stdout_line(&line);
+            stdout_active_turns.observe_stdout_line(&line);
             let seq = stdout_replay_ring.record_if_session_update(&line);
             let _ = stdout_sender.send(OutboundFrame { seq, line });
         }
@@ -672,5 +998,61 @@ mod tests {
         assert_eq!(replayed.len(), 2);
         assert_eq!(replayed[0], (2, u2.to_owned()));
         assert_eq!(replayed[1], (3, u3.to_owned()));
+    }
+
+    #[test]
+    fn active_turn_tracker_tracks_prompt_updates_and_completion() {
+        let tracker = ActiveTurnTracker::default();
+        tracker.observe_stdin_line(
+            r#"{"jsonrpc":"2.0","id":42,"method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
+        );
+        let snap = tracker.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].session_id, "s-1");
+        assert_eq!(snap[0].label, "Thinking…");
+
+        tracker.observe_stdout_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call","title":"cargo test","status":"in_progress"}}}"#,
+        );
+        assert_eq!(tracker.snapshot()[0].label, "Running cargo test…");
+
+        tracker.observe_stdout_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}}}"#,
+        );
+        assert_eq!(tracker.snapshot()[0].label, "Responding…");
+
+        tracker
+            .observe_stdout_line(r#"{"jsonrpc":"2.0","id":42,"result":{"stopReason":"end_turn"}}"#);
+        assert_eq!(tracker.snapshot().len(), 0);
+    }
+
+    #[test]
+    fn short_circuits_session_load_while_turn_is_active_and_allows_after_completion() {
+        let tracker = ActiveTurnTracker::default();
+        let load_req =
+            r#"{"jsonrpc":"2.0","id":7,"method":"session/load","params":{"sessionId":"s-active"}}"#;
+        // Idle session: should forward normally.
+        assert!(tracker.try_handle_active_session_load(load_req).is_none());
+
+        // Start a prompt on s-active: session/load MUST be short-circuited.
+        tracker.observe_stdin_line(
+            r#"{"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{"sessionId":"s-active","prompt":[]}}"#,
+        );
+        let resp = tracker
+            .try_handle_active_session_load(load_req)
+            .expect("active session/load should short-circuit");
+        let parsed: Value = serde_json::from_str(&resp).expect("valid JSON");
+        assert_eq!(parsed["id"], 7);
+        assert_eq!(parsed["result"]["_redstartActiveTurn"], true);
+
+        // Other idle sessions still forward normally.
+        let other_load =
+            r#"{"jsonrpc":"2.0","id":8,"method":"session/load","params":{"sessionId":"s-other"}}"#;
+        assert!(tracker.try_handle_active_session_load(other_load).is_none());
+
+        // Once the prompt finishes, session/load forwards normally again.
+        tracker
+            .observe_stdout_line(r#"{"jsonrpc":"2.0","id":10,"result":{"stopReason":"end_turn"}}"#);
+        assert!(tracker.try_handle_active_session_load(load_req).is_none());
     }
 }

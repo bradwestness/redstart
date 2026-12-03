@@ -153,9 +153,52 @@ data class ClientStateUi(
     val lastSessionsByAgent: Map<String, String>,
 )
 
+data class ScheduledTaskUi(
+    val id: String,
+    val name: String,
+    val prompt: String,
+    val cronExpr: String,
+    val agentId: String?,
+    val cwd: String,
+    val reuseSession: Boolean,
+    val enabled: Boolean,
+    val lastRunAt: Long?,
+    val lastStatus: String?,
+    val lastError: String?,
+    val lastSessionId: String?,
+    val lastPreview: String?,
+    val nextRunAt: Long?,
+)
+
 /**
  * Lightweight HTTP client querying `redstart-server`'s workspace and `/host/stats` endpoints.
  */
+data class ActiveTurnUi(
+    val agentId: String,
+    val sessionId: String,
+    val label: String,
+    val startedAt: Long,
+)
+
+data class PersistedEventUi(
+    val itemKey: String,
+    val kind: String,
+    val toolCallId: String?,
+    val title: String?,
+    val toolKind: String?,
+    val status: String?,
+    val thought: String,
+    val body: String,
+    val rawJson: String?,
+)
+
+data class SessionHistoryUi(
+    val sessionId: String,
+    val items: List<PersistedEventUi>,
+    val planJson: String?,
+    val activeTurn: ActiveTurnUi?,
+)
+
 object WorkspaceClient {
     fun fetchGitStatus(wsUrl: String, token: String?, cwd: String): GitStatusUi? {
         val qs = "cwd=${enc(cwd)}"
@@ -396,6 +439,153 @@ object WorkspaceClient {
     fun fetchRawMedia(wsUrl: String, token: String?, cwd: String, path: String): ByteArray? {
         val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
         return getBytes(wsUrl, token, "/workspace/raw", qs)
+    }
+
+    fun fetchSchedules(wsUrl: String, token: String?): List<ScheduledTaskUi>? {
+        val arr = getJsonArray(wsUrl, token, "/api/schedules", "") ?: return null
+        return buildList {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { parseScheduledTask(it) }?.let(::add)
+            }
+        }
+    }
+
+    fun saveSchedule(
+        wsUrl: String,
+        token: String?,
+        id: String?,
+        name: String,
+        prompt: String,
+        cronExpr: String,
+        agentId: String?,
+        cwd: String,
+        reuseSession: Boolean,
+        enabled: Boolean,
+    ): Result<ScheduledTaskUi> {
+        val body = JSONObject().apply {
+            if (!id.isNullOrBlank()) put("id", id)
+            put("name", name)
+            put("prompt", prompt)
+            put("cron_expr", cronExpr)
+            if (!agentId.isNullOrBlank()) put("agent_id", agentId)
+            put("cwd", cwd)
+            put("reuse_session", reuseSession)
+            put("enabled", enabled)
+        }.toString()
+        val res = postJsonResult(wsUrl, token, "/api/schedules", body)
+        return res.mapCatching { json ->
+            parseScheduledTask(json) ?: error("Invalid schedule response")
+        }
+    }
+
+    fun deleteSchedule(wsUrl: String, token: String?, id: String): Boolean {
+        val encoded = enc(id)
+        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, "/api/schedules/$encoded")) {
+            var authRejected = false
+            val ok = runCatching {
+                val conn = (URL(base).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "DELETE"
+                    connectTimeout = 3500
+                    readTimeout = 4500
+                    instanceFollowRedirects = false
+                    if (!token.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code == 401 || code == 403) {
+                        authRejected = true
+                        return@runCatching false
+                    }
+                    code in 200..299
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+            if (authRejected) return false
+        }
+        return false
+    }
+
+    fun runScheduleNow(wsUrl: String, token: String?, id: String): Result<ScheduledTaskUi> {
+        val encoded = enc(id)
+        val res = postJsonResult(wsUrl, token, "/api/schedules/$encoded/run", "{}")
+        return res.mapCatching { json ->
+            parseScheduledTask(json) ?: error("Invalid schedule response")
+        }
+    }
+
+    private fun parseScheduledTask(o: JSONObject): ScheduledTaskUi? {
+        val id = o.optString("id")
+        if (id.isBlank()) return null
+        fun optStr(key: String): String? = if (o.isNull(key)) null else o.optString(key).takeIf { it.isNotBlank() }
+        fun optLongOrNull(key: String): Long? = if (o.isNull(key)) null else o.optLong(key, -1L).takeIf { it >= 0L }
+        return ScheduledTaskUi(
+            id = id,
+            name = o.optString("name", id),
+            prompt = o.optString("prompt", ""),
+            cronExpr = o.optString("cron_expr", ""),
+            agentId = optStr("agent_id"),
+            cwd = o.optString("cwd", ""),
+            reuseSession = o.optBoolean("reuse_session", false),
+            enabled = o.optBoolean("enabled", true),
+            lastRunAt = optLongOrNull("last_run_at"),
+            lastStatus = optStr("last_status"),
+            lastError = optStr("last_error"),
+            lastSessionId = optStr("last_session_id"),
+            lastPreview = optStr("last_preview"),
+            nextRunAt = optLongOrNull("next_run_at"),
+        )
+    }
+
+    private fun postJsonResult(wsUrl: String, token: String?, endpoint: String, body: String): Result<JSONObject> {
+        var lastError = "Request failed"
+        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            var authRejected = false
+            val attempt = runCatching {
+                val conn = (URL(base).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 3500
+                    readTimeout = 4500
+                    instanceFollowRedirects = false
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    if (!token.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                }
+                try {
+                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    if (code == 401 || code == 403) {
+                        authRejected = true
+                        lastError = "Unauthorized ($code)"
+                        return@runCatching null
+                    }
+                    if (code !in 200..299) {
+                        val errText = runCatching {
+                            conn.errorStream?.use { readBounded(it, 4096) }?.let { String(it, Charsets.UTF_8) }
+                        }.getOrNull()?.trim()
+                        lastError = errText?.takeIf { it.isNotEmpty() } ?: "HTTP $code"
+                        if (code == 400) {
+                            authRejected = true // Don't retry validation errors on alternate paths
+                        }
+                        return@runCatching null
+                    }
+                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }
+                        ?: return@runCatching null
+                    JSONObject(String(raw, Charsets.UTF_8))
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (attempt != null) return Result.success(attempt)
+            if (authRejected) break
+        }
+        return Result.failure(IllegalStateException(lastError))
     }
 
     fun fetchHostStats(wsUrl: String, token: String?, cwd: String): HostStatsUi? {
@@ -651,6 +841,69 @@ object WorkspaceClient {
             if (authRejected) return null
         }
         return null
+    }
+
+    fun fetchSessionHistory(wsUrl: String, token: String?, sessionId: String): SessionHistoryUi? {
+        if (sessionId.isBlank()) return null
+        val endpoint = "/api/sessions/${enc(sessionId)}/history"
+        val obj = getJson(wsUrl, token, endpoint, "") ?: return null
+        val arr = obj.optJSONArray("items")
+        val items = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val kind = item.optString("kind").takeIf { it.isNotBlank() } ?: continue
+                    add(
+                        PersistedEventUi(
+                            itemKey = item.optString("item_key", "$kind-$i"),
+                            kind = kind,
+                            toolCallId = item.optString("tool_call_id").takeIf { it.isNotBlank() },
+                            title = item.optString("title").takeIf { it.isNotBlank() },
+                            toolKind = item.optString("tool_kind").takeIf { it.isNotBlank() },
+                            status = item.optString("status").takeIf { it.isNotBlank() },
+                            thought = item.optString("thought", ""),
+                            body = item.optString("body", ""),
+                            rawJson = item.optString("raw_json").takeIf { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+        }
+        val activeObj = obj.optJSONObject("active_turn")
+        val activeTurn = activeObj?.let {
+            val sid = it.optString("session_id").ifBlank { sessionId }
+            ActiveTurnUi(
+                agentId = "",
+                sessionId = sid,
+                label = it.optString("label", "Working…"),
+                startedAt = it.optLong("started_at", 0L),
+            )
+        }
+        val planJson = obj.optString("plan_json").takeIf { it.isNotBlank() && it != "null" }
+        return SessionHistoryUi(
+            sessionId = obj.optString("session_id", sessionId),
+            items = items,
+            planJson = planJson,
+            activeTurn = activeTurn,
+        )
+    }
+
+    fun fetchActiveTurns(wsUrl: String, token: String?): List<ActiveTurnUi>? {
+        val arr = getJsonArray(wsUrl, token, "/api/active-turns", "") ?: return null
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val sid = obj.optString("session_id").takeIf { it.isNotBlank() } ?: continue
+                add(
+                    ActiveTurnUi(
+                        agentId = obj.optString("agent_id", ""),
+                        sessionId = sid,
+                        label = obj.optString("label", "Working…"),
+                        startedAt = obj.optLong("started_at", 0L),
+                    ),
+                )
+            }
+        }
     }
 
     private fun getJson(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONObject? {

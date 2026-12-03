@@ -132,9 +132,75 @@ private val RedstartTypography = Typography(
     ),
 )
 
+private data class AgentAccent(
+    val darkPrimary: Color,
+    val darkPrimaryContainer: Color,
+    val darkOnPrimaryContainer: Color,
+    val lightPrimary: Color,
+    val lightPrimaryContainer: Color,
+    val lightOnPrimaryContainer: Color,
+)
+
+private fun agentAccentFor(agentId: String?): AgentAccent? {
+    val raw = agentId?.trim()?.lowercase().orEmpty()
+    if (raw.isEmpty()) return null
+    return when {
+        "qwen" in raw -> AgentAccent(
+            darkPrimary = Color(0xFF8B5CF6),
+            darkPrimaryContainer = Color(0xFF2E1A5C),
+            darkOnPrimaryContainer = Color(0xFFEDE9FE),
+            lightPrimary = Color(0xFF7C3AED),
+            lightPrimaryContainer = Color(0xFFEDE9FE),
+            lightOnPrimaryContainer = Color(0xFF3B0764),
+        )
+        "claude" in raw -> AgentAccent(
+            darkPrimary = Color(0xFFD97757),
+            darkPrimaryContainer = Color(0xFF4B2418),
+            darkOnPrimaryContainer = Color(0xFFFFE0D6),
+            lightPrimary = Color(0xFFC4623E),
+            lightPrimaryContainer = Color(0xFFFFE8DF),
+            lightOnPrimaryContainer = Color(0xFF4F1B08),
+        )
+        "codex" in raw -> AgentAccent(
+            darkPrimary = Color(0xFF10A37F),
+            darkPrimaryContainer = Color(0xFF0A3D30),
+            darkOnPrimaryContainer = Color(0xFFD1FAE5),
+            lightPrimary = Color(0xFF0D8A6A),
+            lightPrimaryContainer = Color(0xFFD1FAE5),
+            lightOnPrimaryContainer = Color(0xFF064E3B),
+        )
+        "gemini" in raw -> AgentAccent(
+            darkPrimary = Color(0xFF4285F4),
+            darkPrimaryContainer = Color(0xFF172C54),
+            darkOnPrimaryContainer = Color(0xFFDBEAFE),
+            lightPrimary = Color(0xFF2563EB),
+            lightPrimaryContainer = Color(0xFFDBEAFE),
+            lightOnPrimaryContainer = Color(0xFF1E3A8A),
+        )
+        "opencode" in raw -> AgentAccent(
+            darkPrimary = Color(0xFF06B6D4),
+            darkPrimaryContainer = Color(0xFF0B3B46),
+            darkOnPrimaryContainer = Color(0xFFCFFAFE),
+            lightPrimary = Color(0xFF0891B2),
+            lightPrimaryContainer = Color(0xFFCFFAFE),
+            lightOnPrimaryContainer = Color(0xFF164E63),
+        )
+        "goose" in raw -> AgentAccent(
+            darkPrimary = Color(0xFFEAB308),
+            darkPrimaryContainer = Color(0xFF453407),
+            darkOnPrimaryContainer = Color(0xFFFEF9C3),
+            lightPrimary = Color(0xFFCA8A04),
+            lightPrimaryContainer = Color(0xFFFEF9C3),
+            lightOnPrimaryContainer = Color(0xFF422006),
+        )
+        else -> null
+    }
+}
+
 @Composable
 fun RedstartTheme(
     preference: ThemePreference = ThemePreference.SYSTEM,
+    agentId: String? = null,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (preference) {
@@ -152,8 +218,30 @@ fun RedstartTheme(
         }
     }
 
+    val baseScheme = if (darkTheme) RedstartDarkColors else RedstartLightColors
+    val brand = agentAccentFor(agentId)
+    val colorScheme = if (brand == null) {
+        baseScheme
+    } else if (darkTheme) {
+        baseScheme.copy(
+            primary = brand.darkPrimary,
+            primaryContainer = brand.darkPrimaryContainer,
+            onPrimaryContainer = brand.darkOnPrimaryContainer,
+            secondaryContainer = brand.darkPrimaryContainer,
+            onSecondaryContainer = brand.darkOnPrimaryContainer,
+        )
+    } else {
+        baseScheme.copy(
+            primary = brand.lightPrimary,
+            primaryContainer = brand.lightPrimaryContainer,
+            onPrimaryContainer = brand.lightOnPrimaryContainer,
+            secondaryContainer = brand.lightPrimaryContainer,
+            onSecondaryContainer = brand.lightOnPrimaryContainer,
+        )
+    }
+
     MaterialTheme(
-        colorScheme = if (darkTheme) RedstartDarkColors else RedstartLightColors,
+        colorScheme = colorScheme,
         shapes = RedstartShapes,
         typography = RedstartTypography,
         content = content,

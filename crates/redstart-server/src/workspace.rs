@@ -8,7 +8,7 @@ use tokio::process::Command;
 
 const MAX_FILE_BYTES: usize = 128 * 1024;
 const MAX_RAW_MEDIA_BYTES: usize = 8 * 1024 * 1024;
-const DEFAULT_FILE_LIMIT: usize = 250;
+const DEFAULT_FILE_LIMIT: usize = 1000;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct GitFileChange {
@@ -336,7 +336,7 @@ pub async fn list_workspace_files(
     query: Option<&str>,
     limit: Option<usize>,
 ) -> WorkspaceFilesResponse {
-    let cap = limit.unwrap_or(DEFAULT_FILE_LIMIT).clamp(1, 1000);
+    let cap = limit.unwrap_or(DEFAULT_FILE_LIMIT).clamp(1, 2000);
     let q = query
         .map(str::trim)
         .filter(|s| !s.is_empty())

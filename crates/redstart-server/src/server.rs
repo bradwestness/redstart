@@ -2,19 +2,20 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
     PairingUri, normalize_inbound_message, parse_session_info_update, parse_session_text_delta,
-    parse_user_text_delta, try_handle_ping,
+    parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
+    try_handle_ping,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,12 +23,13 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OnceCell, broadcast};
 use tracing::{debug, info, warn};
 
-use crate::agent::AgentHandle;
-use crate::db::ServerDb;
+use crate::agent::{ActiveTurnInfo, AgentHandle};
+use crate::db::{PersistedSessionEvent, ServerDb, UpsertScheduledTask};
 use crate::git_graph::{git_commit_diff, git_history_graph};
-use crate::mcp::handle_mcp_request;
+use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, handle_mcp_request};
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
+use crate::scheduler::{SchedulerHandle, compute_next_run};
 use crate::web::{HTMX_JS, PICO_CSS, render_web_ui};
 use crate::workspace::{
     collect_host_stats, git_file_diff, git_status_summary, list_host_directories,
@@ -37,6 +39,8 @@ use crate::workspace::{
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
+static UPLOAD_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Shared application state for the HTTP/WebSocket server.
 #[derive(Clone)]
@@ -60,6 +64,7 @@ struct RouterState {
     app: AppState,
     phone_action_tx: broadcast::Sender<String>,
     db: Arc<OnceCell<ServerDb>>,
+    scheduler: SchedulerHandle,
     last_indexed_seq: Arc<AtomicU64>,
 }
 
@@ -93,17 +98,33 @@ struct UpsertMetaRequest {
     cwd: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct UpsertScheduleRequest {
+    id: Option<String>,
+    name: String,
+    prompt: String,
+    cron_expr: String,
+    agent_id: Option<String>,
+    cwd: Option<String>,
+    reuse_session: Option<bool>,
+    enabled: Option<bool>,
+}
+
 /// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, `/acp`, and `/acp/{agent}`,
 /// a JSON agent catalog on `/agents`, workspace & host inspection endpoints, a built-in MCP
 /// Streamable HTTP server on `/mcp`, a MASH + Pico CSS Web UI on `/` & `/ui`, server-owned `SQLite`
-/// metadata/search endpoints on `/api/meta` and `/api/search`, a JSON health check on `/healthz`,
-/// and branded pairing QR endpoints on `/pair` and `/pair.svg`.
+/// metadata/search/schedule endpoints on `/api/meta`, `/api/search`, and `/api/schedules`, a JSON
+/// health check on `/healthz`, and branded pairing QR endpoints on `/pair` and `/pair.svg`.
 pub fn build_router(state: AppState) -> Router {
     let (phone_action_tx, _) = broadcast::channel::<String>(32);
+    let db = Arc::new(OnceCell::new());
+    let scheduler =
+        SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
     let router_state = RouterState {
         app: state,
         phone_action_tx,
-        db: Arc::new(OnceCell::new()),
+        db,
+        scheduler,
         last_indexed_seq: Arc::new(AtomicU64::new(0)),
     };
     Router::new()
@@ -125,7 +146,22 @@ pub fn build_router(state: AppState) -> Router {
             "/acp/api/state",
             get(get_state_handler).post(update_state_handler),
         )
+        .route("/acp/api/active-turns", get(active_turns_handler))
+        .route(
+            "/acp/api/sessions/{id}/history",
+            get(session_history_handler),
+        )
+        .route(
+            "/acp/api/uploads",
+            post(upload_file_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .route("/acp/api/search", get(search_handler))
+        .route(
+            "/acp/api/schedules",
+            get(list_schedules_handler).post(upsert_schedule_handler),
+        )
+        .route("/acp/api/schedules/{id}", delete(delete_schedule_handler))
+        .route("/acp/api/schedules/{id}/run", post(run_schedule_handler))
         .route("/acp/mcp", post(mcp_handler))
         .route("/acp/workspace/git", get(workspace_git_handler))
         .route("/acp/workspace/history", get(workspace_history_handler))
@@ -149,7 +185,19 @@ pub fn build_router(state: AppState) -> Router {
             "/api/state",
             get(get_state_handler).post(update_state_handler),
         )
+        .route("/api/active-turns", get(active_turns_handler))
+        .route("/api/sessions/{id}/history", get(session_history_handler))
+        .route(
+            "/api/uploads",
+            post(upload_file_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .route("/api/search", get(search_handler))
+        .route(
+            "/api/schedules",
+            get(list_schedules_handler).post(upsert_schedule_handler),
+        )
+        .route("/api/schedules/{id}", delete(delete_schedule_handler))
+        .route("/api/schedules/{id}/run", post(run_schedule_handler))
         .route("/mcp", post(mcp_handler))
         .route("/workspace/git", get(workspace_git_handler))
         .route("/workspace/history", get(workspace_history_handler))
@@ -456,6 +504,76 @@ async fn agents_handler(
     Json(payload).into_response()
 }
 
+#[derive(Debug, Serialize)]
+struct SessionHistoryResponse {
+    session_id: String,
+    items: Vec<PersistedSessionEvent>,
+    plan_json: Option<String>,
+    active_turn: Option<ActiveTurnInfo>,
+}
+
+async fn session_history_handler(
+    State(state): State<RouterState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = get_or_init_db(&state.db).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let limit = query
+        .get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(500);
+    let all_events = match db.list_session_events(&session_id, limit).await {
+        Ok(list) => list,
+        Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+    };
+    let mut plan_json = db.latest_plan_json(&session_id).await.ok().flatten();
+    let mut items = Vec::with_capacity(all_events.len());
+    for ev in all_events {
+        if ev.kind == "plan" {
+            if plan_json.is_none() {
+                plan_json = ev.raw_json;
+            }
+        } else {
+            items.push(ev);
+        }
+    }
+    let active_turn = state
+        .app
+        .registry
+        .active_turns()
+        .into_iter()
+        .find(|t| t.session_id == session_id)
+        .map(|t| ActiveTurnInfo {
+            session_id: t.session_id,
+            label: t.label,
+            started_at: t.started_at,
+        });
+    Json(SessionHistoryResponse {
+        session_id,
+        items,
+        plan_json,
+        active_turn,
+    })
+    .into_response()
+}
+
+async fn active_turns_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(state.app.registry.active_turns()).into_response()
+}
+
 async fn mcp_handler(
     State(state): State<RouterState>,
     headers: HeaderMap,
@@ -483,16 +601,171 @@ async fn mcp_handler(
         .filter(|a| a.running)
         .map(|a| a.label)
         .collect();
-    match handle_mcp_request(
-        &payload,
-        &default_cwd,
+    let needs_db = payload.get("method").and_then(Value::as_str) == Some("tools/call")
+        && matches!(
+            payload
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str),
+            Some(
+                "list_schedules"
+                    | "save_schedule"
+                    | "delete_schedule"
+                    | "run_schedule"
+                    | "list_sessions"
+                    | "search_sessions"
+                    | "manage_session"
+            )
+        );
+    let db = if needs_db { state.db().await } else { None };
+    let mcp_ctx = McpContext {
+        default_cwd: &default_cwd,
         running_agents,
-        &state.phone_action_tx,
-    )
-    .await
-    {
+        phone_action_tx: &state.phone_action_tx,
+        db,
+        scheduler: Some(&state.scheduler),
+    };
+    match handle_mcp_request(&payload, &mcp_ctx).await {
         Some(resp) => Json(resp).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+async fn list_schedules_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match db.list_scheduled_tasks().await {
+        Ok(items) => Json(items).into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed listing scheduled tasks");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn upsert_schedule_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(req): Json<UpsertScheduleRequest>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let name = req.name.trim();
+    let prompt = req.prompt.trim();
+    let cron_expr = req.cron_expr.trim();
+    if name.is_empty() || prompt.is_empty() || cron_expr.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "name, prompt, and cron_expr are required",
+        )
+            .into_response();
+    }
+    let now_secs = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    )
+    .unwrap_or(0);
+    let next_run = match compute_next_run(cron_expr, now_secs) {
+        Ok(ts) => ts,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
+    let enabled = req.enabled.unwrap_or(true);
+    let id = req
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(generate_schedule_id, ToOwned::to_owned);
+    let cwd = req
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || resolve_query_cwd(&query).to_string_lossy().into_owned(),
+            ToOwned::to_owned,
+        );
+    let agent_id = req
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let input = UpsertScheduledTask {
+        id,
+        name: name.to_owned(),
+        prompt: prompt.to_owned(),
+        cron_expr: cron_expr.to_owned(),
+        agent_id,
+        cwd,
+        reuse_session: req.reuse_session.unwrap_or(false),
+        enabled,
+        next_run_at: if enabled { Some(next_run) } else { None },
+    };
+    match db.upsert_scheduled_task(&input).await {
+        Ok(saved) => {
+            broadcast_client_refresh(&state.phone_action_tx, "refresh_schedules");
+            Json(saved).into_response()
+        }
+        Err(err) => {
+            warn!(error = %err, "Failed saving scheduled task");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn delete_schedule_handler(
+    State(state): State<RouterState>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match db.delete_scheduled_task(&id).await {
+        Ok(true) => {
+            broadcast_client_refresh(&state.phone_action_tx, "refresh_schedules");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed deleting scheduled task");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn run_schedule_handler(
+    State(state): State<RouterState>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state.scheduler.run_now(&id).await {
+        Ok(task) => Json(task).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
     }
 }
 
@@ -1020,6 +1293,25 @@ async fn handle_socket(
                             }
                             continue;
                         }
+                        if let Some(active_load_resp) = agent.try_handle_active_session_load(&line)
+                        {
+                            info!(
+                                "Short-circuited session/load for session with active in-flight turn"
+                            );
+                            if ws_tx
+                                .send(Message::Text(active_load_resp.into()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+                        let inbound_line_bg = line.clone();
+                        let db_cell_in = Arc::clone(&db_cell);
+                        tokio::spawn(async move {
+                            index_inbound_frame(&db_cell_in, &inbound_line_bg).await;
+                        });
                         if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
                             break;
@@ -1056,16 +1348,24 @@ async fn handle_socket(
                             if seq <= replayed_up_to {
                                 continue;
                             }
-                            // Deduplicate FTS5 indexing across all connected clients and run
-                            // off the WebSocket send critical path so SQLite never stalls live frames.
+                            // Deduplicate SQLite transcript & FTS5 indexing across connected clients
+                            // and run off the WebSocket send critical path.
                             let prev = last_indexed_seq.fetch_max(seq, Ordering::Relaxed);
                             if seq > prev {
                                 let db_cell_bg = Arc::clone(&db_cell);
                                 let line_bg = frame.line.clone();
+                                let agent_bg = agent.clone();
                                 tokio::spawn(async move {
-                                    index_outbound_frame(&db_cell_bg, &line_bg).await;
+                                    index_outbound_frame(&db_cell_bg, &agent_bg, &line_bg).await;
                                 });
                             }
+                        } else if frame.line.contains("\"stopReason\"") {
+                            let db_cell_bg = Arc::clone(&db_cell);
+                            let line_bg = frame.line.clone();
+                            let agent_bg = agent.clone();
+                            tokio::spawn(async move {
+                                index_outbound_frame(&db_cell_bg, &agent_bg, &line_bg).await;
+                            });
                         }
                         if ws_tx.send(Message::Text(frame.line.into())).await.is_err() {
                             break;
@@ -1108,7 +1408,83 @@ async fn handle_socket(
     }
 }
 
-async fn index_outbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, raw: &str) {
+async fn index_inbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, raw: &str) {
+    if !raw.contains("\"session/prompt\"") && !raw.contains("\"session/cancel\"") {
+        return;
+    }
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    let Some(method) = val.get("method").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(params) = val.get("params") else {
+        return;
+    };
+    let Some(sid) = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let Some(db) = get_or_init_db(db_cell).await else {
+        return;
+    };
+    match method {
+        "session/prompt" => {
+            let mut text_parts = Vec::new();
+            let mut image_count = 0usize;
+            if let Some(blocks) = params.get("prompt").and_then(Value::as_array) {
+                for block in blocks {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("text") => {
+                            if let Some(t) = block.get("text").and_then(Value::as_str)
+                                && !t.trim().is_empty()
+                            {
+                                text_parts.push(t.to_owned());
+                            }
+                        }
+                        Some("image") => image_count += 1,
+                        Some("resource") => {
+                            if let Some(uri) = block
+                                .get("resource")
+                                .and_then(|r| r.get("uri"))
+                                .and_then(Value::as_str)
+                            {
+                                text_parts.push(format!("[Attached {uri}]"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let body = if !text_parts.is_empty() {
+                text_parts.join("\n")
+            } else if image_count == 1 {
+                "[Image attached]".to_owned()
+            } else if image_count > 1 {
+                format!("[{image_count} images attached]")
+            } else {
+                String::new()
+            };
+            if !body.is_empty() {
+                let _ = db
+                    .append_session_message(sid, "user", "", &body, true)
+                    .await;
+                if body.trim().len() >= 4 {
+                    let _ = db.index_turn(sid, "You", &body).await;
+                }
+            }
+        }
+        "session/cancel" => {
+            let _ = db.finalize_in_progress_tools(sid, "cancelled").await;
+        }
+        _ => {}
+    }
+}
+
+async fn index_outbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, agent: &AgentHandle, raw: &str) {
     let Ok(val) = serde_json::from_str::<Value>(raw) else {
         return;
     };
@@ -1119,15 +1495,210 @@ async fn index_outbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, raw: &str) {
         let _ = db.upsert_meta(&sid, None, None, Some(&title), None).await;
         return;
     }
-    if let Some((sid, text)) = parse_user_text_delta(&val)
-        && text.trim().len() >= 4
-    {
-        let _ = db.index_turn(&sid, "You", &text).await;
+    if let Some(stop_reason) = parse_stop_reason(&val) {
+        let final_status = if stop_reason.eq_ignore_ascii_case("cancelled")
+            || stop_reason.eq_ignore_ascii_case("canceled")
+        {
+            "cancelled"
+        } else {
+            "completed"
+        };
+        if let Some(sid) = val
+            .get("result")
+            .and_then(|r| r.get("sessionId"))
+            .and_then(Value::as_str)
+        {
+            let _ = db.finalize_in_progress_tools(sid, final_status).await;
+        }
         return;
     }
-    if let Some((sid, text)) = parse_session_text_delta(&val)
-        && text.trim().len() >= 4
+    let session_id = val
+        .get("params")
+        .and_then(|p| p.get("sessionId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // Skip re-persisting `session/load` replay frames so reloading a session never duplicates rows.
+    if !session_id.is_empty() && agent.is_loading_session(session_id) {
+        return;
+    }
+    if let Some((sid, text)) = parse_user_text_delta(&val) {
+        let _ = db
+            .append_session_message(&sid, "user", "", &text, true)
+            .await;
+        if text.trim().len() >= 4 {
+            let _ = db.index_turn(&sid, "You", &text).await;
+        }
+        return;
+    }
+    if let Some((sid, thought)) = parse_session_thought_delta(&val) {
+        let _ = db
+            .append_session_message(&sid, "agent", &thought, "", false)
+            .await;
+        return;
+    }
+    if let Some((sid, text)) = parse_session_text_delta(&val) {
+        let _ = db
+            .append_session_message(&sid, "agent", "", &text, false)
+            .await;
+        if text.trim().len() >= 4 {
+            let _ = db.index_turn(&sid, "Agent", &text).await;
+        }
+        return;
+    }
+    if let Some(tc) = parse_tool_call_update(&val) {
+        let update = val.get("params").and_then(|p| p.get("update"));
+        let raw_obj = update
+            .and_then(|u| u.get("rawInput").filter(|v| v.is_object()))
+            .or_else(|| update.and_then(|u| u.get("rawOutput").filter(|v| v.is_object())));
+        let raw_json = raw_obj.and_then(|v| serde_json::to_string(v).ok());
+        // If this tool carries a checklist/plan payload, also persist latest plan snapshot.
+        if let Some(obj) = raw_obj
+            && (obj.get("steps").is_some()
+                || obj.get("todos").is_some()
+                || obj.get("plan").is_some())
+            && let Some(ref raw_str) = raw_json
+        {
+            let _ = db.upsert_plan_event(&tc.session_id, raw_str).await;
+        }
+        let _ = db
+            .upsert_tool_event(
+                &tc.session_id,
+                &tc.tool_call_id,
+                Some(tc.title.as_str()),
+                tc.kind.as_deref(),
+                Some(tc.status.as_str()),
+                tc.detail.as_deref(),
+                raw_json.as_deref(),
+            )
+            .await;
+        return;
+    }
+    if val.get("method").and_then(Value::as_str) == Some("session/update")
+        && let Some(params) = val.get("params")
+        && let Some(sid) = params.get("sessionId").and_then(Value::as_str)
+        && let Some(update) = params.get("update")
+        && update.get("sessionUpdate").and_then(Value::as_str) == Some("plan")
+        && let Ok(raw_plan) = serde_json::to_string(update)
     {
-        let _ = db.index_turn(&sid, "Agent", &text).await;
+        let _ = db.upsert_plan_event(sid, &raw_plan).await;
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct UploadFileResponse {
+    path: String,
+    name: String,
+    mime_type: String,
+    bytes: usize,
+}
+
+fn sanitize_upload_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.').trim_matches('_');
+    if trimmed.is_empty() {
+        return "upload.bin".to_owned();
+    }
+    if trimmed.len() <= 120 {
+        return trimmed.to_owned();
+    }
+    if let Some((stem, ext)) = trimmed.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.len() <= 12
+    {
+        let max_stem = 119usize.saturating_sub(ext.len());
+        let short_stem: String = stem.chars().take(max_stem).collect();
+        return format!("{short_stem}.{ext}");
+    }
+    trimmed.chars().take(120).collect()
+}
+
+async fn upload_file_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if body.is_empty() {
+        return (StatusCode::BAD_REQUEST, "empty upload body").into_response();
+    }
+    if body.len() > MAX_UPLOAD_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "file exceeds 50 MB limit").into_response();
+    }
+    let raw_name = query
+        .get("filename")
+        .map(String::as_str)
+        .or_else(|| headers.get("x-filename").and_then(|v| v.to_str().ok()))
+        .unwrap_or("upload.bin");
+    let safe_name = sanitize_upload_filename(raw_name);
+    let mime_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+
+    let base_dir = ServerDb::default_path()
+        .parent()
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        .join("uploads");
+    if let Err(err) = tokio::fs::create_dir_all(&base_dir).await {
+        warn!(error = %err, dir = %base_dir.display(), "Failed creating uploads directory");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed creating uploads directory",
+        )
+            .into_response();
+    }
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let seq = UPLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dest = base_dir.join(format!("{ts_ms}-{seq}-{safe_name}"));
+    if let Err(err) = tokio::fs::write(&dest, &body).await {
+        warn!(error = %err, path = %dest.display(), "Failed writing uploaded attachment");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed saving uploaded file",
+        )
+            .into_response();
+    }
+    let bytes = body.len();
+    info!(path = %dest.display(), bytes, mime = %mime_type, "Saved uploaded attachment");
+    Json(UploadFileResponse {
+        path: dest.to_string_lossy().into_owned(),
+        name: safe_name,
+        mime_type,
+        bytes,
+    })
+    .into_response()
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::sanitize_upload_filename;
+
+    #[test]
+    fn sanitizes_macos_mov_and_traversal_filenames() {
+        assert_eq!(
+            sanitize_upload_filename("Screen Recording 2026-12-03 at 1.05.23\u{202F}PM.mov"),
+            "Screen_Recording_2026-12-03_at_1.05.23_PM.mov"
+        );
+        assert_eq!(sanitize_upload_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_upload_filename(".."), "upload.bin");
+        assert_eq!(sanitize_upload_filename(""), "upload.bin");
     }
 }

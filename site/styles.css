@@ -320,6 +320,42 @@ code {
 .tok-num { color: var(--tok-num); }
 .tok-cm { color: var(--tok-cm); font-style: italic; }
 
+.etymology-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 12px;
+  padding: 22px 24px;
+}
+
+.etymology-logo {
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.etymology-card p {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.98rem;
+}
+
+.etymology-card .etymology-sub {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+@media (max-width: 600px) {
+  .etymology-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 .footer {
   border-top: 1px solid var(--border);
   padding: 24px 0;

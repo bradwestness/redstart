@@ -30,16 +30,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -213,7 +219,9 @@ fun WorkspaceInspectorBottomSheet(
                         onOpenDiff = onOpenDiff,
                     )
                     1 -> WorkspaceFilesTab(
+                        cwd = cwd,
                         files = files,
+                        gitStatus = gitStatus,
                         query = fileQuery,
                         onSearchChange = onSearchFiles,
                         onOpenFile = onOpenFile,
@@ -805,65 +813,107 @@ private fun GitChangesTab(
 
 @Composable
 private fun WorkspaceFilesTab(
+    cwd: String,
     files: List<String>,
+    gitStatus: GitStatusUi?,
     query: String,
     onSearchChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     onAttachFile: (String) -> Unit,
 ) {
+    var expandedDirs by remember(cwd) { mutableStateOf(emptySet<String>()) }
+    val tree = remember(files) { WorkspaceFileTree.build(files) }
+    val allDirPaths = remember(tree) { WorkspaceFileTree.collectAllDirPaths(tree) }
+    val gitStatusByPath = remember(gitStatus) {
+        gitStatus?.files?.associate { it.path.replace('\\', '/') to it.status.trim() }.orEmpty()
+    }
+    val isSearching = query.isNotBlank()
+    val anyExpanded = remember(allDirPaths, expandedDirs) {
+        allDirPaths.any { it in expandedDirs }
+    }
+    val rows = remember(tree, expandedDirs, isSearching, gitStatusByPath) {
+        WorkspaceFileTree.flatten(
+            root = tree,
+            expandedDirs = expandedDirs,
+            expandAll = isSearching,
+            gitStatusByPath = gitStatusByPath,
+        )
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.weight(1f),
             ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                TextField(
-                    value = query,
-                    onValueChange = onSearchChange,
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            "Filter repo files…",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                if (query.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onSearchChange("") },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    TextField(
+                        value = query,
+                        onValueChange = onSearchChange,
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                "Filter repo files…",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (query.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchChange("") },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                        }
                     }
+                }
+            }
+            if (allDirPaths.isNotEmpty() && !isSearching) {
+                IconButton(
+                    onClick = {
+                        expandedDirs = if (anyExpanded) emptySet() else allDirPaths
+                    },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = if (anyExpanded) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
+                        contentDescription = if (anyExpanded) "Collapse all folders" else "Expand all folders",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }
 
-        if (files.isEmpty()) {
+        if (rows.isEmpty()) {
             Text(
                 text = "No matching files.",
                 style = MaterialTheme.typography.bodySmall,
@@ -873,39 +923,132 @@ private fun WorkspaceFilesTab(
             return
         }
 
+        val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        val folderTint = Color(0xFFE2A74E)
         LazyColumn(modifier = Modifier.fillMaxWidth()) {
-            items(files, key = { it }) { path ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenFile(path) }
-                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = path,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = { onAttachFile(path) },
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AttachFile,
-                            contentDescription = "Attach to prompt",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
+            items(rows, key = { it.key }) { row ->
+                val indentDp = (row.depth * 14).dp
+                when (row) {
+                    is FlattenedTreeRow.DirectoryRow -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    expandedDirs = if (row.path in expandedDirs) {
+                                        expandedDirs - row.path
+                                    } else {
+                                        expandedDirs + row.path
+                                    }
+                                }
+                                .padding(start = 12.dp + indentDp, end = 14.dp, top = 7.dp, bottom = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (row.depth > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(16.dp),
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxHeight().width(1.dp)) {
+                                        drawLine(
+                                            color = guideColor,
+                                            start = Offset(0f, 0f),
+                                            end = Offset(0f, size.height),
+                                            strokeWidth = 2f,
+                                        )
+                                    }
+                                }
+                            }
+                            Icon(
+                                imageVector = if (row.isExpanded) {
+                                    Icons.Default.KeyboardArrowDown
+                                } else {
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight
+                                },
+                                contentDescription = if (row.isExpanded) "Collapse folder" else "Expand folder",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Icon(
+                                imageVector = if (row.isExpanded) Icons.Default.FolderOpen else Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = folderTint,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = row.name,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (row.hasGitChanges) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(6.dp),
+                                ) {}
+                            }
+                            Text(
+                                text = row.fileCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            )
+                        }
+                    }
+                    is FlattenedTreeRow.FileRow -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenFile(row.path) }
+                                .padding(start = 34.dp + indentDp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Description,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = row.name,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!row.gitStatus.isNullOrBlank()) {
+                                val badgeColor = when {
+                                    row.gitStatus.contains('D') -> Color(0xFFF87171)
+                                    row.gitStatus.contains('A') || row.gitStatus.contains('?') -> Color(0xFF4ADE80)
+                                    else -> Color(0xFFFBBF24)
+                                }
+                                Text(
+                                    text = row.gitStatus,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = badgeColor,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onAttachFile(row.path) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AttachFile,
+                                    contentDescription = "Attach to prompt",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

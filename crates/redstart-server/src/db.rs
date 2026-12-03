@@ -24,12 +24,63 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
+/// Structured timeline item persisted in `SQLite` so Web and mobile clients can hydrate and
+/// reconcile full conversation transcripts even when ACP `session/load` replay is partial or absent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersistedSessionEvent {
+    pub item_key: String,
+    pub kind: String,
+    pub tool_call_id: Option<String>,
+    pub title: Option<String>,
+    pub tool_kind: Option<String>,
+    pub status: Option<String>,
+    pub thought: String,
+    pub body: String,
+    pub raw_json: Option<String>,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClientState {
     pub active_agent_id: Option<String>,
     pub active_session_id: Option<String>,
     pub active_cwd: Option<String>,
     pub last_sessions_by_agent: HashMap<String, String>,
+}
+
+/// Persistent cron-scheduled prompt stored in `redstart-server`'s `SQLite` database.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScheduledTask {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub cron_expr: String,
+    pub agent_id: Option<String>,
+    pub cwd: String,
+    pub reuse_session: bool,
+    pub enabled: bool,
+    pub last_run_at: Option<i64>,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+    pub last_session_id: Option<String>,
+    pub last_preview: Option<String>,
+    pub next_run_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Input parameters for creating or updating a [`ScheduledTask`].
+#[derive(Debug, Clone)]
+pub struct UpsertScheduledTask {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub cron_expr: String,
+    pub agent_id: Option<String>,
+    pub cwd: String,
+    pub reuse_session: bool,
+    pub enabled: bool,
+    pub next_run_at: Option<i64>,
 }
 
 /// Server-owned `SQLite` + `FTS5` database shared across Web and Android clients.
@@ -124,6 +175,57 @@ impl ServerDb {
                 value TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             )",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                cron_expr TEXT NOT NULL,
+                agent_id TEXT,
+                cwd TEXT NOT NULL,
+                reuse_session INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_run_at INTEGER,
+                last_status TEXT,
+                last_error TEXT,
+                last_session_id TEXT,
+                last_preview TEXT,
+                next_run_at INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS session_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                tool_call_id TEXT,
+                title TEXT,
+                tool_kind TEXT,
+                status TEXT,
+                thought TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                raw_json TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                UNIQUE(session_id, item_key)
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_session_events_sid_id
+             ON session_events(session_id, id)",
         )
         .execute(&self.pool)
         .await?;
@@ -354,6 +456,519 @@ impl ServerDb {
         }
         Ok(hits)
     }
+
+    /// Appends or coalesces a `user` or `agent` message/thought chunk into `session_events`.
+    ///
+    /// If the most recent persisted row for `session_id` has the same `kind`, the delta is
+    /// appended in place (or skipped when an identical `user` message was already recorded on
+    /// inbound `session/prompt`); otherwise a new ordered row is inserted.
+    pub async fn append_session_message(
+        &self,
+        session_id: &str,
+        kind: &str,
+        thought_delta: &str,
+        body_delta: &str,
+        dedupe_exact_body: bool,
+    ) -> Result<()> {
+        let sid = session_id.trim();
+        if sid.is_empty() || (thought_delta.is_empty() && body_delta.is_empty()) {
+            return Ok(());
+        }
+        let now = now_epoch_secs();
+        let mut tx = self.pool.begin().await?;
+        let latest = sqlx::query(
+            "SELECT id, kind, thought, body FROM session_events
+             WHERE session_id = ? AND kind != 'plan'
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(sid)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(row) = latest {
+            let last_kind: String = row.get("kind");
+            if last_kind == kind {
+                let row_id: i64 = row.get("id");
+                let prev_thought: String = row.get("thought");
+                let prev_body: String = row.get("body");
+                if dedupe_exact_body
+                    && !body_delta.is_empty()
+                    && prev_body.trim() == body_delta.trim()
+                {
+                    tx.commit().await?;
+                    return Ok(());
+                }
+                let mut next_thought = prev_thought;
+                if !thought_delta.is_empty() && next_thought.len() < 128 * 1024 {
+                    next_thought.push_str(thought_delta);
+                }
+                let mut next_body = prev_body;
+                if !body_delta.is_empty() && next_body.len() < 256 * 1024 {
+                    next_body.push_str(body_delta);
+                }
+                sqlx::query(
+                    "UPDATE session_events SET thought = ?, body = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(truncate_utf8_bytes(&next_thought, 128 * 1024))
+                .bind(truncate_utf8_bytes(&next_body, 256 * 1024))
+                .bind(now)
+                .bind(row_id)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(());
+            }
+        }
+
+        let seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) + 1 FROM session_events")
+            .fetch_one(&mut *tx)
+            .await?;
+        let item_key = format!("{kind}:{seq}");
+        sqlx::query(
+            "INSERT INTO session_events
+                (session_id, item_key, kind, thought, body, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(sid)
+        .bind(&item_key)
+        .bind(kind)
+        .bind(truncate_utf8_bytes(thought_delta, 128 * 1024))
+        .bind(truncate_utf8_bytes(body_delta, 256 * 1024))
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Upserts a tool call event keyed by `tool_call_id`, preserving non-empty prior fields.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_tool_event(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+        title: Option<&str>,
+        tool_kind: Option<&str>,
+        status: Option<&str>,
+        detail: Option<&str>,
+        raw_json: Option<&str>,
+    ) -> Result<()> {
+        let sid = session_id.trim();
+        let tcid = tool_call_id.trim();
+        if sid.is_empty() || tcid.is_empty() {
+            return Ok(());
+        }
+        let item_key = format!("tool:{tcid}");
+        let now = now_epoch_secs();
+        let mut tx = self.pool.begin().await?;
+        let existing = sqlx::query(
+            "SELECT title, tool_kind, status, body, raw_json
+             FROM session_events WHERE session_id = ? AND item_key = ?",
+        )
+        .bind(sid)
+        .bind(&item_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let prev_title: Option<String> = existing.as_ref().and_then(|r| r.get("title"));
+        let prev_kind: Option<String> = existing.as_ref().and_then(|r| r.get("tool_kind"));
+        let prev_status: Option<String> = existing.as_ref().and_then(|r| r.get("status"));
+        let prev_body: String = existing
+            .as_ref()
+            .map_or_else(String::new, |r| r.get("body"));
+        let prev_raw: Option<String> = existing.as_ref().and_then(|r| r.get("raw_json"));
+
+        let next_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_utf8_bytes(s, 512).to_owned())
+            .or(prev_title);
+        let next_kind = tool_kind
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_utf8_bytes(s, 128).to_owned())
+            .or(prev_kind);
+        let next_status = status
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_utf8_bytes(s, 64).to_owned())
+            .or(prev_status)
+            .or_else(|| Some("in_progress".to_owned()));
+        let next_body = detail
+            .filter(|s| !s.is_empty())
+            .map_or(prev_body, |s| truncate_utf8_bytes(s, 64 * 1024).to_owned());
+        let next_raw = raw_json
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_utf8_bytes(s, 64 * 1024).to_owned())
+            .or(prev_raw);
+
+        sqlx::query(
+            "INSERT INTO session_events
+                (session_id, item_key, kind, tool_call_id, title, tool_kind, status, thought, body, raw_json, created_at, updated_at)
+             VALUES (?, ?, 'tool', ?, ?, ?, ?, '', ?, ?, ?, ?)
+             ON CONFLICT(session_id, item_key) DO UPDATE SET
+                title = excluded.title,
+                tool_kind = excluded.tool_kind,
+                status = excluded.status,
+                body = excluded.body,
+                raw_json = excluded.raw_json,
+                updated_at = excluded.updated_at",
+        )
+        .bind(sid)
+        .bind(&item_key)
+        .bind(tcid)
+        .bind(&next_title)
+        .bind(&next_kind)
+        .bind(&next_status)
+        .bind(&next_body)
+        .bind(&next_raw)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Upserts the latest persistent plan JSON for `session_id`.
+    pub async fn upsert_plan_event(&self, session_id: &str, raw_json: &str) -> Result<()> {
+        let sid = session_id.trim();
+        if sid.is_empty() || raw_json.trim().is_empty() {
+            return Ok(());
+        }
+        let now = now_epoch_secs();
+        sqlx::query(
+            "INSERT INTO session_events
+                (session_id, item_key, kind, thought, body, raw_json, created_at, updated_at)
+             VALUES (?, 'plan:latest', 'plan', '', '', ?, ?, ?)
+             ON CONFLICT(session_id, item_key) DO UPDATE SET
+                raw_json = excluded.raw_json,
+                updated_at = excluded.updated_at",
+        )
+        .bind(sid)
+        .bind(truncate_utf8_bytes(raw_json, 64 * 1024))
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Returns the latest persisted plan JSON for `session_id`, independent of timeline pagination.
+    pub async fn latest_plan_json(&self, session_id: &str) -> Result<Option<String>> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            "SELECT raw_json FROM session_events
+             WHERE session_id = ? AND kind = 'plan'
+             ORDER BY updated_at DESC, id DESC
+             LIMIT 1",
+        )
+        .bind(sid)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|r| r.try_get::<Option<String>, _>("raw_json").ok().flatten()))
+    }
+
+    /// Reconciles any lingering `in_progress` or `pending` tool events for `session_id`
+    /// once a turn finishes or is cancelled/interrupted.
+    pub async fn finalize_in_progress_tools(
+        &self,
+        session_id: &str,
+        final_status: &str,
+    ) -> Result<()> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Ok(());
+        }
+        let now = now_epoch_secs();
+        sqlx::query(
+            "UPDATE session_events
+             SET status = ?, updated_at = ?
+             WHERE session_id = ? AND kind = 'tool'
+               AND (status IS NULL OR status IN ('in_progress', 'pending'))",
+        )
+        .bind(final_status)
+        .bind(now)
+        .bind(sid)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Returns ordered persisted timeline events for `session_id`, falling back to legacy
+    /// `session_turns_fts` rows when no structured events have been recorded yet.
+    pub async fn list_session_events(
+        &self,
+        session_id: &str,
+        limit: i64,
+    ) -> Result<Vec<PersistedSessionEvent>> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cap = limit.clamp(1, 2000);
+        let rows = sqlx::query(
+            "SELECT item_key, kind, tool_call_id, title, tool_kind, status, thought, body, raw_json, updated_at
+             FROM (
+                SELECT id, item_key, kind, tool_call_id, title, tool_kind, status, thought, body, raw_json, updated_at
+                FROM session_events
+                WHERE session_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+             )
+             ORDER BY id ASC",
+        )
+        .bind(sid)
+        .bind(cap)
+        .fetch_all(&self.pool)
+        .await?;
+
+        if !rows.is_empty() {
+            return Ok(rows
+                .into_iter()
+                .map(|r| PersistedSessionEvent {
+                    item_key: r.get("item_key"),
+                    kind: r.get("kind"),
+                    tool_call_id: r.get("tool_call_id"),
+                    title: r.get("title"),
+                    tool_kind: r.get("tool_kind"),
+                    status: r.get("status"),
+                    thought: r.get("thought"),
+                    body: r.get("body"),
+                    raw_json: r.get("raw_json"),
+                    updated_at: r.get("updated_at"),
+                })
+                .collect());
+        }
+
+        // Legacy fallback: reconstruct coarse turns from FTS5 index for pre-migration sessions.
+        let fts_rows = sqlx::query(
+            "SELECT rowid, sender, body
+             FROM session_turns_fts
+             WHERE session_id = ?
+             ORDER BY rowid ASC
+             LIMIT ?",
+        )
+        .bind(sid)
+        .bind(cap)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut merged: Vec<PersistedSessionEvent> = Vec::new();
+        for row in fts_rows {
+            let rowid: i64 = row.get("rowid");
+            let sender: String = row.get("sender");
+            let body: String = row.get("body");
+            let kind = if sender.eq_ignore_ascii_case("You") {
+                "user"
+            } else {
+                "agent"
+            };
+            if let Some(last) = merged.last_mut()
+                && last.kind == kind
+            {
+                last.body.push_str(&body);
+                continue;
+            }
+            merged.push(PersistedSessionEvent {
+                item_key: format!("fts:{rowid}"),
+                kind: kind.to_owned(),
+                tool_call_id: None,
+                title: None,
+                tool_kind: None,
+                status: None,
+                thought: String::new(),
+                body,
+                raw_json: None,
+                updated_at: 0,
+            });
+        }
+        Ok(merged)
+    }
+
+    /// Lists all scheduled tasks ordered by enabled status and most recent update.
+    pub async fn list_scheduled_tasks(&self) -> Result<Vec<ScheduledTask>> {
+        let rows = sqlx::query(
+            "SELECT id, name, prompt, cron_expr, agent_id, cwd, reuse_session, enabled,
+                    last_run_at, last_status, last_error, last_session_id, last_preview,
+                    next_run_at, created_at, updated_at
+             FROM scheduled_tasks
+             ORDER BY enabled DESC, updated_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_scheduled_task).collect()
+    }
+
+    /// Loads a single scheduled task by ID.
+    pub async fn get_scheduled_task(&self, id: &str) -> Result<Option<ScheduledTask>> {
+        let row = sqlx::query(
+            "SELECT id, name, prompt, cron_expr, agent_id, cwd, reuse_session, enabled,
+                    last_run_at, last_status, last_error, last_session_id, last_preview,
+                    next_run_at, created_at, updated_at
+             FROM scheduled_tasks
+             WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_scheduled_task).transpose()
+    }
+
+    /// Creates or updates a scheduled task, preserving prior run history on update.
+    pub async fn upsert_scheduled_task(
+        &self,
+        input: &UpsertScheduledTask,
+    ) -> Result<ScheduledTask> {
+        let now = now_epoch_secs();
+        let existing = self.get_scheduled_task(&input.id).await?;
+        let created_at = existing.as_ref().map_or(now, |t| t.created_at);
+        let last_run_at = existing.as_ref().and_then(|t| t.last_run_at);
+        let last_status = existing.as_ref().and_then(|t| t.last_status.clone());
+        let last_error = existing.as_ref().and_then(|t| t.last_error.clone());
+        let last_session_id = existing.as_ref().and_then(|t| t.last_session_id.clone());
+        let last_preview = existing.as_ref().and_then(|t| t.last_preview.clone());
+
+        sqlx::query(
+            "INSERT INTO scheduled_tasks (
+                id, name, prompt, cron_expr, agent_id, cwd, reuse_session, enabled,
+                last_run_at, last_status, last_error, last_session_id, last_preview,
+                next_run_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                prompt = excluded.prompt,
+                cron_expr = excluded.cron_expr,
+                agent_id = excluded.agent_id,
+                cwd = excluded.cwd,
+                reuse_session = excluded.reuse_session,
+                enabled = excluded.enabled,
+                next_run_at = excluded.next_run_at,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&input.id)
+        .bind(&input.name)
+        .bind(&input.prompt)
+        .bind(&input.cron_expr)
+        .bind(&input.agent_id)
+        .bind(&input.cwd)
+        .bind(i64::from(input.reuse_session))
+        .bind(i64::from(input.enabled))
+        .bind(last_run_at)
+        .bind(&last_status)
+        .bind(&last_error)
+        .bind(&last_session_id)
+        .bind(&last_preview)
+        .bind(input.next_run_at)
+        .bind(created_at)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(ScheduledTask {
+            id: input.id.clone(),
+            name: input.name.clone(),
+            prompt: input.prompt.clone(),
+            cron_expr: input.cron_expr.clone(),
+            agent_id: input.agent_id.clone(),
+            cwd: input.cwd.clone(),
+            reuse_session: input.reuse_session,
+            enabled: input.enabled,
+            last_run_at,
+            last_status,
+            last_error,
+            last_session_id,
+            last_preview,
+            next_run_at: input.next_run_at,
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    /// Deletes a scheduled task by ID. Returns `true` if a row was removed.
+    pub async fn delete_scheduled_task(&self, id: &str) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM scheduled_tasks WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Marks a scheduled task as running and advances `next_run_at` to prevent double-firing.
+    pub async fn mark_schedule_running(&self, id: &str, next_run_at: Option<i64>) -> Result<()> {
+        let now = now_epoch_secs();
+        sqlx::query(
+            "UPDATE scheduled_tasks
+             SET last_run_at = ?, last_status = 'running', last_error = NULL,
+                 next_run_at = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(now)
+        .bind(next_run_at)
+        .bind(now)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Persists the final outcome of a scheduled task execution.
+    pub async fn record_schedule_result(
+        &self,
+        id: &str,
+        status: &str,
+        error: Option<&str>,
+        session_id: Option<&str>,
+        preview: Option<&str>,
+        next_run_at: Option<i64>,
+    ) -> Result<()> {
+        let now = now_epoch_secs();
+        sqlx::query(
+            "UPDATE scheduled_tasks
+             SET last_status = ?,
+                 last_error = ?,
+                 last_session_id = COALESCE(?, last_session_id),
+                 last_preview = COALESCE(?, last_preview),
+                 next_run_at = ?,
+                 updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(session_id)
+        .bind(preview)
+        .bind(next_run_at)
+        .bind(now)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+fn row_to_scheduled_task(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduledTask> {
+    Ok(ScheduledTask {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        prompt: row.try_get("prompt")?,
+        cron_expr: row.try_get("cron_expr")?,
+        agent_id: row.try_get("agent_id")?,
+        cwd: row.try_get("cwd")?,
+        reuse_session: row.try_get::<i64, _>("reuse_session")? != 0,
+        enabled: row.try_get::<i64, _>("enabled")? != 0,
+        last_run_at: row.try_get("last_run_at")?,
+        last_status: row.try_get("last_status")?,
+        last_error: row.try_get("last_error")?,
+        last_session_id: row.try_get("last_session_id")?,
+        last_preview: row.try_get("last_preview")?,
+        next_run_at: row.try_get("next_run_at")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
 }
 
 async fn set_state_kv_tx(
@@ -463,5 +1078,86 @@ mod tests {
             st.last_sessions_by_agent.get("qwen").map(String::as_str),
             Some("q-sess-9")
         );
+
+        let task = db
+            .upsert_scheduled_task(&UpsertScheduledTask {
+                id: "sched-1".to_owned(),
+                name: "Morning CI".to_owned(),
+                prompt: "Check git status and CI".to_owned(),
+                cron_expr: "0 8 * * 1-5".to_owned(),
+                agent_id: Some("agy".to_owned()),
+                cwd: "/repos/redstart".to_owned(),
+                reuse_session: false,
+                enabled: true,
+                next_run_at: Some(1_800_000_000),
+            })
+            .await
+            .expect("upsert schedule");
+        assert_eq!(task.name, "Morning CI");
+        db.record_schedule_result(
+            "sched-1",
+            "ok",
+            None,
+            Some("sess-run-1"),
+            Some("All green"),
+            Some(1_800_086_400),
+        )
+        .await
+        .expect("record result");
+        let loaded = db
+            .get_scheduled_task("sched-1")
+            .await
+            .expect("get schedule")
+            .expect("exists");
+        assert_eq!(loaded.last_status.as_deref(), Some("ok"));
+        assert_eq!(loaded.last_session_id.as_deref(), Some("sess-run-1"));
+        assert!(db.delete_scheduled_task("sched-1").await.expect("delete"));
+        assert_eq!(db.list_scheduled_tasks().await.expect("list").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn persists_and_reconciles_session_events_and_tool_lifecycle() {
+        let db = ServerDb::open_in_memory().await.expect("in-memory db");
+        db.append_session_message("s-hist", "user", "", "Hello Redstart", true)
+            .await
+            .expect("user prompt");
+        // Duplicate exact user echo is ignored.
+        db.append_session_message("s-hist", "user", "", "Hello Redstart", true)
+            .await
+            .expect("dup user");
+        db.append_session_message("s-hist", "agent", "Thinking...", "", false)
+            .await
+            .expect("thought");
+        db.append_session_message("s-hist", "agent", "", "Hi there!", false)
+            .await
+            .expect("agent body");
+        db.upsert_tool_event(
+            "s-hist",
+            "tc-1",
+            Some("cargo test"),
+            Some("execute"),
+            Some("in_progress"),
+            Some("running"),
+            None,
+        )
+        .await
+        .expect("tool start");
+        db.finalize_in_progress_tools("s-hist", "cancelled")
+            .await
+            .expect("finalize");
+
+        let events = db
+            .list_session_events("s-hist", 200)
+            .await
+            .expect("list events");
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].kind, "user");
+        assert_eq!(events[0].body, "Hello Redstart");
+        assert_eq!(events[1].kind, "agent");
+        assert_eq!(events[1].thought, "Thinking...");
+        assert_eq!(events[1].body, "Hi there!");
+        assert_eq!(events[2].kind, "tool");
+        assert_eq!(events[2].tool_call_id.as_deref(), Some("tc-1"));
+        assert_eq!(events[2].status.as_deref(), Some("cancelled"));
     }
 }
