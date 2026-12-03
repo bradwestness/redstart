@@ -3,15 +3,19 @@ package cc.westness.redstart
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -19,7 +23,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 internal sealed interface MdBlock {
     data class TextBlock(val text: String) : MdBlock
@@ -119,6 +128,33 @@ fun MarkdownText(
     }
 }
 
+internal data class DiffSummary(
+    val added: Int,
+    val removed: Int,
+)
+
+internal fun isUnifiedDiff(language: String, code: String): Boolean {
+    if (language.equals("diff", ignoreCase = true) || language.equals("patch", ignoreCase = true)) {
+        return true
+    }
+    val hasHeader = (code.startsWith("--- ") || code.contains("\n--- ")) &&
+        (code.startsWith("+++ ") || code.contains("\n+++ "))
+    val hasHunk = code.startsWith("@@ ") || code.contains("\n@@ ")
+    return hasHeader || hasHunk
+}
+
+internal fun summarizeDiff(code: String): DiffSummary {
+    var added = 0
+    var removed = 0
+    for (line in code.lines()) {
+        when {
+            line.startsWith("+") && !line.startsWith("+++") -> added++
+            line.startsWith("-") && !line.startsWith("---") -> removed++
+        }
+    }
+    return DiffSummary(added = added, removed = removed)
+}
+
 @Composable
 fun CodeBlockCard(
     language: String,
@@ -126,68 +162,130 @@ fun CodeBlockCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val isDiff = language.equals("diff", ignoreCase = true) ||
-        (code.contains("\n--- ") && code.contains("\n+++ "))
+    val isDiff = remember(language, code) { isUnifiedDiff(language, code) }
+    val diffStats = remember(code, isDiff) { if (isDiff) summarizeDiff(code) else null }
+    val lines = remember(code) { code.lines() }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
 
     Surface(
         color = Color(0xFF0B1220),
         shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, Color(0xFF1E293B)),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 2.dp),
+                    .background(Color(0xFF111B2E))
+                    .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = language.ifBlank { if (isDiff) "diff" else "code" },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = Color(0xFF94A3B8),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = language.ifBlank { if (isDiff) "diff" else "code" },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = Color(0xFF94A3B8),
+                    )
+                    if (diffStats != null && (diffStats.added > 0 || diffStats.removed > 0)) {
+                        Text(
+                            text = "+${diffStats.added}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = Color(0xFF4ADE80),
+                        )
+                        Text(
+                            text = "-${diffStats.removed}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = Color(0xFFF87171),
+                        )
+                    } else if (lines.size > 1) {
+                        Text(
+                            text = "${lines.size} lines",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = Color(0xFF64748B),
+                        )
+                    }
+                }
                 IconButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("code", code))
+                        copied = true
                     },
+                    modifier = Modifier.size(30.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy code",
-                        tint = Color(0xFF94A3B8),
+                        imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                        contentDescription = if (copied) "Copied code" else "Copy code",
+                        tint = if (copied) Color(0xFF4ADE80) else Color(0xFF94A3B8),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
-            val codeAnnotated = remember(code, isDiff) {
-                buildAnnotatedString {
-                    val lines = code.lines()
-                    lines.forEachIndexed { idx, line ->
-                        val color = when {
-                            isDiff && line.startsWith("+") && !line.startsWith("+++") -> Color(0xFF4ADE80)
-                            isDiff && line.startsWith("-") && !line.startsWith("---") -> Color(0xFFF87171)
-                            isDiff && line.startsWith("@@") -> Color(0xFF60A5FA)
-                            else -> Color(0xFFE2E8F0)
+            if (isDiff) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                ) {
+                    lines.forEach { line ->
+                        val (bg, fg) = when {
+                            line.startsWith("+") && !line.startsWith("+++") ->
+                                Color(0x2622C55E) to Color(0xFF4ADE80)
+                            line.startsWith("-") && !line.startsWith("---") ->
+                                Color(0x26EF4444) to Color(0xFFF87171)
+                            line.startsWith("@@") ->
+                                Color(0x243B82F6) to Color(0xFF60A5FA)
+                            line.startsWith("---") || line.startsWith("+++") ->
+                                Color.Transparent to Color(0xFF94A3B8)
+                            else ->
+                                Color.Transparent to Color(0xFFE2E8F0)
                         }
-                        withStyle(SpanStyle(color = color)) {
-                            append(line)
-                        }
-                        if (idx < lines.lastIndex) append('\n')
+                        Text(
+                            text = line.ifEmpty { " " },
+                            softWrap = false,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 18.sp,
+                            ),
+                            color = fg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(bg)
+                                .padding(horizontal = 10.dp, vertical = 1.dp),
+                        )
                     }
                 }
+            } else {
+                Text(
+                    text = code,
+                    softWrap = false,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 18.sp,
+                    ),
+                    color = Color(0xFFE2E8F0),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
             }
-            Text(
-                text = codeAnnotated,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 18.sp,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-            )
         }
     }
 }

@@ -176,16 +176,41 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                         val chevron = if (showThought) "▾" else "▸"
+                        val isActivelyThinking = item.thoughtDurationMs == null &&
+                            item.body.isBlank() &&
+                            item.stats == null
                         val thoughtLabel = when {
                             item.thoughtDurationMs != null -> "$chevron Thought for ${formatCompactDuration(item.thoughtDurationMs)}"
-                            item.body.isNotBlank() || item.stats != null -> "$chevron Thought"
+                            !isActivelyThinking -> "$chevron Thought"
                             else -> "$chevron Thinking…"
                         }
-                        Text(
-                            text = thoughtLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
+                        val liveTicker = if (isActivelyThinking && !showThought) {
+                            extractLiveThoughtTicker(item.thought)
+                        } else {
+                            null
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = thoughtLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.secondary,
+                                maxLines = 1,
+                            )
+                            if (liveTicker != null) {
+                                Text(
+                                    text = liveTicker,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                         if (showThought) {
                             Text(
                                 text = item.thought,
@@ -299,6 +324,15 @@ private fun formatCompactDuration(ms: Long): String {
     }
 }
 
+internal fun extractLiveThoughtTicker(thought: String): String? {
+    val line = thought
+        .lineSequence()
+        .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("#").trim() }
+        .lastOrNull { it.isNotEmpty() }
+        ?: return null
+    return line.take(120)
+}
+
 @Composable
 fun ToolCallCard(item: TimelineItem.Tool) {
     var expanded by remember { mutableStateOf(false) }
@@ -313,6 +347,14 @@ fun ToolCallCard(item: TimelineItem.Tool) {
         "failed", "error" -> "✗"
         else -> "▸"
     }
+    val detail = item.detail?.takeIf { it.isNotBlank() }
+    val isDiff = remember(item.kind, detail) {
+        detail != null && isUnifiedDiff(item.kind ?: "", detail)
+    }
+    val diffStats = remember(detail, isDiff) {
+        if (isDiff && detail != null) summarizeDiff(detail) else null
+    }
+    val lineCount = remember(detail) { detail?.lines()?.size ?: 0 }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -320,7 +362,7 @@ fun ToolCallCard(item: TimelineItem.Tool) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !item.detail.isNullOrBlank()) { expanded = !expanded },
+            .clickable(enabled = detail != null) { expanded = !expanded },
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(
@@ -351,7 +393,31 @@ fun ToolCallCard(item: TimelineItem.Tool) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (!item.detail.isNullOrBlank()) {
+                if (diffStats != null && (diffStats.added > 0 || diffStats.removed > 0)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (diffStats.added > 0) {
+                            Text(
+                                text = "+${diffStats.added}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = Color(0xFF4ADE80),
+                            )
+                        }
+                        if (diffStats.removed > 0) {
+                            Text(
+                                text = "-${diffStats.removed}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = Color(0xFFF87171),
+                            )
+                        }
+                    }
+                } else if (detail != null && lineCount > 1 && !expanded) {
+                    Text(
+                        text = "${lineCount}L",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    )
+                }
+                if (detail != null) {
                     Text(
                         text = if (expanded) "▲" else "▼",
                         style = MaterialTheme.typography.labelSmall,
@@ -359,10 +425,10 @@ fun ToolCallCard(item: TimelineItem.Tool) {
                     )
                 }
             }
-            if (expanded && !item.detail.isNullOrBlank()) {
+            if (expanded && detail != null) {
                 CodeBlockCard(
-                    language = item.kind ?: "output",
-                    code = item.detail,
+                    language = if (isDiff) "diff" else (item.kind ?: "output"),
+                    code = detail,
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }

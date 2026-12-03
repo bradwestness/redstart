@@ -56,3 +56,19 @@ cargo run -p redstart-core --bin uniffi-bindgen -- generate \
   --language kotlin \
   --out-dir /tmp/redstart-uniffi-check
 ```
+
+## Visual UI Inspection & UX Polish Workflow
+
+After any Android UI or layout change, when an Android device or emulator is connected via `adb`:
+
+1. **Install & launch** the debug APK on the device.
+2. **Capture live screenshots** of the main screen (and any modified drawers or bottom sheets) to a scratch path:
+   ```bash
+   adb exec-out screencap -p > /path/to/scratch/ui-check.png
+   ```
+3. **Visually inspect** each captured PNG before finishing, checking for:
+   - Alignment, concentric corner radii, and consistent inner/outer padding
+   - Unobstructed chat timeline and touch target ergonomics (especially the composer dock and Push-to-Talk button)
+   - Text clipping, awkward wrapping, redundant labels, and contrast/hierarchy in dark and light themes
+   - Clean, human-readable error/empty states
+4. **Fix any visual rough edges** and re-verify before committing and pushing.

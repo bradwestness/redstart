@@ -1,6 +1,8 @@
 package cc.westness.redstart
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,5 +38,29 @@ class MarkdownParserTest {
         val code = blocks[1] as MdBlock.CodeBlock
         assertEquals("diff", code.language)
         assertEquals("+val x = 1\n-val x = 0", code.code)
+    }
+
+    @Test
+    fun detectsAndSummarizesUnifiedDiffs() {
+        val diff = """
+            --- crates/redstart-bridge/src/agent.rs
+            +++ crates/redstart-bridge/src/agent.rs
+            @@ -10,2 +10,3 @@
+            -let old = 1;
+            +let next = 2;
+            +let extra = 3;
+        """.trimIndent()
+        assertTrue(isUnifiedDiff("", diff))
+        assertFalse(isUnifiedDiff("rust", "fn main() { println!(\"hi\"); }"))
+        assertEquals(DiffSummary(added = 2, removed = 1), summarizeDiff(diff))
+    }
+
+    @Test
+    fun extractsLatestNonEmptyLiveThoughtTickerLine() {
+        assertNull(extractLiveThoughtTicker("   \n\n  "))
+        assertEquals(
+            "Checking MainActivity.kt for composer layout",
+            extractLiveThoughtTicker("First thought\n- Checking MainActivity.kt for composer layout\n   "),
+        )
     }
 }

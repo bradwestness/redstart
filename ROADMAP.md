@@ -4,10 +4,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **Wave 1 — Richer Tool & Code Visibility**
-  - **Diff & terminal output cards** — Color-tinted unified diffs (`+`/`-`) for file edits and collapsible monospace terminal output with one-tap copy.
-  - **Live 1-line thinking ticker** — Stream the latest reasoning line inside the collapsed `Thinking…` pill while a turn is active.
-  - **Code block polish** — Language badge, horizontal scroll for wide lines, and per-block copy button on fenced code blocks.
 - **Wave 2 — Multi-Host & Repo Ergonomics**
   - **Saved workstation profiles** — Switch between multiple Tailscale hosts/containers from the drawer, each remembering URL, token, default `cwd`, and last active agent.
   - **Quick repo (`cwd`) switcher** — Pick a recent or preset project directory directly when starting a new session.
