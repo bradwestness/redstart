@@ -692,7 +692,7 @@ private fun HostStatsTab(hostStats: HostStatsUi?) {
             )
         }
 
-        hostStats.gpu?.let { gpu ->
+        hostStats.gpus.forEach { gpu ->
             val vramRatio = if (gpu.memUsedMb != null && gpu.memTotalMb != null && gpu.memTotalMb > 0) {
                 (gpu.memUsedMb.toFloat() / gpu.memTotalMb.toFloat()).coerceIn(0f, 1f)
             } else {

@@ -73,6 +73,7 @@ pub struct HostStatsResponse {
     pub disk_used_gb: Option<f64>,
     pub disk_total_gb: Option<f64>,
     pub gpu: Option<GpuStats>,
+    pub gpus: Vec<GpuStats>,
     pub running_agents: Vec<String>,
 }
 
@@ -353,15 +354,34 @@ pub async fn read_workspace_raw_file(
     Ok((bytes, infer_mime_type(rel_path)))
 }
 
-/// Collects live workstation telemetry (CPU load, RAM, disk, optional GPU, running agents).
+/// Collects live cross-platform workstation telemetry (Linux, macOS, Windows).
 pub async fn collect_host_stats(cwd: &Path, running_agents: Vec<String>) -> HostStatsResponse {
-    let hostname = read_hostname();
-    let uptime_secs = read_proc_uptime();
-    let load_avg = read_proc_loadavg();
-    let (mem_used_mb, mem_total_mb) = read_proc_meminfo();
-    let (disk_used_gb, disk_total_gb) = read_disk_usage(cwd).await;
-    let gpu = read_gpu_stats().await;
-    let cpu_cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let cwd_owned = cwd.to_path_buf();
+    let (
+        hostname,
+        uptime_secs,
+        load_avg,
+        cpu_cores,
+        mem_used_mb,
+        mem_total_mb,
+        disk_used_gb,
+        disk_total_gb,
+    ) = tokio::task::spawn_blocking(move || collect_sysinfo_stats(&cwd_owned))
+        .await
+        .unwrap_or_else(|_| {
+            (
+                "workstation".to_owned(),
+                None,
+                None,
+                std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+                None,
+                None,
+                None,
+                None,
+            )
+        });
+    let gpus = read_gpu_stats().await;
+    let gpu = gpus.first().cloned();
 
     HostStatsResponse {
         hostname,
@@ -375,6 +395,7 @@ pub async fn collect_host_stats(cwd: &Path, running_agents: Vec<String>) -> Host
         disk_used_gb,
         disk_total_gb,
         gpu,
+        gpus,
         running_agents,
     }
 }
@@ -529,80 +550,111 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> (String, bool) {
     (input[..end].to_owned(), true)
 }
 
-fn read_hostname() -> String {
-    if let Ok(name) = std::fs::read_to_string("/etc/hostname") {
-        let trimmed = name.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
+#[allow(clippy::type_complexity, clippy::cast_precision_loss)]
+fn collect_sysinfo_stats(
+    cwd: &Path,
+) -> (
+    String,
+    Option<u64>,
+    Option<[f64; 3]>,
+    usize,
+    Option<u64>,
+    Option<u64>,
+    Option<f64>,
+    Option<f64>,
+) {
+    use sysinfo::{Disks, MemoryRefreshKind, RefreshKind, System};
+
+    let hostname = System::host_name()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .unwrap_or_else(|| "workstation".to_owned());
+
+    let uptime = System::uptime();
+    let uptime_secs = (uptime > 0).then_some(uptime);
+
+    let la = System::load_average();
+    let load_avg = if la.one > 0.0 || la.five > 0.0 || la.fifteen > 0.0 || cfg!(unix) {
+        Some([la.one, la.five, la.fifteen])
+    } else {
+        None
+    };
+
+    let cpu_cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::everything()),
+    );
+    let total_mem_bytes = sys.total_memory();
+    let used_mem_bytes = sys.used_memory();
+    let mem_total_mb = (total_mem_bytes > 0).then_some(total_mem_bytes / (1024 * 1024));
+    let mem_used_mb = (total_mem_bytes > 0).then_some(used_mem_bytes / (1024 * 1024));
+
+    let canonical_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let disks = Disks::new_with_refreshed_list();
+    let best_disk = disks
+        .iter()
+        .filter(|d| canonical_cwd.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .or_else(|| disks.first());
+
+    let (disk_used_gb, disk_total_gb) = best_disk.map_or((None, None), |d| {
+        let total = d.total_space();
+        let used = total.saturating_sub(d.available_space());
+        let gib = 1024.0 * 1024.0 * 1024.0;
+        (Some(used as f64 / gib), Some(total as f64 / gib))
+    });
+
+    (
+        hostname,
+        uptime_secs,
+        load_avg,
+        cpu_cores,
+        mem_used_mb,
+        mem_total_mb,
+        disk_used_gb,
+        disk_total_gb,
+    )
+}
+
+pub(crate) fn parse_nvidia_smi_csv(stdout: &str) -> Vec<GpuStats> {
+    let mut gpus = Vec::new();
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+        if parts.len() >= 5 && !parts[0].is_empty() {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let temp_c = parts[1]
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.round() as u32);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let util_pct = parts[2]
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.round() as u32);
+            let mem_used_mb = parts[3].parse::<u64>().ok();
+            let mem_total_mb = parts[4].parse::<u64>().ok();
+            gpus.push(GpuStats {
+                name: parts[0].to_owned(),
+                temp_c,
+                util_pct,
+                mem_used_mb,
+                mem_total_mb,
+            });
         }
     }
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "workstation".to_owned())
+    gpus
 }
 
-fn read_proc_uptime() -> Option<u64> {
-    let raw = std::fs::read_to_string("/proc/uptime").ok()?;
-    let secs: f64 = raw.split_whitespace().next()?.parse().ok()?;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Some(secs.max(0.0) as u64)
-}
-
-fn read_proc_loadavg() -> Option<[f64; 3]> {
-    let raw = std::fs::read_to_string("/proc/loadavg").ok()?;
-    let mut parts = raw.split_whitespace();
-    let l1: f64 = parts.next()?.parse().ok()?;
-    let l5: f64 = parts.next()?.parse().ok()?;
-    let l15: f64 = parts.next()?.parse().ok()?;
-    Some([l1, l5, l15])
-}
-
-fn read_proc_meminfo() -> (Option<u64>, Option<u64>) {
-    let Ok(raw) = std::fs::read_to_string("/proc/meminfo") else {
-        return (None, None);
-    };
-    let mut total_kb: Option<u64> = None;
-    let mut avail_kb: Option<u64> = None;
-    for line in raw.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            total_kb = rest.split_whitespace().next().and_then(|v| v.parse().ok());
-        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            avail_kb = rest.split_whitespace().next().and_then(|v| v.parse().ok());
-        }
-    }
-    match (total_kb, avail_kb) {
-        (Some(total), Some(avail)) => {
-            (Some(total.saturating_sub(avail) / 1024), Some(total / 1024))
-        }
-        (Some(total), None) => (None, Some(total / 1024)),
-        _ => (None, None),
-    }
-}
-
-async fn read_disk_usage(cwd: &Path) -> (Option<f64>, Option<f64>) {
-    let Ok(out) = Command::new("df").arg("-k").arg(cwd).output().await else {
-        return (None, None);
-    };
-    if !out.status.success() {
-        return (None, None);
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let Some(line) = text.lines().nth(1) else {
-        return (None, None);
-    };
-    let cols: Vec<&str> = line.split_whitespace().collect();
-    if cols.len() < 4 {
-        return (None, None);
-    }
-    let total_kb: Option<f64> = cols[1].parse().ok();
-    let used_kb: Option<f64> = cols[2].parse().ok();
-    match (used_kb, total_kb) {
-        (Some(u), Some(t)) => (Some(u / (1024.0 * 1024.0)), Some(t / (1024.0 * 1024.0))),
-        _ => (None, None),
-    }
-}
-
-async fn read_gpu_stats() -> Option<GpuStats> {
+async fn read_gpu_stats() -> Vec<GpuStats> {
+    // 1. NVIDIA (cross-platform: Linux & Windows)
     if let Ok(out) = Command::new("nvidia-smi")
         .args([
             "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total",
@@ -612,65 +664,135 @@ async fn read_gpu_stats() -> Option<GpuStats> {
         .await
         && out.status.success()
     {
-        let line = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
-        if parts.len() >= 5 && !parts[0].is_empty() {
-            return Some(GpuStats {
-                name: parts[0].to_owned(),
-                temp_c: parts[1].parse().ok(),
-                util_pct: parts[2].parse().ok(),
-                mem_used_mb: parts[3].parse().ok(),
-                mem_total_mb: parts[4].parse().ok(),
-            });
+        let parsed = parse_nvidia_smi_csv(&String::from_utf8_lossy(&out.stdout));
+        if !parsed.is_empty() {
+            return parsed;
         }
     }
 
-    // Fallback: AMD/DRM sysfs temperature & VRAM on Linux (e.g., Bazzite / Radeon).
-    let drm = std::fs::read_dir("/sys/class/drm").ok()?;
-    for entry in drm.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("card") || name.contains('-') {
-            continue;
+    read_platform_gpu_stats().await
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::unused_async)]
+async fn read_platform_gpu_stats() -> Vec<GpuStats> {
+    let mut gpus = Vec::new();
+    if let Ok(drm) = std::fs::read_dir("/sys/class/drm") {
+        let mut entries: Vec<_> = drm.flatten().collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("card") || name.contains('-') {
+                continue;
+            }
+            let dev = entry.path().join("device");
+            let vram_total = std::fs::read_to_string(dev.join("mem_info_vram_total"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|b| b / (1024 * 1024));
+            let vram_used = std::fs::read_to_string(dev.join("mem_info_vram_used"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|b| b / (1024 * 1024));
+            let util_pct = std::fs::read_to_string(dev.join("gpu_busy_percent"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok());
+            let temp_c = std::fs::read_dir(dev.join("hwmon"))
+                .ok()
+                .and_then(|mut it| {
+                    let hw = it.next()?.ok()?.path();
+                    let milli = std::fs::read_to_string(hw.join("temp1_input"))
+                        .ok()?
+                        .trim()
+                        .parse::<u32>()
+                        .ok()?;
+                    Some(milli / 1000)
+                });
+            if vram_total.is_some() || temp_c.is_some() || util_pct.is_some() {
+                gpus.push(GpuStats {
+                    name: format!("GPU ({name})"),
+                    temp_c,
+                    util_pct,
+                    mem_used_mb: vram_used,
+                    mem_total_mb: vram_total,
+                });
+            }
         }
-        let dev = entry.path().join("device");
-        let vram_total = std::fs::read_to_string(dev.join("mem_info_vram_total"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|b| b / (1024 * 1024));
-        let vram_used = std::fs::read_to_string(dev.join("mem_info_vram_used"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|b| b / (1024 * 1024));
-        let util_pct = std::fs::read_to_string(dev.join("gpu_busy_percent"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok());
-        let temp_c = std::fs::read_dir(dev.join("hwmon"))
-            .ok()
-            .and_then(|mut it| {
-                let hw = it.next()?.ok()?.path();
-                let milli = std::fs::read_to_string(hw.join("temp1_input"))
-                    .ok()?
-                    .trim()
-                    .parse::<u32>()
-                    .ok()?;
-                Some(milli / 1000)
-            });
-        if vram_total.is_some() || temp_c.is_some() || util_pct.is_some() {
-            return Some(GpuStats {
-                name: format!("GPU ({name})"),
-                temp_c,
-                util_pct,
-                mem_used_mb: vram_used,
-                mem_total_mb: vram_total,
+    }
+    gpus
+}
+
+#[cfg(target_os = "macos")]
+async fn read_platform_gpu_stats() -> Vec<GpuStats> {
+    let mut gpus = Vec::new();
+    if let Ok(out) = Command::new("system_profiler")
+        .args(["SPDisplaysDataType", "-json"])
+        .output()
+        .await
+        && out.status.success()
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        && let Some(items) = val.get("SPDisplaysDataType").and_then(|v| v.as_array())
+    {
+        for item in items {
+            let Some(name) = item
+                .get("sppci_model")
+                .or_else(|| item.get("_name"))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            gpus.push(GpuStats {
+                name: name.to_owned(),
+                temp_c: None,
+                util_pct: None,
+                mem_used_mb: None,
+                mem_total_mb: None,
             });
         }
     }
-    None
+    gpus
+}
+
+#[cfg(target_os = "windows")]
+async fn read_platform_gpu_stats() -> Vec<GpuStats> {
+    let mut gpus = Vec::new();
+    if let Ok(out) = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name),$($_.AdapterRAM)\" }",
+        ])
+        .output()
+        .await
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.splitn(2, ',');
+            let name = parts.next().unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            let mem_total_mb = parts
+                .next()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|b| *b > 0)
+                .map(|b| b / (1024 * 1024));
+            gpus.push(GpuStats {
+                name: name.to_owned(),
+                temp_c: None,
+                util_pct: None,
+                mem_used_mb: None,
+                mem_total_mb,
+            });
+        }
+    }
+    gpus
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[allow(clippy::unused_async)]
+async fn read_platform_gpu_stats() -> Vec<GpuStats> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -717,5 +839,23 @@ R  old.rs -> new.rs
         let cwd = std::env::current_dir().expect("cwd");
         assert!(resolve_contained_path(&cwd, "../../etc/passwd").is_err());
         assert!(resolve_contained_path(&cwd, "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn parses_multi_gpu_nvidia_smi_csv_with_float_temps() {
+        let sample = "\
+NVIDIA GeForce RTX 3090, 33.66, 0, 23289, 24576
+NVIDIA GeForce RTX 4060 Ti, 45.29, 50, 7605, 16380
+";
+        let gpus = parse_nvidia_smi_csv(sample);
+        assert_eq!(gpus.len(), 2);
+        assert_eq!(gpus[0].name, "NVIDIA GeForce RTX 3090");
+        assert_eq!(gpus[0].temp_c, Some(34));
+        assert_eq!(gpus[0].util_pct, Some(0));
+        assert_eq!(gpus[0].mem_used_mb, Some(23289));
+        assert_eq!(gpus[0].mem_total_mb, Some(24576));
+        assert_eq!(gpus[1].name, "NVIDIA GeForce RTX 4060 Ti");
+        assert_eq!(gpus[1].temp_c, Some(45));
+        assert_eq!(gpus[1].util_pct, Some(50));
     }
 }

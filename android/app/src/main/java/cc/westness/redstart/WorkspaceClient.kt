@@ -42,6 +42,7 @@ data class HostStatsUi(
     val diskUsedGb: Double?,
     val diskTotalGb: Double?,
     val gpu: GpuStatsUi?,
+    val gpus: List<GpuStatsUi> = listOfNotNull(gpu),
     val runningAgents: List<String>,
 )
 
@@ -152,16 +153,24 @@ object WorkspaceClient {
                 }
             }
         }
-        val gpuObj = json.optJSONObject("gpu")
-        val gpu = gpuObj?.let { g ->
-            GpuStatsUi(
-                name = g.optString("name", "GPU"),
-                tempC = if (g.isNull("temp_c")) null else g.optInt("temp_c"),
-                utilPct = if (g.isNull("util_pct")) null else g.optInt("util_pct"),
-                memUsedMb = if (g.isNull("mem_used_mb")) null else g.optLong("mem_used_mb"),
-                memTotalMb = if (g.isNull("mem_total_mb")) null else g.optLong("mem_total_mb"),
-            )
+        fun parseGpu(g: JSONObject) = GpuStatsUi(
+            name = g.optString("name", "GPU"),
+            tempC = if (g.isNull("temp_c")) null else g.optInt("temp_c"),
+            utilPct = if (g.isNull("util_pct")) null else g.optInt("util_pct"),
+            memUsedMb = if (g.isNull("mem_used_mb")) null else g.optLong("mem_used_mb"),
+            memTotalMb = if (g.isNull("mem_total_mb")) null else g.optLong("mem_total_mb"),
+        )
+        val gpusArr = json.optJSONArray("gpus")
+        val gpus = buildList {
+            if (gpusArr != null) {
+                for (i in 0 until gpusArr.length()) {
+                    gpusArr.optJSONObject(i)?.let { add(parseGpu(it)) }
+                }
+            }
         }
+        val gpuObj = json.optJSONObject("gpu")
+        val gpu = gpus.firstOrNull() ?: gpuObj?.let(::parseGpu)
+        val resolvedGpus = if (gpus.isNotEmpty()) gpus else listOfNotNull(gpu)
         val agentsArr = json.optJSONArray("running_agents")
         val runningAgents = buildList {
             if (agentsArr != null) {
@@ -182,6 +191,7 @@ object WorkspaceClient {
             diskUsedGb = if (json.isNull("disk_used_gb")) null else json.optDouble("disk_used_gb"),
             diskTotalGb = if (json.isNull("disk_total_gb")) null else json.optDouble("disk_total_gb"),
             gpu = gpu,
+            gpus = resolvedGpus,
             runningAgents = runningAgents,
         )
     }

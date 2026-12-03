@@ -19,6 +19,7 @@ redstart-protocol = { path = "../redstart-protocol" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

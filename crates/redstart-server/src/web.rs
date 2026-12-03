@@ -520,8 +520,18 @@ const WEB_UI_JS: &str = r#"
       if (h.disk_used_gb != null && h.disk_total_gb) {
         cards.push(`<div class="rs-stat-card"><strong>Disk</strong><div class="rs-mono">${h.disk_used_gb.toFixed(0)} / ${h.disk_total_gb.toFixed(0)} GB</div><progress value="${h.disk_used_gb}" max="${h.disk_total_gb}"></progress></div>`);
       }
-      if (h.gpu) {
-        cards.push(`<div class="rs-stat-card"><strong>${escapeHtml(h.gpu.name)}</strong><div class="rs-mono">${h.gpu.temp_c != null ? `${h.gpu.temp_c}°C · ` : ''}${h.gpu.util_pct != null ? `${h.gpu.util_pct}%` : ''}</div></div>`);
+      const gpus = Array.isArray(h.gpus) && h.gpus.length ? h.gpus : (h.gpu ? [h.gpu] : []);
+      for (const g of gpus) {
+        const parts = [];
+        if (g.temp_c != null) parts.push(`${g.temp_c}°C`);
+        if (g.util_pct != null) parts.push(`${g.util_pct}%`);
+        if (g.mem_used_mb != null && g.mem_total_mb) {
+          parts.push(`${(g.mem_used_mb/1024).toFixed(1)} / ${(g.mem_total_mb/1024).toFixed(1)} GB`);
+        }
+        const bar = g.mem_used_mb != null && g.mem_total_mb
+          ? `<progress value="${g.mem_used_mb}" max="${g.mem_total_mb}"></progress>`
+          : (g.util_pct != null ? `<progress value="${g.util_pct}" max="100"></progress>` : '');
+        cards.push(`<div class="rs-stat-card"><strong>${escapeHtml(g.name)}</strong><div class="rs-mono">${parts.join(' · ') || 'Active'}</div>${bar}</div>`);
       }
       body.innerHTML = cards.join('');
     }
