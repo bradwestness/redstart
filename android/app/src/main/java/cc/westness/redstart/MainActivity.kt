@@ -587,8 +587,37 @@ fun RedstartApp(
                 }
 
                 if (state.showConnectionEditor) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.discoveredHosts.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Connection Settings",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                IconButton(
+                                    onClick = vm::toggleConnectionEditor,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close connection settings",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            if (state.discoveredHosts.isNotEmpty()) {
                             Text(
                                 text = "Nearby on LAN",
                                 style = MaterialTheme.typography.labelLarge,
@@ -664,6 +693,7 @@ fun RedstartApp(
                             ) {
                                 Text("Scan QR")
                             }
+                        }
                         }
                     }
                 }
