@@ -11,17 +11,22 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{get, post};
 use futures_util::{SinkExt, StreamExt};
-use redstart_protocol::{PairingUri, normalize_inbound_message, try_handle_ping};
-use serde::Serialize;
+use redstart_protocol::{
+    PairingUri, normalize_inbound_message, parse_session_info_update, parse_session_text_delta,
+    parse_user_text_delta, try_handle_ping,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{OnceCell, broadcast};
 use tracing::{debug, info, warn};
 
 use crate::agent::AgentHandle;
+use crate::db::BridgeDb;
 use crate::mcp::handle_mcp_request;
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
+use crate::web::{HTMX_JS, PICO_CSS, render_web_ui};
 use crate::workspace::{
     collect_host_stats, git_file_diff, git_status_summary, list_workspace_files,
     read_workspace_file, read_workspace_raw_file,
@@ -50,23 +55,62 @@ struct HealthResponse {
 struct RouterState {
     app: AppState,
     phone_action_tx: broadcast::Sender<String>,
+    db: Arc<OnceCell<BridgeDb>>,
+}
+
+impl RouterState {
+    async fn db(&self) -> Option<&BridgeDb> {
+        self.db
+            .get_or_try_init(|| async {
+                let path = BridgeDb::default_path();
+                match BridgeDb::open(&path).await {
+                    Ok(db) => Ok(db),
+                    Err(err) => {
+                        warn!(error = %err, "Failed opening persistent SQLite DB; falling back to in-memory");
+                        BridgeDb::open_in_memory().await
+                    }
+                }
+            })
+            .await
+            .ok()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertMetaRequest {
+    session_id: String,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+    title: Option<String>,
+    cwd: Option<String>,
 }
 
 /// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, `/acp`, and `/acp/{agent}`,
 /// a JSON agent catalog on `/agents`, workspace & host inspection endpoints, a built-in MCP
-/// Streamable HTTP server on `/mcp`, a JSON health check on `/healthz`, and branded pairing QR
-/// endpoints on `/pair` and `/pair.svg`.
+/// Streamable HTTP server on `/mcp`, a MASH + Pico CSS Web UI on `/ui`, bridge-owned `SQLite`
+/// metadata/search endpoints on `/api/meta` and `/api/search`, a JSON health check on `/healthz`,
+/// and branded pairing QR endpoints on `/pair` and `/pair.svg`.
 pub fn build_router(state: AppState) -> Router {
     let (phone_action_tx, _) = broadcast::channel::<String>(32);
     let router_state = RouterState {
         app: state,
         phone_action_tx,
+        db: Arc::new(OnceCell::new()),
     };
     Router::new()
         .route("/", get(ws_default_handler))
         .route("/ws", get(ws_default_handler))
         .route("/acp", get(ws_default_handler))
+        .route("/acp/ui", get(web_ui_acp_handler))
+        .route("/acp/assets/pico.min.css", get(pico_css_handler))
+        .route("/acp/assets/htmx.min.js", get(htmx_js_handler))
+        .route("/acp/favicon.ico", get(favicon_handler))
         .route("/acp/agents", get(agents_handler))
+        .route(
+            "/acp/api/meta",
+            get(list_meta_handler).post(upsert_meta_handler),
+        )
+        .route("/acp/api/search", get(search_handler))
         .route("/acp/mcp", post(mcp_handler))
         .route("/acp/workspace/git", get(workspace_git_handler))
         .route("/acp/workspace/diff", get(workspace_diff_handler))
@@ -75,7 +119,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/acp/workspace/raw", get(workspace_raw_handler))
         .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
+        .route("/ui", get(web_ui_root_handler))
+        .route("/assets/pico.min.css", get(pico_css_handler))
+        .route("/assets/htmx.min.js", get(htmx_js_handler))
         .route("/agents", get(agents_handler))
+        .route(
+            "/api/meta",
+            get(list_meta_handler).post(upsert_meta_handler),
+        )
+        .route("/api/search", get(search_handler))
         .route("/mcp", post(mcp_handler))
         .route("/workspace/git", get(workspace_git_handler))
         .route("/workspace/diff", get(workspace_diff_handler))
@@ -89,6 +141,121 @@ pub fn build_router(state: AppState) -> Router {
         .route("/favicon.ico", get(favicon_handler))
         .route("/{agent}", get(ws_named_handler))
         .with_state(router_state)
+}
+
+async fn pico_css_handler() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        PICO_CSS,
+    )
+}
+
+async fn htmx_js_handler() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        HTMX_JS,
+    )
+}
+
+async fn web_ui_root_handler(State(state): State<RouterState>) -> impl IntoResponse {
+    let host_name = state
+        .app
+        .pairing
+        .as_ref()
+        .and_then(|p| p.name.as_deref())
+        .unwrap_or("Redstart");
+    let default_cwd = state
+        .app
+        .pairing
+        .as_ref()
+        .and_then(|p| p.cwd.as_deref())
+        .unwrap_or(".");
+    render_web_ui(host_name, default_cwd, "")
+}
+
+async fn web_ui_acp_handler(State(state): State<RouterState>) -> impl IntoResponse {
+    let host_name = state
+        .app
+        .pairing
+        .as_ref()
+        .and_then(|p| p.name.as_deref())
+        .unwrap_or("Redstart");
+    let default_cwd = state
+        .app
+        .pairing
+        .as_ref()
+        .and_then(|p| p.cwd.as_deref())
+        .unwrap_or(".");
+    render_web_ui(host_name, default_cwd, "/acp")
+}
+
+async fn list_meta_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    match db.list_meta().await {
+        Ok(items) => Json(items).into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+    }
+}
+
+async fn upsert_meta_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(req): Json<UpsertMetaRequest>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    match db
+        .upsert_meta(
+            &req.session_id,
+            req.pinned,
+            req.archived,
+            req.title.as_deref(),
+            req.cwd.as_deref(),
+        )
+        .await
+    {
+        Ok(meta) => Json(meta).into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+    }
+}
+
+async fn search_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let q = query.get("q").map_or_default(String::as_str);
+    let limit = query
+        .get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(30);
+    match db.search(q, limit).await {
+        Ok(hits) => Json(hits).into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
+    }
 }
 
 async fn favicon_handler() -> impl IntoResponse {
@@ -378,6 +545,7 @@ fn upgrade_for_agent(
 
     let phone_action_rx = state.phone_action_tx.subscribe();
     let connected_clients = state.app.connected_clients;
+    let db_cell = Arc::clone(&state.db);
 
     ws.on_upgrade(move |socket| {
         handle_socket(
@@ -386,6 +554,7 @@ fn upgrade_for_agent(
             connected_clients,
             replay_after,
             phone_action_rx,
+            db_cell,
         )
     })
     .into_response()
@@ -444,6 +613,7 @@ async fn handle_socket(
     connected_clients: Arc<AtomicUsize>,
     replay_after: Option<u64>,
     mut phone_action_rx: broadcast::Receiver<String>,
+    db_cell: Arc<OnceCell<BridgeDb>>,
 ) {
     let active = connected_clients.fetch_add(1, Ordering::Relaxed) + 1;
     info!(
@@ -515,6 +685,7 @@ async fn handle_socket(
             outbound = agent_rx.recv() => {
                 match outbound {
                     Ok(line) => {
+                        index_outbound_frame(&db_cell, &line).await;
                         if ws_tx.send(Message::Text(line.into())).await.is_err() {
                             break;
                         }
@@ -547,4 +718,28 @@ async fn handle_socket(
         connected_clients = remaining,
         "ACP WebSocket client disconnected (agent remains running)"
     );
+}
+
+async fn index_outbound_frame(db_cell: &Arc<OnceCell<BridgeDb>>, raw: &str) {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    let Some(db) = db_cell.get() else {
+        return;
+    };
+    if let Some((sid, title)) = parse_session_info_update(&val) {
+        let _ = db.upsert_meta(&sid, None, None, Some(&title), None).await;
+        return;
+    }
+    if let Some((sid, text)) = parse_user_text_delta(&val)
+        && text.trim().len() >= 4
+    {
+        let _ = db.index_turn(&sid, "You", &text).await;
+        return;
+    }
+    if let Some((sid, text)) = parse_session_text_delta(&val)
+        && text.trim().len() >= 4
+    {
+        let _ = db.index_turn(&sid, "Agent", &text).await;
+    }
 }

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Bridge-Owned SQLite + FTS5 Database & MASH + Pico CSS Web UI (`redstart-bridge`, `android/`):**
+  - Added `BridgeDb` (`crates/redstart-bridge/src/db.rs`, `sqlx` SQLite + `FTS5`) persisting pinned/archived session metadata and live-indexed conversation turns in `~/.local/share/redstart/redstart.db`, exposed via `/api/meta` and `/api/search` (with `/acp/*` aliases).
+  - Added a built-in **MASH stack (Maud + Axum + SQLx + HTMX) + vendored Pico CSS** 3-pane Web UI served directly from `redstart-bridge` at `/ui` and `/acp/ui` (agent switcher, FTS5 search, Active/Pinned/Archived/All filters, live ACP WebSocket chat, config pickers, image upload, permission cards, transcript export, and Changes/Files/Host Workspace Inspector).
+  - Synced Android pins, archives, and search queries with the bridge's `/api/meta` and `/api/search` endpoints so phone and web stay in sync automatically.
 - **Built-In Bridge MCP Server & Rich Media/Markdown File Previews (`redstart-bridge`, `android/`):**
   - Added an MCP Streamable HTTP server (`POST /mcp` & `/acp/mcp`) in `crates/redstart-bridge/src/mcp.rs` exposing `host_stats`, `git_summary`, `git_diff`, `notify_phone`, and `open_url_on_phone` to any connected ACP agent (automatically attached as `redstart-bridge` MCP server on Android sessions, with `redstart/phone_action` push notifications & URL handoff).
   - Added `/workspace/raw` media serving and binary detection in `redstart-bridge`, plus rendered/source Markdown previews (`MarkdownText`), inline image previews (`BitmapFactory`), and clean binary/media metadata cards in `WorkspaceInspectorSheet.kt`.

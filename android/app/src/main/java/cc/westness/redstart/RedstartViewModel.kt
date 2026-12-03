@@ -736,16 +736,29 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(120)
-            val hits = searchIndex.search(query)
-            _state.update { it.copy(searchSnippets = hits) }
+            val localHits = searchIndex.search(query)
+            val s = _state.value
+            val bridgeHits = if (s.url.isNotBlank()) {
+                WorkspaceClient.searchBridgeSessions(s.url, s.token, query).orEmpty()
+            } else {
+                emptyMap()
+            }
+            _state.update { it.copy(searchSnippets = bridgeHits + localHits) }
         }
     }
 
     fun togglePinSession(session: SessionInfo) {
         val current = _state.value.pinnedSessionIds
-        val updated = if (session.id in current) current - session.id else current + session.id
+        val nextPinned = session.id !in current
+        val updated = if (nextPinned) current + session.id else current - session.id
         prefs.edit().putStringSet("pinned_session_ids", updated).apply()
         _state.update { it.copy(pinnedSessionIds = updated) }
+        val s = _state.value
+        if (s.url.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                WorkspaceClient.upsertSessionMeta(s.url, s.token, session.id, pinned = nextPinned)
+            }
+        }
     }
 
     fun setThemePreference(preference: ThemePreference) {
@@ -1006,6 +1019,22 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val git = WorkspaceClient.fetchGitStatus(s.url, s.token, s.cwd)
             val files = WorkspaceClient.fetchFiles(s.url, s.token, s.cwd, _state.value.workspaceFileQuery)
             val host = WorkspaceClient.fetchHostStats(s.url, s.token, s.cwd)
+            val remoteMeta = WorkspaceClient.fetchSessionMeta(s.url, s.token)
+            if (remoteMeta != null) {
+                val (remotePinned, remoteArchived) = remoteMeta
+                val mergedPinned = _state.value.pinnedSessionIds + remotePinned
+                val mergedArchived = _state.value.archivedSessionIds + remoteArchived
+                prefs.edit()
+                    .putStringSet("pinned_session_ids", mergedPinned)
+                    .putStringSet("archived_session_ids", mergedArchived)
+                    .apply()
+                _state.update {
+                    it.copy(
+                        pinnedSessionIds = mergedPinned,
+                        archivedSessionIds = mergedArchived,
+                    )
+                }
+            }
             _state.update {
                 it.copy(
                     gitStatus = git ?: it.gitStatus,
@@ -1325,12 +1354,24 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val updated = _state.value.archivedSessionIds + session.id
         prefs.edit().putStringSet("archived_session_ids", updated).apply()
         _state.update { it.copy(archivedSessionIds = updated) }
+        val s = _state.value
+        if (s.url.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                WorkspaceClient.upsertSessionMeta(s.url, s.token, session.id, archived = true)
+            }
+        }
     }
 
     fun unarchiveSession(session: SessionInfo) {
         val updated = _state.value.archivedSessionIds - session.id
         prefs.edit().putStringSet("archived_session_ids", updated).apply()
         _state.update { it.copy(archivedSessionIds = updated) }
+        val s = _state.value
+        if (s.url.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                WorkspaceClient.upsertSessionMeta(s.url, s.token, session.id, archived = false)
+            }
+        }
     }
 
     fun closeSession(session: SessionInfo) {

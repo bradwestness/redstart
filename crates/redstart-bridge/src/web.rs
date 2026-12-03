@@ -1,0 +1,796 @@
+use maud::{DOCTYPE, Markup, PreEscaped, html};
+
+pub const PICO_CSS: &str = include_str!("../assets/pico.min.css");
+pub const HTMX_JS: &str = include_str!("../assets/htmx.min.js");
+
+/// Renders the MASH-stack + Pico CSS Redstart Web UI shell.
+#[must_use]
+pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> Markup {
+    let pico_href = format!("{base_prefix}/assets/pico.min.css");
+    let htmx_src = format!("{base_prefix}/assets/htmx.min.js");
+    let favicon_href = format!("{base_prefix}/favicon.ico");
+
+    html! {
+        (DOCTYPE)
+        html lang="en" data-theme="dark" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "Redstart — " (host_name) }
+                link rel="icon" type="image/png" href=(favicon_href);
+                link rel="stylesheet" href=(pico_href);
+                script src=(htmx_src) {}
+                style { (PreEscaped(WEB_UI_CSS)) }
+            }
+            body {
+                div class="rs-shell" data-base-prefix=(base_prefix) data-default-cwd=(default_cwd) {
+                    // Left Sidebar: Agents, Search, Filters, Sessions
+                    aside class="rs-sidebar" {
+                        div class="rs-brand" {
+                            img src=(favicon_href) alt="Redstart" class="rs-logo";
+                            div {
+                                strong { "Redstart" }
+                                div class="rs-muted rs-mono" id="rs-host-label" { (host_name) }
+                            }
+                            button type="button" class="outline rs-icon-btn" id="rs-new-session-btn" title="New session" { "+" }
+                        }
+
+                        div class="rs-section" {
+                            div class="rs-section-label" { "Agents" }
+                            div class="rs-chips" id="rs-agent-chips" {}
+                        }
+
+                        div class="rs-section" {
+                            input type="search" id="rs-search-input" placeholder="Search sessions & messages…" autocomplete="off";
+                            div class="rs-chips" id="rs-filter-chips" {
+                                button type="button" class="rs-chip active" data-filter="active" { "Active" }
+                                button type="button" class="rs-chip" data-filter="pinned" { "Pinned" }
+                                button type="button" class="rs-chip" data-filter="archived" { "Archived" }
+                                button type="button" class="rs-chip" data-filter="all" { "All" }
+                            }
+                        }
+
+                        div class="rs-session-list" id="rs-session-list" {
+                            div class="rs-muted" { "Connecting…" }
+                        }
+                    }
+
+                    // Center Main Conversation Pane
+                    main class="rs-main" {
+                        header class="rs-topbar" {
+                            div class="rs-title-block" {
+                                strong id="rs-session-title" { "Redstart" }
+                                div class="rs-muted rs-mono" id="rs-conn-status" { "Connecting…" }
+                            }
+                            div class="rs-topbar-actions" {
+                                button type="button" class="outline secondary rs-sm-btn" id="rs-export-btn" title="Export Markdown transcript" { "Export .md" }
+                                button type="button" class="outline secondary rs-sm-btn" id="rs-theme-btn" title="Toggle Light/Dark theme" { "Theme" }
+                                button type="button" class="outline secondary rs-sm-btn" id="rs-ws-toggle-btn" title="Toggle Workspace Inspector" { "Workspace" }
+                            }
+                        }
+
+                        div class="rs-timeline" id="rs-timeline" {}
+
+                        footer class="rs-composer-dock" {
+                            div class="rs-status-strip" id="rs-status-strip" {
+                                span class="rs-activity-pill" id="rs-activity-pill" hidden {}
+                                span class="rs-branch-pill rs-mono" id="rs-branch-pill" hidden {}
+                                div class="rs-config-chips" id="rs-config-chips" {}
+                                span class="rs-usage-pill rs-mono" id="rs-usage-pill" hidden {}
+                            }
+                            div class="rs-pending-row" id="rs-pending-row" hidden {}
+                            form class="rs-composer-row" id="rs-composer-form" {
+                                label class="rs-attach-btn" title="Attach image" {
+                                    input type="file" id="rs-image-input" accept="image/*" hidden;
+                                    "Img"
+                                }
+                                textarea id="rs-prompt-input" rows="2" placeholder="Message or /command… (Enter to send, Shift+Enter for newline)" {}
+                                button type="submit" id="rs-send-btn" class="rs-primary-btn" { "Send" }
+                                button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" hidden { "Stop" }
+                            }
+                        }
+                    }
+
+                    // Right Workspace Inspector Pane
+                    aside class="rs-inspector" id="rs-inspector" {
+                        div class="rs-inspector-header" {
+                            strong { "Workspace" }
+                            button type="button" class="outline secondary rs-sm-btn" id="rs-ws-refresh-btn" { "Refresh" }
+                        }
+                        div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {
+                            button type="button" class="rs-chip active" data-tab="changes" { "Changes" }
+                            button type="button" class="rs-chip" data-tab="files" { "Files" }
+                            button type="button" class="rs-chip" data-tab="host" { "Host" }
+                        }
+                        div class="rs-inspector-body" id="rs-inspector-body" {
+                            div class="rs-muted" { "Loading workspace…" }
+                        }
+                    }
+                }
+                script { (PreEscaped(WEB_UI_JS)) }
+            }
+        }
+    }
+}
+
+const WEB_UI_CSS: &str = r#"
+:root {
+  --rs-accent: #f05a28;
+  --rs-bg: #0b1220;
+  --rs-surface: #111b2e;
+  --rs-border: #1e293b;
+  --rs-muted: #94a3b8;
+}
+[data-theme="light"] {
+  --rs-bg: #f8fafc;
+  --rs-surface: #ffffff;
+  --rs-border: #e2e8f0;
+  --rs-muted: #64748b;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; padding: 0; background: var(--rs-bg); overflow: hidden; }
+.rs-shell { display: grid; grid-template-columns: 280px 1fr 340px; height: 100vh; }
+.rs-shell.hide-inspector { grid-template-columns: 280px 1fr; }
+.rs-shell.hide-inspector .rs-inspector { display: none; }
+@media (max-width: 1024px) {
+  .rs-shell { grid-template-columns: 240px 1fr; }
+  .rs-inspector { display: none; }
+  .rs-shell.show-mobile-inspector .rs-inspector { display: flex; position: fixed; right: 0; top: 0; bottom: 0; width: 90vw; max-width: 380px; z-index: 30; }
+}
+.rs-sidebar, .rs-inspector {
+  display: flex; flex-direction: column; background: var(--rs-surface);
+  border-right: 1px solid var(--rs-border); overflow: hidden;
+}
+.rs-inspector { border-right: none; border-left: 1px solid var(--rs-border); }
+.rs-brand, .rs-topbar, .rs-inspector-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+  padding: 0.7rem 0.9rem; border-bottom: 1px solid var(--rs-border);
+}
+.rs-logo { width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0; }
+.rs-muted { color: var(--rs-muted); font-size: 0.8rem; }
+.rs-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.rs-section { padding: 0.6rem 0.8rem; border-bottom: 1px solid var(--rs-border); }
+.rs-section-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--rs-muted); margin-bottom: 0.4rem; }
+.rs-section input[type="search"] { margin-bottom: 0.5rem; padding: 0.35rem 0.65rem; font-size: 0.84rem; height: auto; }
+.rs-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.rs-chip {
+  padding: 0.22rem 0.55rem; font-size: 0.76rem; border-radius: 999px; margin: 0; width: auto;
+  background: transparent; border: 1px solid var(--rs-border); color: var(--rs-muted); cursor: pointer;
+}
+.rs-chip.active { background: rgba(240, 90, 40, 0.18); border-color: var(--rs-accent); color: var(--rs-accent); }
+.rs-session-list { flex: 1; overflow-y: auto; padding: 0.45rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.rs-session-row {
+  display: flex; align-items: center; gap: 0.4rem; padding: 0.5rem 0.65rem; border-radius: 0.6rem;
+  cursor: pointer; border: 1px solid transparent;
+}
+.rs-session-row:hover { background: rgba(148, 163, 184, 0.08); }
+.rs-session-row.active { background: rgba(240, 90, 40, 0.14); border-color: rgba(240, 90, 40, 0.4); }
+.rs-session-meta { flex: 1; min-width: 0; }
+.rs-session-title { font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-session-snippet { font-size: 0.74rem; color: var(--rs-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-row-actions { display: flex; gap: 0.2rem; }
+.rs-mini-btn { padding: 0.15rem 0.35rem; font-size: 0.7rem; margin: 0; width: auto; border-radius: 0.35rem; background: transparent; border: 1px solid var(--rs-border); color: var(--rs-muted); cursor: pointer; }
+.rs-mini-btn:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
+.rs-main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+.rs-topbar-actions { display: flex; gap: 0.4rem; }
+.rs-sm-btn, .rs-icon-btn { padding: 0.28rem 0.6rem; font-size: 0.78rem; margin: 0; width: auto; }
+.rs-timeline { flex: 1; overflow-y: auto; padding: 1rem 1.25rem; display: flex; flex-direction: column; gap: 0.85rem; }
+.rs-user-msg {
+  padding: 0.65rem 0.9rem; border-radius: 0.65rem; background: var(--rs-surface);
+  border: 1px solid var(--rs-border); border-left: 3px solid var(--rs-accent); white-space: pre-wrap;
+}
+.rs-agent-msg { display: flex; flex-direction: column; gap: 0.45rem; }
+.rs-thought { font-size: 0.82rem; background: rgba(148, 163, 184, 0.08); border-radius: 0.5rem; padding: 0.45rem 0.7rem; }
+.rs-thought summary { cursor: pointer; color: var(--rs-muted); font-family: ui-monospace, monospace; font-size: 0.76rem; }
+.rs-tool-card {
+  font-size: 0.8rem; border: 1px solid var(--rs-border); border-radius: 0.55rem; padding: 0.45rem 0.7rem;
+  background: var(--rs-surface); font-family: ui-monospace, monospace;
+}
+.rs-perm-card {
+  border: 1px solid var(--rs-accent); border-radius: 0.65rem; padding: 0.75rem;
+  background: rgba(240, 90, 40, 0.08); display: flex; flex-direction: column; gap: 0.5rem;
+}
+.rs-agent-body { line-height: 1.55; }
+.rs-agent-body pre { overflow-x: auto; padding: 0.75rem; border-radius: 0.5rem; background: #09101d; color: #e2e8f0; border: 1px solid var(--rs-border); }
+[data-theme="light"] .rs-agent-body pre { background: #f6f8fa; color: #24292f; }
+.rs-agent-footer { display: flex; align-items: center; justify-content: space-between; font-size: 0.74rem; color: var(--rs-muted); }
+.rs-composer-dock {
+  margin: 0 1rem 0.9rem; padding: 0.6rem 0.75rem; border-radius: 1rem;
+  background: var(--rs-surface); border: 1px solid var(--rs-border); display: flex; flex-direction: column; gap: 0.45rem;
+}
+.rs-status-strip { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+.rs-activity-pill { font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 999px; background: rgba(240, 90, 40, 0.2); color: var(--rs-accent); }
+.rs-branch-pill, .rs-usage-pill { font-size: 0.74rem; padding: 0.15rem 0.45rem; border-radius: 0.4rem; border: 1px solid var(--rs-border); color: var(--rs-muted); }
+.rs-config-chips { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.rs-config-chips select { margin: 0; padding: 0.2rem 1.8rem 0.2rem 0.5rem; font-size: 0.76rem; height: auto; width: auto; }
+.rs-composer-row { display: flex; align-items: stretch; gap: 0.5rem; margin: 0; }
+.rs-composer-row textarea { flex: 1; margin: 0; resize: none; min-height: 46px; max-height: 140px; padding: 0.5rem 0.65rem; font-size: 0.92rem; }
+.rs-attach-btn {
+  display: flex; align-items: center; justify-content: center; padding: 0 0.65rem; margin: 0;
+  border: 1px solid var(--rs-border); border-radius: 0.6rem; cursor: pointer; font-size: 0.78rem; color: var(--rs-muted);
+}
+.rs-primary-btn, .rs-stop-btn { margin: 0; width: 78px; border-radius: 0.75rem; font-size: 0.85rem; padding: 0; }
+.rs-primary-btn { background: var(--rs-accent); border-color: var(--rs-accent); }
+.rs-inspector-tabs { padding: 0.5rem 0.8rem; border-bottom: 1px solid var(--rs-border); }
+.rs-inspector-body { flex: 1; overflow-y: auto; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.82rem; }
+.rs-file-row { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; padding: 0.35rem 0.45rem; border-radius: 0.4rem; cursor: pointer; font-family: ui-monospace, monospace; font-size: 0.76rem; }
+.rs-file-row:hover { background: rgba(148, 163, 184, 0.1); }
+.rs-stat-card { border: 1px solid var(--rs-border); border-radius: 0.6rem; padding: 0.65rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.rs-diff-add { color: #4ade80; }
+.rs-diff-del { color: #f87171; }
+"#;
+
+const WEB_UI_JS: &str = r#"
+(() => {
+  const shell = document.querySelector('.rs-shell');
+  const basePrefix = (shell.dataset.basePrefix || '').replace(/\/$/, '');
+  const token = new URLSearchParams(window.location.search).get('token') || '';
+  const state = {
+    cwd: shell.dataset.defaultCwd || '.',
+    agents: [],
+    activeAgentId: null,
+    sessions: [],
+    meta: {},
+    searchSnippets: {},
+    filter: 'active',
+    searchQuery: '',
+    sessionId: null,
+    configOptions: [],
+    items: [],
+    isGenerating: false,
+    pendingImages: [],
+    inspectorTab: 'changes',
+    gitStatus: null,
+    wsFiles: [],
+    hostStats: null,
+    ws: null,
+    rpcId: 1,
+    pendingRpc: new Map(),
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const authHeaders = () => token ? { 'Authorization': `Bearer ${token}` } : {};
+  const withToken = (url) => {
+    if (!token) return url;
+    return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+  };
+
+  async function apiGet(path) {
+    const res = await fetch(withToken(basePrefix + path), { headers: authHeaders() });
+    if (!res.ok) throw new Error(`${res.status}`);
+    return res.json();
+  }
+  async function apiPost(path, body) {
+    const res = await fetch(withToken(basePrefix + path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`${res.status}`);
+    return res.json();
+  }
+
+  function wsUrlForAgent(agentId) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const path = agentId ? `${basePrefix}/acp/${encodeURIComponent(agentId)}` : `${basePrefix}/acp`;
+    return withToken(`${proto}//${window.location.host}${path}`);
+  }
+
+  function rpcCall(method, params) {
+    return new Promise((resolve, reject) => {
+      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return reject(new Error('Not connected'));
+      const id = state.rpcId++;
+      state.pendingRpc.set(id, { resolve, reject });
+      state.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    });
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  function renderMarkdownLite(md) {
+    const parts = md.split(/```([\w-]*)\n([\s\S]*?)```/g);
+    let html = '';
+    for (let i = 0; i < parts.length; i += 3) {
+      let text = escapeHtml(parts[i] || '');
+      text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
+      text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      text = text.replace(/\n/g, '<br>');
+      html += text;
+      if (i + 2 < parts.length) {
+        html += `<pre><code>${escapeHtml(parts[i + 2])}</code></pre>`;
+      }
+    }
+    return html;
+  }
+
+  function renderTimeline() {
+    const el = $('rs-timeline');
+    el.innerHTML = '';
+    for (const item of state.items) {
+      if (item.type === 'user') {
+        const div = document.createElement('div');
+        div.className = 'rs-user-msg';
+        div.textContent = item.body;
+        el.appendChild(div);
+      } else if (item.type === 'tool') {
+        const d = document.createElement('details');
+        d.className = 'rs-tool-card';
+        d.innerHTML = `<summary>${escapeHtml(item.status === 'completed' ? '✓' : '▸')} ${escapeHtml(item.title)}</summary>${item.detail ? `<pre>${escapeHtml(item.detail)}</pre>` : ''}`;
+        el.appendChild(d);
+      } else if (item.type === 'permission') {
+        const div = document.createElement('div');
+        div.className = 'rs-perm-card';
+        div.innerHTML = `<strong>Permission Requested</strong><div class="rs-mono">${escapeHtml(item.title)}</div>`;
+        if (item.resolved) {
+          div.innerHTML += `<div class="rs-muted">Decision: ${escapeHtml(item.resolved)}</div>`;
+        } else {
+          const row = document.createElement('div');
+          row.className = 'rs-chips';
+          for (const opt of item.options || []) {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'rs-sm-btn'; b.textContent = opt.name;
+            b.onclick = () => respondPermission(item, opt);
+            row.appendChild(b);
+          }
+          const deny = document.createElement('button');
+          deny.type = 'button'; deny.className = 'outline secondary rs-sm-btn'; deny.textContent = 'Deny';
+          deny.onclick = () => respondPermission(item, null);
+          row.appendChild(deny);
+          div.appendChild(row);
+        }
+        el.appendChild(div);
+      } else {
+        const div = document.createElement('div');
+        div.className = 'rs-agent-msg';
+        if (item.thought) {
+          div.innerHTML += `<details class="rs-thought"><summary>Thought</summary><div>${escapeHtml(item.thought)}</div></details>`;
+        }
+        if (item.body) {
+          const body = document.createElement('div');
+          body.className = 'rs-agent-body';
+          body.innerHTML = renderMarkdownLite(item.body);
+          div.appendChild(body);
+          const footer = document.createElement('div');
+          footer.className = 'rs-agent-footer';
+          const tok = Math.max(1, Math.floor(item.body.length / 4));
+          footer.innerHTML = `<span class="rs-mono">~${tok} out</span>`;
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button'; copyBtn.className = 'rs-mini-btn'; copyBtn.textContent = 'Copy';
+          copyBtn.onclick = () => { navigator.clipboard.writeText(item.body); copyBtn.textContent = 'Copied'; setTimeout(() => copyBtn.textContent = 'Copy', 1200); };
+          footer.appendChild(copyBtn);
+          div.appendChild(footer);
+        }
+        el.appendChild(div);
+      }
+    }
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function respondPermission(item, opt) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    const outcome = opt ? { outcome: 'selected', optionId: opt.optionId } : { outcome: 'cancelled' };
+    state.ws.send(JSON.stringify({ jsonrpc: '2.0', id: item.requestId, result: { outcome } }));
+    item.resolved = opt ? opt.name : 'Denied';
+    renderTimeline();
+  }
+
+  function renderSessions() {
+    const list = $('rs-session-list');
+    const q = state.searchQuery.trim().toLowerCase();
+    const filtered = state.sessions.filter((s) => {
+      const m = state.meta[s.sessionId] || {};
+      if (q) {
+        return (s.title || '').toLowerCase().includes(q)
+          || (s.cwd || '').toLowerCase().includes(q)
+          || Boolean(state.searchSnippets[s.sessionId]);
+      }
+      if (state.filter === 'active') return !m.archived;
+      if (state.filter === 'pinned') return Boolean(m.pinned) && !m.archived;
+      if (state.filter === 'archived') return Boolean(m.archived);
+      return true;
+    }).sort((a, b) => Number(Boolean((state.meta[b.sessionId] || {}).pinned)) - Number(Boolean((state.meta[a.sessionId] || {}).pinned)));
+
+    list.innerHTML = '';
+    if (!filtered.length) {
+      list.innerHTML = '<div class="rs-muted" style="padding:0.5rem">No sessions match.</div>';
+      return;
+    }
+    for (const s of filtered) {
+      const m = state.meta[s.sessionId] || {};
+      const row = document.createElement('div');
+      row.className = 'rs-session-row' + (s.sessionId === state.sessionId ? ' active' : '');
+      const metaDiv = document.createElement('div');
+      metaDiv.className = 'rs-session-meta';
+      const title = (m.pinned ? '★ ' : '') + (s.title || s.sessionId.slice(0, 12));
+      metaDiv.innerHTML = `<div class="rs-session-title">${escapeHtml(title)}</div>`
+        + (state.searchSnippets[s.sessionId] ? `<div class="rs-session-snippet">${escapeHtml(state.searchSnippets[s.sessionId])}</div>` : '');
+      metaDiv.onclick = () => selectSession(s);
+      const actions = document.createElement('div');
+      actions.className = 'rs-row-actions';
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button'; pinBtn.className = 'rs-mini-btn'; pinBtn.textContent = m.pinned ? 'Unpin' : 'Pin';
+      pinBtn.onclick = async (e) => { e.stopPropagation(); await updateMeta(s.sessionId, { pinned: !m.pinned }); };
+      const archBtn = document.createElement('button');
+      archBtn.type = 'button'; archBtn.className = 'rs-mini-btn'; archBtn.textContent = m.archived ? 'Restore' : 'Arch';
+      archBtn.onclick = async (e) => { e.stopPropagation(); await updateMeta(s.sessionId, { archived: !m.archived }); };
+      actions.append(pinBtn, archBtn);
+      row.append(metaDiv, actions);
+      list.appendChild(row);
+    }
+  }
+
+  async function updateMeta(sessionId, patch) {
+    const res = await apiPost('/api/meta', { session_id: sessionId, ...patch });
+    state.meta[sessionId] = res;
+    renderSessions();
+  }
+
+  function renderConfigOptions() {
+    const wrap = $('rs-config-chips');
+    wrap.innerHTML = '';
+    for (const opt of state.configOptions) {
+      if (!opt.options || !opt.options.length) continue;
+      const sel = document.createElement('select');
+      sel.title = opt.name;
+      for (const ch of opt.options) {
+        const o = document.createElement('option');
+        o.value = ch.value; o.textContent = `${opt.name}: ${ch.name}`;
+        o.selected = ch.value === opt.currentValue;
+        sel.appendChild(o);
+      }
+      sel.onchange = async () => {
+        if (!state.sessionId) return;
+        const r = await rpcCall('session/set_config_option', { sessionId: state.sessionId, configId: opt.id, value: sel.value });
+        if (r && r.configOptions) { state.configOptions = r.configOptions; renderConfigOptions(); }
+      };
+      wrap.appendChild(sel);
+    }
+  }
+
+  async function refreshInspector() {
+    const cwdParam = encodeURIComponent(state.cwd);
+    try {
+      const [git, files, host] = await Promise.all([
+        apiGet(`/workspace/git?cwd=${cwdParam}`).catch(() => null),
+        apiGet(`/workspace/files?cwd=${cwdParam}`).catch(() => ({ files: [] })),
+        apiGet(`/host/stats?cwd=${cwdParam}`).catch(() => null),
+      ]);
+      state.gitStatus = git;
+      state.wsFiles = (files && files.files) || [];
+      state.hostStats = host;
+      const bp = $('rs-branch-pill');
+      if (git && git.is_repo && git.branch) {
+        bp.hidden = false;
+        bp.textContent = git.files.length ? `${git.branch}* ${git.files.length}` : git.branch;
+      } else {
+        bp.hidden = true;
+      }
+      renderInspectorBody();
+    } catch (_) {}
+  }
+
+  function renderInspectorBody() {
+    const body = $('rs-inspector-body');
+    body.innerHTML = '';
+    if (state.inspectorTab === 'changes') {
+      const g = state.gitStatus;
+      if (!g || !g.is_repo) { body.innerHTML = '<div class="rs-muted">Not a git repository.</div>'; return; }
+      body.innerHTML = `<div class="rs-mono"><strong>${escapeHtml(g.branch || 'HEAD')}</strong> ${g.ahead ? `↑${g.ahead}` : ''} ${g.behind ? `↓${g.behind}` : ''}</div>`;
+      if (!g.files.length) { body.innerHTML += '<div class="rs-muted">Working tree clean.</div>'; return; }
+      for (const f of g.files) {
+        const r = document.createElement('div');
+        r.className = 'rs-file-row';
+        r.innerHTML = `<span>${escapeHtml(f.status)} ${escapeHtml(f.path)}</span><span><span class="rs-diff-add">+${f.added}</span> <span class="rs-diff-del">-${f.removed}</span></span>`;
+        r.onclick = () => previewDiff(f.path);
+        body.appendChild(r);
+      }
+    } else if (state.inspectorTab === 'files') {
+      for (const f of state.wsFiles.slice(0, 150)) {
+        const r = document.createElement('div');
+        r.className = 'rs-file-row';
+        r.textContent = f;
+        r.onclick = () => previewFile(f);
+        body.appendChild(r);
+      }
+    } else {
+      const h = state.hostStats;
+      if (!h) { body.innerHTML = '<div class="rs-muted">Loading host stats…</div>'; return; }
+      const cards = [
+        `<div class="rs-stat-card"><strong>${escapeHtml(h.hostname)}</strong><div class="rs-muted rs-mono">${escapeHtml(h.os)}/${escapeHtml(h.arch)} · ${h.cpu_cores} cores</div>${h.load_avg ? `<div class="rs-mono">Load: ${h.load_avg.map((v) => v.toFixed(2)).join('  ')}</div>` : ''}</div>`,
+      ];
+      if (h.mem_used_mb != null && h.mem_total_mb) {
+        cards.push(`<div class="rs-stat-card"><strong>Memory</strong><div class="rs-mono">${(h.mem_used_mb/1024).toFixed(1)} / ${(h.mem_total_mb/1024).toFixed(1)} GB</div><progress value="${h.mem_used_mb}" max="${h.mem_total_mb}"></progress></div>`);
+      }
+      if (h.disk_used_gb != null && h.disk_total_gb) {
+        cards.push(`<div class="rs-stat-card"><strong>Disk</strong><div class="rs-mono">${h.disk_used_gb.toFixed(0)} / ${h.disk_total_gb.toFixed(0)} GB</div><progress value="${h.disk_used_gb}" max="${h.disk_total_gb}"></progress></div>`);
+      }
+      if (h.gpu) {
+        cards.push(`<div class="rs-stat-card"><strong>${escapeHtml(h.gpu.name)}</strong><div class="rs-mono">${h.gpu.temp_c != null ? `${h.gpu.temp_c}°C · ` : ''}${h.gpu.util_pct != null ? `${h.gpu.util_pct}%` : ''}</div></div>`);
+      }
+      body.innerHTML = cards.join('');
+    }
+  }
+
+  async function previewDiff(path) {
+    const body = $('rs-inspector-body');
+    const data = await apiGet(`/workspace/diff?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+    body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><pre style="overflow:auto;font-size:0.75rem">${escapeHtml(data.diff || '(empty)')}</pre>`;
+    $('rs-back-btn').onclick = renderInspectorBody;
+  }
+
+  async function previewFile(path) {
+    const body = $('rs-inspector-body');
+    const data = await apiGet(`/workspace/file?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+    if (data.is_binary && data.mime_type.startsWith('image/')) {
+      const rawUrl = withToken(`${basePrefix}/workspace/raw?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+      body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><img src="${rawUrl}" style="max-width:100%;border-radius:0.5rem">`;
+    } else if (data.is_binary) {
+      body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><div class="rs-muted">${escapeHtml(data.mime_type)} · ${data.size_bytes} bytes</div>`;
+    } else {
+      body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><pre style="overflow:auto;font-size:0.75rem">${escapeHtml(data.content || '')}</pre>`;
+    }
+    $('rs-back-btn').onclick = renderInspectorBody;
+  }
+
+  async function selectSession(s) {
+    state.sessionId = s.sessionId;
+    if (s.cwd) state.cwd = s.cwd;
+    state.items = [];
+    $('rs-session-title').textContent = s.title || s.sessionId.slice(0, 12);
+    renderSessions();
+    renderTimeline();
+    const res = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: [{ name: 'redstart-bridge', url: 'http://127.0.0.1:9123/mcp' }] });
+    if (res && res.configOptions) { state.configOptions = res.configOptions; renderConfigOptions(); }
+    refreshInspector();
+  }
+
+  async function startNewSession() {
+    const res = await rpcCall('session/new', { cwd: state.cwd, mcpServers: [{ name: 'redstart-bridge', url: 'http://127.0.0.1:9123/mcp' }] });
+    state.sessionId = res.sessionId;
+    state.items = [];
+    if (res.configOptions) { state.configOptions = res.configOptions; renderConfigOptions(); }
+    $('rs-session-title').textContent = 'New session';
+    await refreshSessions();
+    renderTimeline();
+  }
+
+  async function refreshSessions() {
+    const [listRes, metaRes] = await Promise.all([
+      rpcCall('session/list', {}).catch(() => ({ sessions: [] })),
+      apiGet('/api/meta').catch(() => []),
+    ]);
+    state.sessions = (listRes && listRes.sessions) || [];
+    state.meta = {};
+    for (const m of metaRes || []) state.meta[m.session_id] = m;
+    renderSessions();
+  }
+
+  function handleWsMessage(raw) {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    if (!msg.method && msg.id != null) {
+      const pending = state.pendingRpc.get(msg.id);
+      if (pending) {
+        state.pendingRpc.delete(msg.id);
+        if (msg.error) pending.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else pending.resolve(msg.result);
+      }
+      return;
+    }
+    if (msg.method === 'session/request_permission') {
+      state.items.push({ type: 'permission', requestId: msg.id, title: (msg.params.toolCall && msg.params.toolCall.title) || 'Approve tool?', options: msg.params.options || [] });
+      renderTimeline();
+      return;
+    }
+    if (msg.method === 'session/update' && msg.params) {
+      const sid = msg.params.sessionId;
+      if (state.sessionId && sid && sid !== state.sessionId) return;
+      const u = msg.params.update || {};
+      const kind = u.sessionUpdate;
+      if (kind === 'user_message_chunk' && u.content && u.content.text) {
+        const last = state.items[state.items.length - 1];
+        if (last && last.type === 'user') last.body += u.content.text;
+        else state.items.push({ type: 'user', body: u.content.text });
+        renderTimeline();
+      } else if (kind === 'agent_message_chunk' && u.content && u.content.text) {
+        const last = state.items[state.items.length - 1];
+        if (last && last.type === 'agent') last.body += u.content.text;
+        else state.items.push({ type: 'agent', thought: '', body: u.content.text });
+        renderTimeline();
+      } else if (kind === 'agent_thought_chunk' && u.content && u.content.text) {
+        const last = state.items[state.items.length - 1];
+        if (last && last.type === 'agent') last.thought += u.content.text;
+        else state.items.push({ type: 'agent', thought: u.content.text, body: '' });
+        renderTimeline();
+      } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+        const existing = state.items.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId);
+        const detail = (u.rawOutput && String(u.rawOutput)) || '';
+        if (existing) { existing.status = u.status || existing.status; if (detail) existing.detail = detail; }
+        else state.items.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', status: u.status || 'in_progress', detail });
+        renderTimeline();
+      } else if (kind === 'session_info_update' && u.title) {
+        $('rs-session-title').textContent = u.title;
+        const found = state.sessions.find((s) => s.sessionId === sid);
+        if (found) found.title = u.title;
+        renderSessions();
+      } else if (kind === 'config_option_update' && u.configOptions) {
+        state.configOptions = u.configOptions;
+        renderConfigOptions();
+      }
+    }
+  }
+
+  async function connectAgent(agentId) {
+    if (state.ws) { try { state.ws.close(); } catch {} }
+    state.activeAgentId = agentId;
+    $('rs-conn-status').textContent = 'Connecting…';
+    const ws = new WebSocket(wsUrlForAgent(agentId));
+    state.ws = ws;
+    ws.onmessage = (ev) => handleWsMessage(ev.data);
+    ws.onclose = () => { $('rs-conn-status').textContent = 'Disconnected'; };
+    ws.onopen = async () => {
+      try {
+        const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' } });
+        const info = init.agentInfo || {};
+        $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
+        await refreshSessions();
+        const firstActive = state.sessions.find((s) => !(state.meta[s.sessionId] || {}).archived);
+        if (firstActive) await selectSession(firstActive);
+        else await startNewSession();
+      } catch (e) {
+        $('rs-conn-status').textContent = `Error: ${e.message}`;
+      }
+    };
+  }
+
+  async function boot() {
+    try {
+      const cat = await apiGet('/agents');
+      state.agents = cat.agents || [];
+      const wrap = $('rs-agent-chips');
+      wrap.innerHTML = '';
+      for (const a of state.agents) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'rs-chip' + (a.id === cat.default ? ' active' : '');
+        b.textContent = a.label;
+        b.onclick = () => {
+          wrap.querySelectorAll('.rs-chip').forEach((c) => c.classList.remove('active'));
+          b.classList.add('active');
+          connectAgent(a.id);
+        };
+        wrap.appendChild(b);
+      }
+      connectAgent(cat.default || null);
+    } catch {
+      connectAgent(null);
+    }
+    refreshInspector();
+  }
+
+  $('rs-composer-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const input = $('rs-prompt-input');
+    const text = input.value.trim();
+    if (!text && !state.pendingImages.length) return;
+    if (!state.sessionId) return;
+    if (state.isGenerating && state.ws) {
+      state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: state.sessionId } }));
+    }
+    const blocks = state.pendingImages.map((img) => ({ type: 'image', mimeType: img.mimeType, data: img.data }));
+    if (text) blocks.push({ type: 'text', text });
+    state.items.push({ type: 'user', body: text || '[Image attached]' });
+    input.value = '';
+    state.pendingImages = [];
+    $('rs-pending-row').hidden = true;
+    state.isGenerating = true;
+    $('rs-stop-btn').hidden = false;
+    $('rs-activity-pill').hidden = false;
+    $('rs-activity-pill').textContent = 'Thinking…';
+    renderTimeline();
+    try {
+      await rpcCall('session/prompt', { sessionId: state.sessionId, prompt: blocks });
+    } catch (err) {
+      state.items.push({ type: 'agent', thought: '', body: `Error: ${err.message}` });
+      renderTimeline();
+    } finally {
+      state.isGenerating = false;
+      $('rs-stop-btn').hidden = true;
+      $('rs-activity-pill').hidden = true;
+      refreshInspector();
+    }
+  };
+
+  $('rs-prompt-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      $('rs-composer-form').requestSubmit();
+    }
+  });
+
+  $('rs-stop-btn').onclick = () => {
+    if (state.ws && state.sessionId) {
+      state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: state.sessionId } }));
+    }
+  };
+
+  $('rs-image-input').onchange = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const b64 = String(reader.result || '').split(',')[1] || '';
+      if (b64) {
+        state.pendingImages.push({ mimeType: file.type || 'image/png', data: b64, name: file.name });
+        $('rs-pending-row').hidden = false;
+        $('rs-pending-row').textContent = `Attached: ${state.pendingImages.map((i) => i.name).join(', ')}`;
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  $('rs-new-session-btn').onclick = startNewSession;
+  $('rs-ws-refresh-btn').onclick = refreshInspector;
+  $('rs-ws-toggle-btn').onclick = () => {
+    if (window.innerWidth <= 1024) shell.classList.toggle('show-mobile-inspector');
+    else shell.classList.toggle('hide-inspector');
+  };
+  $('rs-theme-btn').onclick = () => {
+    const cur = document.documentElement.getAttribute('data-theme');
+    document.documentElement.setAttribute('data-theme', cur === 'dark' ? 'light' : 'dark');
+  };
+  $('rs-export-btn').onclick = () => {
+    const lines = [`# ${$('rs-session-title').textContent}\n`];
+    for (const i of state.items) {
+      if (i.type === 'user') lines.push(`## You\n\n${i.body}\n`);
+      else if (i.type === 'agent' && i.body) lines.push(`## Agent\n\n${i.body}\n`);
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'redstart-transcript.md';
+    a.click();
+  };
+
+  $('rs-filter-chips').querySelectorAll('.rs-chip').forEach((btn) => {
+    btn.onclick = () => {
+      state.filter = btn.dataset.filter;
+      $('rs-filter-chips').querySelectorAll('.rs-chip').forEach((c) => c.classList.remove('active'));
+      btn.classList.add('active');
+      renderSessions();
+    };
+  });
+
+  $('rs-inspector-tabs').querySelectorAll('.rs-chip').forEach((btn) => {
+    btn.onclick = () => {
+      state.inspectorTab = btn.dataset.tab;
+      $('rs-inspector-tabs').querySelectorAll('.rs-chip').forEach((c) => c.classList.remove('active'));
+      btn.classList.add('active');
+      renderInspectorBody();
+    };
+  });
+
+  let searchTimer = null;
+  $('rs-search-input').oninput = (e) => {
+    state.searchQuery = e.target.value;
+    clearTimeout(searchTimer);
+    if (state.searchQuery.trim().length < 2) {
+      state.searchSnippets = {};
+      renderSessions();
+      return;
+    }
+    searchTimer = setTimeout(async () => {
+      try {
+        const hits = await apiGet(`/api/search?q=${encodeURIComponent(state.searchQuery)}`);
+        state.searchSnippets = {};
+        for (const h of hits) state.searchSnippets[h.session_id] = h.snippet;
+      } catch {}
+      renderSessions();
+    }, 150);
+  };
+
+  boot();
+})();
+"#;

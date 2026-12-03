@@ -1,5 +1,6 @@
 package cc.westness.redstart
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -185,6 +186,49 @@ object WorkspaceClient {
         )
     }
 
+    fun fetchSessionMeta(wsUrl: String, token: String?): Pair<Set<String>, Set<String>>? {
+        val arr = getJsonArray(wsUrl, token, "/api/meta", "") ?: return null
+        val pinned = HashSet<String>()
+        val archived = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sid = o.optString("session_id")
+            if (sid.isBlank()) continue
+            if (o.optBoolean("pinned", false)) pinned.add(sid)
+            if (o.optBoolean("archived", false)) archived.add(sid)
+        }
+        return pinned to archived
+    }
+
+    fun upsertSessionMeta(
+        wsUrl: String,
+        token: String?,
+        sessionId: String,
+        pinned: Boolean? = null,
+        archived: Boolean? = null,
+    ): Boolean {
+        val payload = JSONObject().apply {
+            put("session_id", sessionId)
+            if (pinned != null) put("pinned", pinned)
+            if (archived != null) put("archived", archived)
+        }.toString()
+        return postJson(wsUrl, token, "/api/meta", payload) != null
+    }
+
+    fun searchBridgeSessions(wsUrl: String, token: String?, query: String): Map<String, String>? {
+        val arr = getJsonArray(wsUrl, token, "/api/search", "q=${enc(query)}") ?: return null
+        val out = LinkedHashMap<String, String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sid = o.optString("session_id")
+            val snip = o.optString("snippet")
+            if (sid.isNotBlank() && snip.isNotBlank()) {
+                out[sid] = snip
+            }
+        }
+        return out
+    }
+
     private fun enc(raw: String): String = URLEncoder.encode(raw, "UTF-8")
 
     private fun getBytes(wsUrl: String, token: String?, endpoint: String, queryString: String): ByteArray? {
@@ -207,6 +251,60 @@ object WorkspaceClient {
                 }
             }.getOrNull()
             if (bytes != null) return bytes
+        }
+        return null
+    }
+
+    private fun getJsonArray(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONArray? {
+        for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
+            val parsed = runCatching {
+                val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3500
+                    readTimeout = 4500
+                    setRequestProperty("Accept", "application/json")
+                    if (!token.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    JSONArray(body)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    private fun postJson(wsUrl: String, token: String?, endpoint: String, body: String): JSONObject? {
+        for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            val parsed = runCatching {
+                val conn = (URL(base).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 3500
+                    readTimeout = 4500
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    if (!token.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                }
+                try {
+                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val resp = conn.inputStream.bufferedReader().use { it.readText() }
+                    JSONObject(resp)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
         }
         return null
     }
