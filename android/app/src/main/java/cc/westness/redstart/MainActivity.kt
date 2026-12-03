@@ -20,8 +20,10 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -30,17 +32,13 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -50,7 +48,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -59,6 +56,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -251,6 +249,8 @@ fun RedstartApp(
         }
     }
     var showAllSessions by remember { mutableStateOf(false) }
+    var showArchivedSessions by remember { mutableStateOf(false) }
+    var sessionActionsTarget by remember { mutableStateOf<uniffi.redstart_core.SessionInfo?>(null) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
@@ -268,9 +268,15 @@ fun RedstartApp(
         ThemePreference.DARK -> true
     }
     val birdRes = if (isDark) R.drawable.ic_redstart_bird_dark else R.drawable.ic_redstart_bird_light
-    val visibleSessions = remember(state.sessions, state.sessionId, showAllSessions) {
-        val active = state.sessions.filter { it.id == state.sessionId }
-        val others = state.sessions.filterNot { it.id == state.sessionId }
+    val nonArchivedSessions = remember(state.sessions, state.archivedSessionIds) {
+        state.sessions.filterNot { it.id in state.archivedSessionIds }
+    }
+    val archivedSessions = remember(state.sessions, state.archivedSessionIds) {
+        state.sessions.filter { it.id in state.archivedSessionIds }
+    }
+    val visibleSessions = remember(nonArchivedSessions, state.sessionId, showAllSessions) {
+        val active = nonArchivedSessions.filter { it.id == state.sessionId }
+        val others = nonArchivedSessions.filterNot { it.id == state.sessionId }
         val combined = active + others
         if (showAllSessions) combined else combined.take(8)
     }
@@ -336,79 +342,161 @@ fun RedstartApp(
                     }
                     HorizontalDivider()
                 }
-                if (visibleSessions.isEmpty()) {
+                if (visibleSessions.isEmpty() && archivedSessions.isEmpty()) {
                     Text(
                         text = "No saved sessions yet.",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
+                    @OptIn(ExperimentalFoundationApi::class)
                     LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                         items(visibleSessions, key = { it.id }) { session ->
-                            NavigationDrawerItem(
-                                label = {
+                            val isSelected = session.id == state.sessionId
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            vm.selectSession(session)
+                                            scope.launch { drawerState.close() }
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            sessionActionsTarget = session
+                                        },
+                                    ),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
                                     Text(
                                         text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                },
-                                selected = session.id == state.sessionId,
-                                badge = {
-                                    val canFork = state.agentCapabilities?.forkSession == true
-                                    val canClose = state.agentCapabilities?.closeSession == true
-                                    if (canFork || canClose) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            if (canFork) {
-                                                IconButton(
-                                                    onClick = {
-                                                        vm.forkSession(session)
-                                                        scope.launch { drawerState.close() }
-                                                    },
-                                                    modifier = Modifier.size(28.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Filled.CallSplit,
-                                                        contentDescription = "Fork session",
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                }
-                                            }
-                                            if (canClose) {
-                                                IconButton(
-                                                    onClick = { vm.closeSession(session) },
-                                                    modifier = Modifier.size(28.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Close,
-                                                        contentDescription = "Close session",
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                }
+                                    IconButton(
+                                        onClick = { sessionActionsTarget = session },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.MoreVert,
+                                            contentDescription = "Session options",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (nonArchivedSessions.size > 8) {
+                            item(key = "toggle_all_sessions") {
+                                TextButton(
+                                    onClick = { showAllSessions = !showAllSessions },
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                ) {
+                                    Text(
+                                        if (showAllSessions) {
+                                            "Show recent only"
+                                        } else {
+                                            "Show all (${nonArchivedSessions.size})"
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (archivedSessions.isNotEmpty()) {
+                            item(key = "archived_header") {
+                                val chevron = if (showArchivedSessions) "▾" else "▸"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showArchivedSessions = !showArchivedSessions }
+                                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "$chevron Archived (${archivedSessions.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (showArchivedSessions) {
+                                items(archivedSessions, key = { "arch-${it.id}" }) { session ->
+                                    Surface(
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = if (session.id == state.sessionId) {
+                                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 1.dp)
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    vm.selectSession(session)
+                                                    scope.launch { drawerState.close() }
+                                                },
+                                                onLongClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    sessionActionsTarget = session
+                                                },
+                                            ),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            IconButton(
+                                                onClick = { sessionActionsTarget = session },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.MoreVert,
+                                                    contentDescription = "Session options",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                    modifier = Modifier.size(17.dp),
+                                                )
                                             }
                                         }
                                     }
-                                },
-                                onClick = {
-                                    vm.selectSession(session)
-                                    scope.launch { drawerState.close() }
-                                },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    if (state.sessions.size > 8) {
-                        TextButton(
-                            onClick = { showAllSessions = !showAllSessions },
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        ) {
-                            Text(
-                                if (showAllSessions) {
-                                    "Show recent only"
-                                } else {
-                                    "Show all (${state.sessions.size})"
-                                },
-                            )
+                                }
+                            }
                         }
                     }
                 }
@@ -823,6 +911,29 @@ fun RedstartApp(
                     )
                 }
 
+                sessionActionsTarget?.let { target ->
+                    val isArchived = target.id in state.archivedSessionIds
+                    SessionActionsBottomSheet(
+                        session = target,
+                        isArchived = isArchived,
+                        canFork = state.agentCapabilities?.forkSession == true,
+                        canClose = state.agentCapabilities?.closeSession == true,
+                        onToggleArchive = {
+                            if (isArchived) {
+                                vm.unarchiveSession(target)
+                            } else {
+                                vm.archiveSession(target)
+                            }
+                        },
+                        onFork = {
+                            vm.forkSession(target)
+                            scope.launch { drawerState.close() }
+                        },
+                        onClose = { vm.closeSession(target) },
+                        onDismiss = { sessionActionsTarget = null },
+                    )
+                }
+
                 val filteredCommands = remember(promptInput, state.slashCommands) {
                     if (promptInput.startsWith("/")) {
                         val query = promptInput.trim().lowercase()
@@ -931,7 +1042,6 @@ fun RedstartApp(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
                             .padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1083,8 +1193,8 @@ fun RedstartApp(
                             }
                         }
 
-                        // Full-height primary action button: Send (typing) / Stop (busy) / Hold-to-Talk Mic (idle).
-                        val actionShape = RoundedCornerShape(16.dp)
+                        // Large square rounded-rectangle primary action button: Send (typing) / Stop (busy) / Hold-to-Talk Mic (idle).
+                        val actionShape = RoundedCornerShape(18.dp)
                         when {
                             promptInput.isNotBlank() || hasAttachments -> {
                                 Surface(
@@ -1095,8 +1205,7 @@ fun RedstartApp(
                                         MaterialTheme.colorScheme.surfaceVariant
                                     },
                                     modifier = Modifier
-                                        .width(64.dp)
-                                        .fillMaxHeight()
+                                        .size(72.dp)
                                         .clickable(enabled = canSend) {
                                             vm.sendPrompt(promptInput)
                                             promptInput = ""
@@ -1111,7 +1220,7 @@ fun RedstartApp(
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },
-                                            modifier = Modifier.size(26.dp),
+                                            modifier = Modifier.size(28.dp),
                                         )
                                     }
                                 }
@@ -1121,8 +1230,7 @@ fun RedstartApp(
                                     shape = actionShape,
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     modifier = Modifier
-                                        .width(64.dp)
-                                        .fillMaxHeight()
+                                        .size(72.dp)
                                         .clickable { vm.cancelActiveTurn() },
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -1130,7 +1238,7 @@ fun RedstartApp(
                                             imageVector = Icons.Default.Stop,
                                             contentDescription = "Stop turn",
                                             tint = MaterialTheme.colorScheme.onErrorContainer,
-                                            modifier = Modifier.size(28.dp),
+                                            modifier = Modifier.size(30.dp),
                                         )
                                     }
                                 }
@@ -1149,8 +1257,7 @@ fun RedstartApp(
                                         null
                                     },
                                     modifier = Modifier
-                                        .width(64.dp)
-                                        .fillMaxHeight()
+                                        .size(72.dp)
                                         .scale(pttScale)
                                         .pointerInput(canSend, state.sessionId) {
                                             awaitEachGesture {
@@ -1188,7 +1295,7 @@ fun RedstartApp(
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },
-                                            modifier = Modifier.size(28.dp),
+                                            modifier = Modifier.size(32.dp),
                                         )
                                     }
                                 }

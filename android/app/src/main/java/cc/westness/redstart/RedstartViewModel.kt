@@ -102,6 +102,7 @@ data class RedstartUiState(
     val maxTokens: ULong? = null,
     val sessionId: String? = null,
     val sessions: List<SessionInfo> = emptyList(),
+    val archivedSessionIds: Set<String> = emptySet(),
     val planSteps: List<PlanStep> = emptyList(),
     val slashCommands: List<SlashCommandInfo> = emptyList(),
     val items: List<TimelineItem> = emptyList(),
@@ -209,6 +210,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedVoiceName = prefs.getString("tts_voice_name", null)
         val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
         val savedSpeechPitch = prefs.getFloat("tts_speech_pitch", 1.0f)
+        val savedArchived = prefs.getStringSet("archived_session_ids", emptySet())?.toSet() ?: emptySet()
         return RedstartUiState(
             hostName = savedName,
             url = savedUrl,
@@ -217,6 +219,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             mcpServersRaw = savedMcpServers,
             token = savedToken,
             sessionId = savedSession,
+            archivedSessionIds = savedArchived,
             themePreference = savedTheme,
             voiceRepliesEnabled = savedVoiceReplies,
             selectedVoiceName = savedVoiceName,
@@ -901,6 +904,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 _state.update { it.copy(bannerMessage = "Couldn't fork session: ${formatError(err)}") }
             }
         }
+    }
+
+    fun archiveSession(session: SessionInfo) {
+        val updated = _state.value.archivedSessionIds + session.id
+        prefs.edit().putStringSet("archived_session_ids", updated).apply()
+        _state.update { it.copy(archivedSessionIds = updated) }
+    }
+
+    fun unarchiveSession(session: SessionInfo) {
+        val updated = _state.value.archivedSessionIds - session.id
+        prefs.edit().putStringSet("archived_session_ids", updated).apply()
+        _state.update { it.copy(archivedSessionIds = updated) }
     }
 
     fun closeSession(session: SessionInfo) {
