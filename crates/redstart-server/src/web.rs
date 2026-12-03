@@ -555,13 +555,13 @@ const WEB_UI_JS: &str = r#"
     $('rs-session-title').textContent = s.title || s.sessionId.slice(0, 12);
     renderSessions();
     renderTimeline();
-    const res = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: [{ name: 'redstart-bridge', url: 'http://127.0.0.1:9123/mcp' }] });
+    const res = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: [{ name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp' }] });
     if (res && res.configOptions) { state.configOptions = res.configOptions; renderConfigOptions(); }
     refreshInspector();
   }
 
   async function startNewSession() {
-    const res = await rpcCall('session/new', { cwd: state.cwd, mcpServers: [{ name: 'redstart-bridge', url: 'http://127.0.0.1:9123/mcp' }] });
+    const res = await rpcCall('session/new', { cwd: state.cwd, mcpServers: [{ name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp' }] });
     state.sessionId = res.sessionId;
     state.items = [];
     if (res.configOptions) { state.configOptions = res.configOptions; renderConfigOptions(); }

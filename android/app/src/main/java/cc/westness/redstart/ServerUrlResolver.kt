@@ -6,7 +6,7 @@ import java.net.URI
  * Pure URL helpers for deriving multi-agent WebSocket and `/agents` HTTP endpoints
  * across both root-proxied (`:8444/acp`) and subpath-proxied (`:443/acp`) Tailscale Serve setups.
  */
-object BridgeUrlResolver {
+object ServerUrlResolver {
     fun inferAgentIdFromUrl(wsUrl: String): String? {
         val path = runCatching { URI(wsUrl).path }.getOrNull()?.trimEnd('/') ?: return null
         val idx = path.indexOf("/acp/")

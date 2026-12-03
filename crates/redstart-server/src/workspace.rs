@@ -681,8 +681,8 @@ mod tests {
     fn parses_git_porcelain_v1_branch_ahead_behind_and_files() {
         let sample = "\
 ## main...origin/main [ahead 2, behind 1]
- M crates/redstart-bridge/src/server.rs
-A  crates/redstart-bridge/src/workspace.rs
+ M crates/redstart-server/src/server.rs
+A  crates/redstart-server/src/workspace.rs
 ?? notes.md
 R  old.rs -> new.rs
 ";
@@ -692,11 +692,11 @@ R  old.rs -> new.rs
         assert_eq!(parsed.ahead, 2);
         assert_eq!(parsed.behind, 1);
         assert_eq!(parsed.files.len(), 4);
-        assert_eq!(parsed.files[0].path, "crates/redstart-bridge/src/server.rs");
+        assert_eq!(parsed.files[0].path, "crates/redstart-server/src/server.rs");
         assert!(!parsed.files[0].staged);
         assert_eq!(
             parsed.files[1].path,
-            "crates/redstart-bridge/src/workspace.rs"
+            "crates/redstart-server/src/workspace.rs"
         );
         assert!(parsed.files[1].staged);
         assert_eq!(parsed.files[2].status, "??");

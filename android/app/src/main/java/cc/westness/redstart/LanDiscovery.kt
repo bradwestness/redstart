@@ -17,7 +17,7 @@ data class DiscoveredLanHost(
 )
 
 /**
- * Discovers nearby `redstart-bridge` instances advertising `_redstart._tcp.` over LAN mDNS
+ * Discovers nearby `redstart-server` instances advertising `_redstart._tcp.` over LAN mDNS
  * and extracts their Tailscale `wss://` endpoint from TXT records for one-tap home onboarding.
  */
 class LanDiscovery(context: Context) {

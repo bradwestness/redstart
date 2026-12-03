@@ -4,15 +4,15 @@ Guidance for AI agents and contributors working in this repository.
 
 ## Project Overview
 
-**Redstart** is a Tailscale-native Agent Client Protocol (ACP) host bridge and Android Jetpack Compose client powered by Rust and Mozilla UniFFI. It lets you stay connected to a persistent local coding agent (`agy acp` or any stdio ACP server) from your Android phone over your private tailnet—with zero third-party cloud relays.
+**Redstart** is a Tailscale-native Agent Client Protocol (ACP) host server, built-in MASH-stack Web UI, and Android Jetpack Compose client powered by Rust and Mozilla UniFFI. It lets you stay connected to persistent local coding agents (`agy acp` or any stdio ACP server) from your browser or Android phone over your private tailnet—with zero third-party cloud relays.
 
 ## Repository Layout
 
 - `crates/redstart-protocol/` — Shared ACP JSON-RPC 2.0 request builders, response/notification parsers, and `$/ping` framing. Pure Rust, zero `unsafe`.
-- `crates/redstart-bridge/` — Persistent stdio-to-WebSocket host daemon (`redstart-bridge`) that supervises a single long-lived ACP child process across mobile disconnects, negotiates `Sec-WebSocket-Protocol`, handles `$/ping` locally, exposes `/healthz`, and supports optional bearer/`?token=` auth. Pure Rust, zero `unsafe`.
+- `crates/redstart-server/` — Persistent ACP host server (`redstart-server`) that supervises long-lived ACP child processes across disconnects, serves the built-in MASH + Pico CSS Web UI, owns the SQLite + FTS5 session/message database, exposes workspace/host inspector APIs and a Streamable HTTP MCP server, negotiates `Sec-WebSocket-Protocol`, handles `$/ping` locally, exposes `/healthz`, and supports optional bearer/`?token=` auth. Pure Rust, zero `unsafe`.
 - `crates/redstart-core/` — Rust WebSocket + ACP client core (`RedstartClient`, `RedstartEvent`, `RedstartEventListener`) exported to Kotlin via UniFFI (`cdylib` + `rlib` + `uniffi-bindgen` CLI). Uses `rustls` (`webpki-roots`) so Android builds require no OpenSSL.
 - `android/` — Thin Kotlin + Jetpack Compose Material 3 Android app (`cc.westness.redstart`) consuming generated `uniffi.redstart_core` bindings.
-- `deploy/` — `systemd --user` unit template (`redstart-bridge.service`) for running persistently behind `tailscale serve`.
+- `deploy/` — `systemd --user` unit template (`redstart-server.service`) for running persistently behind `tailscale serve`.
 - `.github/workflows/ci.yml` — Runs Rust formatting, `clippy`, and test gates, then builds the `arm64-v8a` Android debug APK via `cargo-ndk`, `uniffi-bindgen`, and Gradle.
 - `Cargo.toml`, `rustfmt.toml`, `.editorconfig` — Shared Rust workspace lints, formatting rules, and editor settings.
 
@@ -22,10 +22,10 @@ Guidance for AI agents and contributors working in this repository.
 2. **Rust owns the logic; Kotlin stays thin:** All ACP protocol framing, WebSocket lifecycle, reconnect/replay buffering, and local persistence belong in `redstart-protocol` / `redstart-core`. Keep `android/` focused on Material 3 Compose UI, ViewModel state mapping, and Android OS integration (notifications, foreground service, IME).
 3. **Strict Rust build hygiene:**
    - Workspace lints enforce `clippy::all` and `clippy::pedantic` as warnings (treated as errors in CI via `-D warnings`).
-   - `unsafe_code = "forbid"` is enforced across `redstart-protocol` and `redstart-bridge`. `redstart-core` allows `unsafe_code` strictly for UniFFI's generated FFI scaffolding; hand-written Rust code must remain 100% safe.
+   - `unsafe_code = "forbid"` is enforced across `redstart-protocol` and `redstart-server`. `redstart-core` allows `unsafe_code` strictly for UniFFI's generated FFI scaffolding; hand-written Rust code must remain 100% safe.
    - Avoid `unwrap()` / `expect()` in production paths; use typed `thiserror` errors across the UniFFI boundary (`RedstartError`) and `anyhow` in the CLI/daemon.
    - Keep modules focused (~400–500 lines soft ceiling) and decompose by responsibility.
-4. **End-to-end test coverage:** Every new protocol message, bridge behavior, or `RedstartClient` capability must have unit tests in `redstart-protocol` and/or WebSocket integration tests in `crates/redstart-core/tests/`. New Android pure helpers and key Compose UI components should be covered by JVM unit tests and Robolectric Compose UI tests under `android/app/src/test/`. Keep Kotlin warning-free (`allWarningsAsErrors = true`).
+4. **End-to-end test coverage:** Every new protocol message, server behavior, or `RedstartClient` capability must have unit tests in `redstart-protocol` and/or WebSocket integration tests in `crates/redstart-core/tests/`. New Android pure helpers and key Compose UI components should be covered by JVM unit tests and Robolectric Compose UI tests under `android/app/src/test/`. Keep Kotlin warning-free (`allWarningsAsErrors = true`).
 
 ## Repository Hygiene — Keep Everything In Sync
 

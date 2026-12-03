@@ -1,10 +1,10 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
-use redstart_bridge::agent::AgentHandle;
-use redstart_bridge::registry::AgentRegistry;
-use redstart_bridge::server::{AppState, build_router};
 use redstart_core::{RedstartClient, RedstartEvent, RedstartEventListener, parse_pairing_uri};
+use redstart_server::agent::AgentHandle;
+use redstart_server::registry::AgentRegistry;
+use redstart_server::server::{AppState, build_router};
 use tokio::net::TcpListener;
 
 struct RecordingListener {
@@ -262,7 +262,7 @@ for line in sys.stdin:
 "#;
 
 #[tokio::test]
-async fn bridge_caches_initialize_for_strict_single_init_agents() {
+async fn server_caches_initialize_for_strict_single_init_agents() {
     let agent = AgentHandle::spawn(
         "python3".to_owned(),
         vec![
@@ -300,7 +300,7 @@ async fn bridge_caches_initialize_for_strict_single_init_agents() {
     assert!(info1.contains("Strict ACP"));
     client1.disconnect().await;
 
-    // Second client reconnects and calls initialize again; bridge serves cached result
+    // Second client reconnects and calls initialize again; server serves cached result
     // without re-sending initialize to the strict child process.
     let events2 = Arc::new(Mutex::new(Vec::new()));
     let client2 = RedstartClient::new(

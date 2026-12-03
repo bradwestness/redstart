@@ -9,9 +9,9 @@ Thank you for your interest in contributing to **Redstart**.
 
 ## Repository Principles
 
-1. **Tailnet-first security:** `redstart-bridge` binds to `127.0.0.1` by default and expects Tailscale (`tailscale serve`) or another private zero-trust tunnel—never a third-party cloud relay.
+1. **Tailnet-first security:** `redstart-server` binds to `127.0.0.1` by default and expects Tailscale (`tailscale serve`) or another private zero-trust tunnel—never a third-party cloud relay.
 2. **Rust core, thin Android UI:** Keep ACP protocol handling, WebSocket transport, and state logic in `crates/redstart-protocol` and `crates/redstart-core` (exposed via UniFFI). Keep `android/` focused on Jetpack Compose UI and Android platform integration.
-3. **Strict build hygiene:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (with `clippy::pedantic`), and `cargo test` must pass cleanly. `unsafe_code = "forbid"` applies to `redstart-protocol` and `redstart-bridge`, and hand-written code in `redstart-core` must remain safe.
+3. **Strict build hygiene:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (with `clippy::pedantic`), and `cargo test` must pass cleanly. `unsafe_code = "forbid"` applies to `redstart-protocol` and `redstart-server`, and hand-written code in `redstart-core` must remain safe.
 4. **Test changes end-to-end:** Add unit tests for protocol framing in `redstart-protocol` and WebSocket integration tests in `crates/redstart-core/tests/`.
 
 ## Local Development Workflow

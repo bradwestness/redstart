@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Renamed `redstart-bridge` → `redstart-server` & Made Web UI Default (`redstart-server`, `android/`, `docs/`):**
+  - Renamed crate, binary, systemd unit, and MCP server from `redstart-bridge` to `redstart-server` (`crates/redstart-server/`, `deploy/redstart-server.service`, `docs/Redstart-Server.md`, `ServerDb`, `ServerConfig`, `ServerUrlResolver`).
+  - Served the built-in MASH + Pico CSS Web UI by default on `GET /` and `GET /acp` in browsers while transparently upgrading `Upgrade: websocket` requests on the same routes for ACP clients.
+  - Added a **Pair Phone** QR modal (`<dialog>`) in the Web UI top bar that automatically opens once as a first-run experience (`localStorage`-backed).
+
 ### Added
 - **Bridge-Owned SQLite + FTS5 Database & MASH + Pico CSS Web UI (`redstart-bridge`, `android/`):**
   - Added `BridgeDb` (`crates/redstart-bridge/src/db.rs`, `sqlx` SQLite + `FTS5`) persisting pinned/archived session metadata and live-indexed conversation turns in `~/.local/share/redstart/redstart.db`, exposed via `/api/meta` and `/api/search` (with `/acp/*` aliases).

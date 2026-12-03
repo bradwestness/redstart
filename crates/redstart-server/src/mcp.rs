@@ -34,7 +34,7 @@ pub async fn handle_mcp_request(
                     "tools": {}
                 },
                 "serverInfo": {
-                    "name": "redstart-bridge",
+                    "name": "redstart-server",
                     "version": env!("CARGO_PKG_VERSION")
                 }
             }

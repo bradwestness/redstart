@@ -7,7 +7,7 @@
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84)](https://developer.android.com/compose)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/bradwestness/redstart/blob/main/LICENSE)
 
-**Tailscale-native ACP host bridge + Android Jetpack Compose client powered by Rust and UniFFI.**
+**Tailscale-native ACP host server, Web UI, and Android Jetpack Compose client powered by Rust and UniFFI.**
 
 [Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
 
@@ -16,20 +16,20 @@ Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdi
 ## Workspace Layout
 
 - `crates/redstart-protocol` — Shared ACP JSON-RPC 2.0 request builders, response parsers, and `$/ping` framing.
-- `crates/redstart-bridge` — Persistent stdio-to-WebSocket host daemon (`redstart-bridge`) with auto-restart, `Sec-WebSocket-Protocol` negotiation, `$/ping` handling, `/healthz`, and optional bearer token auth.
+- `crates/redstart-server` — Persistent ACP host server (`redstart-server`) with built-in MASH + Pico CSS Web UI, SQLite + FTS5 session/message store, workspace/host inspector, built-in MCP server, auto-restart, `Sec-WebSocket-Protocol` negotiation, `$/ping` handling, `/healthz`, and optional bearer token auth.
 - `crates/redstart-core` — Rust WebSocket + ACP client core (`RedstartClient`) exported to Kotlin via Mozilla **UniFFI** (`cdylib` + `uniffi-bindgen`).
 - `android/` — Thin Kotlin + Jetpack Compose Material 3 Android app consuming `uniffi.redstart_core`.
-- `deploy/` — `systemd --user` service template for running `redstart-bridge` persistently behind `tailscale serve`.
+- `deploy/` — `systemd --user` service template for running `redstart-server` persistently behind `tailscale serve`.
 
-## Quick Start (Host Bridge)
+## Quick Start (Redstart Server)
 
 ```bash
-cargo install --path crates/redstart-bridge
-redstart-bridge --bind 127.0.0.1:9123 --cwd ~/source/repos -- agy acp
+cargo install --path crates/redstart-server
+redstart-server --bind 127.0.0.1:9123 --cwd ~/source/repos -- agy acp
 tailscale serve --bg --set-path /acp http://127.0.0.1:9123
 
 # Print a cross-platform terminal QR code (auto-detects your Tailscale MagicDNS URL)
-redstart-bridge pair --cwd ~/source/repos
+redstart-server pair --cwd ~/source/repos
 
 # Or open the built-in branded QR page (with embedded Redstart logo) in your browser:
 # http://127.0.0.1:9123/pair  (or https://<your-node>.ts.net/acp/pair)

@@ -15,7 +15,7 @@ class SyntaxHighlighterTest {
             HighlightLanguage.RUST,
             resolveHighlightLanguage(
                 "diff",
-                "--- crates/redstart-bridge/src/terminal.rs\n+++ crates/redstart-bridge/src/terminal.rs\n+pub fn run() {}",
+                "--- crates/redstart-server/src/terminal.rs\n+++ crates/redstart-server/src/terminal.rs\n+pub fn run() {}",
             ),
         )
         assertEquals(

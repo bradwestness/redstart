@@ -290,7 +290,7 @@ impl AgentRegistry {
     /// Creates a multi-agent registry and eagerly spawns the default (first) agent.
     /// Secondary agents are spawned lazily on first WebSocket connection.
     /// When `auto_discover` is true, newly installed ACP CLIs on `$PATH` are detected live
-    /// on `/agents` queries and `/acp/{agent}` connections without restarting the bridge.
+    /// on `/agents` queries and `/acp/{agent}` connections without restarting the server.
     #[must_use]
     pub fn from_specs(
         specs: Vec<AgentSpec>,

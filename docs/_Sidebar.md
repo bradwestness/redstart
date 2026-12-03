@@ -2,7 +2,7 @@
 
 - [[Home]]
 - [[Getting Started|Getting-Started]]
-- [[Host Bridge|Host-Bridge]]
+- [[Redstart Server|Redstart-Server]]
 - [[Android App|Android-App]]
 - [[Architecture|Architecture]]
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=Redstart persistent ACP stdio-to-WebSocket bridge
+Description=Redstart ACP host server and Web UI
 After=network-online.target
 Wants=network-online.target
 
@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/source/repos
 Environment=RUST_LOG=info
-ExecStart=%h/.cargo/bin/redstart-bridge --bind 127.0.0.1:9123 --cwd %h/source/repos --command %h/.local/bin/agy -- acp
+ExecStart=%h/.cargo/bin/redstart-server --bind 127.0.0.1:9123 --cwd %h/source/repos --command %h/.local/bin/agy -- acp
 Restart=always
 RestartSec=3
 

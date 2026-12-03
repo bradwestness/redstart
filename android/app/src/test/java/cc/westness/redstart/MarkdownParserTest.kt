@@ -43,8 +43,8 @@ class MarkdownParserTest {
     @Test
     fun detectsAndSummarizesUnifiedDiffs() {
         val diff = """
-            --- crates/redstart-bridge/src/agent.rs
-            +++ crates/redstart-bridge/src/agent.rs
+            --- crates/redstart-server/src/agent.rs
+            +++ crates/redstart-server/src/agent.rs
             @@ -10,2 +10,3 @@
             -let old = 1;
             +let next = 2;

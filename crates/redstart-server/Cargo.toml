@@ -1,10 +1,10 @@
 [package]
-name = "redstart-bridge"
+name = "redstart-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Persistent stdio-to-WebSocket host bridge for Redstart ACP sessions"
+description = "Redstart ACP host server, Web UI, workspace/host inspector, MCP server, and SQLite FTS5 store"
 
 [dependencies]
 anyhow = { workspace = true }

@@ -1,6 +1,6 @@
 # Redstart
 
-**Redstart** is a Tailscale-native voice and mobile client for **Agent Client Protocol (ACP)** coding agents. It pairs a persistent Rust stdio-to-WebSocket host bridge (`redstart-bridge`) with a native Android Jetpack Compose app powered by a shared Rust client core (`redstart-core`) over Mozilla UniFFI.
+**Redstart** is a Tailscale-native web, voice, and mobile client for **Agent Client Protocol (ACP)** coding agents. It pairs a persistent Rust ACP host server (`redstart-server`) and built-in MASH-stack Web UI with a native Android Jetpack Compose app powered by a shared Rust client core (`redstart-core`) over Mozilla UniFFI.
 
 ## Why Redstart?
 
@@ -11,7 +11,7 @@
 
 ## Documentation
 
-- **[[Getting Started|Getting-Started]]** — Install `redstart-bridge`, expose it over Tailscale Serve, pair your phone via QR code, and build the Android app.
-- **[[Host Bridge|Host-Bridge]]** — CLI flags, environment variables, systemd service setup, endpoints, and using other ACP agents.
+- **[[Getting Started|Getting-Started]]** — Install `redstart-server`, expose it over Tailscale Serve, open the Web UI or pair your phone via QR code, and build the Android app.
+- **[[Redstart Server|Redstart-Server]]** — CLI flags, environment variables, systemd service setup, endpoints, and using other ACP agents.
 - **[[Android App|Android-App]]** — Push-to-Talk, streaming TTS, TUI controls, session management, and local Android dev workflow.
 - **[[Architecture|Architecture]]** — Workspace crate layout, UniFFI bindings, ACP JSON-RPC lifecycle, and `initialize` caching.

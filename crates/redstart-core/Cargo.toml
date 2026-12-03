@@ -27,7 +27,7 @@ uniffi = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
-redstart-bridge = { path = "../redstart-bridge" }
+redstart-server = { path = "../redstart-server" }
 
 [lints.rust]
 # UniFFI's generated FFI scaffolding requires unsafe; hand-written code remains 100% safe.

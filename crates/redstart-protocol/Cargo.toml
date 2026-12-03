@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Shared ACP JSON-RPC framing and types for Redstart bridge and mobile clients"
+description = "Shared ACP JSON-RPC framing and types for Redstart server and clients"
 
 [dependencies]
 serde = { workspace = true }

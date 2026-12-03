@@ -2,7 +2,7 @@
 resolver = "3"
 members = [
     "crates/redstart-protocol",
-    "crates/redstart-bridge",
+    "crates/redstart-server",
     "crates/redstart-core",
 ]
 

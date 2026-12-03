@@ -3,13 +3,13 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
-/// Persistent stdio-to-WebSocket bridge for Agent Client Protocol (ACP) servers.
+/// Redstart ACP host server, Web UI, workspace inspector, and MCP server.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "redstart-bridge", version, about)]
-pub struct BridgeConfig {
-    /// Optional subcommand (`pair` prints a terminal QR code; omit to run the bridge server).
+#[command(name = "redstart-server", version, about)]
+pub struct ServerConfig {
+    /// Optional subcommand (`pair` prints a terminal QR code; omit to run the server).
     #[command(subcommand)]
-    pub subcommand: Option<BridgeCommand>,
+    pub subcommand: Option<ServerCommand>,
 
     /// Address to bind the HTTP/WebSocket server to.
     #[arg(long, env = "REDSTART_BIND", default_value = "127.0.0.1:9123")]
@@ -44,16 +44,16 @@ pub struct BridgeConfig {
     pub args: Vec<String>,
 }
 
-/// Subcommands supported by `redstart-bridge`.
+/// Subcommands supported by `redstart-server`.
 #[derive(Debug, Clone, Subcommand)]
-pub enum BridgeCommand {
+pub enum ServerCommand {
     /// Print a cross-platform terminal QR code and pairing URI for the Redstart Android app.
     Pair(PairArgs),
     /// Scan the local machine for installed ACP-capable CLIs and print their launch specs.
     Discover,
 }
 
-/// Arguments for `redstart-bridge pair`.
+/// Arguments for `redstart-server pair`.
 #[derive(Debug, Clone, Args)]
 pub struct PairArgs {
     /// Explicit WebSocket URL (auto-detected from `tailscale status --self --json` when omitted).
@@ -81,7 +81,7 @@ pub struct PairArgs {
     pub svg: Option<PathBuf>,
 }
 
-impl BridgeConfig {
+impl ServerConfig {
     /// Returns the effective argument list for the spawned ACP process.
     #[must_use]
     pub fn effective_args(&self) -> Vec<String> {

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Redstart — Tailscale-Native Voice &amp; Mobile Client for ACP Agents</title>
-  <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host bridge and native Android Jetpack Compose client with Push-to-Talk, streaming TTS, and zero third-party relays." />
+  <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host server, built-in Web UI, and native Android Jetpack Compose client with Push-to-Talk, streaming TTS, and zero third-party relays." />
   <link rel="icon" href="assets/icon.png" type="image/png" />
   <link rel="stylesheet" href="styles.css" />
   <script>
@@ -46,13 +46,13 @@
         <h1>Talk to your coding agents from anywhere on your tailnet</h1>
         <p class="epigraph">Push-to-talk, streaming TUI, and zero third-party relays.</p>
         <p class="subtitle">
-          A Tailscale-native host bridge in <strong>Rust</strong> paired with a native <strong>Android</strong>
+          A Tailscale-native host server and Web UI in <strong>Rust</strong> paired with a native <strong>Android</strong>
           Jetpack Compose client powered by <strong>Mozilla UniFFI</strong>. Connect directly to any
           <strong>Agent Client Protocol (ACP)</strong> coding agent over private <code>wss://</code>.
         </p>
 
         <div class="install-box">
-          <code>cargo install --git https://github.com/bradwestness/redstart redstart-bridge</code>
+          <code>cargo install --git https://github.com/bradwestness/redstart redstart-server</code>
         </div>
 
         <div class="cta-row">
@@ -70,8 +70,8 @@
           <article class="card">
             <h3>Tailscale-Native, Zero Relays</h3>
             <p>
-              <code>redstart-bridge</code> binds to <code>127.0.0.1</code> behind Tailscale Serve TLS.
-              Pair your phone in one scan with branded QR codes via <code>redstart-bridge pair</code> or <code>/pair</code>.
+              <code>redstart-server</code> binds to <code>127.0.0.1</code> behind Tailscale Serve TLS.
+              Open the built-in Web UI at <code>/</code> or pair your phone in one scan via <code>redstart-server pair</code> or the <strong>Pair Phone</strong> QR modal.
             </p>
           </article>
 
@@ -121,22 +121,22 @@
 
     <section class="section section-alt">
       <div class="container">
-        <h2>Run the Host Bridge in 10 Seconds</h2>
+        <h2>Run Redstart Server in 10 Seconds</h2>
         <p class="section-lead">
           Supervise a persistent ACP agent on your workstation, expose it privately on your Tailnet, and scan the
           pairing QR code from the Android app.
         </p>
-        <pre class="code-block"><code><span class="tok-cm"># Start the supervised ACP host bridge (defaults to `agy acp`)</span>
-redstart-bridge --cwd ~/source/repos
+        <pre class="code-block"><code><span class="tok-cm"># Start the supervised ACP server &amp; Web UI (defaults to `agy acp`)</span>
+redstart-server --cwd ~/source/repos
 
 <span class="tok-cm"># Or point it at any other stdio ACP agent</span>
-redstart-bridge --command claude-code-acp --cwd ~/source/repos
+redstart-server --command claude-code-acp --cwd ~/source/repos
 
 <span class="tok-cm"># Expose privately over Tailscale Serve TLS</span>
 tailscale serve --bg --https=8444 http://127.0.0.1:9123
 
 <span class="tok-cm"># Print a terminal QR code (or open https://&lt;host&gt;.ts.net:8444/pair)</span>
-redstart-bridge pair --cwd ~/source/repos</code></pre>
+redstart-server pair --cwd ~/source/repos</code></pre>
       </div>
     </section>
 
@@ -153,7 +153,7 @@ redstart-bridge pair --cwd ~/source/repos</code></pre>
 redstart-core (Rust async rustls WebSocket + ACP client)
         │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp  (Tailscale Serve TLS)
         ▼
-redstart-bridge (Axum + Tokio supervisor, init cache, /pair QR)
+redstart-server (Axum + Tokio supervisor, Web UI, SQLite FTS5, MCP, init cache)
         │  JSON-RPC 2.0 over stdio
         ▼
 Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code></pre>

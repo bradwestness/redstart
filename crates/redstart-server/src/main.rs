@@ -3,22 +3,22 @@ use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use redstart_bridge::config::{BridgeCommand, BridgeConfig, PairArgs};
-use redstart_bridge::mdns::MdnsAdvertiser;
-use redstart_bridge::pairing::{render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri};
-use redstart_bridge::registry::{AgentRegistry, AgentSpec, discover_local_agents};
-use redstart_bridge::server::{AppState, build_router};
+use redstart_server::config::{PairArgs, ServerCommand, ServerConfig};
+use redstart_server::mdns::MdnsAdvertiser;
+use redstart_server::pairing::{render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri};
+use redstart_server::registry::{AgentRegistry, AgentSpec, discover_local_agents};
+use redstart_server::server::{AppState, build_router};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config = BridgeConfig::parse();
+    let config = ServerConfig::parse();
 
     match config.subcommand {
-        Some(BridgeCommand::Pair(pair_args)) => return run_pair(pair_args),
-        Some(BridgeCommand::Discover) => {
+        Some(ServerCommand::Pair(pair_args)) => return run_pair(pair_args),
+        Some(ServerCommand::Discover) => {
             run_discover(config.cwd.as_ref());
             return Ok(());
         }
@@ -63,7 +63,7 @@ async fn main() -> Result<()> {
         bind = %config.bind,
         pair_url = %pairing.url,
         agents = ?agent_ids,
-        "redstart-bridge listening (WebSocket on /, /ws, /acp, /acp/{{agent}}; catalog on /agents; pairing on /pair)"
+        "redstart-server listening (Web UI & WebSocket on /, /acp; WS on /ws, /acp/{{agent}}; catalog on /agents; pairing on /pair)"
     );
 
     axum::serve(listener, router)
@@ -79,7 +79,7 @@ async fn main() -> Result<()> {
 }
 
 fn build_agent_specs(
-    config: &BridgeConfig,
+    config: &ServerConfig,
     effective_args: &[String],
     auto_discover: bool,
 ) -> Vec<AgentSpec> {
@@ -148,7 +148,7 @@ fn run_discover(cwd: Option<&std::path::PathBuf>) {
         );
     }
     println!(
-        "\n`redstart-bridge` auto-discovers these live by default (expose via /agents and /acp/<id>)."
+        "\n`redstart-server` auto-discovers these live by default (expose via /agents and /acp/<id>)."
     );
 }
 

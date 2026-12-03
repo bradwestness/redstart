@@ -22,7 +22,7 @@ use tokio::sync::{OnceCell, broadcast};
 use tracing::{debug, info, warn};
 
 use crate::agent::AgentHandle;
-use crate::db::BridgeDb;
+use crate::db::ServerDb;
 use crate::mcp::handle_mcp_request;
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
@@ -55,19 +55,19 @@ struct HealthResponse {
 struct RouterState {
     app: AppState,
     phone_action_tx: broadcast::Sender<String>,
-    db: Arc<OnceCell<BridgeDb>>,
+    db: Arc<OnceCell<ServerDb>>,
 }
 
 impl RouterState {
-    async fn db(&self) -> Option<&BridgeDb> {
+    async fn db(&self) -> Option<&ServerDb> {
         self.db
             .get_or_try_init(|| async {
-                let path = BridgeDb::default_path();
-                match BridgeDb::open(&path).await {
+                let path = ServerDb::default_path();
+                match ServerDb::open(&path).await {
                     Ok(db) => Ok(db),
                     Err(err) => {
                         warn!(error = %err, "Failed opening persistent SQLite DB; falling back to in-memory");
-                        BridgeDb::open_in_memory().await
+                        ServerDb::open_in_memory().await
                     }
                 }
             })
@@ -87,7 +87,7 @@ struct UpsertMetaRequest {
 
 /// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, `/acp`, and `/acp/{agent}`,
 /// a JSON agent catalog on `/agents`, workspace & host inspection endpoints, a built-in MCP
-/// Streamable HTTP server on `/mcp`, a MASH + Pico CSS Web UI on `/ui`, bridge-owned `SQLite`
+/// Streamable HTTP server on `/mcp`, a MASH + Pico CSS Web UI on `/` & `/ui`, server-owned `SQLite`
 /// metadata/search endpoints on `/api/meta` and `/api/search`, a JSON health check on `/healthz`,
 /// and branded pairing QR endpoints on `/pair` and `/pair.svg`.
 pub fn build_router(state: AppState) -> Router {
@@ -268,7 +268,7 @@ async fn pair_html_handler(State(state): State<RouterState>) -> impl IntoRespons
     let Some(pairing) = state.app.pairing.as_ref() else {
         return (
             StatusCode::NOT_FOUND,
-            "Pairing metadata not configured on this bridge",
+            "Pairing metadata not configured on this server",
         )
             .into_response();
     };
@@ -286,7 +286,7 @@ async fn pair_svg_handler(State(state): State<RouterState>) -> impl IntoResponse
     let Some(pairing) = state.app.pairing.as_ref() else {
         return (
             StatusCode::NOT_FOUND,
-            "Pairing metadata not configured on this bridge",
+            "Pairing metadata not configured on this server",
         )
             .into_response();
     };
@@ -641,7 +641,7 @@ async fn handle_socket(
     connected_clients: Arc<AtomicUsize>,
     replay_after: Option<u64>,
     mut phone_action_rx: broadcast::Receiver<String>,
-    db_cell: Arc<OnceCell<BridgeDb>>,
+    db_cell: Arc<OnceCell<ServerDb>>,
 ) {
     let active = connected_clients.fetch_add(1, Ordering::Relaxed) + 1;
     info!(
@@ -748,7 +748,7 @@ async fn handle_socket(
     );
 }
 
-async fn index_outbound_frame(db_cell: &Arc<OnceCell<BridgeDb>>, raw: &str) {
+async fn index_outbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, raw: &str) {
     let Ok(val) = serde_json::from_str::<Value>(raw) else {
         return;
     };

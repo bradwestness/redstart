@@ -4,7 +4,7 @@ use tracing::{info, warn};
 
 const SERVICE_TYPE: &str = "_redstart._tcp.local.";
 
-/// Advertises the Redstart host bridge over LAN mDNS (`_redstart._tcp.local.`)
+/// Advertises the Redstart server over LAN mDNS (`_redstart._tcp.local.`)
 /// carrying its Tailscale `wss://` endpoint in TXT records for zero-tap Android onboarding.
 pub struct MdnsAdvertiser {
     daemon: ServiceDaemon,
@@ -63,7 +63,7 @@ impl MdnsAdvertiser {
         info!(
             service = %fullname,
             url = %pairing.url,
-            "Advertising Redstart bridge over LAN mDNS (_redstart._tcp)"
+            "Advertising Redstart server over LAN mDNS (_redstart._tcp)"
         );
         Some(Self { daemon, fullname })
     }

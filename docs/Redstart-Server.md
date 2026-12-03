@@ -1,6 +1,6 @@
-# Host Bridge (`redstart-bridge`)
+# Redstart Server (`redstart-server`)
 
-`redstart-bridge` is a lightweight Axum + Tokio daemon that supervises a persistent stdio ACP agent process and exposes it over WebSocket.
+`redstart-server` is a lightweight Axum + Tokio server that supervises persistent stdio ACP agent processes, serves the built-in MASH + Pico CSS Web UI, owns the shared SQLite + FTS5 session/message database, exposes workspace/host inspection and MCP APIs, and accepts WebSocket connections from both browsers and the Android app.
 
 ## Endpoints
 
@@ -29,44 +29,44 @@
 
 ## Live Multi-Agent Auto-Discovery
 
-By default, `redstart-bridge` scans your system `$PATH` (plus standard user, Homebrew, and npm binary directories across Linux, macOS, and Windows) whenever `/agents` is queried—so installing a new ACP CLI makes it appear automatically in the Android app's drawer without restarting the bridge.
+By default, `redstart-server` scans your system `$PATH` (plus standard user, Homebrew, and npm binary directories across Linux, macOS, and Windows) whenever `/agents` is queried—so installing a new ACP CLI makes it appear automatically in the Web UI and Android app without restarting the server.
 
 Inspect what is currently detected on your host:
 
 ```bash
-redstart-bridge discover
+redstart-server discover
 ```
 
 ## Using Other ACP Agents
 
-`redstart-bridge` is agent-agnostic and caches the ACP `initialize` result per child process lifetime. Reconnecting or concurrent clients receive the cached `initialize` response with their own request ID without re-sending `initialize` to stricter single-init agents. The cache automatically resets if the child process exits or restarts.
+`redstart-server` is agent-agnostic and caches the ACP `initialize` result per child process lifetime. Reconnecting or concurrent clients receive the cached `initialize` response with their own request ID without re-sending `initialize` to stricter single-init agents. The cache automatically resets if the child process exits or restarts.
 
 Examples:
 
 ```bash
 # Antigravity (default)
-redstart-bridge --cwd ~/source/repos
+redstart-server --cwd ~/source/repos
 
 # Claude Code ACP adapter
-redstart-bridge --command claude-code-acp --cwd ~/source/repos
+redstart-server --command claude-code-acp --cwd ~/source/repos
 
 # Codex ACP adapter
-redstart-bridge --command codex-acp --cwd ~/source/repos
+redstart-server --command codex-acp --cwd ~/source/repos
 
 # Gemini CLI
-redstart-bridge --command gemini --cwd ~/source/repos -- --experimental-acp
+redstart-server --command gemini --cwd ~/source/repos -- --experimental-acp
 
 # OpenCode
-redstart-bridge --command opencode --cwd ~/source/repos -- acp
+redstart-server --command opencode --cwd ~/source/repos -- acp
 ```
 
 ## Pairing Subcommand
 
 ```bash
-redstart-bridge pair \
+redstart-server pair \
   --cwd ~/source/repos \
   --path /acp \
   --svg ./redstart-pair.svg
 ```
 
-If `--url` is omitted, `redstart-bridge pair` auto-detects your Tailscale MagicDNS hostname via `tailscale status --self --json`.
+If `--url` is omitted, `redstart-server pair` auto-detects your Tailscale MagicDNS hostname via `tailscale status --self --json`.

@@ -23,14 +23,14 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-/// Bridge-owned `SQLite` + `FTS5` database shared across Android and Web clients.
+/// Server-owned `SQLite` + `FTS5` database shared across Web and Android clients.
 #[derive(Clone)]
-pub struct BridgeDb {
+pub struct ServerDb {
     pool: SqlitePool,
 }
 
-impl BridgeDb {
-    /// Opens or creates the persistent bridge database at `path`.
+impl ServerDb {
+    /// Opens or creates the persistent server database at `path`.
     pub async fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
@@ -294,7 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn stores_session_meta_and_searches_fts5() {
-        let db = BridgeDb::open_in_memory().await.expect("in-memory db");
+        let db = ServerDb::open_in_memory().await.expect("in-memory db");
         let meta = db
             .upsert_meta(
                 "sess-1",
@@ -315,11 +315,11 @@ mod tests {
         db.index_turn(
             "sess-1",
             "Agent",
-            "Implemented SQLite FTS5 indexing on the host bridge.",
+            "Implemented SQLite FTS5 indexing on the Redstart server.",
         )
         .await
         .expect("index");
-        let hits = db.search("fts5 host", 10).await.expect("search");
+        let hits = db.search("fts5 server", 10).await.expect("search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session_id, "sess-1");
         assert!(hits[0].snippet.contains("FTS5"));

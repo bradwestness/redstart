@@ -177,7 +177,7 @@ pub fn render_branded_svg_qr(data: &str) -> Result<String> {
 pub fn render_pair_html(pairing: &PairingUri) -> Result<String> {
     let uri = pairing.to_uri_string();
     let svg = render_branded_svg_qr(&uri)?;
-    let host_label = pairing.name.as_deref().unwrap_or("Redstart Bridge");
+    let host_label = pairing.name.as_deref().unwrap_or("Redstart Server");
     let escaped_host = html_escape(host_label);
     let escaped_endpoint = html_escape(&pairing.url);
     let escaped_pairing_uri = html_escape(&uri);

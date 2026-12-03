@@ -57,7 +57,7 @@ data class FilePreviewUi(
 )
 
 /**
- * Lightweight HTTP client querying `redstart-bridge`'s workspace and `/host/stats` endpoints.
+ * Lightweight HTTP client querying `redstart-server`'s workspace and `/host/stats` endpoints.
  */
 object WorkspaceClient {
     fun fetchGitStatus(wsUrl: String, token: String?, cwd: String): GitStatusUi? {
@@ -215,7 +215,7 @@ object WorkspaceClient {
         return postJson(wsUrl, token, "/api/meta", payload) != null
     }
 
-    fun searchBridgeSessions(wsUrl: String, token: String?, query: String): Map<String, String>? {
+    fun searchServerSessions(wsUrl: String, token: String?, query: String): Map<String, String>? {
         val arr = getJsonArray(wsUrl, token, "/api/search", "q=${enc(query)}") ?: return null
         val out = LinkedHashMap<String, String>()
         for (i in 0 until arr.length()) {
@@ -232,7 +232,7 @@ object WorkspaceClient {
     private fun enc(raw: String): String = URLEncoder.encode(raw, "UTF-8")
 
     private fun getBytes(wsUrl: String, token: String?, endpoint: String, queryString: String): ByteArray? {
-        for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
             val bytes = runCatching {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
@@ -256,7 +256,7 @@ object WorkspaceClient {
     }
 
     private fun getJsonArray(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONArray? {
-        for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
             val parsed = runCatching {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
@@ -282,7 +282,7 @@ object WorkspaceClient {
     }
 
     private fun postJson(wsUrl: String, token: String?, endpoint: String, body: String): JSONObject? {
-        for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val parsed = runCatching {
                 val conn = (URL(base).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
@@ -310,7 +310,7 @@ object WorkspaceClient {
     }
 
     private fun getJson(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONObject? {
-        for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
             val parsed = runCatching {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {

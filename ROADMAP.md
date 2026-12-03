@@ -13,11 +13,11 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
   - **Bluetooth / Pixel Buds Media Button** — Start/stop voice prompts or interrupt spoken replies from earbuds.
   - **NFC Tag Triggers** — Tap an NFC tag on your desk, 3D printer, or server rack to open a specific repo/session or fire a preset prompt.
   - **One-Tap Location Context** — Opt-in GPS / city context chip for errands, travel, or local queries (never background-tracked).
-- **Prebuilt bridge binaries & container images** — Publish tagged multi-platform `redstart-bridge` binaries (Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, Windows `x86_64`) via GitHub Releases with a one-line installer script (and `cargo-binstall` / Homebrew support), plus prebuilt multi-arch OCI images on GHCR so users don't need a Rust toolchain installed.
+- **Prebuilt server binaries & container images** — Publish tagged multi-platform `redstart-server` binaries (Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, Windows `x86_64`) via GitHub Releases with a one-line installer script (and `cargo-binstall` / Homebrew support), plus prebuilt multi-arch OCI images on GHCR so users don't need a Rust toolchain installed.
 
 ## Next
 
-- **Podman Containerfile & Quadlet** — Optional rootless Podman sandbox packaging `redstart-bridge` + agent CLIs for isolated workspaces.
+- **Podman Containerfile & Quadlet** — Optional rootless Podman sandbox packaging `redstart-server` + agent CLIs for isolated workspaces.
 
 ## Google Play Store Release Readiness
 

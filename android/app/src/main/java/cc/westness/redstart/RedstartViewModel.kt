@@ -75,7 +75,7 @@ sealed interface TimelineItem {
     ) : TimelineItem
 }
 
-data class BridgeAgentInfo(
+data class ServerAgentInfo(
     val id: String,
     val label: String,
     val command: String,
@@ -111,7 +111,7 @@ data class RedstartUiState(
     val isConnected: Boolean = false,
     val isGenerating: Boolean = false,
     val activityLabel: String? = null,
-    val availableAgents: List<BridgeAgentInfo> = emptyList(),
+    val availableAgents: List<ServerAgentInfo> = emptyList(),
     val activeAgentId: String? = null,
     val agentCapabilities: AgentCapabilitiesInfo? = null,
     val configOptions: List<ConfigOptionInfo> = emptyList(),
@@ -470,11 +470,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     null
                 }
             }
-        val hasBridge = custom.any { it.name.equals("redstart-bridge", ignoreCase = true) }
-        return if (hasBridge) {
+        val hasServerMcp = custom.any { it.name.equals("redstart-server", ignoreCase = true) }
+        return if (hasServerMcp) {
             custom
         } else {
-            custom + McpServerConfig(name = "redstart-bridge", url = "http://127.0.0.1:9123/mcp")
+            custom + McpServerConfig(name = "redstart-server", url = "http://127.0.0.1:9123/mcp")
         }
     }
 
@@ -738,12 +738,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             delay(120)
             val localHits = searchIndex.search(query)
             val s = _state.value
-            val bridgeHits = if (s.url.isNotBlank()) {
-                WorkspaceClient.searchBridgeSessions(s.url, s.token, query).orEmpty()
+            val serverHits = if (s.url.isNotBlank()) {
+                WorkspaceClient.searchServerSessions(s.url, s.token, query).orEmpty()
             } else {
                 emptyMap()
             }
-            _state.update { it.copy(searchSnippets = bridgeHits + localHits) }
+            _state.update { it.copy(searchSnippets = serverHits + localHits) }
         }
     }
 
@@ -1121,7 +1121,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val token = _state.value.token
         if (currentUrl.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val discovered = fetchBridgeAgents(currentUrl, token) ?: return@launch
+            val discovered = fetchServerAgents(currentUrl, token) ?: return@launch
             val inferredId = inferAgentIdFromUrl(currentUrl) ?: discovered.first
             _state.update {
                 it.copy(
@@ -1132,7 +1132,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun selectAgent(agent: BridgeAgentInfo) {
+    fun selectAgent(agent: ServerAgentInfo) {
         val s = _state.value
         if (s.url.isBlank()) return
         val nextUrl = buildAgentWsUrl(s.url, agent.wsPath)
@@ -1166,16 +1166,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun inferAgentIdFromUrl(wsUrl: String): String? =
-        BridgeUrlResolver.inferAgentIdFromUrl(wsUrl)
+        ServerUrlResolver.inferAgentIdFromUrl(wsUrl)
 
     private fun buildAgentWsUrl(currentWsUrl: String, wsPath: String): String =
-        BridgeUrlResolver.buildAgentWsUrl(currentWsUrl, wsPath)
+        ServerUrlResolver.buildAgentWsUrl(currentWsUrl, wsPath)
 
-    private fun fetchBridgeAgents(
+    private fun fetchServerAgents(
         wsUrl: String,
         token: String?,
-    ): Pair<String, List<BridgeAgentInfo>>? {
-        val candidates = BridgeUrlResolver.candidateAgentsHttpUrls(wsUrl)
+    ): Pair<String, List<ServerAgentInfo>>? {
+        val candidates = ServerUrlResolver.candidateAgentsHttpUrls(wsUrl)
         if (candidates.isEmpty()) return null
 
         for (httpUrl in candidates) {
@@ -1200,7 +1200,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             val id = obj.optString("id")
                             if (id.isBlank()) continue
                             add(
-                                BridgeAgentInfo(
+                                ServerAgentInfo(
                                     id = id,
                                     label = obj.optString("label", id),
                                     command = obj.optString("command", ""),
@@ -1965,7 +1965,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         is RedstartException.RequestFailed -> err.reason
         is RedstartException.ConnectionFailed -> err.reason
         is RedstartException.InvalidUrl -> err.reason
-        is RedstartException.NotConnected -> "Not connected to bridge"
+        is RedstartException.NotConnected -> "Not connected to server"
         else -> err.message ?: "Unknown error"
     }
 }

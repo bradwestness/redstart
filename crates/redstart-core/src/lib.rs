@@ -30,7 +30,7 @@ pub enum RedstartError {
     #[error("invalid WebSocket URL: {reason}")]
     InvalidUrl { reason: String },
 
-    #[error("not connected to ACP bridge")]
+    #[error("not connected to Redstart server")]
     NotConnected,
 
     #[error("connection failed: {reason}")]
@@ -283,7 +283,7 @@ impl RedstartClient {
         })
     }
 
-    /// Connects the WebSocket to the Redstart host bridge.
+    /// Connects the WebSocket to the Redstart server.
     pub async fn connect(&self) -> Result<(), RedstartError> {
         ensure_rustls_provider();
         self.listener.on_event(RedstartEvent::ConnectionChanged {
@@ -422,7 +422,7 @@ impl RedstartClient {
         Ok(resp.to_string())
     }
 
-    /// Sends a `$/ping` heartbeat to verify bridge liveness.
+    /// Sends a `$/ping` heartbeat to verify server liveness.
     pub async fn send_ping(&self) -> Result<(), RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let _ = self.call_rpc(id, build_ping_request(id)).await?;
@@ -781,7 +781,7 @@ async fn handle_inbound_frame(
     listener: &Arc<dyn RedstartEventListener>,
 ) {
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
-        warn!("Received non-JSON frame from ACP bridge");
+        warn!("Received non-JSON frame from Redstart server");
         listener.on_event(RedstartEvent::ProtocolError {
             message: format!("invalid JSON frame: {raw}"),
         });
