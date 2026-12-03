@@ -207,6 +207,13 @@ html, body { height: 100%; margin: 0; padding: 0; background: var(--rs-bg); over
 .rs-agent-body { line-height: 1.55; }
 .rs-agent-body pre { overflow-x: auto; padding: 0.75rem; border-radius: 0.5rem; background: #09101d; color: #e2e8f0; border: 1px solid var(--rs-border); }
 [data-theme="light"] .rs-agent-body pre { background: #f6f8fa; color: #24292f; }
+.rs-agent-body table { width: 100%; border-collapse: collapse; margin: 0.5rem 0; font-size: 0.85rem; }
+.rs-agent-body th, .rs-agent-body td { border: 1px solid var(--rs-border); padding: 0.35rem 0.6rem; }
+.rs-agent-body th { background: rgba(148, 163, 184, 0.12); font-weight: 600; }
+.rs-agent-body blockquote { border-left: 3px solid var(--rs-accent); margin: 0.5rem 0; padding: 0.25rem 0.75rem; color: var(--rs-muted); background: rgba(148, 163, 184, 0.06); border-radius: 0 0.4rem 0.4rem 0; }
+.rs-agent-body img { max-width: 100%; max-height: 360px; border-radius: 0.5rem; margin: 0.4rem 0; display: block; }
+.rs-agent-body ul.rs-tasks { list-style: none; padding-left: 0.2rem; }
+.rs-agent-body hr { border: 0; border-top: 1px solid var(--rs-border); margin: 0.6rem 0; }
 .rs-agent-footer { display: flex; align-items: center; justify-content: space-between; font-size: 0.74rem; color: var(--rs-muted); }
 .rs-composer-dock {
   margin: 0 1rem 0.9rem; padding: 0.6rem 0.75rem; border-radius: 1rem;
@@ -303,18 +310,133 @@ const WEB_UI_JS: &str = r#"
     return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   }
 
-  function renderMarkdownLite(md) {
-    const parts = md.split(/```([\w-]*)\n([\s\S]*?)```/g);
+  function safeUrl(raw) {
+    const u = String(raw || '').trim();
+    if (/^(https?:|mailto:|data:image\/|\/)/i.test(u)) return u;
+    return '';
+  }
+
+  function renderInlineMd(s) {
+    let out = escapeHtml(s);
+    out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
+      const safe = safeUrl(url);
+      return safe ? `<img src="${escapeHtml(safe)}" alt="${alt}" loading="lazy">` : alt;
+    });
+    out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+      const safe = safeUrl(url);
+      return safe ? `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+    });
+    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+    out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+    out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    return out;
+  }
+
+  function splitTableCells(line) {
+    let s = line.trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|')) s = s.slice(0, -1);
+    return s.split('|').map((c) => c.trim());
+  }
+
+  function renderMarkdown(md) {
+    const lines = String(md || '').split('\n');
     let html = '';
-    for (let i = 0; i < parts.length; i += 3) {
-      let text = escapeHtml(parts[i] || '');
-      text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
-      text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-      text = text.replace(/\n/g, '<br>');
-      html += text;
-      if (i + 2 < parts.length) {
-        html += `<pre><code>${escapeHtml(parts[i + 2])}</code></pre>`;
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        const fence = trimmed.startsWith('```') ? '```' : '~~~';
+        const code = [];
+        i++;
+        while (i < lines.length && !lines[i].trimStart().startsWith(fence)) {
+          code.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        html += `<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`;
+        continue;
       }
+      if (line.includes('|') && i + 1 < lines.length && /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/.test(lines[i + 1].trim())) {
+        const headers = splitTableCells(line);
+        const aligns = splitTableCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : (c.endsWith(':') ? 'right' : 'left')));
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+          rows.push(splitTableCells(lines[i]));
+          i++;
+        }
+        html += '<div style="overflow-x:auto"><table><thead><tr>' +
+          headers.map((h, c) => `<th style="text-align:${aligns[c] || 'left'}">${renderInlineMd(h)}</th>`).join('') +
+          '</tr></thead><tbody>' +
+          rows.map((r) => '<tr>' + headers.map((_, c) => `<td style="text-align:${aligns[c] || 'left'}">${renderInlineMd(r[c] || '')}</td>`).join('') + '</tr>').join('') +
+          '</tbody></table></div>';
+        continue;
+      }
+      if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+        html += '<hr>';
+        i++;
+        continue;
+      }
+      if (trimmed.startsWith('>')) {
+        const q = [];
+        while (i < lines.length && lines[i].trimStart().startsWith('>')) {
+          q.push(renderInlineMd(lines[i].trimStart().replace(/^>\s?/, '')));
+          i++;
+        }
+        html += `<blockquote>${q.join('<br>')}</blockquote>`;
+        continue;
+      }
+      if (/^\s*[-*+]\s+\[[ xX]\]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*+]\s+\[[ xX]\]\s+/.test(lines[i])) {
+          const m = lines[i].match(/^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/);
+          const checked = m[1].toLowerCase() === 'x';
+          items.push(`<li><input type="checkbox" disabled ${checked ? 'checked' : ''}> ${checked ? `<del>${renderInlineMd(m[2])}</del>` : renderInlineMd(m[2])}</li>`);
+          i++;
+        }
+        html += `<ul class="rs-tasks">${items.join('')}</ul>`;
+        continue;
+      }
+      const hm = trimmed.match(/^(#{1,6})\s+(.*)$/);
+      if (hm) {
+        const lvl = hm[1].length;
+        html += `<h${lvl} style="margin:0.4rem 0">${renderInlineMd(hm[2])}</h${lvl}>`;
+        i++;
+        continue;
+      }
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*[-*+]\s+/, ''))}</li>`);
+          i++;
+        }
+        html += `<ul>${items.join('')}</ul>`;
+        continue;
+      }
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
+          i++;
+        }
+        html += `<ol>${items.join('')}</ol>`;
+        continue;
+      }
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+      const para = [];
+      while (i < lines.length && lines[i].trim() && !lines[i].trim().startsWith('```') && !lines[i].trim().startsWith('~~~') && !lines[i].trim().startsWith('>') && !/^#{1,6}\s+/.test(lines[i].trim())) {
+        para.push(renderInlineMd(lines[i]));
+        i++;
+      }
+      html += `<p style="margin:0.25rem 0">${para.join('<br>')}</p>`;
     }
     return html;
   }
@@ -364,7 +486,7 @@ const WEB_UI_JS: &str = r#"
         if (item.body) {
           const body = document.createElement('div');
           body.className = 'rs-agent-body';
-          body.innerHTML = renderMarkdownLite(item.body);
+          body.innerHTML = renderMarkdown(item.body);
           div.appendChild(body);
           const footer = document.createElement('div');
           footer.className = 'rs-agent-footer';

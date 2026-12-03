@@ -63,4 +63,56 @@ class MarkdownParserTest {
             extractLiveThoughtTicker("First thought\n- Checking MainActivity.kt for composer layout\n   "),
         )
     }
+
+    @Test
+    fun parsesGfmTablesWithAlignmentAndEscapedPipes() {
+        val md = """
+            | GPU | VRAM | Temp |
+            | :--- | :---: | ---: |
+            | RTX 3090 | 24 GB | 33°C |
+            | RTX 4060 \| Ti | 16 GB | 45°C |
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(1, blocks.size)
+        val table = blocks[0] as MdBlock.TableBlock
+        assertEquals(listOf("GPU", "VRAM", "Temp"), table.headers)
+        assertEquals(listOf(TableAlign.LEFT, TableAlign.CENTER, TableAlign.RIGHT), table.alignments)
+        assertEquals(2, table.rows.size)
+        assertEquals(listOf("RTX 3090", "24 GB", "33°C"), table.rows[0])
+        assertEquals(listOf("RTX 4060 | Ti", "16 GB", "45°C"), table.rows[1])
+    }
+
+    @Test
+    fun parsesImagesBlockquotesTaskListsAndHorizontalRules() {
+        val md = """
+            ![Redstart logo](https://redstart.westness.cc/logo.png)
+            ---
+            > Tailnet-first architecture
+            > Zero cloud relays
+            - [x] Shipped GFM tables
+            - [ ] Shipped Bluetooth PTT
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(4, blocks.size)
+        assertEquals(
+            MdBlock.ImageBlock("Redstart logo", "https://redstart.westness.cc/logo.png"),
+            blocks[0],
+        )
+        assertEquals(MdBlock.HorizontalRule, blocks[1])
+        assertEquals(
+            MdBlock.BlockquoteBlock("Tailnet-first architecture\nZero cloud relays"),
+            blocks[2],
+        )
+        assertEquals(
+            MdBlock.TaskListBlock(
+                listOf(
+                    TaskListItem(checked = true, text = "Shipped GFM tables", indentLevel = 0),
+                    TaskListItem(checked = false, text = "Shipped Bluetooth PTT", indentLevel = 0),
+                ),
+            ),
+            blocks[3],
+        )
+    }
 }
