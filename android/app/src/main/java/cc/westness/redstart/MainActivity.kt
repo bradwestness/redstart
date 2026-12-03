@@ -15,6 +15,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -25,10 +29,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,7 +40,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -44,12 +48,10 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -179,7 +181,6 @@ fun RedstartApp(
     var urlInput by remember(state.url) { mutableStateOf(state.url) }
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
     var promptInput by remember { mutableStateOf("") }
-    var isTypingMode by remember { mutableStateOf(false) }
     var showAllSessions by remember { mutableStateOf(false) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
@@ -582,45 +583,116 @@ fun RedstartApp(
                     }
                 }
 
-                if (state.items.isEmpty() && state.isConnected) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = "Connected to ${state.hostName}",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = state.cwd,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                        Text(
-                            text = "Send a prompt below or type / for agent commands.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
+                val canSend = state.sessionId != null && state.isConnected
+                val pttScale by animateFloatAsState(
+                    targetValue = if (state.isListening) 1.14f else 1f,
+                    label = "pttScale",
+                )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (state.items.isEmpty() && state.isConnected) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "Connected to ${state.hostName}",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = state.cwd,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                            Text(
+                                text = "Hold the mic bubble to talk, or type below.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 12.dp),
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 86.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
+                        ) {
+                            items(state.items, key = { it.id }) { item ->
+                                when (item) {
+                                    is TimelineItem.Chat -> ChatMessageCard(item)
+                                    is TimelineItem.Tool -> ToolCallCard(item)
+                                    is TimelineItem.Permission -> PermissionRequestCard(
+                                        item = item,
+                                        onRespond = vm::respondToPermission,
+                                    )
+                                }
+                            }
+                        }
                     }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = canSend && !state.isGenerating && promptInput.isBlank(),
+                        enter = scaleIn() + fadeIn(),
+                        exit = scaleOut() + fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 4.dp, bottom = 8.dp),
                     ) {
-                        items(state.items, key = { it.id }) { item ->
-                            when (item) {
-                                is TimelineItem.Chat -> ChatMessageCard(item)
-                                is TimelineItem.Tool -> ToolCallCard(item)
-                                is TimelineItem.Permission -> PermissionRequestCard(
-                                    item = item,
-                                    onRespond = vm::respondToPermission,
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            border = if (state.isListening) {
+                                BorderStroke(4.dp, MaterialTheme.colorScheme.primaryContainer)
+                            } else {
+                                null
+                            },
+                            tonalElevation = if (state.isListening) 8.dp else 4.dp,
+                            shadowElevation = if (state.isListening) 14.dp else 8.dp,
+                            modifier = Modifier
+                                .size(74.dp)
+                                .scale(pttScale)
+                                .pointerInput(canSend, state.sessionId) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        if (!canSend) return@awaitEachGesture
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (!hasMic) {
+                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            waitForUpOrCancellation()
+                                            return@awaitEachGesture
+                                        }
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        vm.startPushToTalk(
+                                            draftPrefix = promptInput,
+                                            onSent = { promptInput = "" },
+                                        )
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null) {
+                                            vm.stopPushToTalk()
+                                        } else {
+                                            vm.cancelPushToTalk()
+                                        }
+                                    }
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "Hold to talk",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(32.dp),
                                 )
                             }
                         }
@@ -759,153 +831,34 @@ fun RedstartApp(
                     }
                 }
 
-                val canSend = state.sessionId != null && state.isConnected
-                val pttScale by animateFloatAsState(
-                    targetValue = if (state.isListening) 1.02f else 1f,
-                    label = "pttScale",
-                )
-
-                if (state.isGenerating) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(58.dp)
-                            .clickable(onClick = vm::cancelActiveTurn),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = "Stop turn",
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Text(
-                                text = "Stop response",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
-                    }
-                } else if (isTypingMode || promptInput.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = { isTypingMode = false },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = promptInput,
+                        onValueChange = { promptInput = it },
+                        placeholder = { Text("Send a prompt or /command…") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (state.isGenerating) {
+                        FilledIconButton(
+                            onClick = vm::cancelActiveTurn,
                             modifier = Modifier.size(50.dp),
                         ) {
-                            Icon(Icons.Default.Mic, contentDescription = "Switch to Push-to-Talk")
+                            Icon(Icons.Default.Stop, contentDescription = "Stop turn")
                         }
-                        OutlinedTextField(
-                            value = promptInput,
-                            onValueChange = { promptInput = it },
-                            placeholder = { Text("Type a prompt or /command…") },
-                            modifier = Modifier.weight(1f),
-                        )
+                    } else {
                         FilledIconButton(
                             enabled = canSend && promptInput.isNotBlank(),
                             onClick = {
                                 vm.sendPrompt(promptInput)
                                 promptInput = ""
-                                isTypingMode = false
                             },
                             modifier = Modifier.size(50.dp),
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = { isTypingMode = true },
-                            modifier = Modifier.size(56.dp),
-                        ) {
-                            Icon(Icons.Default.Keyboard, contentDescription = "Type a prompt")
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = if (state.isListening) {
-                                MaterialTheme.colorScheme.primary
-                            } else if (canSend) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            tonalElevation = if (state.isListening) 6.dp else 2.dp,
-                            shadowElevation = if (state.isListening) 8.dp else 3.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(64.dp)
-                                .scale(pttScale)
-                                .pointerInput(canSend, state.sessionId) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
-                                        if (!canSend) return@awaitEachGesture
-                                        val hasMic = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO,
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (!hasMic) {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                            waitForUpOrCancellation()
-                                            return@awaitEachGesture
-                                        }
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        vm.startPushToTalk(
-                                            draftPrefix = promptInput,
-                                            onSent = { promptInput = "" },
-                                        )
-                                        val up = waitForUpOrCancellation()
-                                        if (up != null) {
-                                            vm.stopPushToTalk()
-                                        } else {
-                                            vm.cancelPushToTalk()
-                                        }
-                                    }
-                                },
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Mic,
-                                    contentDescription = "Hold to talk",
-                                    tint = if (canSend) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(26.dp),
-                                )
-                                Text(
-                                    text = if (state.isListening) {
-                                        "Listening… Release to Send"
-                                    } else {
-                                        "Hold to Talk"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (canSend) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
                         }
                     }
                 }
