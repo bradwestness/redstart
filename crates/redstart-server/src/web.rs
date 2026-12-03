@@ -23,6 +23,7 @@ fn lucide(path: &str, size: u8) -> Markup {
 }
 
 const ICON_PLUS: &str = r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#;
+const ICON_MENU: &str = r#"<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>"#;
 const ICON_QR: &str = r#"<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#;
 const ICON_SHARE: &str = r#"<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>"#;
 const ICON_SUN_MOON: &str = r#"<path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.3 17.7-1.4 1.4"/><path d="m19.1 4.9-1.4 1.4"/>"#;
@@ -89,6 +90,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     // Center Main Conversation Pane
                     main class="rs-main" {
                         header class="rs-topbar" {
+                            button type="button" class="outline secondary rs-icon-btn rs-mobile-only" id="rs-menu-btn" title="Sessions & Agents" aria-label="Open sidebar" { (lucide(ICON_MENU, 18)) }
                             div class="rs-title-block" {
                                 strong id="rs-session-title" { "Redstart" }
                                 div class="rs-muted rs-mono" id="rs-conn-status" { "Connecting…" }
@@ -116,7 +118,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                     input type="file" id="rs-image-input" accept="image/*" hidden;
                                     (lucide(ICON_IMAGE_PLUS, 18))
                                 }
-                                textarea id="rs-prompt-input" rows="2" placeholder="Message or /command… (Enter to send, Shift+Enter for newline)" {}
+                                textarea id="rs-prompt-input" rows="2" placeholder="Message or /command…" {}
                                 button type="submit" id="rs-send-btn" class="rs-primary-btn" title="Send" aria-label="Send" { (lucide(ICON_SEND, 20)) }
                                 button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" title="Stop turn" aria-label="Stop turn" hidden { (lucide(ICON_SQUARE, 18)) }
                             }
@@ -138,6 +140,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             div class="rs-muted" { "Loading workspace…" }
                         }
                     }
+                    div class="rs-drawer-backdrop" id="rs-drawer-backdrop" {}
                 }
                 dialog id="rs-pair-dialog" {
                     article style="max-width: 400px; text-align: center;" {
@@ -178,10 +181,26 @@ html, body { height: 100%; margin: 0; padding: 0; background: var(--rs-bg); over
 .rs-shell { display: grid; grid-template-columns: 280px 1fr 340px; height: 100vh; }
 .rs-shell.hide-inspector { grid-template-columns: 280px 1fr; }
 .rs-shell.hide-inspector .rs-inspector { display: none; }
+.rs-mobile-only { display: none !important; }
+.rs-drawer-backdrop { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); z-index: 25; }
+.rs-title-block { min-width: 0; flex: 1; }
+.rs-title-block strong, .rs-title-block div { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1024px) {
   .rs-shell { grid-template-columns: 240px 1fr; }
   .rs-inspector { display: none; }
   .rs-shell.show-mobile-inspector .rs-inspector { display: flex; position: fixed; right: 0; top: 0; bottom: 0; width: 90vw; max-width: 380px; z-index: 30; }
+  .rs-shell.show-mobile-inspector .rs-drawer-backdrop { display: block; }
+}
+@media (max-width: 768px) {
+  .rs-shell, .rs-shell.hide-inspector { grid-template-columns: 1fr; }
+  .rs-mobile-only { display: inline-flex !important; }
+  .rs-sidebar { display: none; }
+  .rs-shell.show-mobile-sidebar .rs-sidebar { display: flex; position: fixed; left: 0; top: 0; bottom: 0; width: 85vw; max-width: 320px; z-index: 30; }
+  .rs-shell.show-mobile-sidebar .rs-drawer-backdrop { display: block; }
+  .rs-topbar { padding: 0.55rem 0.65rem; gap: 0.45rem; }
+  .rs-topbar-actions { gap: 0.3rem; }
+  .rs-timeline { padding: 0.75rem; }
+  .rs-composer-dock { margin: 0 0.55rem 0.65rem; padding: 0.5rem; }
 }
 .rs-sidebar, .rs-inspector {
   display: flex; flex-direction: column; background: var(--rs-surface);
@@ -679,7 +698,10 @@ const WEB_UI_JS: &str = r#"
       const pinPrefix = m.pinned ? `<span style="color:var(--rs-accent);margin-right:0.25rem">${lucideSvg('pin', 12)}</span>` : '';
       metaDiv.innerHTML = `<div class="rs-session-title">${pinPrefix}${escapeHtml(title)}</div>`
         + (state.searchSnippets[s.sessionId] ? `<div class="rs-session-snippet">${escapeHtml(state.searchSnippets[s.sessionId])}</div>` : '');
-      metaDiv.onclick = () => selectSession(s);
+      metaDiv.onclick = () => {
+        shell.classList.remove('show-mobile-sidebar');
+        selectSession(s);
+      };
       const actions = document.createElement('div');
       actions.className = 'rs-row-actions';
       const pinBtn = document.createElement('button');
@@ -1042,8 +1064,19 @@ const WEB_UI_JS: &str = r#"
   } catch {}
   $('rs-ws-refresh-btn').onclick = refreshInspector;
   $('rs-ws-toggle-btn').onclick = () => {
-    if (window.innerWidth <= 1024) shell.classList.toggle('show-mobile-inspector');
-    else shell.classList.toggle('hide-inspector');
+    if (window.innerWidth <= 1024) {
+      shell.classList.remove('show-mobile-sidebar');
+      shell.classList.toggle('show-mobile-inspector');
+    } else {
+      shell.classList.toggle('hide-inspector');
+    }
+  };
+  $('rs-menu-btn').onclick = () => {
+    shell.classList.remove('show-mobile-inspector');
+    shell.classList.toggle('show-mobile-sidebar');
+  };
+  $('rs-drawer-backdrop').onclick = () => {
+    shell.classList.remove('show-mobile-sidebar', 'show-mobile-inspector');
   };
   $('rs-theme-btn').onclick = () => {
     const cur = document.documentElement.getAttribute('data-theme');
