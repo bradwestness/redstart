@@ -852,6 +852,31 @@ const WEB_UI_JS: &str = r#"
     $('rs-back-btn').onclick = renderInspectorBody;
   }
 
+  function extractConfigOptions(res) {
+    if (!res) return [];
+    if (Array.isArray(res.configOptions) && res.configOptions.length) return res.configOptions;
+    const out = [];
+    if (res.modes && Array.isArray(res.modes.availableModes) && res.modes.availableModes.length) {
+      out.push({
+        id: 'mode',
+        name: 'Mode',
+        currentValue: res.modes.currentModeId || res.modes.availableModes[0].id,
+        options: res.modes.availableModes.map((m) => ({ value: m.id, name: m.name || m.id })),
+      });
+    }
+    if (res.models && Array.isArray(res.models.availableModels) && res.models.availableModels.length) {
+      out.push({
+        id: 'model',
+        name: 'Model',
+        currentValue: res.models.currentModelId || res.models.availableModels[0].modelId,
+        options: res.models.availableModels.map((m) => ({ value: m.modelId || m.id, name: m.name || m.modelId || m.id })),
+      });
+    }
+    return out;
+  }
+
+  const DEFAULT_MCP = [{ type: 'http', name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp', headers: [] }];
+
   async function selectSession(s) {
     const seq = ++state.loadSeq;
     state.sessionId = s.sessionId;
@@ -862,9 +887,10 @@ const WEB_UI_JS: &str = r#"
     $('rs-timeline').innerHTML = '<div class="rs-muted" style="padding:1rem;">Loading session…</div>';
     renderSessions();
     try {
-      const res = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: [{ name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp' }] });
+      const res = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: DEFAULT_MCP });
       if (seq !== state.loadSeq) return;
-      if (res && res.configOptions) { state.configOptions = res.configOptions; renderConfigOptions(); }
+      state.configOptions = extractConfigOptions(res);
+      renderConfigOptions();
     } finally {
       if (seq === state.loadSeq) {
         state.isReplaying = false;
@@ -875,10 +901,11 @@ const WEB_UI_JS: &str = r#"
   }
 
   async function startNewSession() {
-    const res = await rpcCall('session/new', { cwd: state.cwd, mcpServers: [{ name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp' }] });
+    const res = await rpcCall('session/new', { cwd: state.cwd, mcpServers: DEFAULT_MCP });
     state.sessionId = res.sessionId;
     state.items = [];
-    if (res.configOptions) { state.configOptions = res.configOptions; renderConfigOptions(); }
+    state.configOptions = extractConfigOptions(res);
+    renderConfigOptions();
     $('rs-session-title').textContent = 'New session';
     await refreshSessions();
     renderTimeline();
@@ -957,6 +984,16 @@ const WEB_UI_JS: &str = r#"
   async function connectAgent(agentId) {
     if (state.ws) { try { state.ws.close(); } catch {} }
     state.activeAgentId = agentId;
+    state.sessionId = null;
+    state.sessions = [];
+    state.items = [];
+    state.configOptions = [];
+    state.isReplaying = false;
+    renderConfigOptions();
+    renderSessions();
+    renderTimeline();
+    shell.classList.remove('show-mobile-sidebar');
+    $('rs-session-title').textContent = 'Redstart';
     $('rs-conn-status').textContent = 'Connecting…';
     const ws = new WebSocket(wsUrlForAgent(agentId));
     state.ws = ws;
