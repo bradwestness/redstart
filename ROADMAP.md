@@ -4,10 +4,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **Wave 4 — Android System Integration**
-  - **Quick Settings Tile & Home-Screen Shortcut** — One-tap voice prompt straight from the Android notification shade or launcher.
-  - **Export / Share transcript** — Share the current session as clean Markdown to Notes, Obsidian, or email.
-  - **Haptic & subtle audio cues** — Tactile feedback on turn completion and permission prompts.
 - **Prebuilt bridge binaries & container images** — Publish tagged multi-platform `redstart-bridge` binaries (Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, Windows `x86_64`) via GitHub Releases with a one-line installer script (and `cargo-binstall` / Homebrew support), plus prebuilt multi-arch OCI images on GHCR so users don't need a Rust toolchain installed.
 
 ## Next

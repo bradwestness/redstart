@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_voice_short">Voice Prompt</string>
+    <string name="shortcut_voice_long">Start a voice prompt in Redstart</string>
+    <string name="shortcut_new_session_short">New Session</string>
+    <string name="shortcut_new_session_long">Start a new ACP session in Redstart</string>
+</resources>

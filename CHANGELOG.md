@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Wave 4 — Android System Integration, Quick Settings Tile, Transcript Export & Theme-Aware Syntax Highlighting (`android/`):**
+  - Added the **Redstart Voice** Android Quick Settings tile (`RedstartVoiceTileService.kt`) and static launcher app shortcuts (**Voice Prompt** & **New Session** via `res/xml/shortcuts.xml`) for one-tap voice entry from the notification shade or home screen.
+  - Added one-tap Markdown transcript export/share (`TranscriptExporter.kt`) right in the TopAppBar (`Share` icon) and subtle haptic cues on turn completion and permission prompts.
+  - Added theme-aware **GitHub Dark / GitHub Light** syntax highlighting (`SyntaxHighlighter.kt`) for code blocks and unified diffs, unified **Session Audio** controls in the TopAppBar, crisp Material vector icons throughout, and a brighter steel-blue Redstart medallion icon.
 - **Wave 3 — Voice & Hands-Free Upgrades + Idle Background Session Indexing (`android/`):**
   - Added **Hands-Free Conversation Loop** in **Voice & Speech** (auto-rearms listening cleanly after each spoken reply finishes) and **Direct Audio Prompts** (`AudioClipRecorder.kt` recording AAC/M4A `audio/mp4` clips for ACP agents advertising `promptCapabilities.audio`).
   - Added a per-turn read-aloud speaker button next to the copy icon on every agent reply footer (`MessageCards.kt`) so any individual turn can be spoken on demand.

@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -178,6 +179,14 @@ class MainActivity : ComponentActivity() {
             vm.applyPairingPayload(data)
             return
         }
+        if (intent.action == ACTION_QUICK_VOICE) {
+            vm.requestQuickVoice()
+            return
+        }
+        if (intent.action == ACTION_NEW_SESSION) {
+            vm.startNewSession()
+            return
+        }
         if (intent.action == Intent.ACTION_SEND) {
             val type = intent.type.orEmpty()
             if (type.startsWith("image/")) {
@@ -208,6 +217,11 @@ class MainActivity : ComponentActivity() {
             .addOnSuccessListener { barcode ->
                 barcode.rawValue?.let { vm.applyPairingPayload(it) }
             }
+    }
+
+    companion object {
+        const val ACTION_QUICK_VOICE = "cc.westness.redstart.ACTION_QUICK_VOICE"
+        const val ACTION_NEW_SESSION = "cc.westness.redstart.ACTION_NEW_SESSION"
     }
 }
 
@@ -255,6 +269,30 @@ fun RedstartApp(
         if (!incoming.isNullOrBlank()) {
             promptInput = if (promptInput.isBlank()) incoming else "$promptInput\n$incoming"
             vm.consumeSharedDraftText()
+        }
+    }
+    LaunchedEffect(state.hapticEventSeq) {
+        if (state.hapticEventSeq > 0) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    LaunchedEffect(state.pendingQuickVoice, state.isConnected, state.sessionId) {
+        if (state.pendingQuickVoice && state.isConnected && state.sessionId != null) {
+            vm.consumeQuickVoice()
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                vm.startPushToTalk(
+                    draftPrefix = promptInput,
+                    allowRawAudio = false,
+                    onSent = { promptInput = "" },
+                )
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
     var showAllSessions by remember { mutableStateOf(false) }
@@ -783,6 +821,35 @@ fun RedstartApp(
                         }
                     },
                     actions = {
+                        if (state.items.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    val title = state.sessions
+                                        .firstOrNull { it.id == state.sessionId }
+                                        ?.title
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: state.hostName
+                                    val markdown = formatTranscriptMarkdown(
+                                        title = title,
+                                        hostName = state.hostName,
+                                        cwd = state.cwd,
+                                        items = state.items,
+                                    )
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, title)
+                                        putExtra(Intent.EXTRA_TEXT, markdown)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Export transcript"))
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Export transcript",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         val audioActive = state.voiceRepliesEnabled ||
                             state.handsFreeEnabled ||
                             state.rawAudioPromptsEnabled

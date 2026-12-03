@@ -130,6 +130,8 @@ data class RedstartUiState(
     val pendingImages: List<PendingImageAttachment> = emptyList(),
     val pendingResources: List<PromptResourceAttachment> = emptyList(),
     val sharedDraftText: String? = null,
+    val pendingQuickVoice: Boolean = false,
+    val hapticEventSeq: Int = 0,
     val sessionRenderRevision: Int = 0,
     val showConnectionEditor: Boolean = false,
     val bannerMessage: String? = null,
@@ -523,6 +525,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun consumeSharedDraftText() {
         _state.update { it.copy(sharedDraftText = null) }
+    }
+
+    fun requestQuickVoice() {
+        _state.update { it.copy(pendingQuickVoice = true) }
+    }
+
+    fun consumeQuickVoice() {
+        _state.update { it.copy(pendingQuickVoice = false) }
     }
 
     private fun activeSessionTitle(): String {
@@ -1704,16 +1714,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 viewModelScope.launch(Dispatchers.IO) {
                     searchIndex.indexSession(sid, snapshot)
                 }
-                val reason = event.stopReason?.takeIf { it != "end_turn" } ?: return
+                val reason = event.stopReason?.takeIf { it != "end_turn" }
                 _state.update { current ->
                     val list = current.items.toMutableList()
-                    val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
-                    if (lastAgentIdx >= 0) {
-                        val agentItem = list[lastAgentIdx] as TimelineItem.Chat
-                        val nextStats = (agentItem.stats ?: TurnStats()).copy(stopReason = reason)
-                        list[lastAgentIdx] = agentItem.copy(stats = nextStats)
+                    if (reason != null) {
+                        val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
+                        if (lastAgentIdx >= 0) {
+                            val agentItem = list[lastAgentIdx] as TimelineItem.Chat
+                            val nextStats = (agentItem.stats ?: TurnStats()).copy(stopReason = reason)
+                            list[lastAgentIdx] = agentItem.copy(stats = nextStats)
+                        }
                     }
-                    current.copy(items = list)
+                    current.copy(items = list, hapticEventSeq = current.hapticEventSeq + 1)
                 }
             }
             is RedstartEvent.PermissionRequest -> {
@@ -1732,6 +1744,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 _state.update { current ->
                     current.copy(
+                        hapticEventSeq = current.hapticEventSeq + 1,
                         items = current.items + TimelineItem.Permission(
                             id = "p-${event.requestId}",
                             requestId = event.requestId,
