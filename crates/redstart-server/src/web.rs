@@ -25,7 +25,7 @@ fn lucide(path: &str, size: u8) -> Markup {
 const ICON_PLUS: &str = r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#;
 const ICON_MENU: &str = r#"<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>"#;
 const ICON_QR: &str = r#"<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#;
-const ICON_SHARE: &str = r#"<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>"#;
+const ICON_DOWNLOAD: &str = r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>"#;
 const ICON_SUN_MOON: &str = r#"<path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.3 17.7-1.4 1.4"/><path d="m19.1 4.9-1.4 1.4"/>"#;
 const ICON_FOLDER_OPEN: &str = r#"<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>"#;
 const ICON_REFRESH: &str = r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#;
@@ -97,7 +97,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             }
                             div class="rs-topbar-actions" {
                                 button type="button" class="outline secondary rs-icon-btn" id="rs-ws-toggle-btn" title="Workspace Inspector" aria-label="Workspace Inspector" { (lucide(ICON_FOLDER_OPEN, 18)) }
-                                button type="button" class="outline secondary rs-icon-btn" id="rs-export-btn" title="Export Markdown transcript" aria-label="Export Markdown transcript" { (lucide(ICON_SHARE, 18)) }
+                                button type="button" class="outline secondary rs-icon-btn" id="rs-export-btn" title="Download Markdown transcript" aria-label="Download Markdown transcript" { (lucide(ICON_DOWNLOAD, 18)) }
                                 button type="button" class="outline secondary rs-icon-btn" id="rs-pair-btn" title="Pair Android Phone (QR)" aria-label="Pair Android Phone" { (lucide(ICON_QR, 18)) }
                                 button type="button" class="outline secondary rs-icon-btn" id="rs-theme-btn" title="Toggle Light/Dark theme" aria-label="Toggle theme" { (lucide(ICON_SUN_MOON, 18)) }
                             }
@@ -133,7 +133,10 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     // Right Workspace Inspector Pane
                     aside class="rs-inspector" id="rs-inspector" {
                         div class="rs-inspector-header" {
-                            strong { "Workspace" }
+                            div style="min-width:0;flex:1;" {
+                                strong { "Workspace" }
+                                div class="rs-muted rs-mono" id="rs-ws-cwd" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" { (default_cwd) }
+                            }
                             button type="button" class="outline secondary rs-icon-btn" id="rs-ws-refresh-btn" title="Refresh workspace" aria-label="Refresh workspace" { (lucide(ICON_REFRESH, 16)) }
                         }
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {
@@ -147,6 +150,28 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
                     }
                     div class="rs-drawer-backdrop" id="rs-drawer-backdrop" {}
+                }
+                dialog id="rs-new-session-dialog" {
+                    article style="max-width: 480px; width: 92vw;" {
+                        header {
+                            button type="button" aria-label="Close" rel="prev" id="rs-new-session-close" {}
+                            strong { "New Session" }
+                        }
+                        form id="rs-new-session-form" style="margin:0;display:flex;flex-direction:column;gap:0.7rem;" {
+                            label style="margin:0;" {
+                                "Working directory"
+                                input type="text" id="rs-new-cwd-input" class="rs-mono" placeholder="/path/to/repo" autocomplete="off" style="margin-top:0.3rem;margin-bottom:0;font-size:0.85rem;";
+                            }
+                            div id="rs-recent-cwds-wrap" {
+                                div class="rs-section-label" { "Recent Directories" }
+                                div class="rs-chips" id="rs-recent-cwds" {}
+                            }
+                            footer style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.25rem;" {
+                                button type="button" class="outline secondary rs-sm-btn" id="rs-new-session-cancel" { "Cancel" }
+                                button type="submit" class="rs-sm-btn" style="background:var(--rs-accent);border-color:var(--rs-accent);color:#fff;" { "Start Session" }
+                            }
+                        }
+                    }
                 }
                 dialog id="rs-pair-dialog" {
                     article style="max-width: 400px; text-align: center;" {
@@ -981,6 +1006,8 @@ const WEB_UI_JS: &str = r#"
   }
 
   async function refreshInspector() {
+    const cwdEl = $('rs-ws-cwd');
+    if (cwdEl) { cwdEl.textContent = state.cwd; cwdEl.title = state.cwd; }
     const cwdParam = encodeURIComponent(state.cwd);
     const histPath = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
     try {
@@ -1170,7 +1197,9 @@ const WEB_UI_JS: &str = r#"
     }
   }
 
-  async function startNewSession() {
+  async function startNewSession(targetCwd) {
+    const nextCwd = (typeof targetCwd === 'string' && targetCwd.trim()) ? targetCwd.trim() : state.cwd;
+    state.cwd = nextCwd;
     const res = await rpcCall('session/new', { cwd: state.cwd, mcpServers: DEFAULT_MCP });
     state.sessionId = res.sessionId;
     state.items = [];
@@ -1180,6 +1209,30 @@ const WEB_UI_JS: &str = r#"
     persistClientState({ active_agent_id: state.activeAgentId, active_session_id: res.sessionId, active_cwd: state.cwd });
     await refreshSessions();
     renderTimeline();
+    refreshInspector();
+  }
+
+  function openNewSessionDialog() {
+    const dlg = $('rs-new-session-dialog');
+    const inp = $('rs-new-cwd-input');
+    inp.value = state.cwd || '';
+    const seen = new Set();
+    const candidates = [state.cwd, shell.dataset.defaultCwd, ...(state.sessions || []).map((s) => s.cwd)]
+      .map((c) => (c || '').trim())
+      .filter((c) => c && !seen.has(c) && (seen.add(c), true));
+    const chips = $('rs-recent-cwds');
+    chips.innerHTML = '';
+    for (const dir of candidates.slice(0, 10)) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'rs-chip rs-mono' + (dir === state.cwd ? ' active' : '');
+      b.textContent = dir.split('/').filter(Boolean).slice(-2).join('/') || dir;
+      b.title = dir;
+      b.onclick = () => { inp.value = dir; };
+      chips.appendChild(b);
+    }
+    $('rs-recent-cwds-wrap').hidden = candidates.length === 0;
+    dlg.showModal();
   }
 
   async function refreshSessions() {
@@ -1423,7 +1476,16 @@ const WEB_UI_JS: &str = r#"
       }
     } catch {}
   });
-  $('rs-new-session-btn').onclick = startNewSession;
+  $('rs-new-session-btn').onclick = openNewSessionDialog;
+  $('rs-new-session-close').onclick = () => $('rs-new-session-dialog').close();
+  $('rs-new-session-cancel').onclick = () => $('rs-new-session-dialog').close();
+  $('rs-new-session-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const dir = $('rs-new-cwd-input').value.trim();
+    $('rs-new-session-dialog').close();
+    shell.classList.remove('show-mobile-sidebar');
+    await startNewSession(dir || state.cwd);
+  };
   $('rs-pair-btn').onclick = () => pairDialog.showModal();
   $('rs-pair-close').onclick = () => pairDialog.close();
   $('rs-pair-done').onclick = () => pairDialog.close();
