@@ -9,19 +9,22 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json};
-use axum::routing::get;
+use axum::routing::{get, post};
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{PairingUri, normalize_inbound_message, try_handle_ping};
 use serde::Serialize;
+use serde_json::Value;
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, info, warn};
 
 use crate::agent::AgentHandle;
+use crate::mcp::handle_mcp_request;
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
 use crate::workspace::{
     collect_host_stats, git_file_diff, git_status_summary, list_workspace_files,
-    read_workspace_file,
+    read_workspace_file, read_workspace_raw_file,
 };
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -43,41 +46,57 @@ struct HealthResponse {
     agents: Vec<String>,
 }
 
+#[derive(Clone)]
+struct RouterState {
+    app: AppState,
+    phone_action_tx: broadcast::Sender<String>,
+}
+
 /// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, `/acp`, and `/acp/{agent}`,
-/// a JSON agent catalog on `/agents`, a JSON health check on `/healthz`, and branded pairing QR
+/// a JSON agent catalog on `/agents`, workspace & host inspection endpoints, a built-in MCP
+/// Streamable HTTP server on `/mcp`, a JSON health check on `/healthz`, and branded pairing QR
 /// endpoints on `/pair` and `/pair.svg`.
 pub fn build_router(state: AppState) -> Router {
+    let (phone_action_tx, _) = broadcast::channel::<String>(32);
+    let router_state = RouterState {
+        app: state,
+        phone_action_tx,
+    };
     Router::new()
         .route("/", get(ws_default_handler))
         .route("/ws", get(ws_default_handler))
         .route("/acp", get(ws_default_handler))
         .route("/acp/agents", get(agents_handler))
+        .route("/acp/mcp", post(mcp_handler))
         .route("/acp/workspace/git", get(workspace_git_handler))
         .route("/acp/workspace/diff", get(workspace_diff_handler))
         .route("/acp/workspace/files", get(workspace_files_handler))
         .route("/acp/workspace/file", get(workspace_file_handler))
+        .route("/acp/workspace/raw", get(workspace_raw_handler))
         .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
         .route("/agents", get(agents_handler))
+        .route("/mcp", post(mcp_handler))
         .route("/workspace/git", get(workspace_git_handler))
         .route("/workspace/diff", get(workspace_diff_handler))
         .route("/workspace/files", get(workspace_files_handler))
         .route("/workspace/file", get(workspace_file_handler))
+        .route("/workspace/raw", get(workspace_raw_handler))
         .route("/host/stats", get(host_stats_handler))
         .route("/healthz", get(health_handler))
         .route("/pair", get(pair_html_handler))
         .route("/pair.svg", get(pair_svg_handler))
         .route("/favicon.ico", get(favicon_handler))
         .route("/{agent}", get(ws_named_handler))
-        .with_state(state)
+        .with_state(router_state)
 }
 
 async fn favicon_handler() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/png")], EMBEDDED_FAVICON_PNG)
 }
 
-async fn pair_html_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let Some(pairing) = state.pairing.as_ref() else {
+async fn pair_html_handler(State(state): State<RouterState>) -> impl IntoResponse {
+    let Some(pairing) = state.app.pairing.as_ref() else {
         return (
             StatusCode::NOT_FOUND,
             "Pairing metadata not configured on this bridge",
@@ -94,8 +113,8 @@ async fn pair_html_handler(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-async fn pair_svg_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let Some(pairing) = state.pairing.as_ref() else {
+async fn pair_svg_handler(State(state): State<RouterState>) -> impl IntoResponse {
+    let Some(pairing) = state.app.pairing.as_ref() else {
         return (
             StatusCode::NOT_FOUND,
             "Pairing metadata not configured on this bridge",
@@ -117,15 +136,51 @@ async fn pair_svg_handler(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn agents_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.token.as_deref(), &headers, &query) {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let payload: AgentsResponse = state.registry.list_agents();
+    let payload: AgentsResponse = state.app.registry.list_agents();
     Json(payload).into_response()
+}
+
+async fn mcp_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(payload): Json<Value>,
+) -> impl IntoResponse {
+    let is_local_agent = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|h| h.starts_with("127.0.0.1") || h.starts_with("localhost"));
+    if !is_local_agent && !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let default_cwd = resolve_query_cwd(&query);
+    let running_agents = state
+        .app
+        .registry
+        .list_agents()
+        .agents
+        .into_iter()
+        .filter(|a| a.running)
+        .map(|a| a.label)
+        .collect();
+    match handle_mcp_request(
+        &payload,
+        &default_cwd,
+        running_agents,
+        &state.phone_action_tx,
+    )
+    .await
+    {
+        Some(resp) => Json(resp).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
 }
 
 fn resolve_query_cwd(query: &HashMap<String, String>) -> PathBuf {
@@ -140,11 +195,11 @@ fn resolve_query_cwd(query: &HashMap<String, String>) -> PathBuf {
 }
 
 async fn workspace_git_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.token.as_deref(), &headers, &query) {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -152,11 +207,11 @@ async fn workspace_git_handler(
 }
 
 async fn workspace_diff_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.token.as_deref(), &headers, &query) {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -170,11 +225,11 @@ async fn workspace_diff_handler(
 }
 
 async fn workspace_files_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.token.as_deref(), &headers, &query) {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -184,11 +239,11 @@ async fn workspace_files_handler(
 }
 
 async fn workspace_file_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.token.as_deref(), &headers, &query) {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -201,16 +256,35 @@ async fn workspace_file_handler(
     }
 }
 
-async fn host_stats_handler(
-    State(state): State<AppState>,
+async fn workspace_raw_handler(
+    State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.token.as_deref(), &headers, &query) {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let Some(path) = query.get("path").map(String::as_str) else {
+        return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
+    };
+    match read_workspace_raw_file(&cwd, path).await {
+        Ok((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+    }
+}
+
+async fn host_stats_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
     let running_agents = state
+        .app
         .registry
         .list_agents()
         .agents
@@ -221,37 +295,37 @@ async fn host_stats_handler(
     Json(collect_host_stats(&cwd, running_agents).await).into_response()
 }
 
-async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
-    let catalog = state.registry.list_agents();
+async fn health_handler(State(state): State<RouterState>) -> Json<HealthResponse> {
+    let catalog = state.app.registry.list_agents();
     Json(HealthResponse {
         status: "ok",
-        agent_running: state.registry.is_default_running(),
-        connected_clients: state.connected_clients.load(Ordering::Relaxed),
+        agent_running: state.app.registry.is_default_running(),
+        connected_clients: state.app.connected_clients.load(Ordering::Relaxed),
         agents: catalog.agents.into_iter().map(|a| a.id).collect(),
     })
 }
 
 async fn ws_default_handler(
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let agent = state.registry.default_agent();
+    let agent = state.app.registry.default_agent();
     upgrade_for_agent(ws, state, agent, "default", &headers, &query)
 }
 
 async fn ws_named_handler(
     ws: WebSocketUpgrade,
     AxumPath(agent_id): AxumPath<String>,
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.token.as_deref(), &headers, &query) {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(agent) = state.registry.get_or_spawn(&agent_id) else {
+    let Some(agent) = state.app.registry.get_or_spawn(&agent_id) else {
         return (
             StatusCode::NOT_FOUND,
             format!("Unknown ACP agent `{agent_id}`"),
@@ -263,13 +337,13 @@ async fn ws_named_handler(
 
 fn upgrade_for_agent(
     ws: WebSocketUpgrade,
-    state: AppState,
+    state: RouterState,
     agent: AgentHandle,
     agent_label: &str,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
 ) -> axum::response::Response {
-    if !is_authorized(state.token.as_deref(), headers, query) {
+    if !is_authorized(state.app.token.as_deref(), headers, query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
 
@@ -302,8 +376,19 @@ fn upgrade_for_agent(
 
     let replay_after = query.get("after").and_then(|v| v.parse::<u64>().ok());
 
-    ws.on_upgrade(move |socket| handle_socket(socket, agent, state.connected_clients, replay_after))
-        .into_response()
+    let phone_action_rx = state.phone_action_tx.subscribe();
+    let connected_clients = state.app.connected_clients;
+
+    ws.on_upgrade(move |socket| {
+        handle_socket(
+            socket,
+            agent,
+            connected_clients,
+            replay_after,
+            phone_action_rx,
+        )
+    })
+    .into_response()
 }
 
 fn is_authorized(
@@ -358,6 +443,7 @@ async fn handle_socket(
     agent: AgentHandle,
     connected_clients: Arc<AtomicUsize>,
     replay_after: Option<u64>,
+    mut phone_action_rx: broadcast::Receiver<String>,
 ) {
     let active = connected_clients.fetch_add(1, Ordering::Relaxed) + 1;
     info!(
@@ -439,6 +525,13 @@ async fn handle_socket(
                     Err(RecvError::Closed) => {
                         break;
                     }
+                }
+            }
+            phone_action = phone_action_rx.recv() => {
+                if let Ok(frame) = phone_action
+                    && ws_tx.send(Message::Text(frame.into())).await.is_err()
+                {
+                    break;
                 }
             }
             _ = ping_interval.tick() => {

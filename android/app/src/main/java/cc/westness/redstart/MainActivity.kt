@@ -277,6 +277,15 @@ fun RedstartApp(
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
+    LaunchedEffect(state.pendingPhoneUrl) {
+        val url = state.pendingPhoneUrl
+        if (!url.isNullOrBlank()) {
+            vm.consumePhoneUrl()
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
+    }
     LaunchedEffect(state.pendingQuickVoice, state.isConnected, state.sessionId) {
         if (state.pendingQuickVoice && state.isConnected && state.sessionId != null) {
             vm.consumeQuickVoice()

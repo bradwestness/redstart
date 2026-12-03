@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Built-In Bridge MCP Server & Rich Media/Markdown File Previews (`redstart-bridge`, `android/`):**
+  - Added an MCP Streamable HTTP server (`POST /mcp` & `/acp/mcp`) in `crates/redstart-bridge/src/mcp.rs` exposing `host_stats`, `git_summary`, `git_diff`, `notify_phone`, and `open_url_on_phone` to any connected ACP agent (automatically attached as `redstart-bridge` MCP server on Android sessions, with `redstart/phone_action` push notifications & URL handoff).
+  - Added `/workspace/raw` media serving and binary detection in `redstart-bridge`, plus rendered/source Markdown previews (`MarkdownText`), inline image previews (`BitmapFactory`), and clean binary/media metadata cards in `WorkspaceInspectorSheet.kt`.
 - **Workspace & Host Inspector (`redstart-bridge`, `android/`):**
   - Added authenticated bridge endpoints `/workspace/git`, `/workspace/diff`, `/workspace/files`, `/workspace/file`, and `/host/stats` (with `/acp/*` aliases and strict path-traversal containment) in `crates/redstart-bridge/src/workspace.rs`.
   - Added the tabbed **Workspace** bottom sheet (`Changes`, `Files`, `Host`) in Android with syntax-highlighted diff & file previews, one-tap **"Ask"** (`resource_link`) attachment into the composer, live workstation CPU/RAM/disk/GPU telemetry, a clickable git branch pill in the status strip, and a TopAppBar Workspace button.

@@ -131,6 +131,7 @@ data class RedstartUiState(
     val pendingResources: List<PromptResourceAttachment> = emptyList(),
     val sharedDraftText: String? = null,
     val pendingQuickVoice: Boolean = false,
+    val pendingPhoneUrl: String? = null,
     val hapticEventSeq: Int = 0,
     val sessionRenderRevision: Int = 0,
     val showConnectionEditor: Boolean = false,
@@ -451,8 +452,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
-    private fun parsedMcpServers(raw: String = _state.value.mcpServersRaw): List<McpServerConfig> =
-        raw.split(",", "\n")
+    private fun parsedMcpServers(raw: String = _state.value.mcpServersRaw): List<McpServerConfig> {
+        val custom = raw.split(",", "\n")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .mapNotNull { entry ->
@@ -469,6 +470,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     null
                 }
             }
+        val hasBridge = custom.any { it.name.equals("redstart-bridge", ignoreCase = true) }
+        return if (hasBridge) {
+            custom
+        } else {
+            custom + McpServerConfig(name = "redstart-bridge", url = "http://127.0.0.1:9123/mcp")
+        }
+    }
 
     fun updateMcpServers(raw: String) {
         prefs.edit().putString("mcp_servers", raw).apply()
@@ -539,6 +547,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun consumeQuickVoice() {
         _state.update { it.copy(pendingQuickVoice = false) }
+    }
+
+    fun consumePhoneUrl() {
+        _state.update { it.copy(pendingPhoneUrl = null) }
     }
 
     private fun activeSessionTitle(): String {
@@ -1854,7 +1866,42 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
-            is RedstartEvent.RawNotification -> Unit
+            is RedstartEvent.RawNotification -> {
+                handleRawPhoneAction(event.json)
+            }
+        }
+    }
+
+    private fun handleRawPhoneAction(rawJson: String) {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        if (obj.optString("method") != "redstart/phone_action") return
+        val params = obj.optJSONObject("params") ?: return
+        when (params.optString("action")) {
+            "notify" -> {
+                val title = params.optString("title", "Redstart")
+                val body = params.optString("body", "")
+                if (TurnActionBridge.isAppInForeground) {
+                    _state.update {
+                        it.copy(
+                            bannerMessage = if (body.isNotBlank()) "$title: $body" else title,
+                            hapticEventSeq = it.hapticEventSeq + 1,
+                        )
+                    }
+                } else {
+                    RedstartNotifications.notifyTurnCompleted(getApplication(), title, body)
+                }
+            }
+            "open_url" -> {
+                val url = params.optString("url")
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    _state.update {
+                        it.copy(
+                            pendingPhoneUrl = url,
+                            hapticEventSeq = it.hapticEventSeq + 1,
+                        )
+                    }
+                }
+            }
         }
     }
 

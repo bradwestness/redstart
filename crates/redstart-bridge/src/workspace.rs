@@ -5,6 +5,7 @@ use serde::Serialize;
 use tokio::process::Command;
 
 const MAX_FILE_BYTES: usize = 128 * 1024;
+const MAX_RAW_MEDIA_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_FILE_LIMIT: usize = 250;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -45,6 +46,9 @@ pub struct WorkspaceFileContentResponse {
     pub content: String,
     pub line_count: usize,
     pub truncated: bool,
+    pub is_binary: bool,
+    pub mime_type: String,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -241,15 +245,81 @@ pub async fn list_workspace_files(
     }
 }
 
-/// Reads a single UTF-8 file strictly contained within `cwd` (capped at 128 KB).
+/// Infers a MIME type from a file path's extension.
+#[must_use]
+pub fn infer_mime_type(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "pdf" => "application/pdf",
+        "md" | "markdown" => "text/markdown; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "zip" | "jar" | "apk" => "application/zip",
+        "wasm" => "application/wasm",
+        _ => "text/plain; charset=utf-8",
+    }
+}
+
+fn is_likely_binary(path: &str, bytes: &[u8]) -> bool {
+    let mime = infer_mime_type(path);
+    if mime.starts_with("image/") && mime != "image/svg+xml" {
+        return true;
+    }
+    if mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime == "application/pdf"
+        || mime == "application/zip"
+        || mime == "application/wasm"
+    {
+        return true;
+    }
+    let sample = &bytes[..bytes.len().min(8192)];
+    sample.contains(&0)
+}
+
+/// Reads a single file strictly contained within `cwd`, detecting binary media vs UTF-8 text.
 pub async fn read_workspace_file(
     cwd: &Path,
     rel_path: &str,
 ) -> Result<WorkspaceFileContentResponse, String> {
     let path = resolve_contained_path(cwd, rel_path)?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|err| format!("failed reading metadata: {err}"))?;
+    let size_bytes = meta.len();
+    let mime_type = infer_mime_type(rel_path).to_owned();
+
     let bytes = tokio::fs::read(&path)
         .await
         .map_err(|err| format!("failed reading file: {err}"))?;
+    if is_likely_binary(rel_path, &bytes) {
+        return Ok(WorkspaceFileContentResponse {
+            path: rel_path.to_owned(),
+            content: String::new(),
+            line_count: 0,
+            truncated: false,
+            is_binary: true,
+            mime_type,
+            size_bytes,
+        });
+    }
+
     let truncated = bytes.len() > MAX_FILE_BYTES;
     let slice = &bytes[..bytes.len().min(MAX_FILE_BYTES)];
     let content = String::from_utf8_lossy(slice).into_owned();
@@ -259,7 +329,28 @@ pub async fn read_workspace_file(
         content,
         line_count,
         truncated,
+        is_binary: false,
+        mime_type,
+        size_bytes,
     })
+}
+
+/// Reads raw bytes for media/document preview strictly inside `cwd` (capped at 8 MB).
+pub async fn read_workspace_raw_file(
+    cwd: &Path,
+    rel_path: &str,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let path = resolve_contained_path(cwd, rel_path)?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|err| format!("failed reading metadata: {err}"))?;
+    if meta.len() > MAX_RAW_MEDIA_BYTES as u64 {
+        return Err("file exceeds 8 MB raw preview limit".to_owned());
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|err| format!("failed reading file: {err}"))?;
+    Ok((bytes, infer_mime_type(rel_path)))
 }
 
 /// Collects live workstation telemetry (CPU load, RAM, disk, optional GPU, running agents).

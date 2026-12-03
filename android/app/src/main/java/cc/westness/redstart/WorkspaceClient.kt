@@ -49,6 +49,10 @@ data class FilePreviewUi(
     val content: String,
     val isDiff: Boolean,
     val truncated: Boolean,
+    val isBinary: Boolean = false,
+    val mimeType: String = "text/plain",
+    val sizeBytes: Long = 0L,
+    val rawBytes: ByteArray? = null,
 )
 
 /**
@@ -116,11 +120,23 @@ object WorkspaceClient {
     fun fetchFileContent(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? {
         val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
         val json = getJson(wsUrl, token, "/workspace/file", qs) ?: return null
+        val isBinary = json.optBoolean("is_binary", false)
+        val mimeType = json.optString("mime_type", "text/plain")
+        val sizeBytes = json.optLong("size_bytes", 0L)
+        val rawBytes = if (isBinary && mimeType.startsWith("image/") && mimeType != "image/svg+xml") {
+            getBytes(wsUrl, token, "/workspace/raw", qs)
+        } else {
+            null
+        }
         return FilePreviewUi(
             path = json.optString("path", path),
             content = json.optString("content", ""),
             isDiff = false,
             truncated = json.optBoolean("truncated", false),
+            isBinary = isBinary,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            rawBytes = rawBytes,
         )
     }
 
@@ -170,6 +186,30 @@ object WorkspaceClient {
     }
 
     private fun enc(raw: String): String = URLEncoder.encode(raw, "UTF-8")
+
+    private fun getBytes(wsUrl: String, token: String?, endpoint: String, queryString: String): ByteArray? {
+        for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
+            val bytes = runCatching {
+                val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 4000
+                    readTimeout = 8000
+                    if (!token.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    conn.inputStream.use { it.readBytes() }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (bytes != null) return bytes
+        }
+        return null
+    }
 
     private fun getJson(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONObject? {
         for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {

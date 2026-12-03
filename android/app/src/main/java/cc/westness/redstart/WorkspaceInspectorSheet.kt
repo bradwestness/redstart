@@ -1,6 +1,8 @@
 package cc.westness.redstart
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,9 +20,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -41,11 +46,15 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -185,6 +194,10 @@ private fun FilePreviewPane(
     onBack: () -> Unit,
     onAttach: () -> Unit,
 ) {
+    val ext = preview.path.substringAfterLast('.', "").lowercase()
+    val isMarkdown = !preview.isDiff && !preview.isBinary && (ext == "md" || ext == "markdown" || ext == "mdx")
+    var renderMarkdown by remember(preview.path) { mutableStateOf(true) }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -215,32 +228,148 @@ private fun FilePreviewPane(
                 Text("Ask", modifier = Modifier.padding(start = 4.dp))
             }
         }
+        if (isMarkdown) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = renderMarkdown,
+                    onClick = { renderMarkdown = true },
+                    label = { Text("Rendered") },
+                )
+                FilterChip(
+                    selected = !renderMarkdown,
+                    onClick = { renderMarkdown = false },
+                    label = { Text("Source") },
+                )
+            }
+        }
         HorizontalDivider()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val langHint = if (preview.isDiff) {
-                "diff"
-            } else {
-                preview.path.substringAfterLast('.', "")
+            when {
+                preview.isBinary && preview.rawBytes != null && preview.mimeType.startsWith("image/") -> {
+                    val bmp = remember(preview.path, preview.rawBytes) {
+                        BitmapFactory.decodeByteArray(preview.rawBytes, 0, preview.rawBytes.size)
+                    }
+                    if (bmp != null) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = preview.path,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 420.dp)
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .padding(8.dp),
+                            )
+                        }
+                        Text(
+                            text = "${bmp.width}×${bmp.height} · ${preview.mimeType} · ${formatFileSize(preview.sizeBytes)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        BinaryFileCard(preview)
+                    }
+                }
+                preview.isBinary -> {
+                    BinaryFileCard(preview)
+                }
+                isMarkdown && renderMarkdown -> {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        MarkdownText(
+                            markdown = preview.content.ifBlank { "(empty)" },
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+                else -> {
+                    val langHint = if (preview.isDiff) "diff" else ext
+                    CodeBlockCard(
+                        language = langHint,
+                        code = preview.content.ifBlank { "(empty)" },
+                    )
+                }
             }
-            CodeBlockCard(
-                language = langHint,
-                code = preview.content.ifBlank { "(empty)" },
-            )
             if (preview.truncated) {
                 Text(
                     text = "Preview truncated at 128 KB.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
                 )
             }
         }
     }
+}
+
+@Composable
+private fun BinaryFileCard(preview: FilePreviewUi) {
+    val icon = when {
+        preview.mimeType.startsWith("image/") -> Icons.Default.Image
+        preview.mimeType.startsWith("audio/") -> Icons.Default.AudioFile
+        else -> Icons.AutoMirrored.Filled.InsertDriveFile
+    }
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = preview.path.substringAfterLast('/'),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = "${preview.mimeType} · ${formatFileSize(preview.sizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Binary file preview is not shown as text. Tap Ask to reference it in your prompt.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private fun formatFileSize(bytes: Long): String = when {
+    bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
 }
 
 @Composable

@@ -4,7 +4,15 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **Built-in Bridge MCP Server (`/mcp`)** — Expose `host_stats`, `git_summary`, `notify_phone`, and `open_url_on_phone` as native MCP tools directly from `redstart-bridge` for any connected ACP agent.
+- **Camera, Vision & Document Scanning**
+  - **Snap & Ask (Camera Capture)** — Take a photo directly from the composer (whiteboard, hardware rack, monitor error) and send as an ACP `image` prompt.
+  - **ML Kit Document Scanner** — Auto-edge detection, perspective deskew, and multi-page capture for receipts, forms, and diagrams straight into your agent.
+  - **Live OCR / Label Reader** — Point the camera at serial numbers, MAC addresses, or stack traces and insert extracted text into your prompt.
+- **Hands-Free Hardware & Sensor Controls**
+  - **Volume-Key Push-to-Talk** — Hold Volume Up/Down while Redstart is open to talk without looking at the screen.
+  - **Bluetooth / Pixel Buds Media Button** — Start/stop voice prompts or interrupt spoken replies from earbuds.
+  - **NFC Tag Triggers** — Tap an NFC tag on your desk, 3D printer, or server rack to open a specific repo/session or fire a preset prompt.
+  - **One-Tap Location Context** — Opt-in GPS / city context chip for errands, travel, or local queries (never background-tracked).
 - **Prebuilt bridge binaries & container images** — Publish tagged multi-platform `redstart-bridge` binaries (Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, Windows `x86_64`) via GitHub Releases with a one-line installer script (and `cargo-binstall` / Homebrew support), plus prebuilt multi-arch OCI images on GHCR so users don't need a Rust toolchain installed.
 
 ## Next
