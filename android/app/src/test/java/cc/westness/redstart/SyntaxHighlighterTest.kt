@@ -120,4 +120,51 @@ class SyntaxHighlighterTest {
         assertEquals("research", parsedSub.typeName)
         assertEquals("Check all files", parsedSub.prompt)
     }
+
+    @Test
+    fun parsesAskQuestionFromKvAndJson() {
+        val kvPayload = """
+            questions:
+              - is_multi_select: false
+                options:
+                  - (Recommended) Inspect first
+                  - Archive right away
+                question: Which path do you want to take?
+        """.trimIndent()
+        val parsedKv = parseWellKnownToolDetail("Run ask_question", kvPayload) as WellKnownToolView.QuestionPrompt
+        assertEquals(1, parsedKv.questions.size)
+        assertEquals("Which path do you want to take?", parsedKv.questions[0].question)
+        assertEquals(false, parsedKv.questions[0].multiSelect)
+        assertEquals(2, parsedKv.questions[0].options.size)
+        assertEquals("(Recommended) Inspect first", parsedKv.questions[0].options[0].label)
+
+        val jsonPayload = """{"questions":[{"question":"Pick targets","is_multi_select":true,"options":["Android","Web UI"]}]}"""
+        val parsedJson = parseWellKnownToolDetail("Run ask_question", jsonPayload) as WellKnownToolView.QuestionPrompt
+        assertEquals(1, parsedJson.questions.size)
+        assertEquals(true, parsedJson.questions[0].multiSelect)
+        assertEquals(listOf("Android", "Web UI"), parsedJson.questions[0].options.map { it.label })
+
+        // OpenCode (`question` with `multiple`) & Codex (`request_user_input`)
+        val openCodeJson = """{"questions":[{"question":"Deploy where?","header":"Target","multiple":true,"options":[{"label":"Staging","description":"Test env"}]}]}"""
+        val parsedOc = parseWellKnownToolDetail("Run question", openCodeJson) as WellKnownToolView.QuestionPrompt
+        assertEquals(true, parsedOc.questions[0].multiSelect)
+        assertEquals("Target", parsedOc.questions[0].header)
+        assertEquals("Test env", parsedOc.questions[0].options[0].description)
+
+        // Codex `update_plan` (`plan` + `step`) & Gemini `write_todos` (`todos` + `description`)
+        val codexPlan = """{"plan":[{"step":"Run cargo test","status":"completed"},{"step":"Push branch","status":"in_progress"}]}"""
+        val parsedPlan = parseWellKnownToolDetail("Run update_plan", codexPlan) as WellKnownToolView.Checklist
+        assertEquals(2, parsedPlan.steps.size)
+        assertEquals(1, parsedPlan.completedCount)
+        assertEquals("Run cargo test", parsedPlan.steps[0].title)
+
+        val geminiTodos = """{"todos":[{"description":"Inspect logs","status":"pending"}]}"""
+        val parsedGemini = parseWellKnownToolDetail("Run write_todos", geminiTodos) as WellKnownToolView.Checklist
+        assertEquals("Inspect logs", parsedGemini.steps[0].title)
+
+        // Web fetch & memory tools
+        val fetchSummary = parseWellKnownToolDetail("Run web_fetch", "url: https://example.com\nprompt: Summarize") as WellKnownToolView.KeyValueSummary
+        assertEquals("Summarize", fetchSummary.body)
+        assertTrue(fetchSummary.badges.any { it.contains("example.com") })
+    }
 }

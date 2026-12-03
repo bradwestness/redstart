@@ -173,6 +173,7 @@ class MainActivity : ComponentActivity() {
             vm.stopPushToTalk()
         }
         TurnActionBridge.isAppInForeground = false
+        vm.onAppBackgrounded()
         super.onStop()
     }
 
@@ -218,6 +219,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val notifSessionId = intent.getStringExtra(RedstartNotifications.EXTRA_SESSION_ID)
+        if (!notifSessionId.isNullOrBlank()) {
+            intent.removeExtra(RedstartNotifications.EXTRA_SESSION_ID)
+            vm.selectSessionById(notifSessionId)
+            return
+        }
         val data = intent.dataString
         if (data != null && data.startsWith("redstart://connect")) {
             vm.handleExternalPairingUri(data)
@@ -739,6 +746,7 @@ fun RedstartApp(
                         items(visibleSessions, key = { it.id }) { session ->
                             val isSelected = session.id == state.sessionId
                             val isPinned = session.id in state.pinnedSessionIds
+                            val isAwaitingAttention = session.id in state.sessionsAwaitingAttention
                             val snippet = if (state.sessionSearchQuery.isNotBlank()) {
                                 state.searchSnippets[session.id]
                             } else {
@@ -780,6 +788,13 @@ fun RedstartApp(
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(14.dp),
                                         )
+                                    }
+                                    if (isAwaitingAttention && !isSelected) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(8.dp),
+                                        ) {}
                                     }
                                     Column(
                                         modifier = Modifier.weight(1f),
@@ -1057,13 +1072,25 @@ fun RedstartApp(
                                 .padding(start = 6.dp)
                                 .size(52.dp),
                         ) {
-                            Image(
-                                painter = painterResource(birdRes),
-                                contentDescription = "Open Redstart menu",
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape),
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Image(
+                                    painter = painterResource(birdRes),
+                                    contentDescription = "Open Redstart menu",
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape),
+                                )
+                                if (state.sessionsAwaitingAttention.isNotEmpty()) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(12.dp),
+                                    ) {}
+                                }
+                            }
                         }
                     },
                     title = {
@@ -1408,7 +1435,11 @@ fun RedstartApp(
                                 }
                             }
                             val lastVisibleId = visibleItems.lastOrNull()?.id
-                            items(visibleItems, key = { it.id }) { item ->
+                            val lastUserIdx = visibleItems.indexOfLast {
+                                it is TimelineItem.Chat && it.sender == "You"
+                            }
+                            items(visibleItems.size, key = { idx -> visibleItems[idx].id }) { idx ->
+                                val item = visibleItems[idx]
                                 when (item) {
                                     is TimelineItem.Chat -> ChatMessageCard(
                                         item = item,
@@ -1434,6 +1465,9 @@ fun RedstartApp(
                                         ToolCallCard(
                                             item = item,
                                             sessionCwd = state.cwd,
+                                            hasSubsequentUserMessage = idx < lastUserIdx,
+                                            isAgentGenerating = state.isGenerating,
+                                            onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
                                             loadMediaBytes = loadMedia,
                                         )
                                     }

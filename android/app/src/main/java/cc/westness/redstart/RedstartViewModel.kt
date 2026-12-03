@@ -130,6 +130,7 @@ data class RedstartUiState(
     val sessions: List<SessionInfo> = emptyList(),
     val pinnedSessionIds: Set<String> = emptySet(),
     val archivedSessionIds: Set<String> = emptySet(),
+    val sessionsAwaitingAttention: Set<String> = emptySet(),
     val sessionFilter: SessionFilter = SessionFilter.ACTIVE,
     val sessionSearchQuery: String = "",
     val searchSnippets: Map<String, String> = emptyMap(),
@@ -220,6 +221,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     @Volatile
     private var turnStartUsedTokens: ULong? = null
     private val turnToolCallIds = mutableSetOf<String>()
+    private val notifiedQuestionToolIds = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
     private val turnThoughtChars = java.util.concurrent.atomic.AtomicInteger(0)
     private val turnOutputChars = java.util.concurrent.atomic.AtomicInteger(0)
     private val thoughtStartedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -881,6 +883,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             )
         }
         val s = _state.value
+        if (!s.isGenerating) {
+            RedstartTurnService.stop(getApplication())
+        }
+        s.sessionId?.let { activeSid ->
+            RedstartNotifications.clearSessionNotification(getApplication(), activeSid)
+            if (activeSid in s.sessionsAwaitingAttention) {
+                _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention - activeSid) }
+            }
+        }
         if (s.url.isNotBlank() && !s.isConnected && connectJob?.isActive != true) {
             reconnectJob?.cancel()
             reconnectAttempt = 0
@@ -893,6 +904,45 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 isAutoReconnect = true,
             )
         }
+    }
+
+    fun onAppBackgrounded() {
+        val s = _state.value
+        if (!s.isConnected) return
+        if (s.isGenerating) {
+            RedstartTurnService.startOrUpdate(
+                context = getApplication(),
+                title = activeSessionTitle(),
+                status = s.activityLabel ?: "Thinking…",
+                showStopAction = true,
+            )
+        } else {
+            RedstartTurnService.startOrUpdate(
+                context = getApplication(),
+                title = s.hostName.ifBlank { "Redstart" },
+                status = "Listening for agent replies…",
+                showStopAction = false,
+            )
+        }
+    }
+
+    fun selectSessionById(sessionId: String) {
+        if (sessionId.isBlank()) return
+        RedstartNotifications.clearSessionNotification(getApplication(), sessionId)
+        _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention - sessionId) }
+        val cur = _state.value
+        if (cur.sessionId == sessionId) return
+        val existing = cur.sessions.firstOrNull { it.id == sessionId }
+        if (existing != null) {
+            selectSession(existing)
+        } else {
+            selectSession(SessionInfo(id = sessionId, title = null, cwd = cur.cwd))
+        }
+    }
+
+    private fun sessionTitleFor(sessionId: String): String {
+        val found = _state.value.sessions.firstOrNull { it.id == sessionId }?.title?.takeIf { it.isNotBlank() }
+        return found ?: _state.value.hostName.ifBlank { "Redstart" }
     }
 
     private fun scheduleAutoReconnect() {
@@ -1653,6 +1703,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         // commit in a single frame instead of scrolling hundreds of chunks past the viewport.
         cancelIdleBackgroundIndexing()
         voice.stopSpeaking()
+        RedstartNotifications.clearSessionNotification(getApplication(), session.id)
         beginReplayBuffer()
         _state.update {
             it.copy(
@@ -1664,6 +1715,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 maxTokens = null,
                 isGenerating = false,
                 activityLabel = "Loading session…",
+                sessionsAwaitingAttention = it.sessionsAwaitingAttention - session.id,
             )
         }
 
@@ -1896,7 +1948,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 voice.flushResponseSpeech()
             }
             lastServiceStatus = null
-            RedstartTurnService.stop(getApplication())
+            if (TurnActionBridge.isAppInForeground) {
+                RedstartTurnService.stop(getApplication())
+            } else if (_state.value.isConnected) {
+                RedstartTurnService.startOrUpdate(
+                    context = getApplication(),
+                    title = _state.value.hostName.ifBlank { "Redstart" },
+                    status = "Listening for agent replies…",
+                    showStopAction = false,
+                )
+            } else {
+                RedstartTurnService.stop(getApplication())
+            }
             val elapsedMs = (System.currentTimeMillis() - turnStartedAtMs).coerceAtLeast(1L)
             val startTok = turnStartUsedTokens
             val endTok = _state.value.usedTokens
@@ -1939,10 +2002,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     ?.takeIf { it.sender == "Agent" }
                     ?.body
                     .orEmpty()
+                val isStillActive = _state.value.sessionId == sessionId
+                if (!isStillActive) {
+                    _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention + sessionId) }
+                }
                 RedstartNotifications.notifyTurnCompleted(
                     context = getApplication(),
-                    sessionTitle = activeSessionTitle(),
+                    sessionTitle = sessionTitleFor(sessionId),
                     replyPreview = replyText,
+                    sessionId = sessionId,
+                    isActiveSession = isStillActive,
                 )
             }
             val hasTitle = _state.value.sessions
@@ -2224,14 +2293,43 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             is RedstartEvent.ToolCall -> {
-                if (!matchesActiveSession(event.sessionId)) return
+                val isActive = matchesActiveSession(event.sessionId)
+                val effectiveStatusHint = event.status.ifBlank { "in_progress" }
+                val effectiveTitleHint = event.title.ifBlank { "Tool call" }
+                val isQuestionTool = isAskQuestionToolTitle(effectiveTitleHint)
+                val isAwaitingQuestion = isQuestionTool &&
+                    (effectiveStatusHint == "in_progress" || effectiveStatusHint == "pending")
+                if (isAwaitingQuestion && !isBufferingReplay && bgIndexSessionId == null) {
+                    if (notifiedQuestionToolIds.add(event.toolCallId)) {
+                        val parsedQuestion = parseAskQuestionDetail(event.detail)?.firstOrNull()?.question
+                        val preview = parsedQuestion ?: "Agent is waiting for your answer."
+                        val titleForSession = sessionTitleFor(event.sessionId)
+                        RedstartNotifications.notifyAwaitingResponse(
+                            context = getApplication(),
+                            sessionId = event.sessionId,
+                            sessionTitle = titleForSession,
+                            messagePreview = preview,
+                            isQuestion = true,
+                            isActiveSession = isActive,
+                        )
+                        if (!isActive) {
+                            _state.update {
+                                it.copy(
+                                    sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
+                                    bannerMessage = "$titleForSession needs your answer",
+                                )
+                            }
+                        } else if (_state.value.isGenerating) {
+                            updateTurnServiceStatus("Waiting for your answer…")
+                        }
+                    }
+                }
+                if (!isActive) return
                 val isGen = _state.value.isGenerating
                 if (isGen) {
                     synchronized(turnToolCallIds) { turnToolCallIds.add(event.toolCallId) }
                 }
-                val effectiveStatusHint = event.status.ifBlank { "in_progress" }
-                val effectiveTitleHint = event.title.ifBlank { "Tool call" }
-                if (isGen && (effectiveStatusHint == "in_progress" || effectiveStatusHint == "pending")) {
+                if (isGen && !isQuestionTool && (effectiveStatusHint == "in_progress" || effectiveStatusHint == "pending")) {
                     updateTurnServiceStatus("Running ${effectiveTitleHint.take(24)}…")
                 }
                 mutateTimeline(
@@ -2303,7 +2401,31 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.TurnFinished -> {
-                if (bgIndexSessionId != null || !matchesActiveSession(event.sessionId)) return
+                if (bgIndexSessionId != null) return
+                if (!matchesActiveSession(event.sessionId)) {
+                    if (!isBufferingReplay && event.sessionId.isNotBlank()) {
+                        val titleForSession = sessionTitleFor(event.sessionId)
+                        _state.update {
+                            it.copy(
+                                sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
+                                bannerMessage = if (TurnActionBridge.isAppInForeground) {
+                                    "$titleForSession is waiting for your response"
+                                } else {
+                                    it.bannerMessage
+                                },
+                            )
+                        }
+                        RedstartNotifications.notifyAwaitingResponse(
+                            context = getApplication(),
+                            sessionId = event.sessionId,
+                            sessionTitle = titleForSession,
+                            messagePreview = "Agent finished and is waiting for your response.",
+                            isQuestion = false,
+                            isActiveSession = false,
+                        )
+                    }
+                    return
+                }
                 val snapshot = _state.value.items
                 val sid = event.sessionId
                 viewModelScope.launch(Dispatchers.IO) {
@@ -2326,16 +2448,31 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.PermissionRequest -> {
                 if (bgIndexSessionId != null) return
+                val isActive = event.sessionId.isBlank() || matchesActiveSession(event.sessionId)
                 val approveOption = event.options.firstOrNull {
                     it.kind?.contains("allow", ignoreCase = true) == true
                 } ?: event.options.firstOrNull()
+                val titleForSession = event.sessionId.takeIf { it.isNotBlank() }?.let(::sessionTitleFor)
                 RedstartNotifications.notifyPermissionRequest(
                     context = getApplication(),
                     requestId = event.requestId,
                     title = event.title,
                     approveOptionId = approveOption?.optionId,
                     approveLabel = approveOption?.name?.take(18) ?: "Approve",
+                    sessionId = event.sessionId.takeIf { it.isNotBlank() },
+                    sessionTitle = titleForSession,
+                    isActiveSession = isActive,
                 )
+                if (!isActive && event.sessionId.isNotBlank()) {
+                    _state.update {
+                        it.copy(
+                            sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
+                            bannerMessage = "${titleForSession ?: "Session"} needs approval: ${event.title.take(60)}",
+                            hapticEventSeq = it.hapticEventSeq + 1,
+                        )
+                    }
+                    return
+                }
                 if (_state.value.isGenerating) {
                     updateTurnServiceStatus("Waiting for approval…")
                 }

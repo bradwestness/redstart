@@ -924,16 +924,102 @@ const WEB_UI_JS: &str = r#"
   function renderTimeline() {
     const el = $('rs-timeline');
     el.innerHTML = '';
-    for (const item of state.items) {
+    let lastUserIdx = -1;
+    state.items.forEach((it, idx) => { if (it.type === 'user') lastUserIdx = idx; });
+    state.items.forEach((item, idx) => {
       if (item.type === 'user') {
         const div = document.createElement('div');
         div.className = 'rs-user-msg';
         div.innerHTML = `<span class="rs-user-chev">${lucideSvg('chevronRight', 15)}</span><span>${escapeHtml(item.body)}</span>`;
         el.appendChild(div);
       } else if (item.type === 'tool') {
+        const qList = parseAskQuestionTool(item.title, item.rawObj);
+        const qAnswered = qList && (idx < lastUserIdx || item.status === 'completed');
+        if (qList && !qAnswered) {
+          const div = document.createElement('div');
+          div.className = 'rs-perm-card';
+          div.innerHTML = `<strong>${qList.length === 1 ? 'Question' : `Questions (${qList.length})`}</strong>`;
+          const form = document.createElement('form');
+          form.style.cssText = 'display:flex;flex-direction:column;gap:0.65rem;margin:0;';
+          qList.forEach((q, qIdx) => {
+            const fs = document.createElement('div');
+            fs.style.cssText = 'display:flex;flex-direction:column;gap:0.35rem;';
+            const headerHtml = q.header ? `<span class="rs-branch-pill rs-mono" style="align-self:flex-start">${escapeHtml(q.header)}</span>` : '';
+            fs.innerHTML = `${headerHtml}<div><strong>${escapeHtml(q.question)}</strong></div>`;
+            const inputType = q.multiSelect ? 'checkbox' : 'radio';
+            const groupName = `rs-tq-${idx}-${qIdx}`;
+            (q.options || []).forEach((opt, oIdx) => {
+              const lbl = document.createElement('label');
+              lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.45rem;padding:0.4rem 0.55rem;border:1px solid var(--rs-border);border-radius:8px;cursor:pointer;margin:0;';
+              const inp = document.createElement('input');
+              inp.type = inputType;
+              inp.name = groupName;
+              inp.value = opt.label;
+              inp.style.margin = '0.2rem 0 0 0';
+              if (!q.multiSelect && oIdx === 0) inp.checked = true;
+              const txt = document.createElement('span');
+              txt.innerHTML = `<span>${escapeHtml(opt.label)}</span>${opt.description ? `<div class="rs-muted" style="font-size:0.78rem">${escapeHtml(opt.description)}</div>` : ''}`;
+              lbl.appendChild(inp);
+              lbl.appendChild(txt);
+              fs.appendChild(lbl);
+            });
+            const otherLbl = document.createElement('label');
+            otherLbl.style.cssText = 'display:flex;align-items:center;gap:0.45rem;padding:0.4rem 0.55rem;border:1px solid var(--rs-border);border-radius:8px;cursor:pointer;margin:0;';
+            const otherInp = document.createElement('input');
+            otherInp.type = inputType;
+            otherInp.name = groupName;
+            otherInp.value = '__other__';
+            otherInp.style.margin = '0';
+            const otherText = document.createElement('input');
+            otherText.type = 'text';
+            otherText.placeholder = 'Other…';
+            otherText.style.cssText = 'margin:0;padding:0.2rem 0.45rem;font-size:0.84rem;height:auto;flex:1;';
+            otherText.onfocus = () => { otherInp.checked = true; };
+            otherLbl.appendChild(otherInp);
+            otherLbl.appendChild(otherText);
+            fs.appendChild(otherLbl);
+            form.appendChild(fs);
+          });
+          const actions = document.createElement('div');
+          actions.style.cssText = 'display:flex;gap:0.5rem;';
+          const submitBtn = document.createElement('button');
+          submitBtn.type = 'submit';
+          submitBtn.textContent = 'Send Answer';
+          actions.appendChild(submitBtn);
+          form.appendChild(actions);
+          form.onsubmit = (e) => {
+            e.preventDefault();
+            const parts = [];
+            qList.forEach((q, qIdx) => {
+              const groupName = `rs-tq-${idx}-${qIdx}`;
+              const checked = [...form.querySelectorAll(`input[name="${groupName}"]:checked`)];
+              const vals = [];
+              for (const c of checked) {
+                if (c.value === '__other__') {
+                  const custom = c.parentElement.querySelector('input[type="text"]').value.trim();
+                  if (custom) vals.push(custom);
+                } else {
+                  vals.push(c.value);
+                }
+              }
+              if (vals.length) {
+                const ans = q.multiSelect ? vals.join(', ') : vals[vals.length - 1];
+                parts.push(qList.length === 1 ? ans : `${qIdx + 1}. ${ans}`);
+              }
+            });
+            const reply = parts.join('\n').trim();
+            if (!reply) return;
+            $('rs-prompt-input').value = reply;
+            $('rs-composer-form').requestSubmit();
+          };
+          div.appendChild(form);
+          el.appendChild(div);
+          return;
+        }
         const d = document.createElement('details');
         d.className = 'rs-tool-card';
-        const icon = item.status === 'completed'
+        const effectiveDone = item.status === 'completed' || Boolean(qAnswered);
+        const icon = effectiveDone
           ? `<span style="color:#4ade80">${lucideSvg('checkCircle', 14)}</span>`
           : `<span style="color:var(--rs-accent)">${lucideSvg('chevronRight', 14)}</span>`;
         const mediaTarget = resolveToolMediaTarget(item.title, item.kind, item.detail, state.cwd);
@@ -947,6 +1033,11 @@ const WEB_UI_JS: &str = r#"
             const slot = d.querySelector('.rs-tool-media-slot');
             if (slot) loadToolMediaPreview(slot, mediaTarget, item.detail || '');
           });
+        } else if (qList) {
+          const badgeHtml = `<span class="rs-mono" style="font-size:0.72rem;color:#4ade80;">Answered</span>`;
+          const summaryTitle = qList[0].question || item.title;
+          const bodyHtml = `<div style="padding:0.45rem 0.65rem;font-size:0.82rem;">${qList.map((q) => `<div><strong>${escapeHtml(q.question)}</strong></div>${(q.options || []).map((o) => `<div class="rs-muted">• ${escapeHtml(o.label)}</div>`).join('')}`).join('')}</div>`;
+          d.innerHTML = `<summary style="display:flex;align-items:center;gap:0.4rem;">${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(summaryTitle)}</span>${badgeHtml}</summary>${bodyHtml}`;
         } else {
           const { badgeHtml, bodyHtml } = renderWellKnownOrDetail(item.title, item.detail, item.rawObj);
           d.innerHTML = `<summary style="display:flex;align-items:center;gap:0.4rem;">${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.title)}</span>${badgeHtml}</summary>${bodyHtml}`;
@@ -1069,7 +1160,7 @@ const WEB_UI_JS: &str = r#"
         }
         el.appendChild(div);
       }
-    }
+    });
     el.scrollTop = el.scrollHeight;
   }
 
@@ -1887,11 +1978,52 @@ const WEB_UI_JS: &str = r#"
     return String(val);
   }
 
+  function isAskQuestionTitle(title) {
+    const low = String(title || '').trim().toLowerCase();
+    return low.includes('ask_question') || low.includes('ask_user_question') || low.includes('askuserquestion') || low.includes('request_user_input') || low === 'question' || low === 'run question';
+  }
+
+  function parseAskQuestionTool(title, rawObj) {
+    const obj = (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) ? rawObj : null;
+    if (!obj || !Array.isArray(obj.questions) || !obj.questions.length) return null;
+    if (!isAskQuestionTitle(title) && !obj.questions[0].question) return null;
+    const out = obj.questions
+      .filter((q) => q && typeof q.question === 'string' && q.question.trim())
+      .map((q) => ({
+        question: q.question.trim(),
+        header: q.header || '',
+        multiSelect: Boolean(q.is_multi_select || q.multiSelect || q.multi_select || q.multiple),
+        options: (Array.isArray(q.options) ? q.options : []).map((o) => {
+          if (typeof o === 'string') return { label: o, description: '' };
+          if (o && typeof o === 'object') return { label: String(o.label || o.name || ''), description: String(o.description || '') };
+          return null;
+        }).filter((o) => o && o.label),
+      }));
+    return out.length ? out : null;
+  }
+
+  function notifyBrowserAttention(title, body) {
+    if (document.hidden && !document.title.startsWith('● ')) {
+      document.title = `● ${document.title}`;
+    }
+    if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
+      try {
+        new Notification(title, { body: String(body || '').slice(0, 160), icon: `${basePrefix}/favicon.ico` });
+      } catch {}
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && document.title.startsWith('● ')) {
+      document.title = document.title.slice(2);
+    }
+  });
+
   function renderWellKnownOrDetail(title, detail, rawObj) {
     const low = String(title || '').toLowerCase();
     const obj = (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) ? rawObj : null;
-    if (obj && (Array.isArray(obj.steps) || Array.isArray(obj.todos))) {
-      const steps = (obj.steps || obj.todos).filter((s) => s && (s.title || s.content));
+    if (obj && (Array.isArray(obj.steps) || Array.isArray(obj.todos) || Array.isArray(obj.plan))) {
+      const steps = (obj.steps || obj.todos || obj.plan).filter((s) => s && (s.title || s.content || s.step || s.description));
       if (steps.length) {
         const done = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
         const badgeColor = done === steps.length ? '#4ade80' : 'var(--rs-accent)';
@@ -1900,7 +2032,7 @@ const WEB_UI_JS: &str = r#"
           const mark = (st === 'done' || st === 'completed')
             ? '<span style="color:#4ade80">✓</span>'
             : (st === 'in_progress' ? '<span style="color:var(--rs-accent)">▸</span>' : (st === 'failed' ? '<span style="color:#f87171">✕</span>' : '<span class="rs-muted">○</span>'));
-          return `<div style="display:flex;gap:0.45rem;align-items:flex-start;padding:0.12rem 0;">${mark}<span>${escapeHtml(s.title || s.content)}</span></div>`;
+          return `<div style="display:flex;gap:0.45rem;align-items:flex-start;padding:0.12rem 0;">${mark}<span>${escapeHtml(s.title || s.content || s.step || s.description)}</span></div>`;
         }).join('');
         return {
           badgeHtml: `<span class="rs-mono" style="font-size:0.72rem;color:${badgeColor};">${done}/${steps.length}</span>`,
@@ -1920,11 +2052,30 @@ const WEB_UI_JS: &str = r#"
         };
       }
     }
-    if (obj && (low.includes('search_web') || low.includes('web_search')) && obj.query) {
+    if (obj && (low.includes('search_web') || low.includes('web_search') || low.includes('websearch')) && obj.query) {
       const pills = ['Web search', obj.domain ? `site:${obj.domain}` : ''].filter(Boolean).map((p) => `<span class="rs-branch-pill rs-mono">${escapeHtml(p)}</span>`).join(' ');
       return {
         badgeHtml: '',
         bodyHtml: `<div style="padding:0.45rem 0.65rem;display:flex;flex-direction:column;gap:0.3rem;font-size:0.82rem;"><div style="display:flex;gap:0.35rem;">${pills}</div><div>${escapeHtml(obj.query)}</div></div>`,
+      };
+    }
+    if (obj && (low.includes('web_fetch') || low.includes('webfetch') || low.includes('fetch_url')) && (obj.url || obj.prompt)) {
+      const pills = ['Web fetch', obj.url ? String(obj.url).slice(0, 48) : ''].filter(Boolean).map((p) => `<span class="rs-branch-pill rs-mono">${escapeHtml(p)}</span>`).join(' ');
+      return {
+        badgeHtml: '',
+        bodyHtml: `<div style="padding:0.45rem 0.65rem;display:flex;flex-direction:column;gap:0.3rem;font-size:0.82rem;"><div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${pills}</div><div>${escapeHtml(obj.prompt || obj.url)}</div></div>`,
+      };
+    }
+    if (obj && low.includes('save_memory') && (obj.fact || obj.memory || obj.content)) {
+      return {
+        badgeHtml: '',
+        bodyHtml: `<div style="padding:0.45rem 0.65rem;display:flex;flex-direction:column;gap:0.3rem;font-size:0.82rem;"><div><span class="rs-branch-pill rs-mono">Memory</span></div><div>${escapeHtml(obj.fact || obj.memory || obj.content)}</div></div>`,
+      };
+    }
+    if (obj && (low.includes('exitplanmode') || low.includes('exit_plan_mode')) && (obj.plan || obj.summary)) {
+      return {
+        badgeHtml: '<span class="rs-mono" style="font-size:0.72rem;color:var(--rs-accent);">Plan ready</span>',
+        bodyHtml: `<div style="padding:0.45rem 0.65rem;font-size:0.82rem;white-space:pre-wrap;">${escapeHtml(obj.plan || obj.summary)}</div>`,
       };
     }
     return {
@@ -2180,15 +2331,21 @@ const WEB_UI_JS: &str = r#"
       const questions = (tc && tc._meta && Array.isArray(tc._meta.qwenQuestions) && tc._meta.qwenQuestions)
         || (tc && tc.rawInput && Array.isArray(tc.rawInput.questions) && tc.rawInput.questions)
         || [];
-      state.items.push({ type: 'permission', requestId: msg.id, title: (tc && tc.title) || 'Approve tool?', options: (msg.params && msg.params.options) || [], questions });
+      const permTitle = (tc && tc.title) || 'Approve tool?';
+      notifyBrowserAttention('Redstart · Needs your input', permTitle);
+      state.items.push({ type: 'permission', requestId: msg.id, title: permTitle, options: (msg.params && msg.params.options) || [], questions });
       renderTimeline();
       return;
     }
     if (msg.method === 'session/update' && msg.params) {
       const sid = msg.params.sessionId;
-      if (state.sessionId && sid && sid !== state.sessionId) return;
       const u = msg.params.update || {};
       const kind = u.sessionUpdate;
+      if ((kind === 'tool_call' || kind === 'tool_call_update') && isAskQuestionTitle(u.title) && (!u.status || u.status === 'in_progress' || u.status === 'pending')) {
+        const qPreview = u.rawInput && Array.isArray(u.rawInput.questions) && u.rawInput.questions[0] ? u.rawInput.questions[0].question : 'Agent asked a question.';
+        notifyBrowserAttention('Redstart · Needs your answer', qPreview);
+      }
+      if (state.sessionId && sid && sid !== state.sessionId) return;
       if (kind === 'user_message_chunk' && u.content && u.content.text) {
         const last = state.items[state.items.length - 1];
         if (last && last.type === 'user') last.body += u.content.text;
@@ -2382,7 +2539,11 @@ const WEB_UI_JS: &str = r#"
     $('rs-activity-pill').textContent = 'Thinking…';
     renderTimeline();
     try {
+      if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
       await rpcCall('session/prompt', { sessionId: state.sessionId, prompt: blocks });
+      notifyBrowserAttention('Redstart · Waiting for response', 'Agent finished its turn.');
     } catch (err) {
       state.items.push({ type: 'agent', thought: '', body: `Error: ${err.message}` });
       renderTimeline();

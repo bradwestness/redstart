@@ -431,6 +431,22 @@ internal sealed interface WellKnownToolView {
         val badges: List<String>,
         val body: String?,
     ) : WellKnownToolView
+
+    data class QuestionPrompt(
+        val questions: List<QuestionItem>,
+    ) : WellKnownToolView {
+        data class OptionItem(
+            val label: String,
+            val description: String? = null,
+        )
+
+        data class QuestionItem(
+            val question: String,
+            val header: String? = null,
+            val options: List<OptionItem>,
+            val multiSelect: Boolean = false,
+        )
+    }
 }
 
 internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnownToolView? {
@@ -438,8 +454,27 @@ internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnown
     val lowerTitle = title.lowercase()
     val trimmed = detail.trim()
 
-    // 1. Checklist tools (`update_steps`, `todo_write`, `TodoWrite`, or any payload with a `steps`/`todos` list)
-    if (lowerTitle.contains("update_steps") || lowerTitle.contains("todo") || trimmed.startsWith("steps:") || trimmed.startsWith("todos:") || trimmed.startsWith("{\"steps\"") || trimmed.startsWith("{\"todos\"")) {
+    // 0. Interactive question tools across agents (`ask_question`, `AskUserQuestion`, `request_user_input`, `question`)
+    if (isAskQuestionToolTitle(title) || trimmed.startsWith("questions:") || trimmed.startsWith("{\"questions\"")) {
+        parseAskQuestionDetail(trimmed)?.takeIf { it.isNotEmpty() }?.let {
+            return WellKnownToolView.QuestionPrompt(it)
+        }
+    }
+
+    // 1. Checklist / Plan tools across agents:
+    //    - Antigravity (`update_steps`), Claude (`TodoWrite`), Qwen (`todo_write`),
+    //      Gemini (`write_todos`), OpenCode (`todowrite`), Codex (`update_plan`)
+    if (
+        lowerTitle.contains("update_steps") ||
+        lowerTitle.contains("update_plan") ||
+        lowerTitle.contains("todo") ||
+        trimmed.startsWith("steps:") ||
+        trimmed.startsWith("todos:") ||
+        trimmed.startsWith("plan:") ||
+        trimmed.startsWith("{\"steps\"") ||
+        trimmed.startsWith("{\"todos\"") ||
+        trimmed.startsWith("{\"plan\"")
+    ) {
         parseChecklistDetail(trimmed)?.takeIf { it.isNotEmpty() }?.let {
             return WellKnownToolView.Checklist(it)
         }
@@ -457,7 +492,7 @@ internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnown
         }
     }
 
-    // 3. Message / Search / Phone MCP tools
+    // 3. Web search / Web fetch / Memory / Plan-exit / Message / Phone MCP tools
     if (lowerTitle.contains("send_message")) {
         val kv = extractFlatKeyValues(trimmed)
         val recipient = kv["Recipient"] ?: kv["recipient"]
@@ -469,7 +504,7 @@ internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnown
             )
         }
     }
-    if (lowerTitle.contains("search_web") || lowerTitle.contains("web_search")) {
+    if (lowerTitle.contains("search_web") || lowerTitle.contains("web_search") || lowerTitle.contains("websearch")) {
         val kv = extractFlatKeyValues(trimmed)
         val query = kv["query"] ?: kv["Query"]
         val domain = kv["domain"] ?: kv["Domain"]
@@ -477,6 +512,37 @@ internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnown
             return WellKnownToolView.KeyValueSummary(
                 badges = listOfNotNull("Web search", domain?.let { "site:$it" }),
                 body = query,
+            )
+        }
+    }
+    if (lowerTitle.contains("web_fetch") || lowerTitle.contains("webfetch") || lowerTitle.contains("fetch_url")) {
+        val kv = extractFlatKeyValues(trimmed)
+        val url = kv["url"] ?: kv["Url"] ?: kv["uri"]
+        val prompt = kv["prompt"] ?: kv["Prompt"]
+        if (url != null || prompt != null) {
+            return WellKnownToolView.KeyValueSummary(
+                badges = listOfNotNull("Web fetch", url?.take(48)),
+                body = prompt ?: url,
+            )
+        }
+    }
+    if (lowerTitle.contains("save_memory")) {
+        val kv = extractFlatKeyValues(trimmed)
+        val fact = kv["fact"] ?: kv["memory"] ?: kv["content"]
+        if (fact != null) {
+            return WellKnownToolView.KeyValueSummary(
+                badges = listOf("Memory"),
+                body = fact,
+            )
+        }
+    }
+    if (lowerTitle.contains("exitplanmode") || lowerTitle.contains("exit_plan_mode")) {
+        val kv = extractFlatKeyValues(trimmed)
+        val planText = kv["plan"] ?: kv["summary"]
+        if (planText != null) {
+            return WellKnownToolView.KeyValueSummary(
+                badges = listOf("Plan ready"),
+                body = planText,
             )
         }
     }
@@ -504,13 +570,15 @@ private fun parseChecklistDetail(trimmed: String): List<WellKnownToolView.Checkl
             .removeSuffix("... (truncated)")
             .trim()
         val obj = parseJsonValue(core) as? Map<*, *>
-        val arr = (obj?.get("steps") ?: obj?.get("todos")) as? List<*>
+        val arr = (obj?.get("steps") ?: obj?.get("todos") ?: obj?.get("plan")) as? List<*>
         if (arr != null && arr.isNotEmpty()) {
             return buildList {
                 for (rawItem in arr) {
                     val item = rawItem as? Map<*, *> ?: continue
                     val stepTitle = (item["title"] as? String)?.takeIf { it.isNotBlank() }
-                        ?: (item["content"] as? String).orEmpty()
+                        ?: (item["content"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: (item["step"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: (item["description"] as? String).orEmpty()
                     val status = (item["status"] as? String)?.lowercase().orEmpty().ifBlank { "pending" }
                     if (stepTitle.isNotBlank()) {
                         add(WellKnownToolView.Checklist.StepItem(title = stepTitle, status = status))
@@ -519,10 +587,7 @@ private fun parseChecklistDetail(trimmed: String): List<WellKnownToolView.Checkl
             }
         }
     }
-    // Parse structured KV format emitted by redstart-protocol:
-    // steps:
-    //   - status: done
-    //     title: Audit codebase
+    // Parse structured KV format emitted by redstart-protocol
     val items = mutableListOf<WellKnownToolView.Checklist.StepItem>()
     var curStatus: String? = null
     var curTitle: String? = null
@@ -543,7 +608,7 @@ private fun parseChecklistDetail(trimmed: String): List<WellKnownToolView.Checkl
                 val v = rest.substring(colon + 1).trim()
                 when (k) {
                     "status" -> curStatus = v
-                    "title", "content" -> curTitle = v
+                    "title", "content", "step", "description" -> curTitle = v
                 }
             }
         } else {
@@ -553,7 +618,7 @@ private fun parseChecklistDetail(trimmed: String): List<WellKnownToolView.Checkl
                 val v = s.substring(colon + 1).trim()
                 when (k) {
                     "status" -> curStatus = v
-                    "title", "content" -> curTitle = v
+                    "title", "content", "step", "description" -> curTitle = v
                 }
             }
         }
@@ -620,20 +685,12 @@ private fun parseKvLines(text: String): Map<String, String> {
 fun ToolCallCard(
     item: TimelineItem.Tool,
     sessionCwd: String = "",
+    hasSubsequentUserMessage: Boolean = false,
+    isAgentGenerating: Boolean = false,
+    onAnswerQuestion: ((String) -> Unit)? = null,
     loadMediaBytes: (suspend (cwd: String, path: String) -> ByteArray?)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val isRunning = item.status == "in_progress" || item.status == "pending"
-    val statusColor = when (item.status) {
-        "completed" -> Color(0xFF4ADE80)
-        "failed", "error" -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.secondary
-    }
-    val statusIcon = when (item.status) {
-        "completed" -> Icons.Default.Check
-        "failed", "error" -> Icons.Default.Close
-        else -> Icons.AutoMirrored.Filled.KeyboardArrowRight
-    }
     val detail = item.detail?.takeIf { it.isNotBlank() }
     val isDiff = remember(item.kind, detail) {
         detail != null && isUnifiedDiff(item.kind ?: "", detail)
@@ -647,12 +704,41 @@ fun ToolCallCard(
     val wellKnown = remember(item.title, detail, isDiff, mediaTarget) {
         if (!isDiff && mediaTarget == null) parseWellKnownToolDetail(item.title, detail) else null
     }
+    val questionPrompt = wellKnown as? WellKnownToolView.QuestionPrompt
+    val questionAnswered = questionPrompt != null && (hasSubsequentUserMessage || item.status == "completed")
+
+    if (questionPrompt != null && !questionAnswered && onAnswerQuestion != null) {
+        ToolAskQuestionCard(
+            toolCallId = item.toolCallId,
+            questions = questionPrompt.questions,
+            onSubmit = onAnswerQuestion,
+        )
+        return
+    }
+
+    val effectiveStatus = when {
+        questionPrompt != null && questionAnswered -> "completed"
+        questionPrompt != null && !isAgentGenerating -> "waiting"
+        else -> item.status
+    }
+    val isRunning = effectiveStatus == "in_progress" || effectiveStatus == "pending"
+    val statusColor = when (effectiveStatus) {
+        "completed" -> Color(0xFF4ADE80)
+        "failed", "error" -> MaterialTheme.colorScheme.error
+        "waiting" -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.secondary
+    }
+    val statusIcon = when (effectiveStatus) {
+        "completed" -> Icons.Default.Check
+        "failed", "error" -> Icons.Default.Close
+        else -> Icons.AutoMirrored.Filled.KeyboardArrowRight
+    }
     val lineCount = remember(detail) { detail?.lines()?.size ?: 0 }
     val hasExpandableBody = detail != null || mediaTarget != null
-    val headerTitle = if (!expanded && mediaTarget != null) {
-        "File ${mediaTarget.fileName}"
-    } else {
-        item.title
+    val headerTitle = when {
+        !expanded && mediaTarget != null -> "File ${mediaTarget.fileName}"
+        !expanded && questionPrompt != null -> questionPrompt.questions.firstOrNull()?.question ?: item.title
+        else -> item.title
     }
 
     Surface(
@@ -716,6 +802,12 @@ fun ToolCallCard(
                         text = mediaTarget.badgeLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.primary,
+                    )
+                } else if (questionPrompt != null) {
+                    Text(
+                        text = if (questionAnswered) "Answered" else "Question",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = if (questionAnswered) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary,
                     )
                 } else if (wellKnown is WellKnownToolView.Checklist) {
                     val allDone = wellKnown.completedCount == wellKnown.steps.size
@@ -887,6 +979,36 @@ fun ToolCallCard(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
+                                }
+                            }
+                        }
+                    }
+                    is WellKnownToolView.QuestionPrompt -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                wellKnown.questions.forEach { q ->
+                                    Text(
+                                        text = q.question,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    q.options.forEach { opt ->
+                                        Text(
+                                            text = "• ${opt.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
