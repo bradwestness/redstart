@@ -28,6 +28,14 @@ import uniffi.redstart_core.SessionInfo
 import uniffi.redstart_core.SlashCommandInfo
 import uniffi.redstart_core.parsePairingUri
 
+data class TurnStats(
+    val durationMs: Long? = null,
+    val thoughtTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val toolCalls: Int = 0,
+    val exactDeltaTokens: Int? = null,
+)
+
 sealed interface TimelineItem {
     val id: String
 
@@ -36,6 +44,7 @@ sealed interface TimelineItem {
         val sender: String,
         val body: String,
         val thought: String = "",
+        val stats: TurnStats? = null,
     ) : TimelineItem
 
     data class Tool(
@@ -119,6 +128,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var isBufferingReplay = false
     private var replayItems = mutableListOf<TimelineItem>()
     private var lastServiceStatus: String? = null
+    private var turnStartedAtMs: Long = 0L
+    private var turnStartUsedTokens: ULong? = null
+    private val turnToolCallIds = mutableSetOf<String>()
+    private var turnThoughtChars: Int = 0
+    private var turnOutputChars: Int = 0
+    private var activePromptJob: Job? = null
+    private var turnGeneration: Long = 0L
 
     init {
         RedstartNotifications.ensureChannels(application)
@@ -782,22 +798,38 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
 
+        val wasGenerating = _state.value.isGenerating
+        val prevPromptJob = activePromptJob
+        val myTurnGen = ++turnGeneration
+
         val msgId = "u-${nextLocalId++}"
         voice.stopSpeaking()
         lastServiceStatus = null
-        updateTurnServiceStatus("Thinking…")
+        turnStartedAtMs = System.currentTimeMillis()
+        turnStartUsedTokens = _state.value.usedTokens
+        synchronized(turnToolCallIds) { turnToolCallIds.clear() }
+        turnThoughtChars = 0
+        turnOutputChars = 0
+        updateTurnServiceStatus(if (wasGenerating) "Steering…" else "Thinking…")
         _state.update {
             it.copy(
                 isGenerating = true,
-                activityLabel = "Thinking…",
+                activityLabel = if (wasGenerating) "Steering…" else "Thinking…",
                 items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = trimmed),
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        activePromptJob = viewModelScope.launch(Dispatchers.IO) {
+            if (wasGenerating) {
+                // Interrupt the in-flight turn before sending the steering prompt.
+                runCatching { activeClient.cancelTurn(sessionId) }
+                prevPromptJob?.cancel()
+                delay(120)
+            }
             var succeeded = true
             runCatching {
                 activeClient.sendPrompt(sessionId, trimmed)
             }.onFailure { err ->
+                if (myTurnGen != turnGeneration) return@onFailure
                 succeeded = false
                 _state.update {
                     it.copy(
@@ -809,12 +841,37 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            if (myTurnGen != turnGeneration) return@launch
             if (_state.value.voiceRepliesEnabled) {
                 voice.flushResponseSpeech()
             }
             lastServiceStatus = null
             RedstartTurnService.stop(getApplication())
-            _state.update { it.copy(isGenerating = false, activityLabel = null) }
+            val elapsedMs = (System.currentTimeMillis() - turnStartedAtMs).coerceAtLeast(1L)
+            val startTok = turnStartUsedTokens
+            val endTok = _state.value.usedTokens
+            val exactDelta = if (startTok != null && endTok != null && endTok >= startTok) {
+                (endTok - startTok).toInt().takeIf { it > 0 }
+            } else {
+                null
+            }
+            val toolCount = synchronized(turnToolCallIds) { turnToolCallIds.size }
+            val completedStats = TurnStats(
+                durationMs = elapsedMs,
+                thoughtTokens = if (turnThoughtChars > 0) (turnThoughtChars / 4).coerceAtLeast(1) else 0,
+                outputTokens = if (turnOutputChars > 0) (turnOutputChars / 4).coerceAtLeast(1) else 0,
+                toolCalls = toolCount,
+                exactDeltaTokens = exactDelta,
+            )
+            _state.update { current ->
+                val list = current.items.toMutableList()
+                val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
+                if (lastAgentIdx >= 0) {
+                    val agentItem = list[lastAgentIdx] as TimelineItem.Chat
+                    list[lastAgentIdx] = agentItem.copy(stats = completedStats)
+                }
+                current.copy(items = list, isGenerating = false, activityLabel = null)
+            }
             if (succeeded) {
                 val replyText = (_state.value.items.lastOrNull() as? TimelineItem.Chat)
                     ?.takeIf { it.sender == "Agent" }
@@ -1014,6 +1071,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.TextDelta -> {
                 if (!matchesActiveSession(event.sessionId)) return
+                if (_state.value.isGenerating) {
+                    turnOutputChars += event.text.length
+                }
                 val shouldSpeak = _state.value.isGenerating && _state.value.voiceRepliesEnabled
                 if (shouldSpeak) {
                     voice.appendResponseChunk(event.text)
@@ -1046,6 +1106,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.ThoughtDelta -> {
                 if (!matchesActiveSession(event.sessionId)) return
+                if (_state.value.isGenerating) {
+                    turnThoughtChars += event.text.length
+                }
                 mutateTimeline(
                     mutator = { list ->
                         val last = list.lastOrNull()
@@ -1072,6 +1135,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.ToolCall -> {
                 if (!matchesActiveSession(event.sessionId)) return
+                if (_state.value.isGenerating) {
+                    synchronized(turnToolCallIds) { turnToolCallIds.add(event.toolCallId) }
+                }
                 mutateTimeline(
                     mutator = { list ->
                         val idx = list.indexOfFirst {

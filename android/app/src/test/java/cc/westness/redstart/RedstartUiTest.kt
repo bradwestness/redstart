@@ -179,4 +179,28 @@ class RedstartUiTest {
         composeRule.onNodeWithText("bazzite").performClick()
         assertEquals(host, selectedHost)
     }
+
+    @Test
+    fun agentMessageShowsTurnStatsAndCopyAction() {
+        val msg = TimelineItem.Chat(
+            id = "a-1",
+            sender = "Agent",
+            body = "All tests are green.",
+            thought = "Checking test output...",
+            stats = TurnStats(
+                durationMs = 4200L,
+                thoughtTokens = 180,
+                outputTokens = 240,
+                toolCalls = 2,
+            ),
+        )
+        composeRule.setContent {
+            RedstartTheme {
+                ChatMessageCard(msg)
+            }
+        }
+
+        composeRule.onNodeWithText("All tests are green.").assertIsDisplayed()
+        composeRule.onNodeWithText("4.2s · ~180 think · ~240 out · 2 tools").assertIsDisplayed()
+    }
 }

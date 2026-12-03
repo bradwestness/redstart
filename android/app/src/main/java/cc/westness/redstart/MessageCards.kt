@@ -1,35 +1,57 @@
 package cc.westness.redstart
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.PlanStep
 
@@ -105,48 +127,197 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
         return
     }
 
-    // Full-width TUI agent output stream with collapsible Thinking trace + rendered Markdown
+    // Full-width TUI agent output stream with collapsible Thinking trace, rendered Markdown,
+    // long-press copy menu, and compact visualized turn statistics + copy button.
+    val context = LocalContext.current
     var showThought by remember { mutableStateOf(false) }
-    Column(
+    var showContextMenu by remember { mutableStateOf(false) }
+    var justCopied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(justCopied) {
+        if (justCopied) {
+            delay(1500)
+            justCopied = false
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        justCopied = true
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .combinedClickable(
+                onClick = {},
+                onLongClick = {
+                    if (item.body.isNotBlank() || item.thought.isNotBlank()) {
+                        showContextMenu = true
+                    }
+                },
+            ),
     ) {
-        if (item.sender != "Agent") {
-            Text(
-                text = item.sender,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        if (item.thought.isNotBlank()) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showThought = !showThought },
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                    Text(
-                        text = if (showThought) "▾ Thinking" else "▸ Thinking…",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                    if (showThought) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (item.sender != "Agent") {
+                Text(
+                    text = item.sender,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (item.thought.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showThought = !showThought },
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                         Text(
-                            text = item.thought,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
+                            text = if (showThought) "▾ Thinking" else "▸ Thinking…",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.secondary,
                         )
+                        if (showThought) {
+                            Text(
+                                text = item.thought,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
                     }
                 }
             }
+            if (item.body.isNotBlank()) {
+                MarkdownText(markdown = item.body)
+            }
+            if (item.sender == "Agent" && item.body.isNotBlank()) {
+                val effectiveStats = item.stats ?: TurnStats(
+                    thoughtTokens = if (item.thought.isNotBlank()) (item.thought.length / 4).coerceAtLeast(1) else 0,
+                    outputTokens = (item.body.length / 4).coerceAtLeast(1),
+                )
+                AgentTurnFooter(
+                    stats = effectiveStats,
+                    justCopied = justCopied,
+                    onCopy = { copyToClipboard("reply", item.body) },
+                )
+            }
         }
-        if (item.body.isNotBlank()) {
-            MarkdownText(markdown = item.body)
+
+        DropdownMenu(
+            expanded = showContextMenu,
+            onDismissRequest = { showContextMenu = false },
+        ) {
+            if (item.body.isNotBlank()) {
+                DropdownMenuItem(
+                    text = { Text("Copy reply") },
+                    onClick = {
+                        copyToClipboard("reply", item.body)
+                        showContextMenu = false
+                    },
+                )
+            }
+            if (item.thought.isNotBlank()) {
+                DropdownMenuItem(
+                    text = { Text("Copy thinking") },
+                    onClick = {
+                        copyToClipboard("thinking", item.thought)
+                        showContextMenu = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentTurnFooter(
+    stats: TurnStats,
+    justCopied: Boolean,
+    onCopy: () -> Unit,
+) {
+    val totalEst = (stats.thoughtTokens + stats.outputTokens).coerceAtLeast(1)
+    val thinkRatio = (stats.thoughtTokens.toFloat() / totalEst.toFloat()).coerceIn(0f, 1f)
+    val outRatio = (1f - thinkRatio).coerceIn(0f, 1f)
+
+    val parts = buildList {
+        stats.durationMs?.let { ms ->
+            add(
+                if (ms >= 60_000L) {
+                    "${ms / 60_000L}m ${(ms % 60_000L) / 1000L}s"
+                } else {
+                    String.format("%.1fs", ms / 1000.0)
+                },
+            )
+        }
+        if (stats.thoughtTokens > 0) add("~${stats.thoughtTokens} think")
+        if (stats.outputTokens > 0) add("~${stats.outputTokens} out")
+        if (stats.toolCalls > 0) {
+            add(if (stats.toolCalls == 1) "1 tool" else "${stats.toolCalls} tools")
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (stats.thoughtTokens > 0 || stats.outputTokens > 0) {
+            Row(
+                modifier = Modifier
+                    .width(44.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                if (thinkRatio > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .weight(thinkRatio)
+                            .fillMaxHeight()
+                            .background(Color(0xFFF59E0B)),
+                    )
+                }
+                if (outRatio > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .weight(outRatio)
+                            .fillMaxHeight()
+                            .background(Color(0xFF38BDF8)),
+                    )
+                }
+            }
+        }
+        Text(
+            text = parts.joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(
+            onClick = onCopy,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                imageVector = if (justCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                contentDescription = if (justCopied) "Copied" else "Copy reply",
+                tint = if (justCopied) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp),
+            )
         }
     }
 }

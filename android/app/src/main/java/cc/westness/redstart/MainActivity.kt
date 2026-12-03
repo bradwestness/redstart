@@ -712,7 +712,7 @@ fun RedstartApp(
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = canSend && !state.isGenerating && promptInput.isBlank(),
+                        visible = canSend && promptInput.isBlank(),
                         enter = scaleIn() + fadeIn(),
                         exit = scaleOut() + fadeOut(),
                         modifier = Modifier
@@ -919,10 +919,18 @@ fun RedstartApp(
                     OutlinedTextField(
                         value = promptInput,
                         onValueChange = { promptInput = it },
-                        placeholder = { Text("Send a prompt or /command…") },
+                        placeholder = {
+                            Text(
+                                if (state.isGenerating) {
+                                    "Steer or interrupt…"
+                                } else {
+                                    "Send a prompt or /command…"
+                                },
+                            )
+                        },
                         modifier = Modifier.weight(1f),
                     )
-                    if (state.isGenerating) {
+                    if (state.isGenerating && promptInput.isBlank()) {
                         FilledIconButton(
                             onClick = vm::cancelActiveTurn,
                             modifier = Modifier.size(50.dp),
@@ -938,7 +946,10 @@ fun RedstartApp(
                             },
                             modifier = Modifier.size(50.dp),
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = if (state.isGenerating) "Interrupt and steer" else "Send",
+                            )
                         }
                     }
                 }
