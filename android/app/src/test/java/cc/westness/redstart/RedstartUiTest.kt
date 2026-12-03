@@ -110,4 +110,24 @@ class RedstartUiTest {
         composeRule.onNodeWithText("Allow once").performClick()
         assertEquals("allow_once", chosenId)
     }
+
+    @Test
+    fun aboutSheetDisplaysVersionAndProjectLinks() {
+        var openedUrl: String? = null
+        composeRule.setContent {
+            RedstartTheme {
+                AboutSheetContent(
+                    versionName = "0.1.0",
+                    birdDrawableRes = R.drawable.ic_redstart_bird_dark,
+                    onOpenUrl = { openedUrl = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Redstart").assertIsDisplayed()
+        composeRule.onNodeWithText("Version 0.1.0").assertIsDisplayed()
+        composeRule.onNodeWithText("redstart.westness.cc").assertIsDisplayed()
+        composeRule.onNodeWithText("Project Website").performClick()
+        assertEquals("https://redstart.westness.cc", openedUrl)
+    }
 }

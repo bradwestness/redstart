@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
@@ -206,6 +207,13 @@ fun RedstartApp(
     var showAllSessions by remember { mutableStateOf(false) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
+    var showAboutSheet by remember { mutableStateOf(false) }
+    val appVersion = remember(context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "0.1.0"
+    }
 
     val showVpnHint = state.url.contains(".ts.net") && !isVpnActive(context)
     val isDark = when (state.themePreference) {
@@ -363,6 +371,16 @@ fun RedstartApp(
                     onClick = {
                         scope.launch { drawerState.close() }
                         vm.toggleConnectionEditor()
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Default.Info, contentDescription = null) },
+                    label = { Text("About Redstart") },
+                    selected = showAboutSheet,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        showAboutSheet = true
                     },
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                 )
@@ -847,6 +865,14 @@ fun RedstartApp(
                         onSpeechPitchChange = vm::setSpeechPitch,
                         onPreview = vm::previewVoice,
                         onDismiss = { showVoiceSettingsSheet = false },
+                    )
+                }
+
+                if (showAboutSheet) {
+                    AboutBottomSheet(
+                        versionName = appVersion,
+                        birdDrawableRes = birdRes,
+                        onDismiss = { showAboutSheet = false },
                     )
                 }
 
