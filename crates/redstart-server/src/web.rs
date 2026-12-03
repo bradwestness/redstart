@@ -338,7 +338,18 @@ const WEB_UI_JS: &str = r#"
     ws: null,
     rpcId: 1,
     pendingRpc: new Map(),
+    isReplaying: false,
+    renderRaf: null,
+    loadSeq: 0,
   };
+
+  function scheduleRenderTimeline() {
+    if (state.isReplaying || state.renderRaf != null) return;
+    state.renderRaf = requestAnimationFrame(() => {
+      state.renderRaf = null;
+      renderTimeline();
+    });
+  }
 
   const $ = (id) => document.getElementById(id);
   const authHeaders = () => token ? { 'Authorization': `Bearer ${token}` } : {};
@@ -840,15 +851,25 @@ const WEB_UI_JS: &str = r#"
   }
 
   async function selectSession(s) {
+    const seq = ++state.loadSeq;
     state.sessionId = s.sessionId;
     if (s.cwd) state.cwd = s.cwd;
     state.items = [];
+    state.isReplaying = true;
     $('rs-session-title').textContent = s.title || s.sessionId.slice(0, 12);
+    $('rs-timeline').innerHTML = '<div class="rs-muted" style="padding:1rem;">Loading session…</div>';
     renderSessions();
-    renderTimeline();
-    const res = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: [{ name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp' }] });
-    if (res && res.configOptions) { state.configOptions = res.configOptions; renderConfigOptions(); }
-    refreshInspector();
+    try {
+      const res = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: [{ name: 'redstart-server', url: 'http://127.0.0.1:9123/mcp' }] });
+      if (seq !== state.loadSeq) return;
+      if (res && res.configOptions) { state.configOptions = res.configOptions; renderConfigOptions(); }
+    } finally {
+      if (seq === state.loadSeq) {
+        state.isReplaying = false;
+        renderTimeline();
+        refreshInspector();
+      }
+    }
   }
 
   async function startNewSession() {
@@ -902,23 +923,23 @@ const WEB_UI_JS: &str = r#"
         const last = state.items[state.items.length - 1];
         if (last && last.type === 'user') last.body += u.content.text;
         else state.items.push({ type: 'user', body: u.content.text });
-        renderTimeline();
+        scheduleRenderTimeline();
       } else if (kind === 'agent_message_chunk' && u.content && u.content.text) {
         const last = state.items[state.items.length - 1];
         if (last && last.type === 'agent') last.body += u.content.text;
         else state.items.push({ type: 'agent', thought: '', body: u.content.text });
-        renderTimeline();
+        scheduleRenderTimeline();
       } else if (kind === 'agent_thought_chunk' && u.content && u.content.text) {
         const last = state.items[state.items.length - 1];
         if (last && last.type === 'agent') last.thought += u.content.text;
         else state.items.push({ type: 'agent', thought: u.content.text, body: '' });
-        renderTimeline();
+        scheduleRenderTimeline();
       } else if (kind === 'tool_call' || kind === 'tool_call_update') {
         const existing = state.items.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId);
         const detail = (u.rawOutput && String(u.rawOutput)) || '';
         if (existing) { existing.status = u.status || existing.status; if (detail) existing.detail = detail; }
         else state.items.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', status: u.status || 'in_progress', detail });
-        renderTimeline();
+        scheduleRenderTimeline();
       } else if (kind === 'session_info_update' && u.title) {
         $('rs-session-title').textContent = u.title;
         const found = state.sessions.find((s) => s.sessionId === sid);
