@@ -413,12 +413,31 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 nextClient.initialize()
                 val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
                 val activeSession = if (preferredSessionId != null && sessions.any { it.id == preferredSessionId }) {
-                    // Clear existing items right before loadSession so replayed history does not duplicate.
-                    _state.update { it.copy(items = emptyList(), planSteps = emptyList()) }
+                    // Set target sessionId and clear items BEFORE loadSession so replayed history
+                    // is accepted by the session filter and never wiped afterward.
+                    _state.update {
+                        it.copy(
+                            sessionId = preferredSessionId,
+                            items = emptyList(),
+                            planSteps = emptyList(),
+                            usedTokens = null,
+                            maxTokens = null,
+                        )
+                    }
                     nextClient.loadSession(preferredSessionId, _state.value.cwd)
                     preferredSessionId
                 } else {
-                    nextClient.newSession(_state.value.cwd)
+                    val freshId = nextClient.newSession(_state.value.cwd)
+                    _state.update {
+                        it.copy(
+                            sessionId = freshId,
+                            items = emptyList(),
+                            planSteps = emptyList(),
+                            usedTokens = null,
+                            maxTokens = null,
+                        )
+                    }
+                    freshId
                 }
                 val updatedSessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(sessions)
 
@@ -609,25 +628,52 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun selectSession(session: SessionInfo) {
         val activeClient = client ?: return
+        val previousState = _state.value
+        val targetCwd = session.cwd ?: previousState.cwd
+
+        // Switch sessionId and clear timeline BEFORE calling loadSession, because ACP replays
+        // all historical session/update chunks while loadSession is in flight.
+        voice.stopSpeaking()
+        _state.update {
+            it.copy(
+                sessionId = session.id,
+                cwd = targetCwd,
+                items = emptyList(),
+                planSteps = emptyList(),
+                usedTokens = null,
+                maxTokens = null,
+                isGenerating = false,
+                activityLabel = "Loading session…",
+            )
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                activeClient.loadSession(session.id, session.cwd ?: _state.value.cwd)
+                activeClient.loadSession(session.id, targetCwd)
                 persistConnection(
                     url = _state.value.url,
                     hostName = _state.value.hostName,
-                    cwd = session.cwd ?: _state.value.cwd,
+                    cwd = targetCwd,
                     token = _state.value.token,
                     sessionId = session.id,
                 )
+                _state.value.activeAgentId?.let { agentId ->
+                    prefs.edit().putString("session_id_$agentId", session.id).apply()
+                }
+                _state.update { it.copy(activityLabel = null) }
+            }.onFailure { err ->
                 _state.update {
                     it.copy(
-                        sessionId = session.id,
-                        items = emptyList(),
-                        planSteps = emptyList(),
+                        sessionId = previousState.sessionId,
+                        cwd = previousState.cwd,
+                        items = previousState.items,
+                        planSteps = previousState.planSteps,
+                        usedTokens = previousState.usedTokens,
+                        maxTokens = previousState.maxTokens,
+                        activityLabel = null,
+                        bannerMessage = "Failed to load session: ${err.message}",
                     )
                 }
-            }.onFailure { err ->
-                _state.update { it.copy(bannerMessage = "Failed to load session: ${err.message}") }
             }
         }
     }
@@ -745,6 +791,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun matchesActiveSession(eventSessionId: String): Boolean {
+        val current = _state.value.sessionId
+        return current == null || eventSessionId.isBlank() || current == eventSessionId
+    }
+
     private fun handleEvent(epoch: Long, event: RedstartEvent) {
         if (epoch != connectionEpoch) return
         when (event) {
@@ -782,6 +833,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.UserTextDelta -> {
+                if (!matchesActiveSession(event.sessionId)) return
                 _state.update { current ->
                     val list = current.items.toMutableList()
                     val last = list.lastOrNull()
@@ -800,6 +852,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.TextDelta -> {
+                if (!matchesActiveSession(event.sessionId)) return
                 val shouldSpeak = _state.value.isGenerating && _state.value.voiceRepliesEnabled
                 if (shouldSpeak) {
                     voice.appendResponseChunk(event.text)
@@ -825,6 +878,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.ThoughtDelta -> {
+                if (!matchesActiveSession(event.sessionId)) return
                 _state.update { current ->
                     val list = current.items.toMutableList()
                     val last = list.lastOrNull()
@@ -847,6 +901,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.ToolCall -> {
+                if (!matchesActiveSession(event.sessionId)) return
                 _state.update { current ->
                     val list = current.items.toMutableList()
                     val idx = list.indexOfFirst {
@@ -876,9 +931,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.PlanUpdate -> {
+                if (!matchesActiveSession(event.sessionId)) return
                 _state.update { it.copy(planSteps = event.steps) }
             }
             is RedstartEvent.AvailableCommands -> {
+                if (!matchesActiveSession(event.sessionId)) return
                 _state.update { it.copy(slashCommands = event.commands) }
             }
             is RedstartEvent.ConfigOptionsUpdated -> {
