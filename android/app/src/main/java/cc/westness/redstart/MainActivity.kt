@@ -19,10 +19,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -45,6 +41,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
@@ -77,16 +74,18 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import cc.westness.redstart.ui.theme.RedstartTheme
@@ -352,29 +351,37 @@ fun RedstartApp(
                                 },
                                 selected = session.id == state.sessionId,
                                 badge = {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        IconButton(
-                                            onClick = {
-                                                vm.forkSession(session)
-                                                scope.launch { drawerState.close() }
-                                            },
-                                            modifier = Modifier.size(28.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.CallSplit,
-                                                contentDescription = "Fork session",
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { vm.closeSession(session) },
-                                            modifier = Modifier.size(28.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Close session",
-                                                modifier = Modifier.size(16.dp),
-                                            )
+                                    val canFork = state.agentCapabilities?.forkSession == true
+                                    val canClose = state.agentCapabilities?.closeSession == true
+                                    if (canFork || canClose) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            if (canFork) {
+                                                IconButton(
+                                                    onClick = {
+                                                        vm.forkSession(session)
+                                                        scope.launch { drawerState.close() }
+                                                    },
+                                                    modifier = Modifier.size(28.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.CallSplit,
+                                                        contentDescription = "Fork session",
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (canClose) {
+                                                IconButton(
+                                                    onClick = { vm.closeSession(session) },
+                                                    modifier = Modifier.size(28.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Close session",
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 },
@@ -736,7 +743,7 @@ fun RedstartApp(
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                             Text(
-                                text = "Hold the mic bubble to talk, or type below.",
+                                text = "Hold the mic button to talk, or type below.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 12.dp),
@@ -746,7 +753,7 @@ fun RedstartApp(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 8.dp),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                         ) {
                             if (hiddenCount > 0) {
@@ -773,65 +780,6 @@ fun RedstartApp(
                             }
                         }
                     }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = canSend && promptInput.isBlank(),
-                        enter = scaleIn() + fadeIn(),
-                        exit = scaleOut() + fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 4.dp, bottom = 8.dp),
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            border = if (state.isListening) {
-                                BorderStroke(4.dp, MaterialTheme.colorScheme.primaryContainer)
-                            } else {
-                                null
-                            },
-                            tonalElevation = if (state.isListening) 8.dp else 4.dp,
-                            shadowElevation = if (state.isListening) 14.dp else 8.dp,
-                            modifier = Modifier
-                                .size(74.dp)
-                                .scale(pttScale)
-                                .pointerInput(canSend, state.sessionId) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
-                                        if (!canSend) return@awaitEachGesture
-                                        val hasMic = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO,
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (!hasMic) {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                            waitForUpOrCancellation()
-                                            return@awaitEachGesture
-                                        }
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        vm.startPushToTalk(
-                                            draftPrefix = promptInput,
-                                            onSent = { promptInput = "" },
-                                        )
-                                        val up = waitForUpOrCancellation()
-                                        if (up != null) {
-                                            vm.stopPushToTalk()
-                                        } else {
-                                            vm.cancelPushToTalk()
-                                        }
-                                    }
-                                },
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Mic,
-                                    contentDescription = "Hold to talk",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(32.dp),
-                                )
-                            }
-                        }
-                    }
                 }
 
                 if (state.isGenerating) {
@@ -840,14 +788,6 @@ fun RedstartApp(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-
-                TuiStatusStrip(
-                    activityLabel = state.activityLabel ?: if (state.isSpeaking) "Speaking…" else null,
-                    configOptions = state.configOptions,
-                    usedTokens = state.usedTokens,
-                    maxTokens = state.maxTokens,
-                    onSelectConfig = { activeConfigSheet = it },
-                )
 
                 activeConfigSheet?.let { opt ->
                     ConfigOptionBottomSheet(
@@ -974,138 +914,245 @@ fun RedstartApp(
                     }
                 }
 
-                if (state.pendingImages.isNotEmpty()) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                val statusActivity = state.activityLabel ?: if (state.isSpeaking) "Speaking…" else null
+                val hasStatusStrip = statusActivity != null || state.configOptions.isNotEmpty() || state.usedTokens != null
+                val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
+
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        items(state.pendingImages, key = { it.id }) { img ->
-                            val bmp = remember(img.id) {
-                                BitmapFactory.decodeByteArray(img.previewBytes, 0, img.previewBytes.size)
-                            }
-                            Box(modifier = Modifier.size(62.dp)) {
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = img.label,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(MaterialTheme.shapes.small),
-                                    )
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(2.dp)
-                                        .size(20.dp)
-                                        .clickable { vm.removePendingImage(img.id) },
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Remove image",
-                                            modifier = Modifier.size(13.dp),
-                                        )
+                        if (hasStatusStrip) {
+                            TuiStatusStrip(
+                                activityLabel = statusActivity,
+                                configOptions = state.configOptions,
+                                usedTokens = state.usedTokens,
+                                maxTokens = state.maxTokens,
+                                onSelectConfig = { activeConfigSheet = it },
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
+                        }
+
+                        if (state.pendingImages.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(state.pendingImages, key = { it.id }) { img ->
+                                    val bmp = remember(img.id) {
+                                        BitmapFactory.decodeByteArray(img.previewBytes, 0, img.previewBytes.size)
+                                    }
+                                    Box(modifier = Modifier.size(62.dp)) {
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = img.label,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(MaterialTheme.shapes.small),
+                                            )
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(2.dp)
+                                                .size(20.dp)
+                                                .clickable { vm.removePendingImage(img.id) },
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "Remove image",
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                }
 
-                if (state.pendingResources.isNotEmpty()) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(state.pendingResources, key = { it.uri }) { res ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                shape = MaterialTheme.shapes.small,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        if (state.pendingResources.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "🔗 ${res.name ?: res.uri}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Remove link",
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clickable { vm.removePendingResource(res.uri) },
-                                    )
+                                items(state.pendingResources, key = { it.uri }) { res ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                        shape = MaterialTheme.shapes.small,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "🔗 ${res.name ?: res.uri}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Remove link",
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { vm.removePendingResource(res.uri) },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = promptInput,
-                        onValueChange = { promptInput = it },
-                        leadingIcon = {
-                            IconButton(
-                                onClick = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (state.agentCapabilities?.imagePrompt != false) {
+                                IconButton(
+                                    onClick = {
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Image,
+                                        contentDescription = "Attach image",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+
+                            TextField(
+                                value = promptInput,
+                                onValueChange = { promptInput = it },
+                                maxLines = 4,
+                                placeholder = {
+                                    Text(
+                                        if (state.isGenerating) {
+                                            "Steer or interrupt…"
+                                        } else {
+                                            "Message or /command…"
+                                        },
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                     )
                                 },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Image,
-                                    contentDescription = "Attach image",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    disabledContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    disabledIndicatorColor = Color.Transparent,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            when {
+                                promptInput.isNotBlank() || hasAttachments -> {
+                                    FilledIconButton(
+                                        enabled = canSend,
+                                        onClick = {
+                                            vm.sendPrompt(promptInput)
+                                            promptInput = ""
+                                        },
+                                        modifier = Modifier.size(46.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = if (state.isGenerating) "Interrupt and steer" else "Send",
+                                        )
+                                    }
+                                }
+                                state.isGenerating -> {
+                                    FilledIconButton(
+                                        onClick = vm::cancelActiveTurn,
+                                        colors = IconButtonDefaults.filledIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                        ),
+                                        modifier = Modifier.size(46.dp),
+                                    ) {
+                                        Icon(Icons.Default.Stop, contentDescription = "Stop turn")
+                                    }
+                                }
+                                else -> {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (canSend) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                        border = if (state.isListening) {
+                                            BorderStroke(3.dp, MaterialTheme.colorScheme.primaryContainer)
+                                        } else {
+                                            null
+                                        },
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .scale(pttScale)
+                                            .pointerInput(canSend, state.sessionId) {
+                                                awaitEachGesture {
+                                                    awaitFirstDown(requireUnconsumed = false)
+                                                    if (!canSend) return@awaitEachGesture
+                                                    val hasMic = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.RECORD_AUDIO,
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    if (!hasMic) {
+                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                        waitForUpOrCancellation()
+                                                        return@awaitEachGesture
+                                                    }
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    vm.startPushToTalk(
+                                                        draftPrefix = promptInput,
+                                                        onSent = { promptInput = "" },
+                                                    )
+                                                    val up = waitForUpOrCancellation()
+                                                    if (up != null) {
+                                                        vm.stopPushToTalk()
+                                                    } else {
+                                                        vm.cancelPushToTalk()
+                                                    }
+                                                }
+                                            },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Mic,
+                                                contentDescription = "Hold to talk",
+                                                tint = if (canSend) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        },
-                        placeholder = {
-                            Text(
-                                if (state.isGenerating) {
-                                    "Steer or interrupt…"
-                                } else {
-                                    "Send a prompt or /command…"
-                                },
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
-                    if (state.isGenerating && promptInput.isBlank() && !hasAttachments) {
-                        FilledIconButton(
-                            onClick = vm::cancelActiveTurn,
-                            modifier = Modifier.size(50.dp),
-                        ) {
-                            Icon(Icons.Default.Stop, contentDescription = "Stop turn")
-                        }
-                    } else {
-                        FilledIconButton(
-                            enabled = canSend && (promptInput.isNotBlank() || hasAttachments),
-                            onClick = {
-                                vm.sendPrompt(promptInput)
-                                promptInput = ""
-                            },
-                            modifier = Modifier.size(50.dp),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = if (state.isGenerating) "Interrupt and steer" else "Send",
-                            )
                         }
                     }
                 }

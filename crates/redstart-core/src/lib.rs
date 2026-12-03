@@ -8,9 +8,9 @@ use redstart_protocol::{
     build_close_session_request, build_fork_session_request, build_initialize_request,
     build_list_sessions_request, build_permission_response, build_ping_request,
     build_prompt_request_full, build_resume_session_request, build_session_lifecycle_request,
-    build_set_config_option_request, parse_agent_info, parse_available_commands,
-    parse_config_options, parse_context_usage, parse_permission_request, parse_plan_update,
-    parse_session_info_update, parse_session_list, parse_session_text_delta,
+    build_set_config_option_request, format_rpc_error, parse_agent_capabilities, parse_agent_info,
+    parse_available_commands, parse_config_options, parse_context_usage, parse_permission_request,
+    parse_plan_update, parse_session_info_update, parse_session_list, parse_session_text_delta,
     parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
@@ -106,6 +106,20 @@ pub struct McpServerConfig {
     pub url: String,
 }
 
+/// Capabilities advertised by the connected ACP agent during `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct AgentCapabilitiesInfo {
+    pub load_session: bool,
+    pub list_sessions: bool,
+    pub resume_session: bool,
+    pub fork_session: bool,
+    pub close_session: bool,
+    pub image_prompt: bool,
+    pub audio_prompt: bool,
+    pub embedded_context: bool,
+}
+
 /// A slash command advertised by the connected ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SlashCommandInfo {
@@ -157,6 +171,9 @@ pub enum RedstartEvent {
     AgentInitialized {
         name: String,
         version: String,
+    },
+    AgentCapabilitiesUpdated {
+        capabilities: AgentCapabilitiesInfo,
     },
     UserTextDelta {
         session_id: String,
@@ -388,6 +405,20 @@ impl RedstartClient {
                 version: info.version,
             });
         }
+        let caps = parse_agent_capabilities(&resp);
+        self.listener
+            .on_event(RedstartEvent::AgentCapabilitiesUpdated {
+                capabilities: AgentCapabilitiesInfo {
+                    load_session: caps.load_session,
+                    list_sessions: caps.list_sessions,
+                    resume_session: caps.resume_session,
+                    fork_session: caps.fork_session,
+                    close_session: caps.close_session,
+                    image_prompt: caps.image_prompt,
+                    audio_prompt: caps.audio_prompt,
+                    embedded_context: caps.embedded_context,
+                },
+            });
         Ok(resp.to_string())
     }
 
@@ -737,7 +768,7 @@ impl RedstartClient {
         let value = resp_rx.await.map_err(|_| RedstartError::NotConnected)??;
         if let Some(err) = value.get("error") {
             return Err(RedstartError::RequestFailed {
-                reason: err.to_string(),
+                reason: format_rpc_error(err),
             });
         }
         Ok(value)

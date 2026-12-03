@@ -104,16 +104,17 @@ fun TuiStatusStrip(
                 val currentLabel = opt.options
                     .firstOrNull { it.value == opt.currentValue }
                     ?.name ?: opt.currentValue
+                val chipLabel = formatConfigChipLabel(opt.name, currentLabel)
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                     shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
                     modifier = Modifier.clickable(enabled = opt.options.size > 1) {
                         onSelectConfig(opt)
                     },
                 ) {
                     Text(
-                        text = if (opt.options.size > 1) "$currentLabel ▾" else currentLabel,
+                        text = if (opt.options.size > 1) "$chipLabel ▾" else chipLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -630,6 +631,24 @@ internal fun ConnectionSettingsContent(
                 }
             }
         }
+    }
+}
+
+private fun formatConfigChipLabel(optionName: String, currentValue: String): String {
+    val ambiguous = setOf(
+        "auto", "off", "on", "default", "low", "medium", "high", "none", "ask", "allow", "deny", "enabled", "disabled",
+    )
+    if (currentValue.trim().lowercase() !in ambiguous) return currentValue
+    val shortName = optionName
+        .replace("Reasoning ", "", ignoreCase = true)
+        .replace("Thinking ", "", ignoreCase = true)
+        .replace("Approval ", "", ignoreCase = true)
+        .trim()
+        .ifBlank { optionName.trim() }
+    return if (shortName.isNotEmpty() && !shortName.equals(currentValue, ignoreCase = true)) {
+        "$shortName: $currentValue"
+    } else {
+        currentValue
     }
 }
 

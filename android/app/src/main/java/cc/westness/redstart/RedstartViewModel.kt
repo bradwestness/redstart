@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import uniffi.redstart_core.AgentCapabilitiesInfo
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.ConnectionState
 import uniffi.redstart_core.McpServerConfig
@@ -28,6 +29,7 @@ import uniffi.redstart_core.PromptResourceAttachment
 import uniffi.redstart_core.RedstartClient
 import uniffi.redstart_core.RedstartEvent
 import uniffi.redstart_core.RedstartEventListener
+import uniffi.redstart_core.RedstartException
 import uniffi.redstart_core.SessionInfo
 import uniffi.redstart_core.SlashCommandInfo
 import uniffi.redstart_core.parsePairingUri
@@ -94,6 +96,7 @@ data class RedstartUiState(
     val activityLabel: String? = null,
     val availableAgents: List<BridgeAgentInfo> = emptyList(),
     val activeAgentId: String? = null,
+    val agentCapabilities: AgentCapabilitiesInfo? = null,
     val configOptions: List<ConfigOptionInfo> = emptyList(),
     val usedTokens: ULong? = null,
     val maxTokens: ULong? = null,
@@ -550,6 +553,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 hostName = hostName,
                 connectionState = if (isAutoReconnect) "Reconnecting…" else "Connecting…",
                 showConnectionEditor = if (isAutoReconnect) it.showConnectionEditor else false,
+                agentCapabilities = if (isAutoReconnect) it.agentCapabilities else null,
                 bannerMessage = null,
                 errorDialogMessage = if (isAutoReconnect) null else it.errorDialogMessage,
             )
@@ -832,7 +836,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         usedTokens = previousState.usedTokens,
                         maxTokens = previousState.maxTokens,
                         activityLabel = null,
-                        bannerMessage = "Failed to load session: ${err.message}",
+                        bannerMessage = "Failed to load session: ${formatError(err)}",
                     )
                 }
             }
@@ -862,7 +866,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }.onFailure { err ->
-                _state.update { it.copy(bannerMessage = "Failed to create session: ${err.message}") }
+                _state.update { it.copy(bannerMessage = "Failed to create session: ${formatError(err)}") }
             }
         }
     }
@@ -894,7 +898,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }.onFailure { err ->
-                _state.update { it.copy(bannerMessage = "Fork not supported or failed: ${err.message}") }
+                _state.update { it.copy(bannerMessage = "Couldn't fork session: ${formatError(err)}") }
             }
         }
     }
@@ -906,7 +910,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 activeClient.closeSession(session.id)
             }.onFailure { err ->
-                _state.update { it.copy(bannerMessage = "Failed to close session: ${err.message}") }
+                _state.update { it.copy(bannerMessage = "Couldn't close session: ${formatError(err)}") }
                 return@launch
             }
             val remaining = _state.value.sessions.filterNot { it.id == session.id }
@@ -1201,6 +1205,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            is RedstartEvent.AgentCapabilitiesUpdated -> {
+                _state.update { it.copy(agentCapabilities = event.capabilities) }
+            }
             is RedstartEvent.UserTextDelta -> {
                 if (!matchesActiveSession(event.sessionId)) return
                 mutateTimeline(
@@ -1415,5 +1422,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.RawNotification -> Unit
         }
+    }
+
+    private fun formatError(err: Throwable): String = when (err) {
+        is RedstartException.RequestFailed -> err.reason
+        is RedstartException.ConnectionFailed -> err.reason
+        is RedstartException.InvalidUrl -> err.reason
+        is RedstartException.NotConnected -> "Not connected to bridge"
+        else -> err.message ?: "Unknown error"
     }
 }

@@ -8,6 +8,20 @@ pub struct AgentInfo {
     pub version: String,
 }
 
+/// Capabilities advertised by an ACP agent in `initialize.result.agentCapabilities`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct AgentCapabilities {
+    pub load_session: bool,
+    pub list_sessions: bool,
+    pub resume_session: bool,
+    pub fork_session: bool,
+    pub close_session: bool,
+    pub image_prompt: bool,
+    pub audio_prompt: bool,
+    pub embedded_context: bool,
+}
+
 /// Summary of an ACP session returned by `session/list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
@@ -205,7 +219,9 @@ pub fn build_initialize_request(id: u64, client_name: &str, client_version: &str
         "method": "initialize",
         "params": {
             "protocolVersion": 1,
-            "clientCapabilities": {},
+            "clientCapabilities": {
+                "terminal": true
+            },
             "clientInfo": {
                 "name": client_name,
                 "version": client_version
@@ -622,6 +638,57 @@ pub fn parse_agent_info(response: &Value) -> Option<AgentInfo> {
         .unwrap_or("unknown")
         .to_owned();
     Some(AgentInfo { name, version })
+}
+
+fn capability_enabled(parent: Option<&Value>, key: &str) -> bool {
+    match parent.and_then(|obj| obj.get(key)) {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Object(_)) => true,
+        _ => false,
+    }
+}
+
+/// Extracts `AgentCapabilities` from an ACP `initialize` JSON-RPC response payload.
+#[must_use]
+pub fn parse_agent_capabilities(response: &Value) -> AgentCapabilities {
+    let caps = response
+        .get("result")
+        .and_then(|r| r.get("agentCapabilities"));
+    let session_caps = caps.and_then(|c| c.get("sessionCapabilities"));
+    let prompt_caps = caps.and_then(|c| c.get("promptCapabilities"));
+    AgentCapabilities {
+        load_session: capability_enabled(caps, "loadSession"),
+        list_sessions: capability_enabled(session_caps, "list"),
+        resume_session: capability_enabled(session_caps, "resume"),
+        fork_session: capability_enabled(session_caps, "fork"),
+        close_session: capability_enabled(session_caps, "close"),
+        image_prompt: capability_enabled(prompt_caps, "image"),
+        audio_prompt: capability_enabled(prompt_caps, "audio"),
+        embedded_context: capability_enabled(prompt_caps, "embeddedContext"),
+    }
+}
+
+/// Formats a JSON-RPC 2.0 `error` object into a concise, human-readable message.
+#[must_use]
+pub fn format_rpc_error(err: &Value) -> String {
+    let code = err.get("code").and_then(Value::as_i64);
+    let method = err
+        .get("data")
+        .and_then(|d| d.get("method"))
+        .and_then(Value::as_str);
+    if code == Some(-32601) {
+        return match method {
+            Some(m) => format!("Not supported by this agent ({m})"),
+            None => "Method not supported by this agent".to_owned(),
+        };
+    }
+    if let Some(msg) = err.get("message").and_then(Value::as_str) {
+        let cleaned = msg.replace("\\\"", "\"").trim().to_owned();
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    err.to_string()
 }
 
 /// Extracts user prompt text delta from `user_message_chunk` (emitted during `session/load` replay).
@@ -1243,6 +1310,48 @@ mod tests {
         assert_eq!(
             parse_stop_reason(&json!({"result": {"stopReason": "max_tokens"}})).as_deref(),
             Some("max_tokens")
+        );
+    }
+
+    #[test]
+    fn parses_agent_capabilities_and_formats_rpc_errors() {
+        let init_resp = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": {
+                        "list": {},
+                        "resume": {},
+                        "fork": null
+                    },
+                    "promptCapabilities": {
+                        "image": true,
+                        "audio": false,
+                        "embeddedContext": true
+                    }
+                }
+            }
+        });
+        let caps = parse_agent_capabilities(&init_resp);
+        assert!(caps.load_session);
+        assert!(caps.list_sessions);
+        assert!(caps.resume_session);
+        assert!(!caps.fork_session);
+        assert!(!caps.close_session);
+        assert!(caps.image_prompt);
+        assert!(!caps.audio_prompt);
+        assert!(caps.embedded_context);
+
+        let err = json!({
+            "code": -32601,
+            "data": { "method": "session/close" },
+            "message": "\"Method not found\": session/close"
+        });
+        assert_eq!(
+            format_rpc_error(&err),
+            "Not supported by this agent (session/close)"
         );
     }
 }

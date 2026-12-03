@@ -196,10 +196,7 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
                         val chevron = if (showThought) "▾" else "▸"
                         val thoughtLabel = when {
                             item.thoughtDurationMs != null -> "$chevron Thought for ${formatCompactDuration(item.thoughtDurationMs)}"
-                            item.body.isNotBlank() || item.stats != null -> {
-                                val estTok = (item.thought.length / 4).coerceAtLeast(1)
-                                "$chevron Thought (~$estTok tok)"
-                            }
+                            item.body.isNotBlank() || item.stats != null -> "$chevron Thought"
                             else -> "$chevron Thinking…"
                         }
                         Text(
