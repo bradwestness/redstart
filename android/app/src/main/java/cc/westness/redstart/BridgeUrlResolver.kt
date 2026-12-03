@@ -32,7 +32,11 @@ object BridgeUrlResolver {
         }.getOrDefault(currentWsUrl)
     }
 
-    fun candidateAgentsHttpUrls(wsUrl: String): List<String> {
+    fun candidateAgentsHttpUrls(wsUrl: String): List<String> =
+        candidateHttpEndpoints(wsUrl, "/agents")
+
+    fun candidateHttpEndpoints(wsUrl: String, endpointPath: String): List<String> {
+        val cleanEndpoint = if (endpointPath.startsWith("/")) endpointPath else "/$endpointPath"
         return runCatching {
             val uri = URI(wsUrl)
             val httpScheme = when (uri.scheme?.lowercase()) {
@@ -49,8 +53,8 @@ object BridgeUrlResolver {
             }
             val strippedRoot = acpRoot.removeSuffix("/acp")
             listOf(
-                URI(httpScheme, uri.userInfo, uri.host, uri.port, "$acpRoot/agents", null, null).toString(),
-                URI(httpScheme, uri.userInfo, uri.host, uri.port, "$strippedRoot/agents", null, null).toString(),
+                URI(httpScheme, uri.userInfo, uri.host, uri.port, "$acpRoot$cleanEndpoint", null, null).toString(),
+                URI(httpScheme, uri.userInfo, uri.host, uri.port, "$strippedRoot$cleanEndpoint", null, null).toString(),
             ).distinct()
         }.getOrDefault(emptyList())
     }

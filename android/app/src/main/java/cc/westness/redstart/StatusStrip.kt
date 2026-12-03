@@ -74,8 +74,10 @@ fun TuiStatusStrip(
     maxTokens: ULong?,
     onSelectConfig: (ConfigOptionInfo) -> Unit,
     modifier: Modifier = Modifier,
+    gitBranchLabel: String? = null,
+    onOpenWorkspace: (() -> Unit)? = null,
 ) {
-    if (activityLabel == null && configOptions.isEmpty() && usedTokens == null) return
+    if (activityLabel == null && configOptions.isEmpty() && usedTokens == null && gitBranchLabel == null) return
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -118,6 +120,33 @@ fun TuiStatusStrip(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (gitBranchLabel != null && onOpenWorkspace != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                    modifier = Modifier.clickable(onClick = onOpenWorkspace),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.CallSplit,
+                            contentDescription = "Open workspace",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = gitBranchLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             configOptions.forEach { opt ->
                 val currentLabel = opt.options
                     .firstOrNull { it.value == opt.currentValue }

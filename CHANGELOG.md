@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Workspace & Host Inspector (`redstart-bridge`, `android/`):**
+  - Added authenticated bridge endpoints `/workspace/git`, `/workspace/diff`, `/workspace/files`, `/workspace/file`, and `/host/stats` (with `/acp/*` aliases and strict path-traversal containment) in `crates/redstart-bridge/src/workspace.rs`.
+  - Added the tabbed **Workspace** bottom sheet (`Changes`, `Files`, `Host`) in Android with syntax-highlighted diff & file previews, one-tap **"Ask"** (`resource_link`) attachment into the composer, live workstation CPU/RAM/disk/GPU telemetry, a clickable git branch pill in the status strip, and a TopAppBar Workspace button.
 - **Wave 4 — Android System Integration, Quick Settings Tile, Transcript Export & Theme-Aware Syntax Highlighting (`android/`):**
   - Added the **Redstart Voice** Android Quick Settings tile (`RedstartVoiceTileService.kt`) and static launcher app shortcuts (**Voice Prompt** & **New Session** via `res/xml/shortcuts.xml`) for one-tap voice entry from the notification shade or home screen.
   - Added one-tap Markdown transcript export/share (`TranscriptExporter.kt`) right in the TopAppBar (`Share` icon) and subtle haptic cues on turn completion and permission prompts.

@@ -57,6 +57,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
@@ -300,6 +301,8 @@ fun RedstartApp(
     var sessionActionsTarget by remember { mutableStateOf<uniffi.redstart_core.SessionInfo?>(null) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showSessionAudioSheet by remember { mutableStateOf(false) }
+    var showWorkspaceSheet by remember { mutableStateOf(false) }
+    var workspaceInitialTab by remember { mutableStateOf(0) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     val appVersion = remember(context) {
@@ -821,6 +824,26 @@ fun RedstartApp(
                         }
                     },
                     actions = {
+                        if (state.isConnected) {
+                            val hasDirty = (state.gitStatus?.files?.size ?: 0) > 0
+                            IconButton(
+                                onClick = {
+                                    workspaceInitialTab = 0
+                                    vm.refreshWorkspace()
+                                    showWorkspaceSheet = true
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FolderOpen,
+                                    contentDescription = "Workspace & host inspector",
+                                    tint = if (hasDirty) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
                         if (state.items.isNotEmpty()) {
                             IconButton(
                                 onClick = {
@@ -1098,6 +1121,26 @@ fun RedstartApp(
                     )
                 }
 
+                if (showWorkspaceSheet) {
+                    WorkspaceInspectorBottomSheet(
+                        cwd = state.cwd,
+                        gitStatus = state.gitStatus,
+                        files = state.workspaceFiles,
+                        fileQuery = state.workspaceFileQuery,
+                        hostStats = state.hostStats,
+                        activePreview = state.activeFilePreview,
+                        isLoading = state.workspaceLoading,
+                        initialTab = workspaceInitialTab,
+                        onRefresh = vm::refreshWorkspace,
+                        onSearchFiles = vm::searchWorkspaceFiles,
+                        onOpenDiff = vm::openGitDiff,
+                        onOpenFile = vm::openWorkspaceFile,
+                        onClosePreview = vm::closeFilePreview,
+                        onAttachFile = vm::attachWorkspaceFileToPrompt,
+                        onDismiss = { showWorkspaceSheet = false },
+                    )
+                }
+
                 if (showSessionAudioSheet) {
                     SessionAudioBottomSheet(
                         voiceRepliesEnabled = state.voiceRepliesEnabled,
@@ -1274,7 +1317,13 @@ fun RedstartApp(
                 }
 
                 val statusActivity = state.activityLabel ?: if (state.isSpeaking) "Speaking…" else null
-                val hasStatusStrip = statusActivity != null || state.configOptions.isNotEmpty() || state.usedTokens != null
+                val gitBranchChip = state.gitStatus?.takeIf { it.isRepo && !it.branch.isNullOrBlank() }?.let { g ->
+                    if (g.files.isNotEmpty()) "${g.branch}* ${g.files.size}" else g.branch
+                }
+                val hasStatusStrip = statusActivity != null ||
+                    state.configOptions.isNotEmpty() ||
+                    state.usedTokens != null ||
+                    gitBranchChip != null
                 val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
 
                 Surface(
@@ -1302,6 +1351,12 @@ fun RedstartApp(
                                     usedTokens = state.usedTokens,
                                     maxTokens = state.maxTokens,
                                     onSelectConfig = { activeConfigSheet = it },
+                                    gitBranchLabel = gitBranchChip,
+                                    onOpenWorkspace = {
+                                        workspaceInitialTab = 0
+                                        vm.refreshWorkspace()
+                                        showWorkspaceSheet = true
+                                    },
                                 )
                                 HorizontalDivider(
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),

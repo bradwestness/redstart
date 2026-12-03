@@ -1,0 +1,199 @@
+package cc.westness.redstart
+
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+data class GitFileChangeUi(
+    val path: String,
+    val status: String,
+    val staged: Boolean,
+    val added: Int,
+    val removed: Int,
+)
+
+data class GitStatusUi(
+    val isRepo: Boolean = false,
+    val branch: String? = null,
+    val ahead: Int = 0,
+    val behind: Int = 0,
+    val files: List<GitFileChangeUi> = emptyList(),
+)
+
+data class GpuStatsUi(
+    val name: String,
+    val tempC: Int?,
+    val utilPct: Int?,
+    val memUsedMb: Long?,
+    val memTotalMb: Long?,
+)
+
+data class HostStatsUi(
+    val hostname: String,
+    val os: String,
+    val arch: String,
+    val uptimeSecs: Long?,
+    val loadAvg: List<Double>,
+    val cpuCores: Int,
+    val memUsedMb: Long?,
+    val memTotalMb: Long?,
+    val diskUsedGb: Double?,
+    val diskTotalGb: Double?,
+    val gpu: GpuStatsUi?,
+    val runningAgents: List<String>,
+)
+
+data class FilePreviewUi(
+    val path: String,
+    val content: String,
+    val isDiff: Boolean,
+    val truncated: Boolean,
+)
+
+/**
+ * Lightweight HTTP client querying `redstart-bridge`'s workspace and `/host/stats` endpoints.
+ */
+object WorkspaceClient {
+    fun fetchGitStatus(wsUrl: String, token: String?, cwd: String): GitStatusUi? {
+        val qs = "cwd=${enc(cwd)}"
+        val json = getJson(wsUrl, token, "/workspace/git", qs) ?: return null
+        val arr = json.optJSONArray("files")
+        val files = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val path = o.optString("path")
+                    if (path.isBlank()) continue
+                    add(
+                        GitFileChangeUi(
+                            path = path,
+                            status = o.optString("status", "M"),
+                            staged = o.optBoolean("staged", false),
+                            added = o.optInt("added", 0),
+                            removed = o.optInt("removed", 0),
+                        ),
+                    )
+                }
+            }
+        }
+        return GitStatusUi(
+            isRepo = json.optBoolean("is_repo", false),
+            branch = json.optString("branch").takeIf { it.isNotBlank() && it != "null" },
+            ahead = json.optInt("ahead", 0),
+            behind = json.optInt("behind", 0),
+            files = files,
+        )
+    }
+
+    fun fetchGitDiff(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? {
+        val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
+        val json = getJson(wsUrl, token, "/workspace/diff", qs) ?: return null
+        return FilePreviewUi(
+            path = json.optString("path", path),
+            content = json.optString("diff", ""),
+            isDiff = true,
+            truncated = json.optBoolean("truncated", false),
+        )
+    }
+
+    fun fetchFiles(wsUrl: String, token: String?, cwd: String, query: String): List<String>? {
+        val qs = buildString {
+            append("cwd=").append(enc(cwd))
+            if (query.isNotBlank()) {
+                append("&q=").append(enc(query.trim()))
+            }
+        }
+        val json = getJson(wsUrl, token, "/workspace/files", qs) ?: return null
+        val arr = json.optJSONArray("files") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+    }
+
+    fun fetchFileContent(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? {
+        val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
+        val json = getJson(wsUrl, token, "/workspace/file", qs) ?: return null
+        return FilePreviewUi(
+            path = json.optString("path", path),
+            content = json.optString("content", ""),
+            isDiff = false,
+            truncated = json.optBoolean("truncated", false),
+        )
+    }
+
+    fun fetchHostStats(wsUrl: String, token: String?, cwd: String): HostStatsUi? {
+        val qs = "cwd=${enc(cwd)}"
+        val json = getJson(wsUrl, token, "/host/stats", qs) ?: return null
+        val loadArr = json.optJSONArray("load_avg")
+        val loads = buildList {
+            if (loadArr != null) {
+                for (i in 0 until loadArr.length()) {
+                    add(loadArr.optDouble(i, 0.0))
+                }
+            }
+        }
+        val gpuObj = json.optJSONObject("gpu")
+        val gpu = gpuObj?.let { g ->
+            GpuStatsUi(
+                name = g.optString("name", "GPU"),
+                tempC = if (g.isNull("temp_c")) null else g.optInt("temp_c"),
+                utilPct = if (g.isNull("util_pct")) null else g.optInt("util_pct"),
+                memUsedMb = if (g.isNull("mem_used_mb")) null else g.optLong("mem_used_mb"),
+                memTotalMb = if (g.isNull("mem_total_mb")) null else g.optLong("mem_total_mb"),
+            )
+        }
+        val agentsArr = json.optJSONArray("running_agents")
+        val runningAgents = buildList {
+            if (agentsArr != null) {
+                for (i in 0 until agentsArr.length()) {
+                    agentsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+        return HostStatsUi(
+            hostname = json.optString("hostname", "workstation"),
+            os = json.optString("os", ""),
+            arch = json.optString("arch", ""),
+            uptimeSecs = if (json.isNull("uptime_secs")) null else json.optLong("uptime_secs"),
+            loadAvg = loads,
+            cpuCores = json.optInt("cpu_cores", 1),
+            memUsedMb = if (json.isNull("mem_used_mb")) null else json.optLong("mem_used_mb"),
+            memTotalMb = if (json.isNull("mem_total_mb")) null else json.optLong("mem_total_mb"),
+            diskUsedGb = if (json.isNull("disk_used_gb")) null else json.optDouble("disk_used_gb"),
+            diskTotalGb = if (json.isNull("disk_total_gb")) null else json.optDouble("disk_total_gb"),
+            gpu = gpu,
+            runningAgents = runningAgents,
+        )
+    }
+
+    private fun enc(raw: String): String = URLEncoder.encode(raw, "UTF-8")
+
+    private fun getJson(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONObject? {
+        for (base in BridgeUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
+            val parsed = runCatching {
+                val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3500
+                    readTimeout = 4500
+                    setRequestProperty("Accept", "application/json")
+                    if (!token.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    JSONObject(body)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+}

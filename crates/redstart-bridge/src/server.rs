@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -18,6 +19,10 @@ use tracing::{debug, info, warn};
 use crate::agent::AgentHandle;
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
+use crate::workspace::{
+    collect_host_stats, git_file_diff, git_status_summary, list_workspace_files,
+    read_workspace_file,
+};
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -47,8 +52,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ws", get(ws_default_handler))
         .route("/acp", get(ws_default_handler))
         .route("/acp/agents", get(agents_handler))
+        .route("/acp/workspace/git", get(workspace_git_handler))
+        .route("/acp/workspace/diff", get(workspace_diff_handler))
+        .route("/acp/workspace/files", get(workspace_files_handler))
+        .route("/acp/workspace/file", get(workspace_file_handler))
+        .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
         .route("/agents", get(agents_handler))
+        .route("/workspace/git", get(workspace_git_handler))
+        .route("/workspace/diff", get(workspace_diff_handler))
+        .route("/workspace/files", get(workspace_files_handler))
+        .route("/workspace/file", get(workspace_file_handler))
+        .route("/host/stats", get(host_stats_handler))
         .route("/healthz", get(health_handler))
         .route("/pair", get(pair_html_handler))
         .route("/pair.svg", get(pair_svg_handler))
@@ -111,6 +126,99 @@ async fn agents_handler(
     }
     let payload: AgentsResponse = state.registry.list_agents();
     Json(payload).into_response()
+}
+
+fn resolve_query_cwd(query: &HashMap<String, String>) -> PathBuf {
+    query
+        .get("cwd")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+async fn workspace_git_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    Json(git_status_summary(&cwd).await).into_response()
+}
+
+async fn workspace_diff_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let Some(path) = query.get("path").map(String::as_str) else {
+        return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
+    };
+    match git_file_diff(&cwd, path).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+    }
+}
+
+async fn workspace_files_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let needle = query.get("q").map(String::as_str);
+    let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok());
+    Json(list_workspace_files(&cwd, needle, limit).await).into_response()
+}
+
+async fn workspace_file_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let Some(path) = query.get("path").map(String::as_str) else {
+        return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
+    };
+    match read_workspace_file(&cwd, path).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+    }
+}
+
+async fn host_stats_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let running_agents = state
+        .registry
+        .list_agents()
+        .agents
+        .into_iter()
+        .filter(|a| a.running)
+        .map(|a| a.label)
+        .collect();
+    Json(collect_host_stats(&cwd, running_agents).await).into_response()
 }
 
 async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {

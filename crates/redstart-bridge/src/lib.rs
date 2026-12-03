@@ -5,3 +5,4 @@ pub mod pairing;
 pub mod registry;
 pub mod server;
 pub mod terminal;
+pub mod workspace;

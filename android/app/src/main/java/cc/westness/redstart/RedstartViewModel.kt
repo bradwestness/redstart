@@ -150,6 +150,12 @@ data class RedstartUiState(
     val selectedVoiceName: String? = null,
     val speechRate: Float = 1.05f,
     val speechPitch: Float = 1.0f,
+    val gitStatus: GitStatusUi? = null,
+    val workspaceFiles: List<String> = emptyList(),
+    val workspaceFileQuery: String = "",
+    val hostStats: HostStatsUi? = null,
+    val activeFilePreview: FilePreviewUi? = null,
+    val workspaceLoading: Boolean = false,
 )
 
 class RedstartViewModel(application: Application) : AndroidViewModel(application) {
@@ -905,6 +911,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 refreshAvailableAgents()
+                refreshWorkspace()
                 scheduleIdleBackgroundIndexing()
             }.onFailure { err ->
                 if (epoch != connectionEpoch) return@onFailure
@@ -976,6 +983,86 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 delay(1_500)
             }
+        }
+    }
+
+    fun refreshWorkspace() {
+        val s = _state.value
+        if (s.url.isBlank()) return
+        _state.update { it.copy(workspaceLoading = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val git = WorkspaceClient.fetchGitStatus(s.url, s.token, s.cwd)
+            val files = WorkspaceClient.fetchFiles(s.url, s.token, s.cwd, _state.value.workspaceFileQuery)
+            val host = WorkspaceClient.fetchHostStats(s.url, s.token, s.cwd)
+            _state.update {
+                it.copy(
+                    gitStatus = git ?: it.gitStatus,
+                    workspaceFiles = files ?: it.workspaceFiles,
+                    hostStats = host ?: it.hostStats,
+                    workspaceLoading = false,
+                )
+            }
+        }
+    }
+
+    fun searchWorkspaceFiles(query: String) {
+        _state.update { it.copy(workspaceFileQuery = query) }
+        val s = _state.value
+        if (s.url.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val files = WorkspaceClient.fetchFiles(s.url, s.token, s.cwd, query)
+            if (files != null) {
+                _state.update { it.copy(workspaceFiles = files) }
+            }
+        }
+    }
+
+    fun openGitDiff(path: String) {
+        val s = _state.value
+        if (s.url.isBlank()) return
+        _state.update { it.copy(workspaceLoading = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = WorkspaceClient.fetchGitDiff(s.url, s.token, s.cwd, path)
+            _state.update {
+                it.copy(
+                    activeFilePreview = preview,
+                    workspaceLoading = false,
+                )
+            }
+        }
+    }
+
+    fun openWorkspaceFile(path: String) {
+        val s = _state.value
+        if (s.url.isBlank()) return
+        _state.update { it.copy(workspaceLoading = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = WorkspaceClient.fetchFileContent(s.url, s.token, s.cwd, path)
+            _state.update {
+                it.copy(
+                    activeFilePreview = preview,
+                    workspaceLoading = false,
+                )
+            }
+        }
+    }
+
+    fun closeFilePreview() {
+        _state.update { it.copy(activeFilePreview = null) }
+    }
+
+    fun attachWorkspaceFileToPrompt(relPath: String) {
+        val cleanCwd = _state.value.cwd.trimEnd('/')
+        val uri = "file://$cleanCwd/$relPath"
+        val resource = PromptResourceAttachment(
+            uri = uri,
+            name = relPath,
+            mimeType = null,
+            text = null,
+        )
+        _state.update { cur ->
+            val deduped = (cur.pendingResources.filterNot { it.uri == uri } + resource).take(6)
+            cur.copy(pendingResources = deduped, activeFilePreview = null)
         }
     }
 
@@ -1137,6 +1224,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         activityLabel = null,
                     )
                 }
+                refreshWorkspace()
             }.onFailure { err ->
                 discardReplayBuffer()
                 _state.update {
@@ -1714,6 +1802,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 viewModelScope.launch(Dispatchers.IO) {
                     searchIndex.indexSession(sid, snapshot)
                 }
+                refreshWorkspace()
                 val reason = event.stopReason?.takeIf { it != "end_turn" }
                 _state.update { current ->
                     val list = current.items.toMutableList()
