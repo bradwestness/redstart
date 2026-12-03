@@ -168,12 +168,24 @@ const WEB_UI_CSS: &str = r#"
   --rs-surface: #111b2e;
   --rs-border: #1e293b;
   --rs-muted: #94a3b8;
+  --hl-kw: #ff7b72;
+  --hl-str: #a5d6ff;
+  --hl-num: #79c0ff;
+  --hl-cmt: #8b949e;
+  --hl-type: #ffa657;
+  --hl-fn: #d2a8ff;
 }
 [data-theme="light"] {
   --rs-bg: #f8fafc;
   --rs-surface: #ffffff;
   --rs-border: #e2e8f0;
   --rs-muted: #64748b;
+  --hl-kw: #cf222e;
+  --hl-str: #0a3069;
+  --hl-num: #0550ae;
+  --hl-cmt: #6e7781;
+  --hl-type: #953800;
+  --hl-fn: #8250df;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -257,8 +269,25 @@ html, body { height: 100%; height: 100dvh; margin: 0; padding: 0; background: va
   background: rgba(240, 90, 40, 0.08); display: flex; flex-direction: column; gap: 0.5rem;
 }
 .rs-agent-body { line-height: 1.55; }
-.rs-agent-body pre { overflow-x: auto; padding: 0.75rem; border-radius: 0.5rem; background: #09101d; color: #e2e8f0; border: 1px solid var(--rs-border); }
+.rs-agent-body pre { overflow-x: auto; padding: 0.75rem; border-radius: 0.5rem; background: #09101d; color: #e2e8f0; border: 1px solid var(--rs-border); margin: 0.45rem 0; }
 [data-theme="light"] .rs-agent-body pre { background: #f6f8fa; color: #24292f; }
+.rs-code-card { border: 1px solid var(--rs-border); border-radius: 0.55rem; overflow: hidden; margin: 0.5rem 0; background: #09101d; color: #e2e8f0; }
+[data-theme="light"] .rs-code-card { background: #f6f8fa; color: #24292f; }
+.rs-code-hdr { display: flex; align-items: center; justify-content: space-between; padding: 0.25rem 0.65rem; background: rgba(148, 163, 184, 0.1); border-bottom: 1px solid var(--rs-border); font-size: 0.74rem; color: var(--rs-muted); font-family: ui-monospace, monospace; }
+.rs-code-card pre { margin: 0; border: 0; border-radius: 0; padding: 0.65rem 0.75rem; background: transparent; font-size: 0.82rem; line-height: 1.45; }
+.hl-kw { color: var(--hl-kw); font-weight: 500; }
+.hl-str { color: var(--hl-str); }
+.hl-num { color: var(--hl-num); }
+.hl-cmt { color: var(--hl-cmt); font-style: italic; }
+.hl-type { color: var(--hl-type); }
+.hl-fn { color: var(--hl-fn); }
+.rs-diff-line { display: block; padding: 0 0.75rem; white-space: pre; }
+.rs-diff-line.add { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.rs-diff-line.del { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+.rs-diff-line.hunk { background: rgba(59, 130, 246, 0.16); color: #93c5fd; }
+[data-theme="light"] .rs-diff-line.add { background: #e6ffec; color: #1a7f37; }
+[data-theme="light"] .rs-diff-line.del { background: #ffebe9; color: #cf222e; }
+[data-theme="light"] .rs-diff-line.hunk { background: #ddf4ff; color: #0969da; }
 .rs-agent-body table { width: 100%; border-collapse: collapse; margin: 0.5rem 0; font-size: 0.85rem; }
 .rs-agent-body th, .rs-agent-body td { border: 1px solid var(--rs-border); padding: 0.35rem 0.6rem; }
 .rs-agent-body th { background: rgba(148, 163, 184, 0.12); font-weight: 600; }
@@ -452,6 +481,80 @@ const WEB_UI_JS: &str = r#"
     return s.split('|').map((c) => c.trim());
   }
 
+  const HL_KEYWORDS = new Set([
+    'fn','let','mut','pub','struct','enum','impl','trait','for','in','while','loop','if','else','match','return','use','mod','crate','async','await','const','static','type','where','ref','move','unsafe','self','Self','true','false','None','Some','Ok','Err',
+    'fun','val','var','class','object','interface','data','sealed','override','private','protected','internal','package','import','when','try','catch','finally','throw','null','this','super','suspend','companion',
+    'function','export','default','from','extends','new','typeof','instanceof','void','yield','switch','case','break','continue','undefined','boolean','number','string','any',
+    'def','lambda','with','as','pass','raise','except','elif','None','True','False','and','or','not','is','global','nonlocal',
+    'SELECT','FROM','WHERE','INSERT','INTO','VALUES','UPDATE','SET','DELETE','CREATE','TABLE','IF','NOT','EXISTS','ORDER','BY','LIMIT','JOIN','ON','PRIMARY','KEY','TEXT','INTEGER','DEFAULT',
+  ]);
+
+  function highlightLine(line) {
+    let out = '';
+    let i = 0;
+    const n = line.length;
+    while (i < n) {
+      const ch = line[i];
+      if ((ch === '/' && line[i + 1] === '/') || (ch === '#' && (i === 0 || /\s/.test(line[i - 1])))) {
+        out += `<span class="hl-cmt">${escapeHtml(line.slice(i))}</span>`;
+        break;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        let j = i + 1;
+        while (j < n && line[j] !== ch) { if (line[j] === '\\') j++; j++; }
+        if (j < n) j++;
+        out += `<span class="hl-str">${escapeHtml(line.slice(i, j))}</span>`;
+        i = j;
+        continue;
+      }
+      if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]))) {
+        let j = i;
+        while (j < n && /[0-9a-fA-FxXbBoO._]/.test(line[j])) j++;
+        out += `<span class="hl-num">${escapeHtml(line.slice(i, j))}</span>`;
+        i = j;
+        continue;
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        let j = i;
+        while (j < n && /[A-Za-z0-9_]/.test(line[j])) j++;
+        const word = line.slice(i, j);
+        if (HL_KEYWORDS.has(word)) out += `<span class="hl-kw">${escapeHtml(word)}</span>`;
+        else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) out += `<span class="hl-type">${escapeHtml(word)}</span>`;
+        else if (line[j] === '(') out += `<span class="hl-fn">${escapeHtml(word)}</span>`;
+        else out += escapeHtml(word);
+        i = j;
+        continue;
+      }
+      out += escapeHtml(ch);
+      i++;
+    }
+    return out;
+  }
+
+  function highlightDiffHtml(diff) {
+    return String(diff || '').split('\n').map((line) => {
+      let cls = '';
+      if (line.startsWith('+') && !line.startsWith('+++')) cls = 'add';
+      else if (line.startsWith('-') && !line.startsWith('---')) cls = 'del';
+      else if (line.startsWith('@@')) cls = 'hunk';
+      return `<span class="rs-diff-line ${cls}">${escapeHtml(line || ' ')}</span>`;
+    }).join('');
+  }
+
+  function renderCodeCard(lang, code) {
+    const cleanLang = (lang || '').trim().toLowerCase();
+    const isDiff = cleanLang === 'diff' || cleanLang === 'patch' || (/^---\s/m.test(code) && /^\+\+\+\s/m.test(code)) || /^@@\s/m.test(code);
+    const bodyHtml = isDiff
+      ? `<pre style="padding:0.45rem 0;">${highlightDiffHtml(code)}</pre>`
+      : `<pre><code>${code.split('\n').map(highlightLine).join('\n')}</code></pre>`;
+    const encoded = encodeURIComponent(code);
+    return `<div class="rs-code-card"><div class="rs-code-hdr"><span>${escapeHtml(cleanLang || (isDiff ? 'diff' : 'code'))}</span><button type="button" class="rs-mini-icon-btn rs-copy-code" data-code="${encoded}" title="Copy code">${lucideSvg('copy', 13)}</button></div>${bodyHtml}</div>`;
+  }
+
+  function isTableSep(line) {
+    return /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/.test((line || '').trim());
+  }
+
   function renderMarkdown(md) {
     const lines = String(md || '').split('\n');
     let html = '';
@@ -461,6 +564,7 @@ const WEB_UI_JS: &str = r#"
       const trimmed = line.trim();
       if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
         const fence = trimmed.startsWith('```') ? '```' : '~~~';
+        const lang = trimmed.slice(3).trim();
         const code = [];
         i++;
         while (i < lines.length && !lines[i].trimStart().startsWith(fence)) {
@@ -468,10 +572,10 @@ const WEB_UI_JS: &str = r#"
           i++;
         }
         if (i < lines.length) i++;
-        html += `<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`;
+        html += renderCodeCard(lang, code.join('\n'));
         continue;
       }
-      if (line.includes('|') && i + 1 < lines.length && /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/.test(lines[i + 1].trim())) {
+      if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const headers = splitTableCells(line);
         const aligns = splitTableCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : (c.endsWith(':') ? 'right' : 'left')));
         i += 2;
@@ -542,11 +646,24 @@ const WEB_UI_JS: &str = r#"
         continue;
       }
       const para = [];
-      while (i < lines.length && lines[i].trim() && !lines[i].trim().startsWith('```') && !lines[i].trim().startsWith('~~~') && !lines[i].trim().startsWith('>') && !/^#{1,6}\s+/.test(lines[i].trim())) {
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !lines[i].trim().startsWith('```') &&
+        !lines[i].trim().startsWith('~~~') &&
+        !lines[i].trim().startsWith('>') &&
+        !/^#{1,6}\s+/.test(lines[i].trim()) &&
+        !/^\s*[-*+]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i]) &&
+        !/^(?:[-*_]\s*){3,}$/.test(lines[i].trim()) &&
+        !(lines[i].includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]))
+      ) {
         para.push(renderInlineMd(lines[i]));
         i++;
       }
-      html += `<p style="margin:0.25rem 0">${para.join('<br>')}</p>`;
+      if (para.length) {
+        html += `<p style="margin:0.25rem 0">${para.join('<br>')}</p>`;
+      }
     }
     return html;
   }
@@ -665,6 +782,13 @@ const WEB_UI_JS: &str = r#"
           const body = document.createElement('div');
           body.className = 'rs-agent-body';
           body.innerHTML = renderMarkdown(item.body);
+          body.querySelectorAll('.rs-copy-code').forEach((btn) => {
+            btn.onclick = () => {
+              navigator.clipboard.writeText(decodeURIComponent(btn.dataset.code || ''));
+              btn.innerHTML = lucideSvg('check', 13);
+              setTimeout(() => { btn.innerHTML = lucideSvg('copy', 13); }, 1200);
+            };
+          });
           div.appendChild(body);
           const footer = document.createElement('div');
           footer.className = 'rs-agent-footer';
@@ -847,7 +971,7 @@ const WEB_UI_JS: &str = r#"
   async function previewDiff(path) {
     const body = $('rs-inspector-body');
     const data = await apiGet(`/workspace/diff?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
-    body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><pre style="overflow:auto;font-size:0.75rem">${escapeHtml(data.diff || '(empty)')}</pre>`;
+    body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><div class="rs-code-card"><pre style="padding:0.45rem 0;overflow:auto;font-size:0.75rem">${highlightDiffHtml(data.diff || '(empty)')}</pre></div>`;
     $('rs-back-btn').onclick = renderInspectorBody;
   }
 
@@ -859,8 +983,18 @@ const WEB_UI_JS: &str = r#"
       body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><img src="${rawUrl}" style="max-width:100%;border-radius:0.5rem">`;
     } else if (data.is_binary) {
       body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><div class="rs-muted">${escapeHtml(data.mime_type)} · ${data.size_bytes} bytes</div>`;
+    } else if (/\.(md|markdown|mdx)$/i.test(path)) {
+      let rendered = true;
+      const drawMd = () => {
+        body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button></div><strong class="rs-mono">${escapeHtml(path)}</strong>${rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || '')}`;
+        $('rs-back-btn').onclick = renderInspectorBody;
+        $('rs-md-mode-btn').onclick = () => { rendered = !rendered; drawMd(); };
+      };
+      drawMd();
+      return;
     } else {
-      body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><pre style="overflow:auto;font-size:0.75rem">${escapeHtml(data.content || '')}</pre>`;
+      const ext = (path.split('.').pop() || '').toLowerCase();
+      body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong>${renderCodeCard(ext, data.content || '')}`;
     }
     $('rs-back-btn').onclick = renderInspectorBody;
   }
