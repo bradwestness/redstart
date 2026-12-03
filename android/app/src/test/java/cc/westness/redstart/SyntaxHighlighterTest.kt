@@ -49,4 +49,18 @@ class SyntaxHighlighterTest {
         assertEquals("""  "method": "session/load", // rpc""", annotated.text)
         assertTrue(annotated.spanStyles.size >= 4)
     }
+
+    @Test
+    fun highlightsHtmlDoctypeAndMalformedTagsWithoutLooping() {
+        val samples = listOf(
+            "<!DOCTYPE html>",
+            "<!-- comment -->",
+            "<> </> < >",
+            """<div class="hero">Hello</div>""",
+        )
+        samples.forEach { sample ->
+            val out = highlightCodeLine(sample, HighlightLanguage.HTML_XML)
+            assertEquals(sample, out.text)
+        }
+    }
 }

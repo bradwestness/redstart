@@ -308,10 +308,10 @@ private fun AnnotatedString.Builder.highlightXmlLine(line: String, defaultColor:
                     if (ch == '"' || ch == '\'') {
                         val close = tag.indexOf(ch, j + 1).let { if (it >= 0) it + 1 else tag.length }
                         withStyle(SpanStyle(color = SyntaxPalette.string)) { append(tag.substring(j, close)) }
-                        j = close
-                    } else if (j == 1 || (j == 2 && tag[1] == '/')) {
-                        var k = j
-                        while (k < tag.length && (tag[k].isLetterOrDigit() || tag[k] == '-' || tag[k] == ':')) k++
+                        j = close.coerceAtLeast(j + 1)
+                    } else if ((j == 1 || (j == 2 && tag[1] == '/')) && (ch.isLetter() || ch == '_')) {
+                        var k = j + 1
+                        while (k < tag.length && (tag[k].isLetterOrDigit() || tag[k] == '-' || tag[k] == ':' || tag[k] == '_')) k++
                         withStyle(SpanStyle(color = SyntaxPalette.property)) { append(tag.substring(j, k)) }
                         j = k
                     } else {

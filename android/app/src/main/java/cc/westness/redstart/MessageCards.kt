@@ -23,7 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -68,23 +73,46 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
             .clickable { expanded = !expanded },
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
-            Text(
-                text = "Plan: $completed / ${steps.size} steps ${if (expanded) "▲" else "▼"}",
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Plan: $completed / ${steps.size} steps",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse plan" else "Expand plan",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             if (expanded) {
                 steps.forEach { step ->
-                    val glyph = when (step.status) {
-                        "completed" -> "✓"
-                        "in_progress" -> "▸"
-                        else -> "○"
+                    val (icon, tint) = when (step.status) {
+                        "completed" -> Icons.Default.Check to Color(0xFF4ADE80)
+                        "in_progress" -> Icons.AutoMirrored.Filled.KeyboardArrowRight to MaterialTheme.colorScheme.primary
+                        else -> Icons.Default.RadioButtonUnchecked to MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    Text(
-                        text = "$glyph ${step.content}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
+                    Row(
+                        modifier = Modifier.padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = step.content,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                    }
                 }
             }
         }
@@ -128,11 +156,22 @@ fun ChatMessageCard(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (item.imageCount > 0) {
-                        Text(
-                            text = if (item.imageCount == 1) "📎 1 image attached" else "📎 ${item.imageCount} images attached",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Image,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (item.imageCount == 1) "1 image attached" else "${item.imageCount} images attached",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }
@@ -180,16 +219,15 @@ fun ChatMessageCard(
                         .fillMaxWidth()
                         .clickable { showThought = !showThought },
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                        val chevron = if (showThought) "▾" else "▸"
+                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                         val isActivelyThinking = isLive &&
                             item.thoughtDurationMs == null &&
                             item.body.isBlank() &&
                             item.stats == null
                         val thoughtLabel = when {
-                            item.thoughtDurationMs != null -> "$chevron Thought for ${formatCompactDuration(item.thoughtDurationMs)}"
-                            !isActivelyThinking -> "$chevron Thought"
-                            else -> "$chevron Thinking…"
+                            item.thoughtDurationMs != null -> "Thought for ${formatCompactDuration(item.thoughtDurationMs)}"
+                            !isActivelyThinking -> "Thought"
+                            else -> "Thinking…"
                         }
                         val liveTicker = if (isActivelyThinking && !showThought) {
                             extractLiveThoughtTicker(item.thought)
@@ -198,9 +236,19 @@ fun ChatMessageCard(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Icon(
+                                imageVector = if (showThought) {
+                                    Icons.Default.KeyboardArrowDown
+                                } else {
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight
+                                },
+                                contentDescription = if (showThought) "Collapse thought" else "Expand thought",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(16.dp),
+                            )
                             Text(
                                 text = thoughtLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
@@ -214,7 +262,9 @@ fun ChatMessageCard(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .padding(start = 4.dp)
+                                        .weight(1f),
                                 )
                             }
                         }
@@ -370,10 +420,10 @@ fun ToolCallCard(item: TimelineItem.Tool) {
         "failed", "error" -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.secondary
     }
-    val glyph = when (item.status) {
-        "completed" -> "✓"
-        "failed", "error" -> "✗"
-        else -> "▸"
+    val statusIcon = when (item.status) {
+        "completed" -> Icons.Default.Check
+        "failed", "error" -> Icons.Default.Close
+        else -> Icons.AutoMirrored.Filled.KeyboardArrowRight
     }
     val detail = item.detail?.takeIf { it.isNotBlank() }
     val isDiff = remember(item.kind, detail) {
@@ -405,13 +455,11 @@ fun ToolCallCard(item: TimelineItem.Tool) {
                         modifier = Modifier.size(14.dp),
                     )
                 } else {
-                    Text(
-                        text = glyph,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = statusColor,
+                    Icon(
+                        imageVector = statusIcon,
+                        contentDescription = item.status,
+                        tint = statusColor,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
                 Text(
@@ -446,10 +494,11 @@ fun ToolCallCard(item: TimelineItem.Tool) {
                     )
                 }
                 if (detail != null) {
-                    Text(
-                        text = if (expanded) "▲" else "▼",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Collapse details" else "Expand details",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }

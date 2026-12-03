@@ -49,7 +49,7 @@ class RedstartUiTest {
         }
 
         val thinkingNode = composeRule.onNodeWithText("Thinking…").assertIsDisplayed()
-        val modelChip = composeRule.onNodeWithText("llama-primary ▾").assertIsDisplayed()
+        val modelChip = composeRule.onNodeWithText("llama-primary").assertIsDisplayed()
         composeRule.onNodeWithText("16k/81k (19%)").assertIsDisplayed()
 
         val thinkingBounds = thinkingNode.getUnclippedBoundsInRoot()
@@ -201,7 +201,7 @@ class RedstartUiTest {
             }
         }
 
-        composeRule.onNodeWithText("▸ Thought for 1m 2s").assertIsDisplayed()
+        composeRule.onNodeWithText("Thought for 1m 2s").assertIsDisplayed()
         composeRule.onNodeWithText("All tests are green.").assertIsDisplayed()
         composeRule.onNodeWithText("4.2s · ~180 think · ~240 out · 2 tools").assertIsDisplayed()
     }
