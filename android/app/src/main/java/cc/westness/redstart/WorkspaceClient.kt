@@ -57,6 +57,34 @@ data class FilePreviewUi(
     val rawBytes: ByteArray? = null,
 )
 
+data class GraphEdgeUi(
+    val fromCol: Int,
+    val toCol: Int,
+    val colorIdx: Int,
+)
+
+data class GitGraphCommitUi(
+    val hash: String,
+    val shortHash: String,
+    val parents: List<String>,
+    val author: String,
+    val timestamp: Long,
+    val subject: String,
+    val refs: List<String>,
+    val col: Int,
+    val colorIdx: Int,
+    val passThrough: List<Int>,
+    val inEdges: List<GraphEdgeUi>,
+    val outEdges: List<GraphEdgeUi>,
+)
+
+data class GitHistoryUi(
+    val isRepo: Boolean,
+    val path: String?,
+    val maxLanes: Int,
+    val commits: List<GitGraphCommitUi>,
+)
+
 data class ClientStateUi(
     val activeAgentId: String?,
     val activeSessionId: String?,
@@ -96,6 +124,85 @@ object WorkspaceClient {
             ahead = json.optInt("ahead", 0),
             behind = json.optInt("behind", 0),
             files = files,
+        )
+    }
+
+    fun fetchGitHistory(wsUrl: String, token: String?, cwd: String, path: String? = null): GitHistoryUi? {
+        val qs = buildString {
+            append("cwd=").append(enc(cwd))
+            if (!path.isNullOrBlank()) append("&path=").append(enc(path))
+        }
+        val json = getJson(wsUrl, token, "/workspace/history", qs) ?: return null
+        val arr = json.optJSONArray("commits") ?: JSONArray()
+        val commits = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                fun parseInts(key: String): List<Int> {
+                    val a = o.optJSONArray(key) ?: return emptyList()
+                    return List(a.length()) { idx -> a.optInt(idx) }
+                }
+                fun parseStrings(key: String): List<String> {
+                    val a = o.optJSONArray(key) ?: return emptyList()
+                    return buildList {
+                        for (idx in 0 until a.length()) {
+                            a.optString(idx).takeIf { it.isNotBlank() }?.let(::add)
+                        }
+                    }
+                }
+                fun parseEdges(key: String): List<GraphEdgeUi> {
+                    val a = o.optJSONArray(key) ?: return emptyList()
+                    return buildList {
+                        for (idx in 0 until a.length()) {
+                            val e = a.optJSONObject(idx) ?: continue
+                            add(
+                                GraphEdgeUi(
+                                    fromCol = e.optInt("from_col"),
+                                    toCol = e.optInt("to_col"),
+                                    colorIdx = e.optInt("color_idx"),
+                                ),
+                            )
+                        }
+                    }
+                }
+                add(
+                    GitGraphCommitUi(
+                        hash = o.optString("hash"),
+                        shortHash = o.optString("short_hash"),
+                        parents = parseStrings("parents"),
+                        author = o.optString("author"),
+                        timestamp = o.optLong("timestamp", 0L),
+                        subject = o.optString("subject"),
+                        refs = parseStrings("refs"),
+                        col = o.optInt("col"),
+                        colorIdx = o.optInt("color_idx"),
+                        passThrough = parseInts("pass_through"),
+                        inEdges = parseEdges("in_edges"),
+                        outEdges = parseEdges("out_edges"),
+                    ),
+                )
+            }
+        }
+        return GitHistoryUi(
+            isRepo = json.optBoolean("is_repo", false),
+            path = json.optString("path").takeIf { it.isNotBlank() },
+            maxLanes = json.optInt("max_lanes", 1),
+            commits = commits,
+        )
+    }
+
+    fun fetchCommitDiff(wsUrl: String, token: String?, cwd: String, hash: String, path: String? = null): FilePreviewUi? {
+        val qs = buildString {
+            append("cwd=").append(enc(cwd))
+            append("&hash=").append(enc(hash))
+            if (!path.isNullOrBlank()) append("&path=").append(enc(path))
+        }
+        val json = getJson(wsUrl, token, "/workspace/commit", qs) ?: return null
+        val diff = json.optString("diff", "")
+        return FilePreviewUi(
+            path = json.optString("path", hash.take(7)),
+            content = diff,
+            isDiff = true,
+            truncated = json.optBoolean("truncated", false),
         )
     }
 

@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod config;
 pub mod db;
+pub mod git_graph;
 pub mod mcp;
 pub mod mdns;
 pub mod pairing;

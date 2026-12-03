@@ -139,6 +139,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {
                             button type="button" class="rs-chip active" data-tab="changes" { "Changes" }
                             button type="button" class="rs-chip" data-tab="files" { "Files" }
+                            button type="button" class="rs-chip" data-tab="history" { "History" }
                             button type="button" class="rs-chip" data-tab="host" { "Host" }
                         }
                         div class="rs-inspector-body" id="rs-inspector-body" {
@@ -350,6 +351,12 @@ button.rs-stop-btn { background: #7f1d1d; border-color: #991b1b; color: #fecaca;
 .rs-file-row { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; padding: 0.35rem 0.45rem; border-radius: 0.4rem; cursor: pointer; font-family: ui-monospace, monospace; font-size: 0.76rem; }
 .rs-file-row:hover { background: rgba(148, 163, 184, 0.1); }
 .rs-stat-card { border: 1px solid var(--rs-border); border-radius: 0.6rem; padding: 0.65rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.rs-graph-row { display: flex; align-items: stretch; gap: 0.45rem; cursor: pointer; border-radius: 0.4rem; padding-right: 0.4rem; }
+.rs-graph-row:hover { background: rgba(148, 163, 184, 0.09); }
+.rs-graph-meta { flex: 1; min-width: 0; padding: 0.3rem 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.rs-graph-subj { font-size: 0.8rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-graph-sub { font-size: 0.7rem; color: var(--rs-muted); display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
+.rs-ref-pill { font-size: 0.66rem; padding: 0.05rem 0.35rem; border-radius: 0.3rem; background: rgba(240, 90, 40, 0.2); border: 1px solid rgba(240, 90, 40, 0.5); color: var(--rs-accent); font-family: ui-monospace, monospace; }
 .rs-diff-add { color: #4ade80; }
 .rs-diff-del { color: #f87171; }
 "#;
@@ -376,6 +383,8 @@ const WEB_UI_JS: &str = r#"
     inspectorTab: 'changes',
     gitStatus: null,
     wsFiles: [],
+    gitHistory: null,
+    historyPath: null,
     hostStats: null,
     ws: null,
     rpcId: 1,
@@ -905,17 +914,86 @@ const WEB_UI_JS: &str = r#"
     }
   }
 
+  const RAIL_COLORS = ['#f05a28', '#38bdf8', '#4ade80', '#c084fc', '#fbbf24', '#f472b6', '#2dd4bf', '#a3e635'];
+
+  async function loadHistory(pathFilter) {
+    state.historyPath = pathFilter || null;
+    const cwdParam = encodeURIComponent(state.cwd);
+    const pathParam = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
+    try {
+      state.gitHistory = await apiGet(`/workspace/history?cwd=${cwdParam}${pathParam}`);
+    } catch {
+      state.gitHistory = { is_repo: false, max_lanes: 0, commits: [] };
+    }
+    if (state.inspectorTab === 'history') renderInspectorBody();
+  }
+
+  function openFileHistory(path) {
+    state.inspectorTab = 'history';
+    $('rs-inspector-tabs').querySelectorAll('.rs-chip').forEach((c) => {
+      c.classList.toggle('active', c.dataset.tab === 'history');
+    });
+    $('rs-inspector-body').innerHTML = '<div class="rs-muted">Loading git history…</div>';
+    loadHistory(path);
+  }
+
+  function renderCommitRailSvg(c, maxLanes) {
+    const laneW = 14;
+    const h = 44;
+    const cy = h / 2;
+    const w = Math.max(24, Math.min(maxLanes || 1, 10) * laneW + 10);
+    const xOf = (col) => 10 + col * laneW;
+    let paths = '';
+    for (const col of (c.pass_through || [])) {
+      const x = xOf(col);
+      const colr = RAIL_COLORS[col % RAIL_COLORS.length];
+      paths += `<line x1="${x}" y1="0" x2="${x}" y2="${h}" stroke="${colr}" stroke-width="2" stroke-opacity="0.75"/>`;
+    }
+    for (const e of (c.in_edges || [])) {
+      const x1 = xOf(e.from_col), x2 = xOf(e.to_col);
+      const colr = RAIL_COLORS[e.color_idx % RAIL_COLORS.length];
+      paths += x1 === x2
+        ? `<line x1="${x1}" y1="0" x2="${x2}" y2="${cy}" stroke="${colr}" stroke-width="2"/>`
+        : `<path d="M ${x1} 0 C ${x1} ${cy * 0.65}, ${x2} ${cy * 0.35}, ${x2} ${cy}" fill="none" stroke="${colr}" stroke-width="2"/>`;
+    }
+    for (const e of (c.out_edges || [])) {
+      const x1 = xOf(e.from_col), x2 = xOf(e.to_col);
+      const colr = RAIL_COLORS[e.color_idx % RAIL_COLORS.length];
+      paths += x1 === x2
+        ? `<line x1="${x1}" y1="${cy}" x2="${x2}" y2="${h}" stroke="${colr}" stroke-width="2"/>`
+        : `<path d="M ${x1} ${cy} C ${x1} ${cy + (h - cy) * 0.65}, ${x2} ${cy + (h - cy) * 0.35}, ${x2} ${h}" fill="none" stroke="${colr}" stroke-width="2"/>`;
+    }
+    const cx = xOf(c.col);
+    const nodeColor = RAIL_COLORS[c.color_idx % RAIL_COLORS.length];
+    const isMerge = (c.parents || []).length > 1;
+    paths += isMerge
+      ? `<circle cx="${cx}" cy="${cy}" r="4.5" fill="var(--rs-surface)" stroke="${nodeColor}" stroke-width="2.5"/>`
+      : `<circle cx="${cx}" cy="${cy}" r="4" fill="${nodeColor}"/>`;
+    return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="flex-shrink:0;display:block;">${paths}</svg>`;
+  }
+
+  async function previewCommit(hash) {
+    const body = $('rs-inspector-body');
+    const pathParam = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
+    const data = await apiGet(`/workspace/commit?cwd=${encodeURIComponent(state.cwd)}&hash=${encodeURIComponent(hash)}${pathParam}`);
+    body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(data.path || hash.slice(0, 7))}</strong><div class="rs-code-card"><pre style="padding:0.45rem 0;overflow:auto;font-size:0.75rem">${highlightDiffHtml(data.diff || '(empty)')}</pre></div>`;
+    $('rs-back-btn').onclick = renderInspectorBody;
+  }
+
   async function refreshInspector() {
     const cwdParam = encodeURIComponent(state.cwd);
+    const histPath = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
     try {
-      const [git, files, host] = await Promise.all([
+      const [git, files, host, hist] = await Promise.all([
         apiGet(`/workspace/git?cwd=${cwdParam}`).catch(() => null),
         apiGet(`/workspace/files?cwd=${cwdParam}`).catch(() => ({ files: [] })),
         apiGet(`/host/stats?cwd=${cwdParam}`).catch(() => null),
+        apiGet(`/workspace/history?cwd=${cwdParam}${histPath}`).catch(() => null),
       ]);
       state.gitStatus = git;
       state.wsFiles = (files && files.files) || [];
       state.hostStats = host;
+      state.gitHistory = hist;
       const bp = $('rs-branch-pill');
       if (git && git.is_repo && git.branch) {
         bp.hidden = false;
@@ -950,6 +1028,35 @@ const WEB_UI_JS: &str = r#"
         r.onclick = () => previewFile(f);
         body.appendChild(r);
       }
+    } else if (state.inspectorTab === 'history') {
+      if (state.historyPath) {
+        const pill = document.createElement('div');
+        pill.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:0.4rem;margin-bottom:0.25rem;';
+        pill.innerHTML = `<span class="rs-branch-pill rs-mono" style="overflow:hidden;text-overflow:ellipsis;">File: ${escapeHtml(state.historyPath)}</span><button type="button" class="outline secondary rs-mini-btn" id="rs-clear-hist-path">All repo</button>`;
+        body.appendChild(pill);
+        pill.querySelector('#rs-clear-hist-path').onclick = () => loadHistory(null);
+      }
+      const hist = state.gitHistory;
+      if (!hist || !hist.is_repo) {
+        body.innerHTML += '<div class="rs-muted">Not a git repository.</div>';
+        return;
+      }
+      if (!hist.commits || !hist.commits.length) {
+        body.innerHTML += '<div class="rs-muted">No commits found.</div>';
+        return;
+      }
+      const list = document.createElement('div');
+      list.style.cssText = 'display:flex;flex-direction:column;';
+      for (const c of hist.commits) {
+        const row = document.createElement('div');
+        row.className = 'rs-graph-row';
+        const refsHtml = (c.refs || []).slice(0, 2).map((rf) => `<span class="rs-ref-pill">${escapeHtml(rf)}</span>`).join('');
+        const dt = c.timestamp ? new Date(c.timestamp * 1000).toLocaleDateString() : '';
+        row.innerHTML = `${renderCommitRailSvg(c, hist.max_lanes)}<div class="rs-graph-meta"><div class="rs-graph-subj" title="${escapeHtml(c.subject)}">${escapeHtml(c.subject)}</div><div class="rs-graph-sub"><span class="rs-mono">${escapeHtml(c.short_hash)}</span><span>${escapeHtml(c.author)}</span><span>${escapeHtml(dt)}</span>${refsHtml}</div></div>`;
+        row.onclick = () => previewCommit(c.hash);
+        list.appendChild(row);
+      }
+      body.appendChild(list);
     } else {
       const h = state.hostStats;
       if (!h) { body.innerHTML = '<div class="rs-muted">Loading host stats…</div>'; return; }
@@ -997,15 +1104,17 @@ const WEB_UI_JS: &str = r#"
     } else if (/\.(md|markdown|mdx)$/i.test(path)) {
       let rendered = true;
       const drawMd = () => {
-        body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button></div><strong class="rs-mono">${escapeHtml(path)}</strong>${rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || '')}`;
+        body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><div style="display:flex;gap:0.35rem;"><button type="button" class="outline secondary rs-sm-btn" id="rs-file-hist-btn">History</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button></div></div><strong class="rs-mono">${escapeHtml(path)}</strong>${rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || '')}`;
         $('rs-back-btn').onclick = renderInspectorBody;
+        $('rs-file-hist-btn').onclick = () => openFileHistory(path);
         $('rs-md-mode-btn').onclick = () => { rendered = !rendered; drawMd(); };
       };
       drawMd();
       return;
     } else {
       const ext = (path.split('.').pop() || '').toLowerCase();
-      body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong>${renderCodeCard(ext, data.content || '')}`;
+      body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><button type="button" class="outline secondary rs-sm-btn" id="rs-file-hist-btn">History</button></div><strong class="rs-mono">${escapeHtml(path)}</strong>${renderCodeCard(ext, data.content || '')}`;
+      $('rs-file-hist-btn').onclick = () => openFileHistory(path);
     }
     $('rs-back-btn').onclick = renderInspectorBody;
   }
@@ -1286,7 +1395,7 @@ const WEB_UI_JS: &str = r#"
   const pairDialog = $('rs-pair-dialog');
   const urlParams = new URLSearchParams(window.location.search);
   const initialTab = urlParams.get('tab');
-  if (initialTab && ['changes', 'files', 'host'].includes(initialTab)) {
+  if (initialTab && ['changes', 'files', 'history', 'host'].includes(initialTab)) {
     state.inspectorTab = initialTab;
     $('rs-inspector-tabs').querySelectorAll('.rs-chip').forEach((c) => {
       c.classList.toggle('active', c.dataset.tab === initialTab);

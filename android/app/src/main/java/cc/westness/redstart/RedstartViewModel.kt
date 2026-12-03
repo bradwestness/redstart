@@ -154,6 +154,8 @@ data class RedstartUiState(
     val speechRate: Float = 1.05f,
     val speechPitch: Float = 1.0f,
     val gitStatus: GitStatusUi? = null,
+    val gitHistory: GitHistoryUi? = null,
+    val gitHistoryPath: String? = null,
     val workspaceFiles: List<String> = emptyList(),
     val workspaceFileQuery: String = "",
     val hostStats: HostStatsUi? = null,
@@ -1110,6 +1112,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             val git = WorkspaceClient.fetchGitStatus(s.url, s.token, s.cwd)
             val files = WorkspaceClient.fetchFiles(s.url, s.token, s.cwd, _state.value.workspaceFileQuery)
+            val history = WorkspaceClient.fetchGitHistory(s.url, s.token, s.cwd, _state.value.gitHistoryPath)
             val host = WorkspaceClient.fetchHostStats(s.url, s.token, s.cwd)
             val remoteMeta = WorkspaceClient.fetchSessionMeta(s.url, s.token)
             if (remoteMeta != null) {
@@ -1130,6 +1133,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             _state.update {
                 it.copy(
                     gitStatus = git ?: it.gitStatus,
+                    gitHistory = history ?: it.gitHistory,
                     workspaceFiles = files ?: it.workspaceFiles,
                     hostStats = host ?: it.hostStats,
                     workspaceLoading = false,
@@ -1146,6 +1150,37 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val files = WorkspaceClient.fetchFiles(s.url, s.token, s.cwd, query)
             if (files != null) {
                 _state.update { it.copy(workspaceFiles = files) }
+            }
+        }
+    }
+
+    fun openGitHistory(path: String? = null) {
+        val cleanPath = path?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { it.copy(gitHistoryPath = cleanPath, activeFilePreview = null, workspaceLoading = true) }
+        val s = _state.value
+        if (s.url.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val history = WorkspaceClient.fetchGitHistory(s.url, s.token, s.cwd, cleanPath)
+            _state.update {
+                it.copy(
+                    gitHistory = history ?: it.gitHistory,
+                    workspaceLoading = false,
+                )
+            }
+        }
+    }
+
+    fun openCommitDiff(hash: String) {
+        val s = _state.value
+        if (s.url.isBlank()) return
+        _state.update { it.copy(workspaceLoading = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = WorkspaceClient.fetchCommitDiff(s.url, s.token, s.cwd, hash, s.gitHistoryPath)
+            _state.update {
+                it.copy(
+                    activeFilePreview = preview,
+                    workspaceLoading = false,
+                )
             }
         }
     }

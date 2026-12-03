@@ -2,8 +2,10 @@ package cc.westness.redstart
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
@@ -52,8 +56,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +73,8 @@ import androidx.compose.ui.unit.dp
 fun WorkspaceInspectorBottomSheet(
     cwd: String,
     gitStatus: GitStatusUi?,
+    gitHistory: GitHistoryUi?,
+    gitHistoryPath: String?,
     files: List<String>,
     fileQuery: String,
     hostStats: HostStatsUi?,
@@ -75,6 +85,8 @@ fun WorkspaceInspectorBottomSheet(
     onSearchFiles: (String) -> Unit,
     onOpenDiff: (String) -> Unit,
     onOpenFile: (String) -> Unit,
+    onOpenHistory: (String?) -> Unit,
+    onOpenCommit: (String) -> Unit,
     onClosePreview: () -> Unit,
     onAttachFile: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -99,6 +111,14 @@ fun WorkspaceInspectorBottomSheet(
                 FilePreviewPane(
                     preview = activePreview,
                     onBack = onClosePreview,
+                    onOpenHistory = if (!activePreview.isDiff) {
+                        {
+                            selectedTab = 2
+                            onOpenHistory(activePreview.path)
+                        }
+                    } else {
+                        null
+                    },
                     onAttach = {
                         onAttachFile(activePreview.path)
                         onDismiss()
@@ -138,11 +158,12 @@ fun WorkspaceInspectorBottomSheet(
                     )
                 }
 
-                // Tab bar: Changes / Files / Host
+                // Tab bar: Changes / Files / History / Host
                 val changeCount = gitStatus?.files?.size ?: 0
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -160,7 +181,15 @@ fun WorkspaceInspectorBottomSheet(
                     )
                     FilterChip(
                         selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
+                        onClick = {
+                            selectedTab = 2
+                            if (gitHistory == null) onOpenHistory(gitHistoryPath)
+                        },
+                        label = { Text("History") },
+                    )
+                    FilterChip(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
                         label = { Text("Host") },
                     )
                 }
@@ -181,6 +210,12 @@ fun WorkspaceInspectorBottomSheet(
                             onDismiss()
                         },
                     )
+                    2 -> GitHistoryTab(
+                        history = gitHistory,
+                        pathFilter = gitHistoryPath,
+                        onClearPath = { onOpenHistory(null) },
+                        onOpenCommit = onOpenCommit,
+                    )
                     else -> HostStatsTab(hostStats = hostStats)
                 }
             }
@@ -192,6 +227,7 @@ fun WorkspaceInspectorBottomSheet(
 private fun FilePreviewPane(
     preview: FilePreviewUi,
     onBack: () -> Unit,
+    onOpenHistory: (() -> Unit)? = null,
     onAttach: () -> Unit,
 ) {
     val ext = preview.path.substringAfterLast('.', "").lowercase()
@@ -216,6 +252,14 @@ private fun FilePreviewPane(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (onOpenHistory != null) {
+                IconButton(onClick = onOpenHistory) {
+                    Icon(
+                        imageVector = Icons.Default.History,
+                        contentDescription = "File git history",
+                    )
+                }
+            }
             Button(
                 onClick = onAttach,
                 modifier = Modifier.padding(end = 8.dp),
@@ -757,6 +801,231 @@ private fun StatBarCard(
                     .height(6.dp),
                 color = if (progress > 0.85f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
+        }
+    }
+}
+
+private val RAIL_PALETTE = listOf(
+    Color(0xFFF05A28),
+    Color(0xFF38BDF8),
+    Color(0xFF4ADE80),
+    Color(0xFFC084FC),
+    Color(0xFFFBBF24),
+    Color(0xFFF472B6),
+    Color(0xFF2DD4BF),
+    Color(0xFFA3E635),
+)
+
+@Composable
+private fun GitHistoryTab(
+    history: GitHistoryUi?,
+    pathFilter: String?,
+    onClearPath: () -> Unit,
+    onOpenCommit: (String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (!pathFilter.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    Text(
+                        text = "File: $pathFilter",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                FilterChip(
+                    selected = false,
+                    onClick = onClearPath,
+                    label = { Text("All repo") },
+                )
+            }
+            HorizontalDivider()
+        }
+
+        if (history == null) {
+            Text(
+                text = "Loading git history…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(20.dp),
+            )
+            return
+        }
+        if (!history.isRepo || history.commits.isEmpty()) {
+            Text(
+                text = if (!history.isRepo) "Not a git repository." else "No commits found.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(20.dp),
+            )
+            return
+        }
+
+        LazyColumn(modifier = Modifier.fillMaxWidth()) {
+            items(history.commits, key = { it.hash }) { commit ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenCommit(commit.hash) }
+                        .padding(end = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CommitGraphRailCanvas(
+                        commit = commit,
+                        maxLanes = history.maxLanes,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = commit.subject,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = commit.shortHash,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = commit.author,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            commit.refs.take(2).forEach { ref ->
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                                ) {
+                                    Text(
+                                        text = ref,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommitGraphRailCanvas(
+    commit: GitGraphCommitUi,
+    maxLanes: Int,
+) {
+    val laneWidthDp = 14.dp
+    val clampedLanes = maxLanes.coerceIn(1, 10)
+    val canvasWidth = laneWidthDp * clampedLanes + 12.dp
+    val surfaceColor = MaterialTheme.colorScheme.surface
+
+    Canvas(
+        modifier = Modifier
+            .width(canvasWidth)
+            .height(48.dp),
+    ) {
+        val lanePx = laneWidthDp.toPx()
+        val cy = size.height / 2f
+        val strokePx = 2.dp.toPx()
+        fun xOf(col: Int): Float = 10.dp.toPx() + col * lanePx
+        fun colorOf(idx: Int): Color = RAIL_PALETTE[idx.mod(RAIL_PALETTE.size)]
+
+        // 1. Pass-through vertical rails
+        commit.passThrough.forEach { col ->
+            val x = xOf(col)
+            drawLine(
+                color = colorOf(col).copy(alpha = 0.78f),
+                start = Offset(x, 0f),
+                end = Offset(x, size.height),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round,
+            )
+        }
+
+        // 2. Incoming edges (top -> node)
+        commit.inEdges.forEach { e ->
+            val x1 = xOf(e.fromCol)
+            val x2 = xOf(e.toCol)
+            val c = colorOf(e.colorIdx)
+            if (e.fromCol == e.toCol) {
+                drawLine(c, Offset(x1, 0f), Offset(x2, cy), strokeWidth = strokePx)
+            } else {
+                val p = Path().apply {
+                    moveTo(x1, 0f)
+                    cubicTo(x1, cy * 0.65f, x2, cy * 0.35f, x2, cy)
+                }
+                drawPath(p, color = c, style = Stroke(width = strokePx, cap = StrokeCap.Round))
+            }
+        }
+
+        // 3. Outgoing edges (node -> bottom)
+        commit.outEdges.forEach { e ->
+            val x1 = xOf(e.fromCol)
+            val x2 = xOf(e.toCol)
+            val c = colorOf(e.colorIdx)
+            if (e.fromCol == e.toCol) {
+                drawLine(c, Offset(x1, cy), Offset(x2, size.height), strokeWidth = strokePx)
+            } else {
+                val p = Path().apply {
+                    moveTo(x1, cy)
+                    cubicTo(
+                        x1,
+                        cy + (size.height - cy) * 0.65f,
+                        x2,
+                        cy + (size.height - cy) * 0.35f,
+                        x2,
+                        size.height,
+                    )
+                }
+                drawPath(p, color = c, style = Stroke(width = strokePx, cap = StrokeCap.Round))
+            }
+        }
+
+        // 4. Commit node dot (hollow ring for merge commits, solid dot for regular commits)
+        val cx = xOf(commit.col)
+        val nodeColor = colorOf(commit.colorIdx)
+        val isMerge = commit.parents.size > 1
+        if (isMerge) {
+            drawCircle(color = surfaceColor, radius = 4.5.dp.toPx(), center = Offset(cx, cy))
+            drawCircle(
+                color = nodeColor,
+                radius = 4.5.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(width = 2.2.dp.toPx()),
+            )
+        } else {
+            drawCircle(color = nodeColor, radius = 4.dp.toPx(), center = Offset(cx, cy))
         }
     }
 }

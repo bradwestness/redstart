@@ -23,6 +23,7 @@ use tracing::{debug, info, warn};
 
 use crate::agent::AgentHandle;
 use crate::db::ServerDb;
+use crate::git_graph::{git_commit_diff, git_history_graph};
 use crate::mcp::handle_mcp_request;
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
@@ -119,6 +120,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/acp/api/search", get(search_handler))
         .route("/acp/mcp", post(mcp_handler))
         .route("/acp/workspace/git", get(workspace_git_handler))
+        .route("/acp/workspace/history", get(workspace_history_handler))
+        .route("/acp/workspace/commit", get(workspace_commit_handler))
         .route("/acp/workspace/diff", get(workspace_diff_handler))
         .route("/acp/workspace/files", get(workspace_files_handler))
         .route("/acp/workspace/file", get(workspace_file_handler))
@@ -140,6 +143,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/search", get(search_handler))
         .route("/mcp", post(mcp_handler))
         .route("/workspace/git", get(workspace_git_handler))
+        .route("/workspace/history", get(workspace_history_handler))
+        .route("/workspace/commit", get(workspace_commit_handler))
         .route("/workspace/diff", get(workspace_diff_handler))
         .route("/workspace/files", get(workspace_files_handler))
         .route("/workspace/file", get(workspace_file_handler))
@@ -431,6 +436,39 @@ async fn workspace_git_handler(
     }
     let cwd = resolve_query_cwd(&query);
     Json(git_status_summary(&cwd).await).into_response()
+}
+
+async fn workspace_history_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let path_filter = query.get("path").map(String::as_str);
+    let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok());
+    Json(git_history_graph(&cwd, path_filter, limit).await).into_response()
+}
+
+async fn workspace_commit_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let Some(hash) = query.get("hash").map(String::as_str) else {
+        return (StatusCode::BAD_REQUEST, "missing hash query param").into_response();
+    };
+    let path_filter = query.get("path").map(String::as_str);
+    match git_commit_diff(&cwd, hash, path_filter).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+    }
 }
 
 async fn workspace_diff_handler(

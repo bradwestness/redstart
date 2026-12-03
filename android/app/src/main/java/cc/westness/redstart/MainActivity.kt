@@ -1288,6 +1288,8 @@ fun RedstartApp(
                     WorkspaceInspectorBottomSheet(
                         cwd = state.cwd,
                         gitStatus = state.gitStatus,
+                        gitHistory = state.gitHistory,
+                        gitHistoryPath = state.gitHistoryPath,
                         files = state.workspaceFiles,
                         fileQuery = state.workspaceFileQuery,
                         hostStats = state.hostStats,
@@ -1298,6 +1300,8 @@ fun RedstartApp(
                         onSearchFiles = vm::searchWorkspaceFiles,
                         onOpenDiff = vm::openGitDiff,
                         onOpenFile = vm::openWorkspaceFile,
+                        onOpenHistory = vm::openGitHistory,
+                        onOpenCommit = vm::openCommitDiff,
                         onClosePreview = vm::closeFilePreview,
                         onAttachFile = vm::attachWorkspaceFileToPrompt,
                         onDismiss = { showWorkspaceSheet = false },
