@@ -163,6 +163,7 @@ fun CodeBlockCard(
 ) {
     val context = LocalContext.current
     val isDiff = remember(language, code) { isUnifiedDiff(language, code) }
+    val highlightLang = remember(language, code) { resolveHighlightLanguage(language, code) }
     val diffStats = remember(code, isDiff) { if (isDiff) summarizeDiff(code) else null }
     val lines = remember(code) { code.lines() }
     var copied by remember { mutableStateOf(false) }
@@ -244,26 +245,42 @@ fun CodeBlockCard(
                         .padding(vertical = 6.dp),
                 ) {
                     lines.forEach { line ->
-                        val (bg, fg) = when {
-                            line.startsWith("+") && !line.startsWith("+++") ->
-                                Color(0x2622C55E) to Color(0xFF4ADE80)
-                            line.startsWith("-") && !line.startsWith("---") ->
-                                Color(0x26EF4444) to Color(0xFFF87171)
-                            line.startsWith("@@") ->
-                                Color(0x243B82F6) to Color(0xFF60A5FA)
-                            line.startsWith("---") || line.startsWith("+++") ->
-                                Color.Transparent to Color(0xFF94A3B8)
-                            else ->
-                                Color.Transparent to Color(0xFFE2E8F0)
+                        val isAdded = line.startsWith("+") && !line.startsWith("+++")
+                        val isRemoved = line.startsWith("-") && !line.startsWith("---")
+                        val isHunk = line.startsWith("@@")
+                        val isFileHeader = line.startsWith("---") || line.startsWith("+++")
+                        val bg = when {
+                            isAdded -> Color(0x2622C55E)
+                            isRemoved -> Color(0x26EF4444)
+                            isHunk -> Color(0x243B82F6)
+                            else -> Color.Transparent
+                        }
+                        val annotatedLine = remember(line, highlightLang) {
+                            buildAnnotatedString {
+                                when {
+                                    isHunk -> withStyle(SpanStyle(color = Color(0xFF60A5FA))) { append(line) }
+                                    isFileHeader -> withStyle(SpanStyle(color = Color(0xFF94A3B8), fontWeight = FontWeight.Medium)) { append(line) }
+                                    isAdded -> {
+                                        withStyle(SpanStyle(color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold)) { append("+") }
+                                        append(highlightCodeLine(line.drop(1), highlightLang, defaultColor = Color(0xFFD1FAE5)))
+                                    }
+                                    isRemoved -> {
+                                        withStyle(SpanStyle(color = Color(0xFFF87171), fontWeight = FontWeight.Bold)) { append("-") }
+                                        append(highlightCodeLine(line.drop(1), highlightLang, defaultColor = Color(0xFFFEE2E2)))
+                                    }
+                                    else -> {
+                                        append(highlightCodeLine(line.ifEmpty { " " }, highlightLang))
+                                    }
+                                }
+                            }
                         }
                         Text(
-                            text = line.ifEmpty { " " },
+                            text = annotatedLine,
                             softWrap = false,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 lineHeight = 18.sp,
                             ),
-                            color = fg,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(bg)
@@ -272,14 +289,16 @@ fun CodeBlockCard(
                     }
                 }
             } else {
+                val highlighted = remember(code, highlightLang) {
+                    highlightCodeBlock(code, highlightLang)
+                }
                 Text(
-                    text = code,
+                    text = highlighted,
                     softWrap = false,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = FontFamily.Monospace,
                         lineHeight = 18.sp,
                     ),
-                    color = Color(0xFFE2E8F0),
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
