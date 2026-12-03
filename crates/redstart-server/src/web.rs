@@ -45,7 +45,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
         html lang="en" data-theme="dark" {
             head {
                 meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
+                meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content";
                 title { "Redstart — " (host_name) }
                 link rel="icon" type="image/png" href=(favicon_href);
                 link rel="stylesheet" href=(pico_href);
@@ -177,8 +177,8 @@ const WEB_UI_CSS: &str = r#"
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { height: 100%; margin: 0; padding: 0; background: var(--rs-bg); overflow: hidden; }
-.rs-shell { display: grid; grid-template-columns: 280px 1fr 340px; height: 100vh; }
+html, body { height: 100%; height: 100dvh; margin: 0; padding: 0; background: var(--rs-bg); overflow: hidden; }
+.rs-shell { display: grid; grid-template-columns: 280px 1fr 340px; height: 100vh; height: 100dvh; }
 .rs-shell.hide-inspector { grid-template-columns: 280px 1fr; }
 .rs-shell.hide-inspector .rs-inspector { display: none; }
 .rs-mobile-only { display: none !important; }
@@ -200,7 +200,8 @@ html, body { height: 100%; margin: 0; padding: 0; background: var(--rs-bg); over
   .rs-topbar { padding: 0.55rem 0.65rem; gap: 0.45rem; }
   .rs-topbar-actions { gap: 0.3rem; }
   .rs-timeline { padding: 0.75rem; }
-  .rs-composer-dock { margin: 0 0.55rem 0.65rem; padding: 0.5rem; }
+  .rs-composer-dock { margin: 0 0.55rem calc(0.55rem + env(safe-area-inset-bottom, 0px)); padding: 0.5rem; flex-shrink: 0; }
+  .rs-composer-row textarea { min-height: 40px; padding: 0.45rem 0.6rem; font-size: 16px; }
 }
 .rs-sidebar, .rs-inspector {
   display: flex; flex-direction: column; background: var(--rs-surface);
@@ -236,7 +237,7 @@ html, body { height: 100%; margin: 0; padding: 0; background: var(--rs-bg); over
 .rs-row-actions { display: flex; gap: 0.2rem; }
 .rs-mini-btn { padding: 0.15rem 0.35rem; font-size: 0.7rem; margin: 0; width: auto; border-radius: 0.35rem; background: transparent; border: 1px solid var(--rs-border); color: var(--rs-muted); cursor: pointer; }
 .rs-mini-btn:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
-.rs-main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+.rs-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100vh; height: 100dvh; overflow: hidden; }
 .rs-topbar-actions { display: flex; gap: 0.4rem; }
 .rs-sm-btn, .rs-icon-btn { padding: 0.28rem 0.6rem; font-size: 0.78rem; margin: 0; width: auto; }
 .rs-timeline { flex: 1; overflow-y: auto; padding: 1rem 1.25rem; display: flex; flex-direction: column; gap: 0.85rem; }
@@ -270,11 +271,12 @@ html, body { height: 100%; margin: 0; padding: 0; background: var(--rs-bg); over
   margin: 0 1rem 0.9rem; padding: 0.6rem 0.75rem; border-radius: 1rem;
   background: var(--rs-surface); border: 1px solid var(--rs-border); display: flex; flex-direction: column; gap: 0.45rem;
 }
-.rs-status-strip { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
-.rs-activity-pill { font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 999px; background: rgba(240, 90, 40, 0.2); color: var(--rs-accent); }
-.rs-branch-pill, .rs-usage-pill { font-size: 0.74rem; padding: 0.15rem 0.45rem; border-radius: 0.4rem; border: 1px solid var(--rs-border); color: var(--rs-muted); }
-.rs-config-chips { display: flex; gap: 0.35rem; flex-wrap: wrap; }
-.rs-config-chips select { margin: 0; padding: 0.2rem 1.8rem 0.2rem 0.5rem; font-size: 0.76rem; height: auto; width: auto; }
+.rs-status-strip { display: flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.rs-status-strip::-webkit-scrollbar { display: none; }
+.rs-activity-pill { font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 999px; background: rgba(240, 90, 40, 0.2); color: var(--rs-accent); flex-shrink: 0; white-space: nowrap; }
+.rs-branch-pill, .rs-usage-pill { font-size: 0.74rem; padding: 0.15rem 0.45rem; border-radius: 0.4rem; border: 1px solid var(--rs-border); color: var(--rs-muted); flex-shrink: 0; white-space: nowrap; }
+.rs-config-chips { display: flex; gap: 0.35rem; flex-wrap: nowrap; flex-shrink: 0; }
+.rs-config-chips select { margin: 0; padding: 0.2rem 1.8rem 0.2rem 0.5rem; font-size: 0.76rem; height: auto; width: auto; flex-shrink: 0; }
 .rs-composer-row { display: flex; align-items: stretch; gap: 0.5rem; margin: 0; }
 .rs-composer-row textarea { flex: 1 1 auto; min-width: 0; width: auto; margin: 0; resize: none; min-height: 46px; max-height: 140px; padding: 0.55rem 0.7rem; font-size: 0.92rem; }
 .rs-attach-btn {
