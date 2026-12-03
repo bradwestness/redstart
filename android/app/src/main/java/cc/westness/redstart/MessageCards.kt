@@ -193,8 +193,17 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
                         .clickable { showThought = !showThought },
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        val chevron = if (showThought) "▾" else "▸"
+                        val thoughtLabel = when {
+                            item.thoughtDurationMs != null -> "$chevron Thought for ${formatCompactDuration(item.thoughtDurationMs)}"
+                            item.body.isNotBlank() || item.stats != null -> {
+                                val estTok = (item.thought.length / 4).coerceAtLeast(1)
+                                "$chevron Thought (~$estTok tok)"
+                            }
+                            else -> "$chevron Thinking…"
+                        }
                         Text(
-                            text = if (showThought) "▾ Thinking" else "▸ Thinking…",
+                            text = thoughtLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.secondary,
                         )
@@ -262,15 +271,7 @@ private fun AgentTurnFooter(
     val outRatio = (1f - thinkRatio).coerceIn(0f, 1f)
 
     val parts = buildList {
-        stats.durationMs?.let { ms ->
-            add(
-                if (ms >= 60_000L) {
-                    "${ms / 60_000L}m ${(ms % 60_000L) / 1000L}s"
-                } else {
-                    String.format("%.1fs", ms / 1000.0)
-                },
-            )
-        }
+        stats.durationMs?.let { ms -> add(formatCompactDuration(ms)) }
         if (stats.thoughtTokens > 0) add("~${stats.thoughtTokens} think")
         if (stats.outputTokens > 0) add("~${stats.outputTokens} out")
         if (stats.toolCalls > 0) {
@@ -330,6 +331,14 @@ private fun AgentTurnFooter(
                 modifier = Modifier.size(15.dp),
             )
         }
+    }
+}
+
+private fun formatCompactDuration(ms: Long): String {
+    return if (ms >= 60_000L) {
+        "${ms / 60_000L}m ${(ms % 60_000L) / 1000L}s"
+    } else {
+        String.format("%.1fs", ms / 1000.0)
     }
 }
 

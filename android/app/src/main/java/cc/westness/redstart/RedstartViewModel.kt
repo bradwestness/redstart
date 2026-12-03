@@ -46,6 +46,7 @@ sealed interface TimelineItem {
         val sender: String,
         val body: String,
         val thought: String = "",
+        val thoughtDurationMs: Long? = null,
         val stats: TurnStats? = null,
         val imageCount: Int = 0,
     ) : TimelineItem
@@ -138,6 +139,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val turnToolCallIds = mutableSetOf<String>()
     private var turnThoughtChars: Int = 0
     private var turnOutputChars: Int = 0
+    private var thoughtStartedAtMs: Long? = null
     private var activePromptJob: Job? = null
     private var turnGeneration: Long = 0L
 
@@ -842,6 +844,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         synchronized(turnToolCallIds) { turnToolCallIds.clear() }
         turnThoughtChars = 0
         turnOutputChars = 0
+        thoughtStartedAtMs = null
         updateTurnServiceStatus(if (wasGenerating) "Steering…" else "Thinking…")
         val displayBody = trimmed.ifEmpty {
             if (imagesToSend.size == 1) "[Image attached]" else "[${imagesToSend.size} images attached]"
@@ -912,8 +915,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
                 if (lastAgentIdx >= 0) {
                     val agentItem = list[lastAgentIdx] as TimelineItem.Chat
-                    list[lastAgentIdx] = agentItem.copy(stats = completedStats)
+                    val finalThoughtMs = agentItem.thoughtDurationMs ?: thoughtStartedAtMs?.let { started ->
+                        (System.currentTimeMillis() - started).coerceAtLeast(100L)
+                    }
+                    list[lastAgentIdx] = agentItem.copy(
+                        stats = completedStats,
+                        thoughtDurationMs = finalThoughtMs,
+                    )
                 }
+                thoughtStartedAtMs = null
                 current.copy(items = list, isGenerating = false, activityLabel = null)
             }
             if (succeeded) {
@@ -1125,8 +1135,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 mutateTimeline(
                     mutator = { list ->
                         val last = list.lastOrNull()
+                        val finishedThoughtMs = thoughtStartedAtMs?.let { started ->
+                            thoughtStartedAtMs = null
+                            (System.currentTimeMillis() - started).coerceAtLeast(100L)
+                        }
                         if (last is TimelineItem.Chat && last.sender == "Agent") {
-                            list[list.lastIndex] = last.copy(body = last.body + event.text)
+                            list[list.lastIndex] = last.copy(
+                                body = last.body + event.text,
+                                thoughtDurationMs = last.thoughtDurationMs ?: finishedThoughtMs,
+                            )
                         } else {
                             list.add(
                                 TimelineItem.Chat(
@@ -1152,6 +1169,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (!matchesActiveSession(event.sessionId)) return
                 if (_state.value.isGenerating) {
                     turnThoughtChars += event.text.length
+                    if (thoughtStartedAtMs == null) {
+                        thoughtStartedAtMs = System.currentTimeMillis()
+                    }
                 }
                 mutateTimeline(
                     mutator = { list ->

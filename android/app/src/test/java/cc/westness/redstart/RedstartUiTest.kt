@@ -187,6 +187,7 @@ class RedstartUiTest {
             sender = "Agent",
             body = "All tests are green.",
             thought = "Checking test output...",
+            thoughtDurationMs = 62_000L,
             stats = TurnStats(
                 durationMs = 4200L,
                 thoughtTokens = 180,
@@ -200,6 +201,7 @@ class RedstartUiTest {
             }
         }
 
+        composeRule.onNodeWithText("▸ Thought for 1m 2s").assertIsDisplayed()
         composeRule.onNodeWithText("All tests are green.").assertIsDisplayed()
         composeRule.onNodeWithText("4.2s · ~180 think · ~240 out · 2 tools").assertIsDisplayed()
     }
