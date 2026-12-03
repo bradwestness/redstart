@@ -24,11 +24,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -234,16 +239,168 @@ fun ConfigOptionBottomSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun SessionAudioBottomSheet(
+    voiceRepliesEnabled: Boolean,
+    handsFreeEnabled: Boolean,
+    rawAudioPromptsEnabled: Boolean,
+    agentSupportsAudio: Boolean,
+    isSpeaking: Boolean,
+    onToggleVoiceReplies: () -> Unit,
+    onHandsFreeChange: (Boolean) -> Unit,
+    onRawAudioChange: (Boolean) -> Unit,
+    onStopSpeaking: () -> Unit,
+    onOpenVoiceSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Session Audio",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                if (isSpeaking) {
+                    TextButton(onClick = onStopSpeaking) {
+                        Text("Stop speaking")
+                    }
+                }
+            }
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleVoiceReplies)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = null,
+                    tint = if (voiceRepliesEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Spoken Replies", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Read assistant replies aloud as they stream",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = voiceRepliesEnabled,
+                    onCheckedChange = { onToggleVoiceReplies() },
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onHandsFreeChange(!handsFreeEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.RecordVoiceOver,
+                    contentDescription = null,
+                    tint = if (handsFreeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Hands-Free Loop", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Auto-listen again after each spoken reply",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = handsFreeEnabled,
+                    onCheckedChange = onHandsFreeChange,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onRawAudioChange(!rawAudioPromptsEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.GraphicEq,
+                    contentDescription = null,
+                    tint = if (rawAudioPromptsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Direct Audio Input", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = if (agentSupportsAudio) {
+                            "Send raw voice clips (supported by this agent)"
+                        } else {
+                            "Uses on-device STT until an audio-capable agent connects"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = rawAudioPromptsEnabled,
+                    onCheckedChange = onRawAudioChange,
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onDismiss()
+                        onOpenVoiceSettings()
+                    }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Voice, Speed & Pitch…",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun VoiceSettingsBottomSheet(
     voices: List<TtsVoiceOption>,
     selectedVoiceName: String?,
     speechRate: Float,
     speechPitch: Float,
-    handsFreeEnabled: Boolean,
-    rawAudioPromptsEnabled: Boolean,
-    agentSupportsAudio: Boolean,
-    onHandsFreeChange: (Boolean) -> Unit,
-    onRawAudioChange: (Boolean) -> Unit,
     onSelectVoice: (String?) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onSpeechPitchChange: (Float) -> Unit,
@@ -270,55 +427,6 @@ fun VoiceSettingsBottomSheet(
                 TextButton(onClick = onPreview) {
                     Text("Preview")
                 }
-            }
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onHandsFreeChange(!handsFreeEnabled) }
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Hands-Free Loop", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = "Auto-listen again after each spoken reply",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = handsFreeEnabled,
-                    onCheckedChange = onHandsFreeChange,
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onRawAudioChange(!rawAudioPromptsEnabled) }
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Direct Audio Prompts", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = if (agentSupportsAudio) {
-                            "Send raw voice clips (supported by this agent)"
-                        } else {
-                            "Falls back to on-device STT until an audio-capable agent connects"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = rawAudioPromptsEnabled,
-                    onCheckedChange = onRawAudioChange,
-                )
             }
             HorizontalDivider()
 

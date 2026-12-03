@@ -57,6 +57,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -259,6 +261,7 @@ fun RedstartApp(
     var showNewSessionRepoSheet by remember { mutableStateOf(false) }
     var sessionActionsTarget by remember { mutableStateOf<uniffi.redstart_core.SessionInfo?>(null) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
+    var showSessionAudioSheet by remember { mutableStateOf(false) }
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     val appVersion = remember(context) {
@@ -780,27 +783,20 @@ fun RedstartApp(
                         }
                     },
                     actions = {
-                        IconButton(
-                            onClick = {
-                                if (state.isSpeaking) {
-                                    vm.stopSpeaking()
-                                } else {
-                                    vm.toggleVoiceReplies()
-                                }
-                            },
-                        ) {
+                        val audioActive = state.voiceRepliesEnabled ||
+                            state.handsFreeEnabled ||
+                            state.rawAudioPromptsEnabled
+                        val audioIcon = when {
+                            state.handsFreeEnabled -> Icons.Default.RecordVoiceOver
+                            state.voiceRepliesEnabled -> Icons.AutoMirrored.Filled.VolumeUp
+                            state.rawAudioPromptsEnabled -> Icons.Default.GraphicEq
+                            else -> Icons.AutoMirrored.Filled.VolumeOff
+                        }
+                        IconButton(onClick = { showSessionAudioSheet = true }) {
                             Icon(
-                                imageVector = if (state.voiceRepliesEnabled) {
-                                    Icons.AutoMirrored.Filled.VolumeUp
-                                } else {
-                                    Icons.AutoMirrored.Filled.VolumeOff
-                                },
-                                contentDescription = if (state.voiceRepliesEnabled) {
-                                    "Voice replies enabled (tap to mute)"
-                                } else {
-                                    "Voice replies muted (tap to enable)"
-                                },
-                                tint = if (state.voiceRepliesEnabled) {
+                                imageVector = audioIcon,
+                                contentDescription = "Session audio controls",
+                                tint = if (audioActive) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -1035,17 +1031,28 @@ fun RedstartApp(
                     )
                 }
 
+                if (showSessionAudioSheet) {
+                    SessionAudioBottomSheet(
+                        voiceRepliesEnabled = state.voiceRepliesEnabled,
+                        handsFreeEnabled = state.handsFreeEnabled,
+                        rawAudioPromptsEnabled = state.rawAudioPromptsEnabled,
+                        agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
+                        isSpeaking = state.isSpeaking,
+                        onToggleVoiceReplies = vm::toggleVoiceReplies,
+                        onHandsFreeChange = vm::setHandsFreeEnabled,
+                        onRawAudioChange = vm::setRawAudioPromptsEnabled,
+                        onStopSpeaking = vm::stopSpeaking,
+                        onOpenVoiceSettings = { showVoiceSettingsSheet = true },
+                        onDismiss = { showSessionAudioSheet = false },
+                    )
+                }
+
                 if (showVoiceSettingsSheet) {
                     VoiceSettingsBottomSheet(
                         voices = state.availableVoices,
                         selectedVoiceName = state.selectedVoiceName,
                         speechRate = state.speechRate,
                         speechPitch = state.speechPitch,
-                        handsFreeEnabled = state.handsFreeEnabled,
-                        rawAudioPromptsEnabled = state.rawAudioPromptsEnabled,
-                        agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
-                        onHandsFreeChange = vm::setHandsFreeEnabled,
-                        onRawAudioChange = vm::setRawAudioPromptsEnabled,
                         onSelectVoice = vm::selectVoice,
                         onSpeechRateChange = vm::setSpeechRate,
                         onSpeechPitchChange = vm::setSpeechPitch,
