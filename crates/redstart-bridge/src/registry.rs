@@ -150,7 +150,11 @@ fn build_search_dirs() -> Vec<PathBuf> {
     if let Some(path_os) = env::var_os("PATH") {
         dirs.extend(env::split_paths(&path_os));
     }
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if let Some(home) = home {
         for rel in [".local/bin", ".cargo/bin", ".npm-global/bin"] {
             let p = home.join(rel);
             if !dirs.contains(&p) {
@@ -158,17 +162,58 @@ fn build_search_dirs() -> Vec<PathBuf> {
             }
         }
     }
-    for extra in [
-        "/home/linuxbrew/.linuxbrew/bin",
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-    ] {
-        let p = PathBuf::from(extra);
-        if !dirs.contains(&p) {
-            dirs.push(p);
+
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = env::var_os("APPDATA").map(PathBuf::from) {
+            let npm_bin = appdata.join("npm");
+            if !dirs.contains(&npm_bin) {
+                dirs.push(npm_bin);
+            }
+        }
+        if let Some(local_appdata) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            let programs = local_appdata.join("Programs");
+            if !dirs.contains(&programs) {
+                dirs.push(programs);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        for extra in [
+            "/home/linuxbrew/.linuxbrew/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+        ] {
+            let p = PathBuf::from(extra);
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
         }
     }
     dirs
+}
+
+fn candidate_filenames(binary: &str, windows: bool) -> Vec<String> {
+    if !windows {
+        return vec![binary.to_owned()];
+    }
+    let has_win_ext = Path::new(binary).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("exe")
+            || ext.eq_ignore_ascii_case("cmd")
+            || ext.eq_ignore_ascii_case("bat")
+    });
+    if has_win_ext {
+        vec![binary.to_owned()]
+    } else {
+        vec![
+            format!("{binary}.exe"),
+            format!("{binary}.cmd"),
+            format!("{binary}.bat"),
+            binary.to_owned(),
+        ]
+    }
 }
 
 fn find_executable(binary: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
@@ -176,10 +221,13 @@ fn find_executable(binary: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     if candidate.is_absolute() && is_executable_file(candidate) {
         return Some(candidate.to_path_buf());
     }
+    let names = candidate_filenames(binary, cfg!(windows));
     for dir in dirs {
-        let full = dir.join(binary);
-        if is_executable_file(&full) {
-            return Some(full);
+        for name in &names {
+            let full = dir.join(name);
+            if is_executable_file(&full) {
+                return Some(full);
+            }
         }
     }
     None
@@ -399,5 +447,15 @@ mod tests {
         assert_eq!(simple.id, "agy");
         assert_eq!(simple.label, "agy");
         assert_eq!(simple.command_summary(), "agy acp");
+    }
+
+    #[test]
+    fn expands_windows_executable_candidates() {
+        assert_eq!(candidate_filenames("qwen", false), vec!["qwen"]);
+        assert_eq!(
+            candidate_filenames("qwen", true),
+            vec!["qwen.exe", "qwen.cmd", "qwen.bat", "qwen"]
+        );
+        assert_eq!(candidate_filenames("qwen.cmd", true), vec!["qwen.cmd"]);
     }
 }

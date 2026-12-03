@@ -1,5 +1,20 @@
 # Getting Started
 
+## Prerequisites
+
+- **Rust & Cargo (1.85+):** Required to install `redstart-bridge` from source.
+  - **Linux / macOS:**
+    ```bash
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+    ```
+  - **Windows (PowerShell):**
+    ```powershell
+    winget install Rustlang.Rustup
+    ```
+    *(Or download the installer from [rustup.rs](https://rustup.rs/) and restart your terminal.)*
+- **Tailscale:** Installed and signed in on both your workstation and your Android phone ([tailscale.com/download](https://tailscale.com/download)).
+- **At least one ACP-capable coding agent CLI:** `redstart-bridge` automatically discovers installed CLIs across Linux, macOS, and Windows—including `agy`, `qwen`, `claude-code-acp`, `codex-acp`, `gemini`, `opencode`, and `goose`.
+
 ## 1. Install `redstart-bridge` on your workstation
 
 ```bash

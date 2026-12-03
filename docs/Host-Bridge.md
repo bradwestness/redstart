@@ -6,10 +6,12 @@
 
 | Path | Description |
 | --- | --- |
-| `/`, `/ws`, `/acp` | ACP JSON-RPC 2.0 WebSocket endpoint (echoes requested `Sec-WebSocket-Protocol` subprotocols). |
+| `/`, `/ws`, `/acp` | Default ACP JSON-RPC 2.0 WebSocket endpoint (echoes requested `Sec-WebSocket-Protocol` subprotocols). |
+| `/acp/{agent}`, `/{agent}` | Named ACP agent WebSocket endpoint (lazily spawns the agent on first connection). |
+| `/agents`, `/acp/agents` | JSON catalog of all configured and live-discovered ACP agents on this host. |
 | `/pair` | HTML pairing page displaying the branded Redstart QR code and `redstart://connect?...` URI. |
 | `/pair.svg` | Standalone branded SVG QR code. |
-| `/healthz` | JSON health check (`{"status":"ok","agent_running":true,"connected_clients":1}`). |
+| `/healthz` | JSON health check (`{"status":"ok","agent_running":true,"connected_clients":1,"agents":["agy","qwen"]}`). |
 | `/favicon.ico` | Embedded Redstart circular navy badge icon. |
 
 ## CLI Options & Environment Variables
@@ -21,7 +23,19 @@
 | `--cwd` | `REDSTART_CWD` | *(inherited)* | Working directory for the spawned agent process. |
 | `--token` | `REDSTART_TOKEN` | *(none)* | Optional shared bearer token (`Authorization: Bearer <token>` or `?token=`). |
 | `--public-path` | `REDSTART_PUBLIC_PATH` | `/acp` | Public Tailscale Serve path for pairing URI generation. |
-| `-- <args...>` | — | `acp` (when `command == agy`) | Arguments forwarded to the spawned agent command. |
+| `--agent` | — | *(none)* | Add extra named agents (`id=cmd args...` or `id:Label=cmd args...`); repeatable. |
+| `--no-auto-discover` | `REDSTART_NO_AUTO_DISCOVER` | `false` | Disable live auto-discovery of installed ACP CLIs on `$PATH`. |
+| `-- <args...>` | — | `acp` (when `command == agy`) | Arguments forwarded to the primary agent command. |
+
+## Live Multi-Agent Auto-Discovery
+
+By default, `redstart-bridge` scans your system `$PATH` (plus standard user, Homebrew, and npm binary directories across Linux, macOS, and Windows) whenever `/agents` is queried—so installing a new ACP CLI makes it appear automatically in the Android app's drawer without restarting the bridge.
+
+Inspect what is currently detected on your host:
+
+```bash
+redstart-bridge discover
+```
 
 ## Using Other ACP Agents
 
