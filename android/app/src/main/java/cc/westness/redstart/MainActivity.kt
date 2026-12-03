@@ -576,10 +576,35 @@ fun RedstartApp(
                 PlanTrackerBanner(state.planSteps)
 
                 val listState = rememberLazyListState()
-                val lastItemTail = (state.items.lastOrNull() as? TimelineItem.Chat)?.body?.length ?: 0
-                LaunchedEffect(state.items.size, lastItemTail) {
-                    if (state.items.isNotEmpty()) {
-                        listState.animateScrollToItem(state.items.lastIndex)
+                var visibleWindow by remember(state.sessionId, state.sessionRenderRevision) {
+                    mutableStateOf(40)
+                }
+                val hiddenCount = (state.items.size - visibleWindow).coerceAtLeast(0)
+                val visibleItems = remember(state.items, visibleWindow) {
+                    if (state.items.size > visibleWindow) {
+                        state.items.takeLast(visibleWindow)
+                    } else {
+                        state.items
+                    }
+                }
+                val totalRowCount = visibleItems.size + if (hiddenCount > 0) 1 else 0
+
+                // Instant jump to bottom whenever a session finishes loading/restoring (no fast-scroll blur).
+                LaunchedEffect(state.sessionRenderRevision) {
+                    if (totalRowCount > 0) {
+                        listState.scrollToItem(totalRowCount - 1)
+                    }
+                }
+
+                // During live streaming, gently follow the bottom only if the user is already near the bottom.
+                val lastItemTail = (visibleItems.lastOrNull() as? TimelineItem.Chat)?.body?.length ?: 0
+                LaunchedEffect(visibleItems.size, lastItemTail) {
+                    if (totalRowCount > 0) {
+                        val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        val nearBottom = lastVisibleIdx < 0 || lastVisibleIdx >= totalRowCount - 3
+                        if (nearBottom) {
+                            listState.scrollToItem(totalRowCount - 1)
+                        }
                     }
                 }
 
@@ -626,7 +651,19 @@ fun RedstartApp(
                             contentPadding = PaddingValues(bottom = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                         ) {
-                            items(state.items, key = { it.id }) { item ->
+                            if (hiddenCount > 0) {
+                                item(key = "load_earlier") {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        TextButton(onClick = { visibleWindow += 40 }) {
+                                            Text("Load earlier ($hiddenCount hidden)")
+                                        }
+                                    }
+                                }
+                            }
+                            items(visibleItems, key = { it.id }) { item ->
                                 when (item) {
                                     is TimelineItem.Chat -> ChatMessageCard(item)
                                     is TimelineItem.Tool -> ToolCallCard(item)

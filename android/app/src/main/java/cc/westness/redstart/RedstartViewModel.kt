@@ -83,6 +83,7 @@ data class RedstartUiState(
     val planSteps: List<PlanStep> = emptyList(),
     val slashCommands: List<SlashCommandInfo> = emptyList(),
     val items: List<TimelineItem> = emptyList(),
+    val sessionRenderRevision: Int = 0,
     val showConnectionEditor: Boolean = false,
     val bannerMessage: String? = null,
     val errorDialogMessage: String? = null,
@@ -111,6 +112,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
     private var suppressErrorDialog = false
+    private val replayLock = Any()
+    private var isBufferingReplay = false
+    private var replayItems = mutableListOf<TimelineItem>()
 
     init {
         val initial = _state.value
@@ -413,18 +417,29 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 nextClient.initialize()
                 val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
                 val activeSession = if (preferredSessionId != null && sessions.any { it.id == preferredSessionId }) {
-                    // Set target sessionId and clear items BEFORE loadSession so replayed history
-                    // is accepted by the session filter and never wiped afterward.
+                    // Buffer replayed history off-UI while loadSession is in flight, then commit in one shot.
+                    beginReplayBuffer()
                     _state.update {
                         it.copy(
                             sessionId = preferredSessionId,
-                            items = emptyList(),
                             planSteps = emptyList(),
                             usedTokens = null,
                             maxTokens = null,
                         )
                     }
-                    nextClient.loadSession(preferredSessionId, _state.value.cwd)
+                    try {
+                        nextClient.loadSession(preferredSessionId, _state.value.cwd)
+                    } catch (err: Throwable) {
+                        discardReplayBuffer()
+                        throw err
+                    }
+                    val restored = finishReplayBuffer()
+                    _state.update {
+                        it.copy(
+                            items = restored,
+                            sessionRenderRevision = it.sessionRenderRevision + 1,
+                        )
+                    }
                     preferredSessionId
                 } else {
                     val freshId = nextClient.newSession(_state.value.cwd)
@@ -432,6 +447,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         it.copy(
                             sessionId = freshId,
                             items = emptyList(),
+                            sessionRenderRevision = it.sessionRenderRevision + 1,
                             planSteps = emptyList(),
                             usedTokens = null,
                             maxTokens = null,
@@ -631,9 +647,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val previousState = _state.value
         val targetCwd = session.cwd ?: previousState.cwd
 
-        // Switch sessionId and clear timeline BEFORE calling loadSession, because ACP replays
-        // all historical session/update chunks while loadSession is in flight.
+        // Buffer replayed history off-UI while loadSession is in flight so long conversations
+        // commit in a single frame instead of scrolling hundreds of chunks past the viewport.
         voice.stopSpeaking()
+        beginReplayBuffer()
         _state.update {
             it.copy(
                 sessionId = session.id,
@@ -650,6 +667,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 activeClient.loadSession(session.id, targetCwd)
+                val restored = finishReplayBuffer()
                 persistConnection(
                     url = _state.value.url,
                     hostName = _state.value.hostName,
@@ -660,8 +678,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 _state.value.activeAgentId?.let { agentId ->
                     prefs.edit().putString("session_id_$agentId", session.id).apply()
                 }
-                _state.update { it.copy(activityLabel = null) }
+                _state.update {
+                    it.copy(
+                        items = restored,
+                        sessionRenderRevision = it.sessionRenderRevision + 1,
+                        activityLabel = null,
+                    )
+                }
             }.onFailure { err ->
+                discardReplayBuffer()
                 _state.update {
                     it.copy(
                         sessionId = previousState.sessionId,
@@ -791,6 +816,48 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun beginReplayBuffer() {
+        synchronized(replayLock) {
+            isBufferingReplay = true
+            replayItems = mutableListOf()
+        }
+    }
+
+    private fun finishReplayBuffer(): List<TimelineItem> {
+        synchronized(replayLock) {
+            isBufferingReplay = false
+            val out = replayItems.toList()
+            replayItems = mutableListOf()
+            return out
+        }
+    }
+
+    private fun discardReplayBuffer() {
+        synchronized(replayLock) {
+            isBufferingReplay = false
+            replayItems = mutableListOf()
+        }
+    }
+
+    private inline fun mutateTimeline(
+        crossinline mutator: (MutableList<TimelineItem>) -> Unit,
+        crossinline uiUpdater: (RedstartUiState, List<TimelineItem>) -> RedstartUiState = { cur, list ->
+            cur.copy(items = list)
+        },
+    ) {
+        synchronized(replayLock) {
+            if (isBufferingReplay) {
+                mutator(replayItems)
+                return
+            }
+        }
+        _state.update { current ->
+            val list = current.items.toMutableList()
+            mutator(list)
+            uiUpdater(current, list)
+        }
+    }
+
     private fun matchesActiveSession(eventSessionId: String): Boolean {
         val current = _state.value.sessionId
         return current == null || eventSessionId.isBlank() || current == eventSessionId
@@ -834,22 +901,22 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.UserTextDelta -> {
                 if (!matchesActiveSession(event.sessionId)) return
-                _state.update { current ->
-                    val list = current.items.toMutableList()
-                    val last = list.lastOrNull()
-                    if (last is TimelineItem.Chat && last.sender == "You") {
-                        list[list.lastIndex] = last.copy(body = last.body + event.text)
-                    } else {
-                        list.add(
-                            TimelineItem.Chat(
-                                id = "u-${nextLocalId++}",
-                                sender = "You",
-                                body = event.text,
-                            ),
-                        )
-                    }
-                    current.copy(items = list)
-                }
+                mutateTimeline(
+                    mutator = { list ->
+                        val last = list.lastOrNull()
+                        if (last is TimelineItem.Chat && last.sender == "You") {
+                            list[list.lastIndex] = last.copy(body = last.body + event.text)
+                        } else {
+                            list.add(
+                                TimelineItem.Chat(
+                                    id = "u-${nextLocalId++}",
+                                    sender = "You",
+                                    body = event.text,
+                                ),
+                            )
+                        }
+                    },
+                )
             }
             is RedstartEvent.TextDelta -> {
                 if (!matchesActiveSession(event.sessionId)) return
@@ -857,78 +924,87 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (shouldSpeak) {
                     voice.appendResponseChunk(event.text)
                 }
-                _state.update { current ->
-                    val list = current.items.toMutableList()
-                    val last = list.lastOrNull()
-                    if (last is TimelineItem.Chat && last.sender == "Agent") {
-                        list[list.lastIndex] = last.copy(body = last.body + event.text)
-                    } else {
-                        list.add(
-                            TimelineItem.Chat(
-                                id = "a-${nextLocalId++}",
-                                sender = "Agent",
-                                body = event.text,
-                            ),
+                mutateTimeline(
+                    mutator = { list ->
+                        val last = list.lastOrNull()
+                        if (last is TimelineItem.Chat && last.sender == "Agent") {
+                            list[list.lastIndex] = last.copy(body = last.body + event.text)
+                        } else {
+                            list.add(
+                                TimelineItem.Chat(
+                                    id = "a-${nextLocalId++}",
+                                    sender = "Agent",
+                                    body = event.text,
+                                ),
+                            )
+                        }
+                    },
+                    uiUpdater = { current, list ->
+                        current.copy(
+                            items = list,
+                            activityLabel = if (current.isGenerating) "Responding…" else current.activityLabel,
                         )
-                    }
-                    current.copy(
-                        items = list,
-                        activityLabel = if (current.isGenerating) "Responding…" else current.activityLabel,
-                    )
-                }
+                    },
+                )
             }
             is RedstartEvent.ThoughtDelta -> {
                 if (!matchesActiveSession(event.sessionId)) return
-                _state.update { current ->
-                    val list = current.items.toMutableList()
-                    val last = list.lastOrNull()
-                    if (last is TimelineItem.Chat && last.sender == "Agent") {
-                        list[list.lastIndex] = last.copy(thought = last.thought + event.text)
-                    } else {
-                        list.add(
-                            TimelineItem.Chat(
-                                id = "a-${nextLocalId++}",
-                                sender = "Agent",
-                                body = "",
-                                thought = event.text,
-                            ),
+                mutateTimeline(
+                    mutator = { list ->
+                        val last = list.lastOrNull()
+                        if (last is TimelineItem.Chat && last.sender == "Agent") {
+                            list[list.lastIndex] = last.copy(thought = last.thought + event.text)
+                        } else {
+                            list.add(
+                                TimelineItem.Chat(
+                                    id = "a-${nextLocalId++}",
+                                    sender = "Agent",
+                                    body = "",
+                                    thought = event.text,
+                                ),
+                            )
+                        }
+                    },
+                    uiUpdater = { current, list ->
+                        current.copy(
+                            items = list,
+                            activityLabel = if (current.isGenerating) "Thinking…" else current.activityLabel,
                         )
-                    }
-                    current.copy(
-                        items = list,
-                        activityLabel = if (current.isGenerating) "Thinking…" else current.activityLabel,
-                    )
-                }
+                    },
+                )
             }
             is RedstartEvent.ToolCall -> {
                 if (!matchesActiveSession(event.sessionId)) return
-                _state.update { current ->
-                    val list = current.items.toMutableList()
-                    val idx = list.indexOfFirst {
-                        it is TimelineItem.Tool && it.toolCallId == event.toolCallId
-                    }
-                    val existingDetail = (list.getOrNull(idx) as? TimelineItem.Tool)?.detail
-                    val mergedDetail = event.detail ?: existingDetail
-                    val toolItem = TimelineItem.Tool(
-                        id = "t-${event.toolCallId}",
-                        toolCallId = event.toolCallId,
-                        title = event.title,
-                        kind = event.kind,
-                        status = event.status,
-                        detail = mergedDetail,
-                    )
-                    if (idx >= 0) {
-                        list[idx] = toolItem
-                    } else {
-                        list.add(toolItem)
-                    }
-                    val nextActivity = if (current.isGenerating && (event.status == "in_progress" || event.status == "pending")) {
-                        "Running ${event.title.take(24)}…"
-                    } else {
-                        current.activityLabel
-                    }
-                    current.copy(items = list, activityLabel = nextActivity)
-                }
+                mutateTimeline(
+                    mutator = { list ->
+                        val idx = list.indexOfFirst {
+                            it is TimelineItem.Tool && it.toolCallId == event.toolCallId
+                        }
+                        val existingDetail = (list.getOrNull(idx) as? TimelineItem.Tool)?.detail
+                        val mergedDetail = event.detail ?: existingDetail
+                        val toolItem = TimelineItem.Tool(
+                            id = "t-${event.toolCallId}",
+                            toolCallId = event.toolCallId,
+                            title = event.title,
+                            kind = event.kind,
+                            status = event.status,
+                            detail = mergedDetail,
+                        )
+                        if (idx >= 0) {
+                            list[idx] = toolItem
+                        } else {
+                            list.add(toolItem)
+                        }
+                    },
+                    uiUpdater = { current, list ->
+                        val nextActivity = if (current.isGenerating && (event.status == "in_progress" || event.status == "pending")) {
+                            "Running ${event.title.take(24)}…"
+                        } else {
+                            current.activityLabel
+                        }
+                        current.copy(items = list, activityLabel = nextActivity)
+                    },
+                )
             }
             is RedstartEvent.PlanUpdate -> {
                 if (!matchesActiveSession(event.sessionId)) return
