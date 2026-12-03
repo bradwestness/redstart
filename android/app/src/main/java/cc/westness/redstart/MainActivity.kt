@@ -47,6 +47,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -237,6 +238,7 @@ fun RedstartApp(
     var urlInput by remember(state.url) { mutableStateOf(state.url) }
     var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
     var additionalDirsInput by remember(state.additionalDirs) { mutableStateOf(state.additionalDirs) }
+    var mcpServersInput by remember(state.mcpServersRaw) { mutableStateOf(state.mcpServersRaw) }
     var promptInput by remember { mutableStateOf("") }
     LaunchedEffect(state.sharedDraftText) {
         val incoming = state.sharedDraftText
@@ -350,15 +352,30 @@ fun RedstartApp(
                                 },
                                 selected = session.id == state.sessionId,
                                 badge = {
-                                    IconButton(
-                                        onClick = { vm.closeSession(session) },
-                                        modifier = Modifier.size(28.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Close session",
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(
+                                            onClick = {
+                                                vm.forkSession(session)
+                                                scope.launch { drawerState.close() }
+                                            },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.CallSplit,
+                                                contentDescription = "Fork session",
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { vm.closeSession(session) },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Close session",
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                     }
                                 },
                                 onClick = {
@@ -632,12 +649,17 @@ fun RedstartApp(
                         url = urlInput,
                         cwd = cwdInput,
                         additionalDirs = additionalDirsInput,
+                        mcpServers = mcpServersInput,
                         discoveredHosts = state.discoveredHosts,
                         onUrlChange = { urlInput = it },
                         onCwdChange = { cwdInput = it },
                         onAdditionalDirsChange = {
                             additionalDirsInput = it
                             vm.updateAdditionalDirs(it)
+                        },
+                        onMcpServersChange = {
+                            mcpServersInput = it
+                            vm.updateMcpServers(it)
                         },
                         onConnect = { vm.connect(urlInput, cwdInput) },
                         onScanQr = {
@@ -994,6 +1016,41 @@ fun RedstartApp(
                     }
                 }
 
+                if (state.pendingResources.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(state.pendingResources, key = { it.uri }) { res ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "🔗 ${res.name ?: res.uri}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove link",
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { vm.removePendingResource(res.uri) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1028,7 +1085,8 @@ fun RedstartApp(
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    if (state.isGenerating && promptInput.isBlank() && state.pendingImages.isEmpty()) {
+                    val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
+                    if (state.isGenerating && promptInput.isBlank() && !hasAttachments) {
                         FilledIconButton(
                             onClick = vm::cancelActiveTurn,
                             modifier = Modifier.size(50.dp),
@@ -1037,7 +1095,7 @@ fun RedstartApp(
                         }
                     } else {
                         FilledIconButton(
-                            enabled = canSend && (promptInput.isNotBlank() || state.pendingImages.isNotEmpty()),
+                            enabled = canSend && (promptInput.isNotBlank() || hasAttachments),
                             onClick = {
                                 vm.sendPrompt(promptInput)
                                 promptInput = ""

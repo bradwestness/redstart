@@ -4,13 +4,14 @@ use std::sync::{Arc, Once};
 
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
-    PairingUri, PromptImage, build_cancel_notification, build_close_session_request,
-    build_initialize_request, build_list_sessions_request, build_load_session_request_with_dirs,
-    build_new_session_request_with_dirs, build_permission_response, build_ping_request,
-    build_prompt_request_with_images, build_set_config_option_request, parse_agent_info,
-    parse_available_commands, parse_config_options, parse_context_usage, parse_permission_request,
-    parse_plan_update, parse_session_list, parse_session_text_delta, parse_session_thought_delta,
-    parse_tool_call_update, parse_user_text_delta,
+    McpServerSpec, PairingUri, PromptAudio, PromptImage, PromptResource, build_cancel_notification,
+    build_close_session_request, build_fork_session_request, build_initialize_request,
+    build_list_sessions_request, build_permission_response, build_ping_request,
+    build_prompt_request_full, build_resume_session_request, build_session_lifecycle_request,
+    build_set_config_option_request, parse_agent_info, parse_available_commands,
+    parse_config_options, parse_context_usage, parse_permission_request, parse_plan_update,
+    parse_session_info_update, parse_session_list, parse_session_text_delta,
+    parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -80,6 +81,29 @@ pub struct PlanStep {
 pub struct PromptImageAttachment {
     pub mime_type: String,
     pub data_base64: String,
+}
+
+/// Audio attachment passed across `UniFFI` for multimodal ACP `session/prompt` calls.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PromptAudioAttachment {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+/// Embedded resource / link attachment passed across `UniFFI` for ACP `session/prompt` calls.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PromptResourceAttachment {
+    pub uri: String,
+    pub name: Option<String>,
+    pub mime_type: Option<String>,
+    pub text: Option<String>,
+}
+
+/// HTTP/SSE MCP server profile passed across `UniFFI` when creating or loading sessions.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct McpServerConfig {
+    pub name: String,
+    pub url: String,
 }
 
 /// A slash command advertised by the connected ACP agent.
@@ -168,6 +192,14 @@ pub enum RedstartEvent {
     UsageUpdated {
         used_tokens: u64,
         max_tokens: u64,
+    },
+    SessionInfoUpdated {
+        session_id: String,
+        title: String,
+    },
+    TurnFinished {
+        session_id: String,
+        stop_reason: Option<String>,
     },
     PermissionRequest {
         request_id: u64,
@@ -398,11 +430,30 @@ impl RedstartClient {
         cwd: String,
         additional_dirs: Vec<String>,
     ) -> Result<String, RedstartError> {
+        self.new_session_full(cwd, additional_dirs, Vec::new())
+            .await
+    }
+
+    /// Creates a new ACP session rooted at `cwd` with `additional_dirs` and `mcp_servers`.
+    pub async fn new_session_full(
+        &self,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mapped_mcp = map_mcp_servers(&mcp_servers);
         let resp = self
             .call_rpc(
                 id,
-                build_new_session_request_with_dirs(id, &cwd, &additional_dirs),
+                build_session_lifecycle_request(
+                    id,
+                    "session/new",
+                    None,
+                    &cwd,
+                    &additional_dirs,
+                    &mapped_mcp,
+                ),
             )
             .await?;
         let opts = map_config_options(&resp);
@@ -425,7 +476,7 @@ impl RedstartClient {
         session_id: String,
         cwd: String,
     ) -> Result<String, RedstartError> {
-        self.load_session_with_dirs(session_id, cwd, Vec::new())
+        self.load_session_full(session_id, cwd, Vec::new(), Vec::new())
             .await
     }
 
@@ -436,11 +487,31 @@ impl RedstartClient {
         cwd: String,
         additional_dirs: Vec<String>,
     ) -> Result<String, RedstartError> {
+        self.load_session_full(session_id, cwd, additional_dirs, Vec::new())
+            .await
+    }
+
+    /// Loads an existing ACP session by ID with `additional_dirs` and `mcp_servers`.
+    pub async fn load_session_full(
+        &self,
+        session_id: String,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mapped_mcp = map_mcp_servers(&mcp_servers);
         let resp = self
             .call_rpc(
                 id,
-                build_load_session_request_with_dirs(id, &session_id, &cwd, &additional_dirs),
+                build_session_lifecycle_request(
+                    id,
+                    "session/load",
+                    Some(&session_id),
+                    &cwd,
+                    &additional_dirs,
+                    &mapped_mcp,
+                ),
             )
             .await?;
         let opts = map_config_options(&resp);
@@ -449,6 +520,60 @@ impl RedstartClient {
                 .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
         }
         Ok(resp.to_string())
+    }
+
+    /// Lightweight re-attach via `session/resume` (no full history replay).
+    pub async fn resume_session(
+        &self,
+        session_id: String,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<String, RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mapped_mcp = map_mcp_servers(&mcp_servers);
+        let resp = self
+            .call_rpc(
+                id,
+                build_resume_session_request(id, &session_id, &cwd, &additional_dirs, &mapped_mcp),
+            )
+            .await?;
+        let opts = map_config_options(&resp);
+        if !opts.is_empty() {
+            self.listener
+                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+        }
+        Ok(resp.to_string())
+    }
+
+    /// Branches an existing ACP session via `session/fork` and returns the new session ID.
+    pub async fn fork_session(
+        &self,
+        session_id: String,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<String, RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mapped_mcp = map_mcp_servers(&mcp_servers);
+        let resp = self
+            .call_rpc(
+                id,
+                build_fork_session_request(id, &session_id, &cwd, &additional_dirs, &mapped_mcp),
+            )
+            .await?;
+        let opts = map_config_options(&resp);
+        if !opts.is_empty() {
+            self.listener
+                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+        }
+        resp.get("result")
+            .and_then(|r| r.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| RedstartError::RequestFailed {
+                reason: format!("missing sessionId in fork response: {resp}"),
+            })
     }
 
     /// Closes an ACP session by ID (`session/close`).
@@ -499,18 +624,54 @@ impl RedstartClient {
         prompt: String,
         images: Vec<PromptImageAttachment>,
     ) -> Result<String, RedstartError> {
+        self.send_prompt_full(session_id, prompt, images, Vec::new(), Vec::new())
+            .await
+    }
+
+    /// Sends a full multimodal prompt (text, images, audio, and embedded resources/links).
+    pub async fn send_prompt_full(
+        &self,
+        session_id: String,
+        prompt: String,
+        images: Vec<PromptImageAttachment>,
+        audio: Vec<PromptAudioAttachment>,
+        resources: Vec<PromptResourceAttachment>,
+    ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mapped: Vec<PromptImage> = images
+        let mapped_images: Vec<PromptImage> = images
             .into_iter()
             .map(|img| PromptImage {
                 mime_type: img.mime_type,
                 data_base64: img.data_base64,
             })
             .collect();
+        let mapped_audio: Vec<PromptAudio> = audio
+            .into_iter()
+            .map(|clip| PromptAudio {
+                mime_type: clip.mime_type,
+                data_base64: clip.data_base64,
+            })
+            .collect();
+        let mapped_resources: Vec<PromptResource> = resources
+            .into_iter()
+            .map(|r| PromptResource {
+                uri: r.uri,
+                name: r.name,
+                mime_type: r.mime_type,
+                text: r.text,
+            })
+            .collect();
         let resp = self
             .call_rpc(
                 id,
-                build_prompt_request_with_images(id, &session_id, &prompt, &mapped),
+                build_prompt_request_full(
+                    id,
+                    &session_id,
+                    &prompt,
+                    &mapped_images,
+                    &mapped_audio,
+                    &mapped_resources,
+                ),
             )
             .await?;
         if let Some(usage) = parse_context_usage(&resp) {
@@ -519,6 +680,10 @@ impl RedstartClient {
                 max_tokens: usage.max_tokens,
             });
         }
+        self.listener.on_event(RedstartEvent::TurnFinished {
+            session_id,
+            stop_reason: parse_stop_reason(&resp),
+        });
         Ok(resp.to_string())
     }
 
@@ -660,6 +825,8 @@ async fn handle_inbound_frame(
                 })
                 .collect(),
         });
+    } else if let Some((session_id, title)) = parse_session_info_update(&value) {
+        listener.on_event(RedstartEvent::SessionInfoUpdated { session_id, title });
     } else if let Some(usage) = parse_context_usage(&value) {
         listener.on_event(RedstartEvent::UsageUpdated {
             used_tokens: usage.used_tokens,
@@ -675,6 +842,16 @@ async fn handle_inbound_frame(
             listener.on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
         }
     }
+}
+
+fn map_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerSpec> {
+    servers
+        .iter()
+        .map(|s| McpServerSpec {
+            name: s.name.clone(),
+            url: s.url.clone(),
+        })
+        .collect()
 }
 
 fn map_config_options(payload: &Value) -> Vec<ConfigOptionInfo> {

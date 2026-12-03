@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Full ACP Capability Coverage (`redstart-protocol`, `redstart-bridge`, `redstart-core`, `android/`):**
+  - Added `session/resume` (lightweight reconnect without full history replay), `session/fork` (one-tap branch icon in the session drawer), live `session_info_update` title updates, non-normal `stopReason` badges in turn footers, structured `resource`/`resource_link` (shared URLs) and `audio` prompt blocks, and per-session HTTP/SSE `mcpServers` in Connection Settings.
+  - Added workstation-side `terminal/*` manager (`terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release`) in `redstart-bridge`.
 - **Multimodal Image Prompts, Android Share Sheet, Turn Stats, Interrupt/Steer & About/OSS Sheets (`redstart-protocol`, `redstart-core`, `android/`):**
   - Added ACP `image` content block support (`PromptImage`, `send_prompt_with_images`), native `PickVisualMedia` photo attachment with 1280px JPEG downscaling and preview thumbnails, and Android `ACTION_SEND` Share Sheet integration for sharing screenshots and text/links directly from any app into Redstart.
   - Added visualized per-turn thinking-vs-reply token bars, elapsed duration, tool call counts, one-tap reply copy, long-press context menus, and mid-turn voice/text interrupt & steer.

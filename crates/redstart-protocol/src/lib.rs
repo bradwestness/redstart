@@ -311,6 +311,29 @@ pub fn build_list_sessions_request(id: u64) -> String {
     .to_string()
 }
 
+/// HTTP/SSE MCP server specification attached to an ACP session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerSpec {
+    pub name: String,
+    pub url: String,
+}
+
+/// Base64-encoded audio attachment included in a multimodal ACP `session/prompt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptAudio {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+/// Structured embedded context / resource link included in an ACP `session/prompt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptResource {
+    pub uri: String,
+    pub name: Option<String>,
+    pub mime_type: Option<String>,
+    pub text: Option<String>,
+}
+
 /// Base64-encoded image attachment included in a multimodal ACP `session/prompt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptImage {
@@ -318,10 +341,94 @@ pub struct PromptImage {
     pub data_base64: String,
 }
 
+/// Builds a JSON-RPC 2.0 `session/resume` request (lightweight re-attach without full history replay).
+#[must_use]
+pub fn build_resume_session_request(
+    id: u64,
+    session_id: &str,
+    cwd: &str,
+    additional_directories: &[String],
+    mcp_servers: &[McpServerSpec],
+) -> String {
+    build_session_lifecycle_request(
+        id,
+        "session/resume",
+        Some(session_id),
+        cwd,
+        additional_directories,
+        mcp_servers,
+    )
+}
+
+/// Builds a JSON-RPC 2.0 `session/fork` request (branches an existing session).
+#[must_use]
+pub fn build_fork_session_request(
+    id: u64,
+    session_id: &str,
+    cwd: &str,
+    additional_directories: &[String],
+    mcp_servers: &[McpServerSpec],
+) -> String {
+    build_session_lifecycle_request(
+        id,
+        "session/fork",
+        Some(session_id),
+        cwd,
+        additional_directories,
+        mcp_servers,
+    )
+}
+
+/// Builds a `session/new`, `session/load`, `session/resume`, or `session/fork` request with
+/// optional `additionalDirectories` and HTTP/SSE `mcpServers`.
+#[must_use]
+pub fn build_session_lifecycle_request(
+    id: u64,
+    method: &str,
+    session_id: Option<&str>,
+    cwd: &str,
+    additional_directories: &[String],
+    mcp_servers: &[McpServerSpec],
+) -> String {
+    let mcp_json: Vec<Value> = mcp_servers
+        .iter()
+        .map(|s| {
+            json!({
+                "type": "http",
+                "name": s.name,
+                "url": s.url,
+                "headers": []
+            })
+        })
+        .collect();
+    let mut params = json!({
+        "cwd": cwd,
+        "mcpServers": mcp_json
+    });
+    if let Some(obj) = params.as_object_mut() {
+        if let Some(sid) = session_id {
+            obj.insert("sessionId".to_owned(), json!(sid));
+        }
+        if !additional_directories.is_empty() {
+            obj.insert(
+                "additionalDirectories".to_owned(),
+                json!(additional_directories),
+            );
+        }
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params
+    })
+    .to_string()
+}
+
 /// Builds a JSON-RPC 2.0 `session/prompt` request with a single text block.
 #[must_use]
 pub fn build_prompt_request(id: u64, session_id: &str, text: &str) -> String {
-    build_prompt_request_with_images(id, session_id, text, &[])
+    build_prompt_request_full(id, session_id, text, &[], &[], &[])
 }
 
 /// Builds a JSON-RPC 2.0 `session/prompt` request with optional image content blocks.
@@ -332,13 +439,63 @@ pub fn build_prompt_request_with_images(
     text: &str,
     images: &[PromptImage],
 ) -> String {
-    let mut blocks = Vec::with_capacity(images.len() + 1);
+    build_prompt_request_full(id, session_id, text, images, &[], &[])
+}
+
+/// Builds a full multimodal JSON-RPC 2.0 `session/prompt` request supporting text, images,
+/// audio, and structured `resource` / `resource_link` embedded context blocks.
+#[must_use]
+pub fn build_prompt_request_full(
+    id: u64,
+    session_id: &str,
+    text: &str,
+    images: &[PromptImage],
+    audio: &[PromptAudio],
+    resources: &[PromptResource],
+) -> String {
+    let mut blocks = Vec::with_capacity(images.len() + audio.len() + resources.len() + 1);
     for img in images {
         blocks.push(json!({
             "type": "image",
             "mimeType": img.mime_type,
             "data": img.data_base64
         }));
+    }
+    for clip in audio {
+        blocks.push(json!({
+            "type": "audio",
+            "mimeType": clip.mime_type,
+            "data": clip.data_base64
+        }));
+    }
+    for res in resources {
+        if let Some(body) = &res.text {
+            let mut inner = json!({
+                "uri": res.uri,
+                "text": body
+            });
+            if let Some(mime) = &res.mime_type
+                && let Some(obj) = inner.as_object_mut()
+            {
+                obj.insert("mimeType".to_owned(), json!(mime));
+            }
+            blocks.push(json!({
+                "type": "resource",
+                "resource": inner
+            }));
+        } else {
+            let mut link = json!({
+                "type": "resource_link",
+                "uri": res.uri,
+                "name": res.name.as_deref().unwrap_or(res.uri.as_str())
+            });
+            if let Some(mime) = &res.mime_type
+                && let Some(obj) = link.as_object_mut()
+            {
+                obj.insert("mimeType".to_owned(), json!(mime));
+            }
+            blocks.push(link);
+        }
     }
     if !text.is_empty() || blocks.is_empty() {
         blocks.push(json!({
@@ -926,6 +1083,36 @@ pub fn parse_session_list(response: &Value) -> Vec<SessionSummary> {
         })
 }
 
+/// Extracts a live `session_info_update` title change `(session_id, title)` from a `session/update`.
+#[must_use]
+pub fn parse_session_info_update(notification: &Value) -> Option<(String, String)> {
+    if notification.get("method").and_then(Value::as_str) != Some("session/update") {
+        return None;
+    }
+    let params = notification.get("params")?;
+    let session_id = params.get("sessionId").and_then(Value::as_str)?.to_owned();
+    let update = params.get("update")?;
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("session_info_update") {
+        return None;
+    }
+    let title = update.get("title").and_then(Value::as_str)?.trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((session_id, title.to_owned()))
+}
+
+/// Extracts the `stopReason` string from an ACP `session/prompt` JSON-RPC response.
+#[must_use]
+pub fn parse_stop_reason(response: &Value) -> Option<String> {
+    response
+        .get("result")
+        .and_then(|r| r.get("stopReason"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -992,5 +1179,70 @@ mod tests {
         assert!(encoded.starts_with("redstart://connect?url="));
         assert_eq!(PairingUri::parse_uri(&encoded), Some(pairing));
         assert_eq!(PairingUri::parse_uri("https://example.com"), None);
+    }
+
+    #[test]
+    fn builds_full_multimodal_prompt_and_session_lifecycle_requests() {
+        let prompt = build_prompt_request_full(
+            7,
+            "sess-1",
+            "Check this",
+            &[PromptImage {
+                mime_type: "image/jpeg".to_owned(),
+                data_base64: "AAAA".to_owned(),
+            }],
+            &[PromptAudio {
+                mime_type: "audio/wav".to_owned(),
+                data_base64: "BBBB".to_owned(),
+            }],
+            &[PromptResource {
+                uri: "https://redstart.westness.cc".to_owned(),
+                name: Some("Redstart Site".to_owned()),
+                mime_type: Some("text/html".to_owned()),
+                text: None,
+            }],
+        );
+        let parsed: Value = serde_json::from_str(&prompt).expect("valid json");
+        let blocks = parsed["params"]["prompt"].as_array().expect("blocks");
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[1]["type"], "audio");
+        assert_eq!(blocks[2]["type"], "resource_link");
+        assert_eq!(blocks[3]["type"], "text");
+
+        let fork = build_fork_session_request(
+            8,
+            "sess-1",
+            "/repos",
+            &["/extra".to_owned()],
+            &[McpServerSpec {
+                name: "docs".to_owned(),
+                url: "http://127.0.0.1:4001/mcp".to_owned(),
+            }],
+        );
+        let fork_val: Value = serde_json::from_str(&fork).expect("valid fork json");
+        assert_eq!(fork_val["method"], "session/fork");
+        assert_eq!(fork_val["params"]["mcpServers"][0]["name"], "docs");
+        assert_eq!(fork_val["params"]["additionalDirectories"][0], "/extra");
+
+        let info_notif = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-1",
+                "update": {
+                    "sessionUpdate": "session_info_update",
+                    "title": "Build Redstart ACP"
+                }
+            }
+        });
+        assert_eq!(
+            parse_session_info_update(&info_notif),
+            Some(("sess-1".to_owned(), "Build Redstart ACP".to_owned()))
+        );
+        assert_eq!(
+            parse_stop_reason(&json!({"result": {"stopReason": "max_tokens"}})).as_deref(),
+            Some("max_tokens")
+        );
     }
 }

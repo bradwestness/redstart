@@ -8,12 +8,10 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Next
 
-- **Podman Containerfile & Quadlet** — Optional rootless Podman sandbox packaging `redstart-bridge` + `agy acp` for isolated phone-driven workspaces.
-- **Live terminal output cards (`terminal/*` capabilities)** — Stream command output cleanly in collapsible terminal blocks with copy/scroll support.
+- **Podman Containerfile & Quadlet** — Optional rootless Podman sandbox packaging `redstart-bridge` + agent CLIs for isolated workspaces.
 
 ## Later
 
-- **Per-session MCP server profiles (`mcpServers`)** — Attach HTTP/SSE MCP servers from saved mobile profiles when creating or loading a session.
 - **Multi-host tailnet profiles** — Switch between multiple Tailscale workstations/containers with per-host tokens and default working directories.
 
 ## Google Play Store Release Readiness

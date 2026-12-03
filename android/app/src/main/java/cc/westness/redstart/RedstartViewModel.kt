@@ -20,9 +20,11 @@ import java.net.URI
 import java.net.URL
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.ConnectionState
+import uniffi.redstart_core.McpServerConfig
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.PlanStep
 import uniffi.redstart_core.PromptImageAttachment
+import uniffi.redstart_core.PromptResourceAttachment
 import uniffi.redstart_core.RedstartClient
 import uniffi.redstart_core.RedstartEvent
 import uniffi.redstart_core.RedstartEventListener
@@ -36,6 +38,7 @@ data class TurnStats(
     val outputTokens: Int = 0,
     val toolCalls: Int = 0,
     val exactDeltaTokens: Int? = null,
+    val stopReason: String? = null,
 )
 
 sealed interface TimelineItem {
@@ -82,6 +85,7 @@ data class RedstartUiState(
     val url: String = "",
     val cwd: String = "/home/brad/source/repos",
     val additionalDirs: String = "",
+    val mcpServersRaw: String = "",
     val token: String? = null,
     val discoveredHosts: List<DiscoveredLanHost> = emptyList(),
     val connectionState: String = "Not connected",
@@ -99,6 +103,7 @@ data class RedstartUiState(
     val slashCommands: List<SlashCommandInfo> = emptyList(),
     val items: List<TimelineItem> = emptyList(),
     val pendingImages: List<PendingImageAttachment> = emptyList(),
+    val pendingResources: List<PromptResourceAttachment> = emptyList(),
     val sharedDraftText: String? = null,
     val sessionRenderRevision: Int = 0,
     val showConnectionEditor: Boolean = false,
@@ -193,6 +198,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedName = prefs.getString("host_name", "Redstart") ?: "Redstart"
         val savedCwd = prefs.getString("cwd", "/home/brad/source/repos") ?: "/home/brad/source/repos"
         val savedAdditionalDirs = prefs.getString("additional_dirs", "") ?: ""
+        val savedMcpServers = prefs.getString("mcp_servers", "") ?: ""
         val savedToken = prefs.getString("token", null)
         val savedSession = prefs.getString("session_id", null)
         val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
@@ -205,6 +211,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             url = savedUrl,
             cwd = savedCwd,
             additionalDirs = savedAdditionalDirs,
+            mcpServersRaw = savedMcpServers,
             token = savedToken,
             sessionId = savedSession,
             themePreference = savedTheme,
@@ -296,6 +303,34 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
+    private fun parsedMcpServers(raw: String = _state.value.mcpServersRaw): List<McpServerConfig> =
+        raw.split(",", "\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { entry ->
+                val (name, url) = if (entry.contains("=")) {
+                    val parts = entry.split("=", limit = 2)
+                    parts[0].trim() to parts[1].trim()
+                } else {
+                    val host = entry.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                    host.ifBlank { "mcp" } to entry
+                }
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    McpServerConfig(name = name.ifBlank { "mcp" }, url = url)
+                } else {
+                    null
+                }
+            }
+
+    fun updateMcpServers(raw: String) {
+        prefs.edit().putString("mcp_servers", raw).apply()
+        _state.update { it.copy(mcpServersRaw = raw) }
+    }
+
+    fun removePendingResource(uri: String) {
+        _state.update { it.copy(pendingResources = it.pendingResources.filterNot { r -> r.uri == uri }) }
+    }
+
     fun connectToDiscoveredHost(host: DiscoveredLanHost) {
         lanDiscovery.stop()
         connect(
@@ -329,7 +364,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun applySharedText(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isNotEmpty()) {
+        if (trimmed.isEmpty()) return
+        if ((trimmed.startsWith("https://") || trimmed.startsWith("http://")) && !trimmed.contains(" ")) {
+            val resource = PromptResourceAttachment(
+                uri = trimmed,
+                name = trimmed.removePrefix("https://").removePrefix("http://").take(36),
+                mimeType = "text/html",
+                text = null,
+            )
+            _state.update { current ->
+                if (current.pendingResources.any { it.uri == resource.uri }) current
+                else current.copy(pendingResources = current.pendingResources + resource)
+            }
+        } else {
             _state.update { it.copy(sharedDraftText = trimmed) }
         }
     }
@@ -528,34 +575,47 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 nextClient.connect()
                 nextClient.initialize()
                 val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
+                val extraDirs = parsedAdditionalDirs()
+                val mcpServers = parsedMcpServers()
                 val activeSession = if (preferredSessionId != null && sessions.any { it.id == preferredSessionId }) {
-                    // Buffer replayed history off-UI while loadSession is in flight, then commit in one shot.
-                    beginReplayBuffer()
-                    _state.update {
-                        it.copy(
-                            sessionId = preferredSessionId,
-                            planSteps = emptyList(),
-                            usedTokens = null,
-                            maxTokens = null,
-                        )
+                    val canLightweightResume = isAutoReconnect &&
+                        _state.value.sessionId == preferredSessionId &&
+                        _state.value.items.isNotEmpty()
+                    val resumedOk = if (canLightweightResume) {
+                        runCatching {
+                            nextClient.resumeSession(preferredSessionId, _state.value.cwd, extraDirs, mcpServers)
+                        }.isSuccess
+                    } else {
+                        false
                     }
-                    val extraDirs = parsedAdditionalDirs()
-                    try {
-                        nextClient.loadSessionWithDirs(preferredSessionId, _state.value.cwd, extraDirs)
-                    } catch (err: Throwable) {
-                        discardReplayBuffer()
-                        throw err
-                    }
-                    val restored = finishReplayBuffer()
-                    _state.update {
-                        it.copy(
-                            items = restored,
-                            sessionRenderRevision = it.sessionRenderRevision + 1,
-                        )
+                    if (!resumedOk) {
+                        // Buffer replayed history off-UI while loadSession is in flight, then commit in one shot.
+                        beginReplayBuffer()
+                        _state.update {
+                            it.copy(
+                                sessionId = preferredSessionId,
+                                planSteps = emptyList(),
+                                usedTokens = null,
+                                maxTokens = null,
+                            )
+                        }
+                        try {
+                            nextClient.loadSessionFull(preferredSessionId, _state.value.cwd, extraDirs, mcpServers)
+                        } catch (err: Throwable) {
+                            discardReplayBuffer()
+                            throw err
+                        }
+                        val restored = finishReplayBuffer()
+                        _state.update {
+                            it.copy(
+                                items = restored,
+                                sessionRenderRevision = it.sessionRenderRevision + 1,
+                            )
+                        }
                     }
                     preferredSessionId
                 } else {
-                    val freshId = nextClient.newSessionWithDirs(_state.value.cwd, parsedAdditionalDirs())
+                    val freshId = nextClient.newSessionFull(_state.value.cwd, extraDirs, mcpServers)
                     _state.update {
                         it.copy(
                             sessionId = freshId,
@@ -742,7 +802,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                activeClient.loadSessionWithDirs(session.id, targetCwd, parsedAdditionalDirs())
+                activeClient.loadSessionFull(session.id, targetCwd, parsedAdditionalDirs(), parsedMcpServers())
                 val restored = finishReplayBuffer()
                 persistConnection(
                     url = _state.value.url,
@@ -783,7 +843,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val activeClient = client ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val id = activeClient.newSessionWithDirs(_state.value.cwd, parsedAdditionalDirs())
+                val id = activeClient.newSessionFull(_state.value.cwd, parsedAdditionalDirs(), parsedMcpServers())
                 val sessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
                 persistConnection(
                     url = _state.value.url,
@@ -803,6 +863,38 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onFailure { err ->
                 _state.update { it.copy(bannerMessage = "Failed to create session: ${err.message}") }
+            }
+        }
+    }
+
+    fun forkSession(session: SessionInfo) {
+        val activeClient = client ?: return
+        val targetCwd = session.cwd ?: _state.value.cwd
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val forkedId = activeClient.forkSession(
+                    session.id,
+                    targetCwd,
+                    parsedAdditionalDirs(),
+                    parsedMcpServers(),
+                )
+                val sessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
+                persistConnection(
+                    url = _state.value.url,
+                    hostName = _state.value.hostName,
+                    cwd = targetCwd,
+                    token = _state.value.token,
+                    sessionId = forkedId,
+                )
+                _state.update {
+                    it.copy(
+                        sessionId = forkedId,
+                        sessions = sessions,
+                        bannerMessage = "Forked session",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(bannerMessage = "Fork not supported or failed: ${err.message}") }
             }
         }
     }
@@ -830,7 +922,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val sessionId = _state.value.sessionId ?: return
         val trimmed = text.trim()
         val imagesToSend = _state.value.pendingImages
-        if (trimmed.isEmpty() && imagesToSend.isEmpty()) return
+        val resourcesToSend = _state.value.pendingResources
+        if (trimmed.isEmpty() && imagesToSend.isEmpty() && resourcesToSend.isEmpty()) return
 
         val wasGenerating = _state.value.isGenerating
         val prevPromptJob = activePromptJob
@@ -847,13 +940,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         thoughtStartedAtMs = null
         updateTurnServiceStatus(if (wasGenerating) "Steering…" else "Thinking…")
         val displayBody = trimmed.ifEmpty {
-            if (imagesToSend.size == 1) "[Image attached]" else "[${imagesToSend.size} images attached]"
+            when {
+                imagesToSend.isNotEmpty() -> if (imagesToSend.size == 1) "[Image attached]" else "[${imagesToSend.size} images attached]"
+                else -> resourcesToSend.joinToString("\n") { it.uri }
+            }
         }
         _state.update {
             it.copy(
                 isGenerating = true,
                 activityLabel = if (wasGenerating) "Steering…" else "Thinking…",
                 pendingImages = emptyList(),
+                pendingResources = emptyList(),
                 items = it.items + TimelineItem.Chat(
                     id = msgId,
                     sender = "You",
@@ -874,7 +971,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             var succeeded = true
             runCatching {
-                activeClient.sendPromptWithImages(sessionId, trimmed, wireImages)
+                activeClient.sendPromptFull(sessionId, trimmed, wireImages, emptyList(), resourcesToSend)
             }.onFailure { err ->
                 if (myTurnGen != turnGeneration) return@onFailure
                 succeeded = false
@@ -1252,6 +1349,32 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         usedTokens = event.usedTokens,
                         maxTokens = event.maxTokens.takeIf { m -> m > 0u },
                     )
+                }
+            }
+            is RedstartEvent.SessionInfoUpdated -> {
+                _state.update { current ->
+                    val updated = current.sessions.map { s ->
+                        if (s.id == event.sessionId) s.copy(title = event.title) else s
+                    }
+                    val withSession = if (updated.any { it.id == event.sessionId }) {
+                        updated
+                    } else {
+                        listOf(SessionInfo(id = event.sessionId, title = event.title, cwd = current.cwd)) + updated
+                    }
+                    current.copy(sessions = withSession)
+                }
+            }
+            is RedstartEvent.TurnFinished -> {
+                val reason = event.stopReason?.takeIf { it != "end_turn" } ?: return
+                _state.update { current ->
+                    val list = current.items.toMutableList()
+                    val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
+                    if (lastAgentIdx >= 0) {
+                        val agentItem = list[lastAgentIdx] as TimelineItem.Chat
+                        val nextStats = (agentItem.stats ?: TurnStats()).copy(stopReason = reason)
+                        list[lastAgentIdx] = agentItem.copy(stats = nextStats)
+                    }
+                    current.copy(items = list)
                 }
             }
             is RedstartEvent.PermissionRequest -> {

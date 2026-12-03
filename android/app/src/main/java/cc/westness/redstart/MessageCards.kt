@@ -277,6 +277,9 @@ private fun AgentTurnFooter(
         if (stats.toolCalls > 0) {
             add(if (stats.toolCalls == 1) "1 tool" else "${stats.toolCalls} tools")
         }
+        stats.stopReason?.takeIf { it.isNotBlank() && it != "end_turn" }?.let { reason ->
+            add(reason)
+        }
     }
 
     Row(

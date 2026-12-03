@@ -12,6 +12,8 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+use crate::terminal::TerminalManager;
+
 const STDIN_QUEUE_CAPACITY: usize = 256;
 const BROADCAST_CAPACITY: usize = 512;
 const REPLAY_RING_CAPACITY: usize = 512;
@@ -198,7 +200,7 @@ impl AgentHandle {
         let replay_ring = EventRingBuffer::default();
 
         let handle = Self {
-            stdin_tx,
+            stdin_tx: stdin_tx.clone(),
             stdout_tx: stdout_tx.clone(),
             running: Arc::clone(&running),
             shutdown_tx,
@@ -210,6 +212,7 @@ impl AgentHandle {
             command,
             args,
             cwd,
+            stdin_tx,
             stdin_rx,
             stdout_tx,
             running,
@@ -270,6 +273,7 @@ async fn supervise_agent(
     command: String,
     args: Vec<String>,
     cwd: Option<PathBuf>,
+    stdin_tx: mpsc::Sender<String>,
     mut stdin_rx: mpsc::Receiver<String>,
     stdout_tx: broadcast::Sender<String>,
     running: Arc<AtomicBool>,
@@ -277,6 +281,7 @@ async fn supervise_agent(
     init_cache: InitCache,
     replay_ring: EventRingBuffer,
 ) {
+    let terminal_mgr = TerminalManager::default();
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -288,12 +293,14 @@ async fn supervise_agent(
             &command,
             &args,
             cwd.as_ref(),
+            &stdin_tx,
             &mut stdin_rx,
             &stdout_tx,
             &running,
             &mut shutdown_rx,
             &init_cache,
             &replay_ring,
+            &terminal_mgr,
         )
         .await
         {
@@ -328,12 +335,14 @@ async fn run_once(
     command: &str,
     args: &[String],
     cwd: Option<&PathBuf>,
+    stdin_tx: &mpsc::Sender<String>,
     stdin_rx: &mut mpsc::Receiver<String>,
     stdout_tx: &broadcast::Sender<String>,
     running: &Arc<AtomicBool>,
     shutdown_rx: &mut watch::Receiver<bool>,
     init_cache: &InitCache,
     replay_ring: &EventRingBuffer,
+    terminal_mgr: &TerminalManager,
 ) -> Result<()> {
     let mut cmd = Command::new(command);
     cmd.args(args)
@@ -380,10 +389,16 @@ async fn run_once(
     let stdout_sender = stdout_tx.clone();
     let stdout_init_cache = init_cache.clone();
     let stdout_replay_ring = replay_ring.clone();
+    let stdout_term_mgr = terminal_mgr.clone();
+    let stdout_stdin_tx = stdin_tx.clone();
     let stdout_task = tokio::spawn(async move {
         let mut reader = BufReader::new(child_stdout).lines();
         while let Ok(Some(line)) = reader.next_line().await {
             if !line.trim().is_empty() {
+                if let Some(term_reply) = stdout_term_mgr.try_handle_agent_request(&line).await {
+                    let _ = stdout_stdin_tx.send(term_reply).await;
+                    continue;
+                }
                 stdout_init_cache.observe_stdout_line(&line);
                 stdout_replay_ring.record_if_session_update(&line);
                 let _ = stdout_sender.send(line);
