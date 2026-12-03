@@ -32,6 +32,7 @@ const ICON_REFRESH: &str = r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 
 const ICON_IMAGE_PLUS: &str = r#"<path d="M16 5h6"/><path d="M19 2v6"/><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/><circle cx="9" cy="9" r="2"/>"#;
 const ICON_SEND: &str = r#"<path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z"/><path d="M6 12h16"/>"#;
 const ICON_SQUARE: &str = r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#;
+const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell.
 #[must_use]
@@ -184,6 +185,21 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         footer style="display: flex; justify-content: center; margin-top: 0.75rem;" {
                             button type="button" class="rs-primary-btn" style="width: auto; padding: 0.45rem 1.2rem;" id="rs-pair-done" { "Continue to Web UI" }
                         }
+                    }
+                }
+                dialog id="rs-viewer-dialog" class="rs-viewer-dialog" {
+                    article class="rs-viewer-article" {
+                        header class="rs-viewer-hdr" {
+                            div class="rs-viewer-title-wrap" {
+                                strong id="rs-viewer-title" class="rs-mono" { "Preview" }
+                                div id="rs-viewer-subtitle" class="rs-muted" style="font-size:0.76rem;" {}
+                            }
+                            div class="rs-viewer-actions" {
+                                div id="rs-viewer-extra-actions" style="display:flex;gap:0.35rem;align-items:center;" {}
+                                button type="button" class="outline secondary rs-icon-btn" id="rs-viewer-close" aria-label="Close" title="Close (Esc)" { (lucide(ICON_X, 16)) }
+                            }
+                        }
+                        div id="rs-viewer-body" class="rs-viewer-body" {}
                     }
                 }
                 script { (PreEscaped(WEB_UI_JS)) }
@@ -388,6 +404,99 @@ button.rs-stop-btn { background: #7f1d1d; border-color: #991b1b; color: #fecaca;
 .rs-ref-pill { font-size: 0.66rem; padding: 0.05rem 0.35rem; border-radius: 0.3rem; background: rgba(240, 90, 40, 0.2); border: 1px solid rgba(240, 90, 40, 0.5); color: var(--rs-accent); font-family: ui-monospace, monospace; }
 .rs-diff-add { color: #4ade80; }
 .rs-diff-del { color: #f87171; }
+dialog.rs-viewer-dialog { padding: 1rem; background: rgba(2, 6, 23, 0.72); }
+dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-filter: blur(2px); }
+.rs-viewer-article {
+  width: min(1060px, 94vw); max-width: 1060px; max-height: 88vh; margin: 0; padding: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--rs-surface); border: 1px solid var(--rs-border); border-radius: 0.85rem;
+}
+.rs-viewer-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+  padding: 0.7rem 1rem; margin: 0; border-bottom: 1px solid var(--rs-border);
+  background: var(--rs-surface); flex-shrink: 0;
+}
+.rs-viewer-title-wrap { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0.1rem; }
+.rs-viewer-title-wrap strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.92rem; }
+.rs-viewer-actions { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
+.rs-viewer-body {
+  flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: 0.85rem; min-height: 0;
+}
+.rs-commit-card {
+  border: 1px solid var(--rs-border); border-radius: 0.65rem; padding: 0.9rem 1rem;
+  background: rgba(148, 163, 184, 0.05); display: flex; flex-direction: column; gap: 0.65rem;
+}
+.rs-commit-subject { margin: 0; font-size: 1.05rem; font-weight: 650; line-height: 1.35; }
+.rs-commit-body {
+  margin: 0; padding: 0.6rem 0.75rem; border-radius: 0.45rem;
+  background: rgba(148, 163, 184, 0.08); border: 1px solid var(--rs-border);
+  font-size: 0.82rem; white-space: pre-wrap; word-break: break-word; font-family: inherit; line-height: 1.45;
+}
+.rs-commit-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem 1.1rem;
+  font-size: 0.8rem; color: var(--rs-muted);
+}
+.rs-commit-author { display: inline-flex; align-items: center; gap: 0.45rem; color: inherit; }
+.rs-avatar {
+  width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(240, 90, 40, 0.2); border: 1px solid rgba(240, 90, 40, 0.45);
+  color: var(--rs-accent); font-size: 0.68rem; font-weight: 700; flex-shrink: 0;
+}
+.rs-hash-btn {
+  display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.12rem 0.45rem; margin: 0; width: auto;
+  font-size: 0.74rem; font-family: ui-monospace, monospace; border-radius: 0.35rem;
+  border: 1px solid var(--rs-border); background: transparent; color: inherit; cursor: pointer;
+}
+.rs-hash-btn:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
+.rs-commit-files { display: flex; flex-wrap: wrap; gap: 0.35rem; padding-top: 0.35rem; border-top: 1px solid var(--rs-border); }
+.rs-file-pill {
+  display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.16rem 0.5rem; margin: 0; width: auto;
+  border-radius: 0.4rem; border: 1px solid var(--rs-border); background: var(--rs-surface);
+  font-size: 0.74rem; font-family: ui-monospace, monospace; color: inherit; cursor: pointer;
+}
+.rs-file-pill:hover { border-color: var(--rs-accent); }
+.rs-diff-file {
+  border: 1px solid var(--rs-border); border-radius: 0.6rem; overflow: hidden;
+  background: #09101d; color: #e2e8f0;
+}
+[data-theme="light"] .rs-diff-file { background: #ffffff; color: #24292f; }
+.rs-diff-file-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  padding: 0.45rem 0.75rem; background: rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid var(--rs-border); cursor: pointer; list-style: none;
+  font-size: 0.8rem; font-family: ui-monospace, monospace;
+}
+.rs-diff-file-hdr::-webkit-details-marker { display: none; }
+.rs-diff-file-hdr-left { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
+.rs-diff-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.rs-diff-badge {
+  font-size: 0.66rem; padding: 0.05rem 0.35rem; border-radius: 0.3rem;
+  border: 1px solid var(--rs-border); color: var(--rs-muted); text-transform: uppercase;
+}
+.rs-diff-table-wrap { overflow-x: auto; }
+.rs-diff-table {
+  width: 100%; border-collapse: collapse; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem; line-height: 1.48; margin: 0;
+}
+.rs-diff-table td { padding: 0 0.5rem; border: 0; vertical-align: top; }
+.rs-diff-ln {
+  width: 1%; min-width: 3.1ch; text-align: right; user-select: none; color: var(--rs-muted);
+  opacity: 0.65; border-right: 1px solid rgba(148, 163, 184, 0.14) !important; white-space: nowrap;
+}
+.rs-diff-sign { width: 1%; user-select: none; padding-right: 0.2rem !important; opacity: 0.85; }
+.rs-diff-code { white-space: pre; width: 98%; }
+.rs-diff-tr.add { background: rgba(34, 197, 94, 0.15); color: #86efac; }
+.rs-diff-tr.del { background: rgba(239, 68, 68, 0.15); color: #fca5a5; }
+.rs-diff-tr.hunk { background: rgba(59, 130, 246, 0.14); color: #93c5fd; }
+.rs-diff-tr.hunk td { padding-top: 0.2rem; padding-bottom: 0.2rem; font-size: 0.74rem; }
+[data-theme="light"] .rs-diff-tr.add { background: #e6ffec; color: #1a7f37; }
+[data-theme="light"] .rs-diff-tr.del { background: #ffebe9; color: #cf222e; }
+[data-theme="light"] .rs-diff-tr.hunk { background: #ddf4ff; color: #0969da; }
+@media (max-width: 768px) {
+  dialog.rs-viewer-dialog { padding: 0.4rem; }
+  .rs-viewer-article { width: 96vw; max-height: 92vh; }
+  .rs-viewer-body { padding: 0.7rem; }
+}
 "#;
 
 const WEB_UI_JS: &str = r#"
@@ -1002,12 +1111,221 @@ const WEB_UI_JS: &str = r#"
     return `<div class="rs-rail-wrap" style="width:${w}px;"><svg class="rs-rail-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${paths}</svg><span class="rs-rail-dot${isMerge ? ' merge' : ''}" style="${dotStyle}"></span></div>`;
   }
 
+  function openViewerDialog({ title, subtitle = '', actionsHtml = '', bodyHtml = '' }) {
+    const dlg = $('rs-viewer-dialog');
+    $('rs-viewer-title').textContent = title || 'Preview';
+    $('rs-viewer-title').title = title || '';
+    const subEl = $('rs-viewer-subtitle');
+    subEl.textContent = subtitle || '';
+    subEl.hidden = !subtitle;
+    $('rs-viewer-extra-actions').innerHTML = actionsHtml;
+    const body = $('rs-viewer-body');
+    body.innerHTML = bodyHtml;
+    body.scrollTop = 0;
+    body.querySelectorAll('.rs-copy-code').forEach((btn) => {
+      btn.onclick = () => {
+        navigator.clipboard.writeText(decodeURIComponent(btn.dataset.code || '')).catch(() => {});
+        btn.innerHTML = lucideSvg('check', 13);
+        setTimeout(() => { btn.innerHTML = lucideSvg('copy', 13); }, 1200);
+      };
+    });
+    if (!dlg.open) dlg.showModal();
+    return body;
+  }
+
+  function closeViewerDialog() {
+    const dlg = $('rs-viewer-dialog');
+    if (dlg && dlg.open) dlg.close();
+  }
+
+  function authorInitials(name) {
+    const parts = String(name || '?').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  function parseUnifiedDiffFiles(rawDiff) {
+    const text = String(rawDiff || '').trim();
+    if (!text) return [];
+    const lines = text.split('\n');
+    const files = [];
+    let current = null;
+    for (const line of lines) {
+      if (line.startsWith('diff --git ')) {
+        if (current) files.push(current);
+        const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+        current = {
+          path: match ? match[2] : line.replace(/^diff --git\s+/, ''),
+          oldPath: match ? match[1] : null,
+          badge: '',
+          lines: [],
+          added: 0,
+          removed: 0,
+        };
+        continue;
+      }
+      if (!current) {
+        current = { path: 'diff', oldPath: null, badge: '', lines: [], added: 0, removed: 0 };
+      }
+      if (line.startsWith('new file mode ')) { current.badge = 'added'; continue; }
+      if (line.startsWith('deleted file mode ')) { current.badge = 'deleted'; continue; }
+      if (line.startsWith('rename from ') || line.startsWith('rename to ')) { current.badge = 'renamed'; continue; }
+      if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) { current.badge = 'binary'; current.lines.push(line); continue; }
+      if (
+        line.startsWith('index ') ||
+        line.startsWith('--- ') ||
+        line.startsWith('+++ ') ||
+        line.startsWith('old mode ') ||
+        line.startsWith('new mode ') ||
+        line.startsWith('similarity index ')
+      ) {
+        continue;
+      }
+      if (line.startsWith('+')) current.added++;
+      else if (line.startsWith('-')) current.removed++;
+      current.lines.push(line);
+    }
+    if (current) files.push(current);
+    return files;
+  }
+
+  function renderStructuredDiffTable(patchLines) {
+    const lines = Array.isArray(patchLines) ? patchLines : String(patchLines || '').split('\n');
+    const hasHunk = lines.some((l) => l.startsWith('@@ '));
+    if (!hasHunk) {
+      return `<pre style="padding:0.55rem 0;margin:0;overflow:auto;font-size:0.78rem;">${highlightDiffHtml(lines.join('\n') || '(no text changes)')}</pre>`;
+    }
+    let oldLn = 0;
+    let newLn = 0;
+    const rows = [];
+    for (const line of lines) {
+      if (line.startsWith('@@')) {
+        const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
+        if (m) {
+          oldLn = parseInt(m[1], 10);
+          newLn = parseInt(m[2], 10);
+          const ctx = (m[3] || '').trim();
+          const label = ctx ? `Lines ${oldLn} → ${newLn} · ${ctx}` : `Lines ${oldLn} → ${newLn}`;
+          rows.push(`<tr class="rs-diff-tr hunk"><td class="rs-diff-ln">…</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${escapeHtml(label)}</td></tr>`);
+        } else {
+          rows.push(`<tr class="rs-diff-tr hunk"><td class="rs-diff-ln">…</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${escapeHtml(line)}</td></tr>`);
+        }
+        continue;
+      }
+      if (line.startsWith('\\ No newline')) {
+        rows.push(`<tr class="rs-diff-tr"><td class="rs-diff-ln"></td><td class="rs-diff-ln"></td><td class="rs-diff-sign"></td><td class="rs-diff-code rs-muted">${escapeHtml(line)}</td></tr>`);
+        continue;
+      }
+      if (line.startsWith('+')) {
+        rows.push(`<tr class="rs-diff-tr add"><td class="rs-diff-ln"></td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign">+</td><td class="rs-diff-code">${escapeHtml(line.slice(1) || ' ')}</td></tr>`);
+      } else if (line.startsWith('-')) {
+        rows.push(`<tr class="rs-diff-tr del"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">-</td><td class="rs-diff-code">${escapeHtml(line.slice(1) || ' ')}</td></tr>`);
+      } else {
+        const content = line.startsWith(' ') ? line.slice(1) : line;
+        rows.push(`<tr class="rs-diff-tr"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${escapeHtml(content || ' ')}</td></tr>`);
+      }
+    }
+    return `<div class="rs-diff-table-wrap"><table class="rs-diff-table"><tbody>${rows.join('')}</tbody></table></div>`;
+  }
+
   async function previewCommit(hash) {
-    const body = $('rs-inspector-body');
+    openViewerDialog({
+      title: `Commit ${hash.slice(0, 7)}`,
+      subtitle: 'Loading commit details…',
+      bodyHtml: '<div class="rs-muted">Loading commit…</div>',
+    });
     const pathParam = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
     const data = await apiGet(`/workspace/commit?cwd=${encodeURIComponent(state.cwd)}&hash=${encodeURIComponent(hash)}${pathParam}`);
-    body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(data.path || hash.slice(0, 7))}</strong><div class="rs-code-card"><pre style="padding:0.45rem 0;overflow:auto;font-size:0.75rem">${highlightDiffHtml(data.diff || '(empty)')}</pre></div>`;
-    $('rs-back-btn').onclick = renderInspectorBody;
+    const shortHash = data.short_hash || (data.hash || hash).slice(0, 7);
+    const fullHash = data.hash || hash;
+    const when = data.timestamp ? new Date(data.timestamp * 1000).toLocaleString() : '';
+    const statsList = Array.isArray(data.files) ? data.files : [];
+    const totalAdded = statsList.reduce((acc, f) => acc + (f.added || 0), 0);
+    const totalRemoved = statsList.reduce((acc, f) => acc + (f.removed || 0), 0);
+    const statByPath = new Map(statsList.map((f) => [f.path, f]));
+
+    const parentsHtml = (data.parents || []).length
+      ? `<span>Parents: ${(data.parents || []).map((p) => `<button type="button" class="rs-hash-btn rs-parent-commit" data-hash="${escapeHtml(p)}" title="Open parent commit ${escapeHtml(p)}">${escapeHtml(p.slice(0, 7))}</button>`).join(' ')}</span>`
+      : '';
+
+    const filesSummaryHtml = statsList.length
+      ? `<div class="rs-commit-files">${statsList.map((f, idx) => `<button type="button" class="rs-file-pill" data-file-idx="${idx}" title="${escapeHtml(f.path)}"><span>${escapeHtml(f.path)}</span>${f.binary ? '<span class="rs-muted">bin</span>' : `<span class="rs-diff-add">+${f.added}</span><span class="rs-diff-del">-${f.removed}</span>`}</button>`).join('')}</div>`
+      : '';
+
+    const headerCard = `<div class="rs-commit-card">
+      <h4 class="rs-commit-subject">${escapeHtml(data.subject || shortHash)}</h4>
+      ${data.body ? `<pre class="rs-commit-body">${escapeHtml(data.body)}</pre>` : ''}
+      <div class="rs-commit-meta">
+        <span class="rs-commit-author"><span class="rs-avatar">${escapeHtml(authorInitials(data.author))}</span><strong>${escapeHtml(data.author || 'Unknown')}</strong>${data.author_email ? `<span class="rs-muted">&lt;${escapeHtml(data.author_email)}&gt;</span>` : ''}</span>
+        ${when ? `<span>${escapeHtml(when)}</span>` : ''}
+        <button type="button" class="rs-hash-btn" id="rs-copy-commit-hash" title="Copy full commit hash">${escapeHtml(shortHash)} ${lucideSvg('copy', 12)}</button>
+        ${parentsHtml}
+        ${statsList.length ? `<span>${statsList.length} file${statsList.length === 1 ? '' : 's'} · <span class="rs-diff-add">+${totalAdded}</span> <span class="rs-diff-del">-${totalRemoved}</span></span>` : ''}
+      </div>
+      ${filesSummaryHtml}
+    </div>`;
+
+    const parsedFiles = parseUnifiedDiffFiles(data.diff || '');
+    const diffsHtml = parsedFiles.length
+      ? parsedFiles.map((f, idx) => {
+          const st = statByPath.get(f.path);
+          const added = st ? st.added : f.added;
+          const removed = st ? st.removed : f.removed;
+          const badge = f.badge || (st && st.binary ? 'binary' : '');
+          const badgeHtml = badge ? `<span class="rs-diff-badge">${escapeHtml(badge)}</span>` : '';
+          const countsHtml = badge === 'binary'
+            ? '<span class="rs-muted">binary</span>'
+            : `<span class="rs-diff-add">+${added}</span> <span class="rs-diff-del">-${removed}</span>`;
+          return `<details open class="rs-diff-file" id="rs-diff-file-${idx}">
+            <summary class="rs-diff-file-hdr">
+              <span class="rs-diff-file-hdr-left"><span class="rs-diff-file-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>${badgeHtml}</span>
+              <span style="display:flex;align-items:center;gap:0.5rem;flex-shrink:0;">
+                <span>${countsHtml}</span>
+                <button type="button" class="outline secondary rs-mini-btn rs-diff-file-hist" data-path="${escapeHtml(f.path)}">History</button>
+              </span>
+            </summary>
+            ${renderStructuredDiffTable(f.lines)}
+          </details>`;
+        }).join('')
+      : '<div class="rs-muted">No diff hunks in this commit.</div>';
+
+    const truncNote = data.truncated ? '<div class="rs-muted" style="font-size:0.76rem;">Diff output was truncated at 128 KB.</div>' : '';
+    const body = openViewerDialog({
+      title: data.subject || `Commit ${shortHash}`,
+      subtitle: `${shortHash}${state.historyPath ? ` · filtered to ${state.historyPath}` : ''}`,
+      bodyHtml: headerCard + diffsHtml + truncNote,
+    });
+
+    const copyBtn = body.querySelector('#rs-copy-commit-hash');
+    if (copyBtn) {
+      copyBtn.onclick = () => {
+        navigator.clipboard.writeText(fullHash).catch(() => {});
+        const orig = copyBtn.innerHTML;
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.innerHTML = orig; }, 1200);
+      };
+    }
+    body.querySelectorAll('.rs-parent-commit').forEach((btn) => {
+      btn.onclick = () => previewCommit(btn.dataset.hash);
+    });
+    body.querySelectorAll('.rs-file-pill').forEach((btn) => {
+      btn.onclick = () => {
+        const target = body.querySelector(`#rs-diff-file-${btn.dataset.fileIdx}`);
+        if (target) {
+          target.open = true;
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      };
+    });
+    body.querySelectorAll('.rs-diff-file-hist').forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeViewerDialog();
+        openFileHistory(btn.dataset.path);
+      };
+    });
   }
 
   async function refreshInspector() {
@@ -1119,36 +1437,78 @@ const WEB_UI_JS: &str = r#"
   }
 
   async function previewDiff(path) {
-    const body = $('rs-inspector-body');
+    openViewerDialog({
+      title: path,
+      subtitle: 'Working tree diff',
+      bodyHtml: '<div class="rs-muted">Loading diff…</div>',
+    });
     const data = await apiGet(`/workspace/diff?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
-    body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><div class="rs-code-card"><pre style="padding:0.45rem 0;overflow:auto;font-size:0.75rem">${highlightDiffHtml(data.diff || '(empty)')}</pre></div>`;
-    $('rs-back-btn').onclick = renderInspectorBody;
+    const parsedFiles = parseUnifiedDiffFiles(data.diff || '');
+    const diffHtml = parsedFiles.length
+      ? parsedFiles.map((f) => `<div class="rs-diff-file"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left"><span class="rs-diff-file-path">${escapeHtml(f.path)}</span>${f.badge ? `<span class="rs-diff-badge">${escapeHtml(f.badge)}</span>` : ''}</span><span><span class="rs-diff-add">+${f.added}</span> <span class="rs-diff-del">-${f.removed}</span></span></div>${renderStructuredDiffTable(f.lines)}</div>`).join('')
+      : '<div class="rs-muted">No uncommitted diff for this file.</div>';
+    openViewerDialog({
+      title: path,
+      subtitle: 'Working tree diff',
+      actionsHtml: '<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-open-file">View File</button><button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>',
+      bodyHtml: diffHtml + (data.truncated ? '<div class="rs-muted" style="font-size:0.76rem;">Diff output was truncated.</div>' : ''),
+    });
+    $('rs-viewer-open-file').onclick = () => previewFile(path);
+    $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
   }
 
   async function previewFile(path) {
-    const body = $('rs-inspector-body');
+    openViewerDialog({
+      title: path,
+      subtitle: 'Loading file…',
+      bodyHtml: '<div class="rs-muted">Loading file…</div>',
+    });
     const data = await apiGet(`/workspace/file?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
+    const sizeLabel = data.size_bytes >= 1024 ? `${(data.size_bytes / 1024).toFixed(1)} KB` : `${data.size_bytes} B`;
+    const metaSub = data.is_binary
+      ? `${data.mime_type} · ${sizeLabel}`
+      : `${data.line_count} lines · ${sizeLabel}${data.truncated ? ' · truncated' : ''}`;
+
     if (data.is_binary && data.mime_type.startsWith('image/')) {
       const rawUrl = withToken(`${basePrefix}/workspace/raw?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`);
-      body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><img src="${rawUrl}" style="max-width:100%;border-radius:0.5rem">`;
+      openViewerDialog({
+        title: path,
+        subtitle: metaSub,
+        actionsHtml: '<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>',
+        bodyHtml: `<div style="display:flex;justify-content:center;"><img src="${rawUrl}" style="max-width:100%;max-height:72vh;border-radius:0.5rem;"></div>`,
+      });
+      $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
     } else if (data.is_binary) {
-      body.innerHTML = `<button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><strong class="rs-mono">${escapeHtml(path)}</strong><div class="rs-muted">${escapeHtml(data.mime_type)} · ${data.size_bytes} bytes</div>`;
+      openViewerDialog({
+        title: path,
+        subtitle: metaSub,
+        actionsHtml: '<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>',
+        bodyHtml: `<div class="rs-muted">Binary file (${escapeHtml(data.mime_type)}, ${escapeHtml(sizeLabel)})</div>`,
+      });
+      $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
     } else if (/\.(md|markdown|mdx)$/i.test(path)) {
       let rendered = true;
       const drawMd = () => {
-        body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><div style="display:flex;gap:0.35rem;"><button type="button" class="outline secondary rs-sm-btn" id="rs-file-hist-btn">History</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button></div></div><strong class="rs-mono">${escapeHtml(path)}</strong>${rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || '')}`;
-        $('rs-back-btn').onclick = renderInspectorBody;
-        $('rs-file-hist-btn').onclick = () => openFileHistory(path);
+        openViewerDialog({
+          title: path,
+          subtitle: metaSub,
+          actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button>`,
+          bodyHtml: rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || ''),
+        });
+        $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
         $('rs-md-mode-btn').onclick = () => { rendered = !rendered; drawMd(); };
       };
       drawMd();
-      return;
     } else {
       const ext = (path.split('.').pop() || '').toLowerCase();
-      body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><button type="button" class="outline secondary rs-sm-btn" id="rs-back-btn">← Back</button><button type="button" class="outline secondary rs-sm-btn" id="rs-file-hist-btn">History</button></div><strong class="rs-mono">${escapeHtml(path)}</strong>${renderCodeCard(ext, data.content || '')}`;
-      $('rs-file-hist-btn').onclick = () => openFileHistory(path);
+      openViewerDialog({
+        title: path,
+        subtitle: metaSub,
+        actionsHtml: '<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>',
+        bodyHtml: renderCodeCard(ext, data.content || ''),
+      });
+      $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
     }
-    $('rs-back-btn').onclick = renderInspectorBody;
   }
 
   function extractConfigOptions(res) {
@@ -1523,6 +1883,11 @@ const WEB_UI_JS: &str = r#"
   $('rs-pair-close').onclick = () => pairDialog.close();
   $('rs-pair-done').onclick = () => pairDialog.close();
   pairDialog.addEventListener('close', markPairSeen);
+  const viewerDialog = $('rs-viewer-dialog');
+  $('rs-viewer-close').onclick = closeViewerDialog;
+  viewerDialog.addEventListener('click', (ev) => {
+    if (ev.target === viewerDialog) closeViewerDialog();
+  });
   try {
     if (!localStorage.getItem('rs_pair_onboarded') && urlParams.get('nopair') !== '1') {
       pairDialog.showModal();

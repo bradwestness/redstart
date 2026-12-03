@@ -3,7 +3,7 @@ use std::path::Path;
 use serde::Serialize;
 use tokio::process::Command;
 
-use crate::workspace::{GitDiffResponse, resolve_contained_path};
+use crate::workspace::resolve_contained_path;
 
 const DEFAULT_HISTORY_LIMIT: usize = 80;
 const MAX_HISTORY_LIMIT: usize = 250;
@@ -34,6 +34,30 @@ pub struct GitGraphCommit {
     pub in_edges: Vec<GraphEdge>,
     /// Edges leaving this commit node toward the bottom of the row (parents, merges, octopus merges).
     pub out_edges: Vec<GraphEdge>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CommitFileStat {
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GitCommitDetailResponse {
+    pub path: String,
+    pub diff: String,
+    pub truncated: bool,
+    pub hash: String,
+    pub short_hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub author_email: String,
+    pub timestamp: i64,
+    pub subject: String,
+    pub body: String,
+    pub files: Vec<CommitFileStat>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,12 +147,83 @@ pub async fn git_history_graph(
     }
 }
 
-/// Returns the formatted commit header + unified diff for a specific commit hash (optionally scoped to `path`).
+struct CommitMetadata {
+    hash: String,
+    parents: Vec<String>,
+    author: String,
+    author_email: String,
+    timestamp: i64,
+    subject: String,
+    body: String,
+}
+
+fn parse_commit_metadata(raw: &str, fallback_hash: &str) -> CommitMetadata {
+    let mut fields = raw.splitn(7, '\x1f');
+    let hash = fields
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_hash)
+        .to_owned();
+    let parents = fields
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let author = fields.next().unwrap_or("").trim().to_owned();
+    let author_email = fields.next().unwrap_or("").trim().to_owned();
+    let timestamp = fields
+        .next()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    let subject = fields.next().unwrap_or("").trim().to_owned();
+    let body = fields.next().unwrap_or("").trim().to_owned();
+    CommitMetadata {
+        hash,
+        parents,
+        author,
+        author_email,
+        timestamp,
+        subject,
+        body,
+    }
+}
+
+fn parse_numstat_output(raw: &str) -> Vec<CommitFileStat> {
+    let mut stats = Vec::new();
+    for line in raw.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(added_raw) = parts.next() else {
+            continue;
+        };
+        let Some(removed_raw) = parts.next() else {
+            continue;
+        };
+        let Some(path_raw) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let binary = added_raw == "-" || removed_raw == "-";
+        let added = added_raw.parse::<u32>().unwrap_or(0);
+        let removed = removed_raw.parse::<u32>().unwrap_or(0);
+        stats.push(CommitFileStat {
+            path: path_raw.to_owned(),
+            added,
+            removed,
+            binary,
+        });
+    }
+    stats
+}
+
+/// Returns structured commit metadata, per-file diff stats, and a clean unified patch
+/// for a specific commit hash (optionally scoped to `path_filter`).
 pub async fn git_commit_diff(
     cwd: &Path,
     hash: &str,
     path_filter: Option<&str>,
-) -> Result<GitDiffResponse, String> {
+) -> Result<GitCommitDetailResponse, String> {
     let trimmed = hash.trim();
     if trimmed.is_empty() || trimmed.len() > 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("invalid commit hash".to_owned());
@@ -138,29 +233,73 @@ pub async fn git_commit_diff(
         let _ = resolve_contained_path(cwd, rel)?;
     }
 
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
+    let meta_out = Command::new("git")
+        .arg("-C")
         .arg(cwd)
-        .args(["show", "--stat", "--patch", "--no-color", trimmed]);
-    if let Some(rel) = clean_path {
-        cmd.arg("--").arg(rel);
-    }
-    let out = cmd
+        .args([
+            "show",
+            "--no-patch",
+            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b",
+            trimmed,
+        ])
         .output()
         .await
-        .map_err(|err| format!("failed to run git show: {err}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+        .map_err(|err| format!("failed to run git show metadata: {err}"))?;
+    if !meta_out.status.success() {
+        return Err(String::from_utf8_lossy(&meta_out.stderr).trim().to_owned());
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let meta = parse_commit_metadata(&String::from_utf8_lossy(&meta_out.stdout), trimmed);
+
+    let mut stat_cmd = Command::new("git");
+    stat_cmd
+        .arg("-C")
+        .arg(cwd)
+        .args(["show", "--numstat", "--format=", trimmed]);
+    if let Some(rel) = clean_path {
+        stat_cmd.arg("--").arg(rel);
+    }
+    let files = match stat_cmd.output().await {
+        Ok(out) if out.status.success() => {
+            parse_numstat_output(&String::from_utf8_lossy(&out.stdout))
+        }
+        _ => Vec::new(),
+    };
+
+    let mut patch_cmd = Command::new("git");
+    patch_cmd
+        .arg("-C")
+        .arg(cwd)
+        .args(["show", "--format=", "--patch", "--no-color", trimmed]);
+    if let Some(rel) = clean_path {
+        patch_cmd.arg("--").arg(rel);
+    }
+    let patch_out = patch_cmd
+        .output()
+        .await
+        .map_err(|err| format!("failed to run git show patch: {err}"))?;
+    if !patch_out.status.success() {
+        return Err(String::from_utf8_lossy(&patch_out.stderr).trim().to_owned());
+    }
+    let text = String::from_utf8_lossy(&patch_out.stdout);
     let (diff, truncated) = truncate_utf8_local(&text, MAX_COMMIT_DIFF_BYTES);
-    Ok(GitDiffResponse {
+    let short_hash: String = meta.hash.chars().take(7).collect();
+
+    Ok(GitCommitDetailResponse {
         path: clean_path.map_or_else(
-            || trimmed.chars().take(10).collect(),
-            |p| format!("{} ({})", p, trimmed.chars().take(7).collect::<String>()),
+            || meta.hash.chars().take(10).collect(),
+            |p| format!("{p} ({short_hash})"),
         ),
         diff,
         truncated,
+        hash: meta.hash,
+        short_hash,
+        parents: meta.parents,
+        author: meta.author,
+        author_email: meta.author_email,
+        timestamp: meta.timestamp,
+        subject: meta.subject,
+        body: meta.body,
+        files,
     })
 }
 
@@ -465,5 +604,40 @@ mod tests {
         // Both roots terminate cleanly with 0 outgoing edges.
         assert_eq!(commits[5].out_edges.len(), 0);
         assert_eq!(commits[6].out_edges.len(), 0);
+    }
+
+    #[test]
+    fn parses_commit_metadata_and_numstats() {
+        let meta_raw = "430be5bd268c16d5\x1faaaa1111 bbbb2222\x1fBrad Westness\x1fbrad@example.com\x1f1796248716\x1fLink to SDK\x1fBody line 1\nBody line 2\n";
+        let meta = parse_commit_metadata(meta_raw, "fallback");
+        assert_eq!(meta.hash, "430be5bd268c16d5");
+        assert_eq!(meta.parents, vec!["aaaa1111", "bbbb2222"]);
+        assert_eq!(meta.author, "Brad Westness");
+        assert_eq!(meta.author_email, "brad@example.com");
+        assert_eq!(meta.timestamp, 1_796_248_716);
+        assert_eq!(meta.subject, "Link to SDK");
+        assert_eq!(meta.body, "Body line 1\nBody line 2");
+
+        let numstat = "12\t3\tdocs/plugin-authoring.md\n-\t-\tassets/logo.png\n";
+        let stats = parse_numstat_output(numstat);
+        assert_eq!(stats.len(), 2);
+        assert_eq!(
+            stats[0],
+            CommitFileStat {
+                path: "docs/plugin-authoring.md".to_owned(),
+                added: 12,
+                removed: 3,
+                binary: false,
+            }
+        );
+        assert_eq!(
+            stats[1],
+            CommitFileStat {
+                path: "assets/logo.png".to_owned(),
+                added: 0,
+                removed: 0,
+                binary: true,
+            }
+        );
     }
 }
