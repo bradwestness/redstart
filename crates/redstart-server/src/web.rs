@@ -3,6 +3,35 @@ use maud::{DOCTYPE, Markup, PreEscaped, html};
 pub const PICO_CSS: &str = include_str!("../assets/pico.min.css");
 pub const HTMX_JS: &str = include_str!("../assets/htmx.min.js");
 
+/// Renders a crisp inline Lucide SVG icon (24x24 viewBox, stroke-width 2).
+fn lucide(path: &str, size: u8) -> Markup {
+    html! {
+        svg xmlns="http://www.w3.org/2000/svg"
+            width=(size)
+            height=(size)
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            style="display:block;flex-shrink:0;" {
+            (PreEscaped(path))
+        }
+    }
+}
+
+const ICON_PLUS: &str = r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#;
+const ICON_QR: &str = r#"<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#;
+const ICON_SHARE: &str = r#"<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>"#;
+const ICON_SUN_MOON: &str = r#"<path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.3 17.7-1.4 1.4"/><path d="m19.1 4.9-1.4 1.4"/>"#;
+const ICON_FOLDER_OPEN: &str = r#"<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>"#;
+const ICON_REFRESH: &str = r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#;
+const ICON_IMAGE_PLUS: &str = r#"<path d="M16 5h6"/><path d="M19 2v6"/><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/><circle cx="9" cy="9" r="2"/>"#;
+const ICON_SEND: &str = r#"<path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z"/><path d="M6 12h16"/>"#;
+const ICON_SQUARE: &str = r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#;
+
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell.
 #[must_use]
 pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> Markup {
@@ -32,7 +61,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 strong { "Redstart" }
                                 div class="rs-muted rs-mono" id="rs-host-label" { (host_name) }
                             }
-                            button type="button" class="outline rs-icon-btn" id="rs-new-session-btn" title="New session" { "+" }
+                            button type="button" class="outline secondary rs-icon-btn" id="rs-new-session-btn" title="New session" aria-label="New session" { (lucide(ICON_PLUS, 18)) }
                         }
 
                         div class="rs-section" {
@@ -63,10 +92,10 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 div class="rs-muted rs-mono" id="rs-conn-status" { "Connecting…" }
                             }
                             div class="rs-topbar-actions" {
-                                button type="button" class="outline secondary rs-sm-btn" id="rs-pair-btn" title="Show Android pairing QR code" { "Pair Phone" }
-                                button type="button" class="outline secondary rs-sm-btn" id="rs-export-btn" title="Export Markdown transcript" { "Export .md" }
-                                button type="button" class="outline secondary rs-sm-btn" id="rs-theme-btn" title="Toggle Light/Dark theme" { "Theme" }
-                                button type="button" class="outline secondary rs-sm-btn" id="rs-ws-toggle-btn" title="Toggle Workspace Inspector" { "Workspace" }
+                                button type="button" class="outline secondary rs-icon-btn" id="rs-ws-toggle-btn" title="Workspace Inspector" aria-label="Workspace Inspector" { (lucide(ICON_FOLDER_OPEN, 18)) }
+                                button type="button" class="outline secondary rs-icon-btn" id="rs-export-btn" title="Export Markdown transcript" aria-label="Export Markdown transcript" { (lucide(ICON_SHARE, 18)) }
+                                button type="button" class="outline secondary rs-icon-btn" id="rs-pair-btn" title="Pair Android Phone (QR)" aria-label="Pair Android Phone" { (lucide(ICON_QR, 18)) }
+                                button type="button" class="outline secondary rs-icon-btn" id="rs-theme-btn" title="Toggle Light/Dark theme" aria-label="Toggle theme" { (lucide(ICON_SUN_MOON, 18)) }
                             }
                         }
 
@@ -81,13 +110,13 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             }
                             div class="rs-pending-row" id="rs-pending-row" hidden {}
                             form class="rs-composer-row" id="rs-composer-form" {
-                                label class="rs-attach-btn" title="Attach image" {
+                                label class="rs-attach-btn" title="Attach image" aria-label="Attach image" {
                                     input type="file" id="rs-image-input" accept="image/*" hidden;
-                                    "Img"
+                                    (lucide(ICON_IMAGE_PLUS, 18))
                                 }
                                 textarea id="rs-prompt-input" rows="2" placeholder="Message or /command… (Enter to send, Shift+Enter for newline)" {}
-                                button type="submit" id="rs-send-btn" class="rs-primary-btn" { "Send" }
-                                button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" hidden { "Stop" }
+                                button type="submit" id="rs-send-btn" class="rs-primary-btn" title="Send" aria-label="Send" { (lucide(ICON_SEND, 20)) }
+                                button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" title="Stop turn" aria-label="Stop turn" hidden { (lucide(ICON_SQUARE, 18)) }
                             }
                         }
                     }
@@ -96,7 +125,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     aside class="rs-inspector" id="rs-inspector" {
                         div class="rs-inspector-header" {
                             strong { "Workspace" }
-                            button type="button" class="outline secondary rs-sm-btn" id="rs-ws-refresh-btn" { "Refresh" }
+                            button type="button" class="outline secondary rs-icon-btn" id="rs-ws-refresh-btn" title="Refresh workspace" aria-label="Refresh workspace" { (lucide(ICON_REFRESH, 16)) }
                         }
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {
                             button type="button" class="rs-chip active" data-tab="changes" { "Changes" }
@@ -230,8 +259,26 @@ html, body { height: 100%; margin: 0; padding: 0; background: var(--rs-bg); over
   display: flex; align-items: center; justify-content: center; padding: 0 0.65rem; margin: 0;
   border: 1px solid var(--rs-border); border-radius: 0.6rem; cursor: pointer; font-size: 0.78rem; color: var(--rs-muted);
 }
-.rs-primary-btn, .rs-stop-btn { margin: 0; width: 78px; border-radius: 0.75rem; font-size: 0.85rem; padding: 0; }
-.rs-primary-btn { background: var(--rs-accent); border-color: var(--rs-accent); }
+.rs-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; padding: 0; margin: 0; border-radius: 0.55rem;
+}
+.rs-primary-btn, .rs-stop-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  margin: 0; width: 54px; border-radius: 0.85rem; padding: 0;
+}
+.rs-primary-btn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; }
+.rs-user-msg {
+  display: flex; align-items: flex-start; gap: 0.45rem;
+}
+.rs-user-chev { color: var(--rs-accent); margin-top: 0.2rem; flex-shrink: 0; }
+.rs-mini-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0; margin: 0; border-radius: 0.4rem;
+  background: transparent; border: 1px solid transparent; color: var(--rs-muted); cursor: pointer;
+}
+.rs-mini-icon-btn:hover { color: inherit; border-color: var(--rs-border); background: rgba(148, 163, 184, 0.1); }
+.rs-mini-icon-btn.active { color: var(--rs-accent); }
 .rs-inspector-tabs { padding: 0.5rem 0.8rem; border-bottom: 1px solid var(--rs-border); }
 .rs-inspector-body { flex: 1; overflow-y: auto; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.82rem; }
 .rs-file-row { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; padding: 0.35rem 0.45rem; border-radius: 0.4rem; cursor: pointer; font-family: ui-monospace, monospace; font-size: 0.76rem; }
@@ -308,6 +355,19 @@ const WEB_UI_JS: &str = r#"
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  const LUCIDE = {
+    chevronRight: '<path d="m9 18 6-6-6-6"/>',
+    checkCircle: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+    archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+    archiveRestore: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/>',
+  };
+  function lucideSvg(name, size = 15) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:middle;flex-shrink:0;">${LUCIDE[name] || ''}</svg>`;
   }
 
   function safeUrl(raw) {
@@ -448,12 +508,15 @@ const WEB_UI_JS: &str = r#"
       if (item.type === 'user') {
         const div = document.createElement('div');
         div.className = 'rs-user-msg';
-        div.textContent = item.body;
+        div.innerHTML = `<span class="rs-user-chev">${lucideSvg('chevronRight', 15)}</span><span>${escapeHtml(item.body)}</span>`;
         el.appendChild(div);
       } else if (item.type === 'tool') {
         const d = document.createElement('details');
         d.className = 'rs-tool-card';
-        d.innerHTML = `<summary>${escapeHtml(item.status === 'completed' ? '✓' : '▸')} ${escapeHtml(item.title)}</summary>${item.detail ? `<pre>${escapeHtml(item.detail)}</pre>` : ''}`;
+        const icon = item.status === 'completed'
+          ? `<span style="color:#4ade80">${lucideSvg('checkCircle', 14)}</span>`
+          : `<span style="color:var(--rs-accent)">${lucideSvg('chevronRight', 14)}</span>`;
+        d.innerHTML = `<summary style="display:flex;align-items:center;gap:0.4rem;">${icon}<span>${escapeHtml(item.title)}</span></summary>${item.detail ? `<pre>${escapeHtml(item.detail)}</pre>` : ''}`;
         el.appendChild(d);
       } else if (item.type === 'permission') {
         const div = document.createElement('div');
@@ -558,8 +621,8 @@ const WEB_UI_JS: &str = r#"
           const tok = Math.max(1, Math.floor(item.body.length / 4));
           footer.innerHTML = `<span class="rs-mono">~${tok} out</span>`;
           const copyBtn = document.createElement('button');
-          copyBtn.type = 'button'; copyBtn.className = 'rs-mini-btn'; copyBtn.textContent = 'Copy';
-          copyBtn.onclick = () => { navigator.clipboard.writeText(item.body); copyBtn.textContent = 'Copied'; setTimeout(() => copyBtn.textContent = 'Copy', 1200); };
+          copyBtn.type = 'button'; copyBtn.className = 'rs-mini-icon-btn'; copyBtn.title = 'Copy reply'; copyBtn.innerHTML = lucideSvg('copy', 14);
+          copyBtn.onclick = () => { navigator.clipboard.writeText(item.body); copyBtn.innerHTML = lucideSvg('check', 14); setTimeout(() => { copyBtn.innerHTML = lucideSvg('copy', 14); }, 1200); };
           footer.appendChild(copyBtn);
           div.appendChild(footer);
         }
@@ -607,17 +670,18 @@ const WEB_UI_JS: &str = r#"
       row.className = 'rs-session-row' + (s.sessionId === state.sessionId ? ' active' : '');
       const metaDiv = document.createElement('div');
       metaDiv.className = 'rs-session-meta';
-      const title = (m.pinned ? '★ ' : '') + (s.title || s.sessionId.slice(0, 12));
-      metaDiv.innerHTML = `<div class="rs-session-title">${escapeHtml(title)}</div>`
+      const title = s.title || s.sessionId.slice(0, 12);
+      const pinPrefix = m.pinned ? `<span style="color:var(--rs-accent);margin-right:0.25rem">${lucideSvg('pin', 12)}</span>` : '';
+      metaDiv.innerHTML = `<div class="rs-session-title">${pinPrefix}${escapeHtml(title)}</div>`
         + (state.searchSnippets[s.sessionId] ? `<div class="rs-session-snippet">${escapeHtml(state.searchSnippets[s.sessionId])}</div>` : '');
       metaDiv.onclick = () => selectSession(s);
       const actions = document.createElement('div');
       actions.className = 'rs-row-actions';
       const pinBtn = document.createElement('button');
-      pinBtn.type = 'button'; pinBtn.className = 'rs-mini-btn'; pinBtn.textContent = m.pinned ? 'Unpin' : 'Pin';
+      pinBtn.type = 'button'; pinBtn.className = 'rs-mini-icon-btn' + (m.pinned ? ' active' : ''); pinBtn.title = m.pinned ? 'Unpin session' : 'Pin session'; pinBtn.innerHTML = lucideSvg('pin', 14);
       pinBtn.onclick = async (e) => { e.stopPropagation(); await updateMeta(s.sessionId, { pinned: !m.pinned }); };
       const archBtn = document.createElement('button');
-      archBtn.type = 'button'; archBtn.className = 'rs-mini-btn'; archBtn.textContent = m.archived ? 'Restore' : 'Arch';
+      archBtn.type = 'button'; archBtn.className = 'rs-mini-icon-btn'; archBtn.title = m.archived ? 'Restore session' : 'Archive session'; archBtn.innerHTML = lucideSvg(m.archived ? 'archiveRestore' : 'archive', 14);
       archBtn.onclick = async (e) => { e.stopPropagation(); await updateMeta(s.sessionId, { archived: !m.archived }); };
       actions.append(pinBtn, archBtn);
       row.append(metaDiv, actions);
