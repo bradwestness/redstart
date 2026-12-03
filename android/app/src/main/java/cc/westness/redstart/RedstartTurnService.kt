@@ -15,17 +15,33 @@ import androidx.core.content.ContextCompat
 class RedstartTurnService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
+    override fun onCreate() {
+        super.onCreate()
+        // Immediately satisfy Android 12+'s startForegroundService() contract even if stop() races ahead.
+        promoteToForeground("Redstart", "Thinking…")
+        isRunning = true
+    }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Redstart"
         val status = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() } ?: "Thinking…"
-        val notification = RedstartNotifications.buildOngoingTurnNotification(this, title, status)
+        promoteToForeground(title, status)
 
+        if (intent?.action == ACTION_STOP || !shouldStayRunning) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        super.onDestroy()
+    }
+
+    private fun promoteToForeground(title: String, status: String) {
+        val notification = RedstartNotifications.buildOngoingTurnNotification(this, title, status)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 RedstartNotifications.ONGOING_NOTIFICATION_ID,
@@ -35,7 +51,6 @@ class RedstartTurnService : Service() {
         } else {
             startForeground(RedstartNotifications.ONGOING_NOTIFICATION_ID, notification)
         }
-        return START_NOT_STICKY
     }
 
     companion object {
@@ -44,18 +59,35 @@ class RedstartTurnService : Service() {
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_STATUS = "extra_status"
 
+        @Volatile
+        private var shouldStayRunning = false
+
+        @Volatile
+        private var isRunning = false
+
         fun startOrUpdate(context: Context, title: String, status: String) {
+            shouldStayRunning = true
             val intent = Intent(context, RedstartTurnService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_STATUS, status)
             }
             runCatching {
-                ContextCompat.startForegroundService(context, intent)
+                if (isRunning) {
+                    context.startService(intent)
+                } else {
+                    ContextCompat.startForegroundService(context, intent)
+                }
             }
         }
 
         fun stop(context: Context) {
+            shouldStayRunning = false
+            if (!isRunning) {
+                // If startForegroundService() was just queued, onStartCommand() will see
+                // shouldStayRunning == false, promoteToForeground(), and stopSelf() cleanly.
+                return
+            }
             val intent = Intent(context, RedstartTurnService::class.java).apply {
                 action = ACTION_STOP
             }
