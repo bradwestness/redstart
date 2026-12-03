@@ -24,15 +24,43 @@ internal enum class HighlightLanguage {
     PLAIN,
 }
 
-private object SyntaxPalette {
-    val defaultText = Color(0xFFE2E8F0)
-    val keyword = Color(0xFFFF7B72)
-    val typeName = Color(0xFFFFA657)
-    val string = Color(0xFFA5D6FF)
-    val comment = Color(0xFF7D8590)
-    val number = Color(0xFF79C0FF)
-    val annotation = Color(0xFFD2A8FF)
-    val property = Color(0xFF7EE787)
+internal data class SyntaxPalette(
+    val defaultText: Color,
+    val keyword: Color,
+    val typeName: Color,
+    val string: Color,
+    val comment: Color,
+    val number: Color,
+    val annotation: Color,
+    val property: Color,
+) {
+    companion object {
+        // GitHub Dark
+        val Dark = SyntaxPalette(
+            defaultText = Color(0xFFE2E8F0),
+            keyword = Color(0xFFFF7B72),
+            typeName = Color(0xFFFFA657),
+            string = Color(0xFFA5D6FF),
+            comment = Color(0xFF7D8590),
+            number = Color(0xFF79C0FF),
+            annotation = Color(0xFFD2A8FF),
+            property = Color(0xFF7EE787),
+        )
+
+        // GitHub Light
+        val Light = SyntaxPalette(
+            defaultText = Color(0xFF24292F),
+            keyword = Color(0xFFCF222E),
+            typeName = Color(0xFF953800),
+            string = Color(0xFF0A3069),
+            comment = Color(0xFF6E7781),
+            number = Color(0xFF0550AE),
+            annotation = Color(0xFF8250DF),
+            property = Color(0xFF116329),
+        )
+
+        fun forTheme(isDark: Boolean): SyntaxPalette = if (isDark) Dark else Light
+    }
 }
 
 internal fun resolveHighlightLanguage(languageHint: String, code: String = ""): HighlightLanguage {
@@ -151,16 +179,19 @@ private fun keywordsFor(lang: HighlightLanguage): Set<String> = when (lang) {
 internal fun highlightCodeLine(
     line: String,
     language: HighlightLanguage,
-    defaultColor: Color = SyntaxPalette.defaultText,
+    isDark: Boolean = true,
+    defaultColor: Color? = null,
 ): AnnotatedString = buildAnnotatedString {
     if (line.isEmpty()) return@buildAnnotatedString
+    val palette = SyntaxPalette.forTheme(isDark)
+    val baseColor = defaultColor ?: palette.defaultText
     if (language == HighlightLanguage.PLAIN) {
-        withStyle(SpanStyle(color = defaultColor)) { append(line) }
+        withStyle(SpanStyle(color = baseColor)) { append(line) }
         return@buildAnnotatedString
     }
 
     if (language == HighlightLanguage.HTML_XML) {
-        highlightXmlLine(line, defaultColor)
+        highlightXmlLine(line, palette, baseColor)
         return@buildAnnotatedString
     }
 
@@ -181,19 +212,19 @@ internal fun highlightCodeLine(
 
         // Line comments
         if (usesSlashComment && c == '/' && i + 1 < n && line[i + 1] == '/') {
-            withStyle(SpanStyle(color = SyntaxPalette.comment, fontStyle = FontStyle.Italic)) {
+            withStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)) {
                 append(line.substring(i))
             }
             return@buildAnnotatedString
         }
         if (usesHashComment && c == '#') {
-            withStyle(SpanStyle(color = SyntaxPalette.comment, fontStyle = FontStyle.Italic)) {
+            withStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)) {
                 append(line.substring(i))
             }
             return@buildAnnotatedString
         }
         if (usesDashComment && c == '-' && i + 1 < n && line[i + 1] == '-') {
-            withStyle(SpanStyle(color = SyntaxPalette.comment, fontStyle = FontStyle.Italic)) {
+            withStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)) {
                 append(line.substring(i))
             }
             return@buildAnnotatedString
@@ -202,7 +233,7 @@ internal fun highlightCodeLine(
         // Rust attributes `#[...]` or Kotlin/Python annotations `@Foo`
         if (language == HighlightLanguage.RUST && c == '#' && i + 1 < n && (line[i + 1] == '[' || line[i + 1] == '!')) {
             val end = line.indexOf(']', i).let { if (it >= 0) it + 1 else n }
-            withStyle(SpanStyle(color = SyntaxPalette.annotation)) {
+            withStyle(SpanStyle(color = palette.annotation)) {
                 append(line.substring(i, end))
             }
             i = end
@@ -212,7 +243,7 @@ internal fun highlightCodeLine(
             var end = i + 1
             while (end < n && (line[end].isLetterOrDigit() || line[end] == '_')) end++
             if (end > i + 1) {
-                withStyle(SpanStyle(color = SyntaxPalette.annotation)) {
+                withStyle(SpanStyle(color = palette.annotation)) {
                     append(line.substring(i, end))
                 }
                 i = end
@@ -238,7 +269,7 @@ internal fun highlightCodeLine(
             val token = line.substring(i, end)
             val isJsonKey = language == HighlightLanguage.JSON &&
                 line.substring(end).trimStart().startsWith(":")
-            withStyle(SpanStyle(color = if (isJsonKey) SyntaxPalette.property else SyntaxPalette.string)) {
+            withStyle(SpanStyle(color = if (isJsonKey) palette.property else palette.string)) {
                 append(token)
             }
             i = end
@@ -251,7 +282,7 @@ internal fun highlightCodeLine(
             while (end < n && (line[end].isLetterOrDigit() || line[end] == '.' || line[end] == '_')) {
                 end++
             }
-            withStyle(SpanStyle(color = SyntaxPalette.number)) {
+            withStyle(SpanStyle(color = palette.number)) {
                 append(line.substring(i, end))
             }
             i = end
@@ -269,13 +300,13 @@ internal fun highlightCodeLine(
             val restTrimmed = line.substring(end).trimStart()
             val color = when {
                 language == HighlightLanguage.TOML_YAML && (restTrimmed.startsWith("=") || restTrimmed.startsWith(":")) ->
-                    SyntaxPalette.property
+                    palette.property
                 language == HighlightLanguage.JSON && (word == "true" || word == "false" || word == "null") ->
-                    SyntaxPalette.keyword
-                lookup in keywords -> SyntaxPalette.keyword
-                word.first().isUpperCase() && word.any { it.isLowerCase() } -> SyntaxPalette.typeName
-                language == HighlightLanguage.RUST && end < n && line[end] == '!' -> SyntaxPalette.annotation
-                else -> defaultColor
+                    palette.keyword
+                lookup in keywords -> palette.keyword
+                word.first().isUpperCase() && word.any { it.isLowerCase() } -> palette.typeName
+                language == HighlightLanguage.RUST && end < n && line[end] == '!' -> palette.annotation
+                else -> baseColor
             }
             val weight = if (lookup in keywords) FontWeight.Medium else FontWeight.Normal
             withStyle(SpanStyle(color = color, fontWeight = weight)) {
@@ -285,12 +316,16 @@ internal fun highlightCodeLine(
             continue
         }
 
-        withStyle(SpanStyle(color = defaultColor)) { append(c) }
+        withStyle(SpanStyle(color = baseColor)) { append(c) }
         i++
     }
 }
 
-private fun AnnotatedString.Builder.highlightXmlLine(line: String, defaultColor: Color) {
+private fun AnnotatedString.Builder.highlightXmlLine(
+    line: String,
+    palette: SyntaxPalette,
+    defaultColor: Color,
+) {
     var i = 0
     val n = line.length
     while (i < n) {
@@ -298,7 +333,7 @@ private fun AnnotatedString.Builder.highlightXmlLine(line: String, defaultColor:
             val end = line.indexOf('>', i).let { if (it >= 0) it + 1 else n }
             val tag = line.substring(i, end)
             if (tag.startsWith("<!--")) {
-                withStyle(SpanStyle(color = SyntaxPalette.comment, fontStyle = FontStyle.Italic)) {
+                withStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)) {
                     append(tag)
                 }
             } else {
@@ -307,15 +342,15 @@ private fun AnnotatedString.Builder.highlightXmlLine(line: String, defaultColor:
                     val ch = tag[j]
                     if (ch == '"' || ch == '\'') {
                         val close = tag.indexOf(ch, j + 1).let { if (it >= 0) it + 1 else tag.length }
-                        withStyle(SpanStyle(color = SyntaxPalette.string)) { append(tag.substring(j, close)) }
+                        withStyle(SpanStyle(color = palette.string)) { append(tag.substring(j, close)) }
                         j = close.coerceAtLeast(j + 1)
                     } else if ((j == 1 || (j == 2 && tag[1] == '/')) && (ch.isLetter() || ch == '_')) {
                         var k = j + 1
                         while (k < tag.length && (tag[k].isLetterOrDigit() || tag[k] == '-' || tag[k] == ':' || tag[k] == '_')) k++
-                        withStyle(SpanStyle(color = SyntaxPalette.property)) { append(tag.substring(j, k)) }
+                        withStyle(SpanStyle(color = palette.property)) { append(tag.substring(j, k)) }
                         j = k
                     } else {
-                        withStyle(SpanStyle(color = SyntaxPalette.annotation)) { append(ch) }
+                        withStyle(SpanStyle(color = palette.annotation)) { append(ch) }
                         j++
                     }
                 }
@@ -332,10 +367,11 @@ private fun AnnotatedString.Builder.highlightXmlLine(line: String, defaultColor:
 internal fun highlightCodeBlock(
     code: String,
     language: HighlightLanguage,
+    isDark: Boolean = true,
 ): AnnotatedString = buildAnnotatedString {
     val lines = code.lines()
     lines.forEachIndexed { idx, line ->
-        append(highlightCodeLine(line, language))
+        append(highlightCodeLine(line, language, isDark = isDark))
         if (idx < lines.lastIndex) append('\n')
     }
 }

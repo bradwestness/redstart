@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -162,11 +163,26 @@ fun CodeBlockCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val isDiff = remember(language, code) { isUnifiedDiff(language, code) }
     val highlightLang = remember(language, code) { resolveHighlightLanguage(language, code) }
     val diffStats = remember(code, isDiff) { if (isDiff) summarizeDiff(code) else null }
     val lines = remember(code) { code.lines() }
     var copied by remember { mutableStateOf(false) }
+
+    val cardBg = if (isDark) Color(0xFF0B1220) else Color(0xFFF6F8FA)
+    val headerBg = if (isDark) Color(0xFF111B2E) else Color(0xFFEFF2F5)
+    val borderColor = if (isDark) Color(0xFF1E293B) else Color(0xFFD0D7DE)
+    val mutedColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF57606A)
+    val subtleColor = if (isDark) Color(0xFF64748B) else Color(0xFF6E7781)
+    val addedFg = if (isDark) Color(0xFF4ADE80) else Color(0xFF1A7F37)
+    val removedFg = if (isDark) Color(0xFFF87171) else Color(0xFFCF222E)
+    val hunkFg = if (isDark) Color(0xFF60A5FA) else Color(0xFF0969DA)
+    val addedBg = if (isDark) Color(0x2622C55E) else Color(0xFFE6FFEC)
+    val removedBg = if (isDark) Color(0x26EF4444) else Color(0xFFFFEBE9)
+    val hunkBg = if (isDark) Color(0x243B82F6) else Color(0xFFDDF4FF)
+    val addedCodeDefault = if (isDark) Color(0xFFD1FAE5) else Color(0xFF24292F)
+    val removedCodeDefault = if (isDark) Color(0xFFFEE2E2) else Color(0xFF24292F)
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -176,16 +192,16 @@ fun CodeBlockCard(
     }
 
     Surface(
-        color = Color(0xFF0B1220),
+        color = cardBg,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF111B2E))
+                    .background(headerBg)
                     .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -200,24 +216,24 @@ fun CodeBlockCard(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.SemiBold,
                         ),
-                        color = Color(0xFF94A3B8),
+                        color = mutedColor,
                     )
                     if (diffStats != null && (diffStats.added > 0 || diffStats.removed > 0)) {
                         Text(
                             text = "+${diffStats.added}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color(0xFF4ADE80),
+                            color = addedFg,
                         )
                         Text(
                             text = "-${diffStats.removed}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color(0xFFF87171),
+                            color = removedFg,
                         )
                     } else if (lines.size > 1) {
                         Text(
                             text = "${lines.size} lines",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color(0xFF64748B),
+                            color = subtleColor,
                         )
                     }
                 }
@@ -232,7 +248,7 @@ fun CodeBlockCard(
                     Icon(
                         imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
                         contentDescription = if (copied) "Copied code" else "Copy code",
-                        tint = if (copied) Color(0xFF4ADE80) else Color(0xFF94A3B8),
+                        tint = if (copied) addedFg else mutedColor,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -250,26 +266,26 @@ fun CodeBlockCard(
                         val isHunk = line.startsWith("@@")
                         val isFileHeader = line.startsWith("---") || line.startsWith("+++")
                         val bg = when {
-                            isAdded -> Color(0x2622C55E)
-                            isRemoved -> Color(0x26EF4444)
-                            isHunk -> Color(0x243B82F6)
+                            isAdded -> addedBg
+                            isRemoved -> removedBg
+                            isHunk -> hunkBg
                             else -> Color.Transparent
                         }
-                        val annotatedLine = remember(line, highlightLang) {
+                        val annotatedLine = remember(line, highlightLang, isDark) {
                             buildAnnotatedString {
                                 when {
-                                    isHunk -> withStyle(SpanStyle(color = Color(0xFF60A5FA))) { append(line) }
-                                    isFileHeader -> withStyle(SpanStyle(color = Color(0xFF94A3B8), fontWeight = FontWeight.Medium)) { append(line) }
+                                    isHunk -> withStyle(SpanStyle(color = hunkFg)) { append(line) }
+                                    isFileHeader -> withStyle(SpanStyle(color = mutedColor, fontWeight = FontWeight.Medium)) { append(line) }
                                     isAdded -> {
-                                        withStyle(SpanStyle(color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold)) { append("+") }
-                                        append(highlightCodeLine(line.drop(1), highlightLang, defaultColor = Color(0xFFD1FAE5)))
+                                        withStyle(SpanStyle(color = addedFg, fontWeight = FontWeight.Bold)) { append("+") }
+                                        append(highlightCodeLine(line.drop(1), highlightLang, isDark = isDark, defaultColor = addedCodeDefault))
                                     }
                                     isRemoved -> {
-                                        withStyle(SpanStyle(color = Color(0xFFF87171), fontWeight = FontWeight.Bold)) { append("-") }
-                                        append(highlightCodeLine(line.drop(1), highlightLang, defaultColor = Color(0xFFFEE2E2)))
+                                        withStyle(SpanStyle(color = removedFg, fontWeight = FontWeight.Bold)) { append("-") }
+                                        append(highlightCodeLine(line.drop(1), highlightLang, isDark = isDark, defaultColor = removedCodeDefault))
                                     }
                                     else -> {
-                                        append(highlightCodeLine(line.ifEmpty { " " }, highlightLang))
+                                        append(highlightCodeLine(line.ifEmpty { " " }, highlightLang, isDark = isDark))
                                     }
                                 }
                             }
@@ -289,8 +305,8 @@ fun CodeBlockCard(
                     }
                 }
             } else {
-                val highlighted = remember(code, highlightLang) {
-                    highlightCodeBlock(code, highlightLang)
+                val highlighted = remember(code, highlightLang, isDark) {
+                    highlightCodeBlock(code, highlightLang, isDark = isDark)
                 }
                 Text(
                     text = highlighted,

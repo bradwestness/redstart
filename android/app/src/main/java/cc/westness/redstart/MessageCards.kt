@@ -446,20 +446,24 @@ fun ToolCallCard(item: TimelineItem.Tool) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
             ) {
                 if (isRunning) {
                     CircularProgressIndicator(
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(14.dp),
                     )
                 } else {
                     Icon(
                         imageVector = statusIcon,
                         contentDescription = item.status,
                         tint = statusColor,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(16.dp),
                     )
                 }
                 Text(
