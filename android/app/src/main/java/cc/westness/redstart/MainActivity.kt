@@ -25,21 +25,27 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -69,12 +75,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
@@ -924,232 +928,268 @@ fun RedstartApp(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .height(IntrinsicSize.Min)
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (hasStatusStrip) {
-                            TuiStatusStrip(
-                                activityLabel = statusActivity,
-                                configOptions = state.configOptions,
-                                usedTokens = state.usedTokens,
-                                maxTokens = state.maxTokens,
-                                onSelectConfig = { activeConfigSheet = it },
-                            )
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                            )
-                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (hasStatusStrip) {
+                                TuiStatusStrip(
+                                    activityLabel = statusActivity,
+                                    configOptions = state.configOptions,
+                                    usedTokens = state.usedTokens,
+                                    maxTokens = state.maxTokens,
+                                    onSelectConfig = { activeConfigSheet = it },
+                                )
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                )
+                            }
 
-                        if (state.pendingImages.isNotEmpty()) {
-                            LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(state.pendingImages, key = { it.id }) { img ->
-                                    val bmp = remember(img.id) {
-                                        BitmapFactory.decodeByteArray(img.previewBytes, 0, img.previewBytes.size)
-                                    }
-                                    Box(modifier = Modifier.size(62.dp)) {
-                                        if (bmp != null) {
-                                            Image(
-                                                bitmap = bmp.asImageBitmap(),
-                                                contentDescription = img.label,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(MaterialTheme.shapes.small),
-                                            )
+                            if (state.pendingImages.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    state.pendingImages.forEach { img ->
+                                        val bmp = remember(img.id) {
+                                            BitmapFactory.decodeByteArray(img.previewBytes, 0, img.previewBytes.size)
                                         }
+                                        Box(modifier = Modifier.size(62.dp)) {
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = img.label,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(MaterialTheme.shapes.small),
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(2.dp)
+                                                    .size(20.dp)
+                                                    .clickable { vm.removePendingImage(img.id) },
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Remove image",
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (state.pendingResources.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    state.pendingResources.forEach { res ->
                                         Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(2.dp)
-                                                .size(20.dp)
-                                                .clickable { vm.removePendingImage(img.id) },
+                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                            shape = MaterialTheme.shapes.small,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
+                                            Row(
+                                                modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = "🔗 ${res.name ?: res.uri}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                                 Icon(
                                                     imageVector = Icons.Default.Close,
-                                                    contentDescription = "Remove image",
-                                                    modifier = Modifier.size(13.dp),
+                                                    contentDescription = "Remove link",
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .clickable { vm.removePendingResource(res.uri) },
                                                 )
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        if (state.pendingResources.isNotEmpty()) {
-                            LazyRow(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                items(state.pendingResources, key = { it.uri }) { res ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                        shape = MaterialTheme.shapes.small,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                if (state.agentCapabilities?.imagePrompt != false) {
+                                    IconButton(
+                                        onClick = {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                            )
+                                        },
+                                        modifier = Modifier.size(38.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = "🔗 ${res.name ?: res.uri}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Remove link",
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clickable { vm.removePendingResource(res.uri) },
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.Image,
+                                            contentDescription = "Attach image",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
+
+                                TextField(
+                                    value = promptInput,
+                                    onValueChange = { promptInput = it },
+                                    maxLines = 4,
+                                    placeholder = {
+                                        Text(
+                                            if (state.isGenerating) {
+                                                "Steer or interrupt…"
+                                            } else {
+                                                "Message or /command…"
+                                            },
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                        )
+                                    },
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        disabledContainerColor = Color.Transparent,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent,
+                                        disabledIndicatorColor = Color.Transparent,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (state.agentCapabilities?.imagePrompt != false) {
-                                IconButton(
-                                    onClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                        )
+                        // Full-height primary action button: Send (typing) / Stop (busy) / Hold-to-Talk Mic (idle).
+                        val actionShape = RoundedCornerShape(16.dp)
+                        when {
+                            promptInput.isNotBlank() || hasAttachments -> {
+                                Surface(
+                                    shape = actionShape,
+                                    color = if (canSend) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
                                     },
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Image,
-                                        contentDescription = "Attach image",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-
-                            TextField(
-                                value = promptInput,
-                                onValueChange = { promptInput = it },
-                                maxLines = 4,
-                                placeholder = {
-                                    Text(
-                                        if (state.isGenerating) {
-                                            "Steer or interrupt…"
-                                        } else {
-                                            "Message or /command…"
-                                        },
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                    )
-                                },
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    disabledContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    disabledIndicatorColor = Color.Transparent,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            )
-
-                            when {
-                                promptInput.isNotBlank() || hasAttachments -> {
-                                    FilledIconButton(
-                                        enabled = canSend,
-                                        onClick = {
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .fillMaxHeight()
+                                        .clickable(enabled = canSend) {
                                             vm.sendPrompt(promptInput)
                                             promptInput = ""
                                         },
-                                        modifier = Modifier.size(46.dp),
-                                    ) {
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            Icons.AutoMirrored.Filled.Send,
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
                                             contentDescription = if (state.isGenerating) "Interrupt and steer" else "Send",
+                                            tint = if (canSend) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(26.dp),
                                         )
                                     }
                                 }
-                                state.isGenerating -> {
-                                    FilledIconButton(
-                                        onClick = vm::cancelActiveTurn,
-                                        colors = IconButtonDefaults.filledIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                        ),
-                                        modifier = Modifier.size(46.dp),
-                                    ) {
-                                        Icon(Icons.Default.Stop, contentDescription = "Stop turn")
+                            }
+                            state.isGenerating -> {
+                                Surface(
+                                    shape = actionShape,
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .fillMaxHeight()
+                                        .clickable { vm.cancelActiveTurn() },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Stop,
+                                            contentDescription = "Stop turn",
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(28.dp),
+                                        )
                                     }
                                 }
-                                else -> {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (canSend) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                        border = if (state.isListening) {
-                                            BorderStroke(3.dp, MaterialTheme.colorScheme.primaryContainer)
-                                        } else {
-                                            null
-                                        },
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .scale(pttScale)
-                                            .pointerInput(canSend, state.sessionId) {
-                                                awaitEachGesture {
-                                                    awaitFirstDown(requireUnconsumed = false)
-                                                    if (!canSend) return@awaitEachGesture
-                                                    val hasMic = ContextCompat.checkSelfPermission(
-                                                        context,
-                                                        Manifest.permission.RECORD_AUDIO,
-                                                    ) == PackageManager.PERMISSION_GRANTED
-                                                    if (!hasMic) {
-                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                        waitForUpOrCancellation()
-                                                        return@awaitEachGesture
-                                                    }
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    vm.startPushToTalk(
-                                                        draftPrefix = promptInput,
-                                                        onSent = { promptInput = "" },
-                                                    )
-                                                    val up = waitForUpOrCancellation()
-                                                    if (up != null) {
-                                                        vm.stopPushToTalk()
-                                                    } else {
-                                                        vm.cancelPushToTalk()
-                                                    }
+                            }
+                            else -> {
+                                Surface(
+                                    shape = actionShape,
+                                    color = if (canSend) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    border = if (state.isListening) {
+                                        BorderStroke(3.dp, MaterialTheme.colorScheme.primaryContainer)
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .fillMaxHeight()
+                                        .scale(pttScale)
+                                        .pointerInput(canSend, state.sessionId) {
+                                            awaitEachGesture {
+                                                awaitFirstDown(requireUnconsumed = false)
+                                                if (!canSend) return@awaitEachGesture
+                                                val hasMic = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (!hasMic) {
+                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    waitForUpOrCancellation()
+                                                    return@awaitEachGesture
                                                 }
-                                            },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Default.Mic,
-                                                contentDescription = "Hold to talk",
-                                                tint = if (canSend) {
-                                                    MaterialTheme.colorScheme.onPrimary
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                vm.startPushToTalk(
+                                                    draftPrefix = promptInput,
+                                                    onSent = { promptInput = "" },
+                                                )
+                                                val up = waitForUpOrCancellation()
+                                                if (up != null) {
+                                                    vm.stopPushToTalk()
                                                 } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                        }
+                                                    vm.cancelPushToTalk()
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Mic,
+                                            contentDescription = "Hold to talk",
+                                            tint = if (canSend) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(28.dp),
+                                        )
                                     }
                                 }
                             }

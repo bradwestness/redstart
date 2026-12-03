@@ -4,10 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,8 +26,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -139,10 +135,9 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
     }
 
     // Full-width TUI agent output stream with collapsible Thinking trace, rendered Markdown,
-    // long-press copy menu, and compact visualized turn statistics + copy button.
+    // and compact visualized turn statistics + copy button.
     val context = LocalContext.current
     var showThought by remember { mutableStateOf(false) }
-    var showContextMenu by remember { mutableStateOf(false) }
     var justCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(justCopied) {
@@ -158,25 +153,12 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
         justCopied = true
     }
 
-    @OptIn(ExperimentalFoundationApi::class)
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(
-                onClick = {},
-                onLongClick = {
-                    if (item.body.isNotBlank() || item.thought.isNotBlank()) {
-                        showContextMenu = true
-                    }
-                },
-            ),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
             if (item.sender != "Agent") {
                 Text(
                     text = item.sender,
@@ -230,31 +212,6 @@ fun ChatMessageCard(item: TimelineItem.Chat) {
                 )
             }
         }
-
-        DropdownMenu(
-            expanded = showContextMenu,
-            onDismissRequest = { showContextMenu = false },
-        ) {
-            if (item.body.isNotBlank()) {
-                DropdownMenuItem(
-                    text = { Text("Copy reply") },
-                    onClick = {
-                        copyToClipboard("reply", item.body)
-                        showContextMenu = false
-                    },
-                )
-            }
-            if (item.thought.isNotBlank()) {
-                DropdownMenuItem(
-                    text = { Text("Copy thinking") },
-                    onClick = {
-                        copyToClipboard("thinking", item.thought)
-                        showContextMenu = false
-                    },
-                )
-            }
-        }
-    }
 }
 
 @Composable
