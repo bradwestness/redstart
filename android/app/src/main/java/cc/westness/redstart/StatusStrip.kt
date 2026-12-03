@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -462,6 +465,158 @@ internal fun AboutSheetContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectionSettingsBottomSheet(
+    url: String,
+    cwd: String,
+    additionalDirs: String,
+    discoveredHosts: List<DiscoveredLanHost>,
+    onUrlChange: (String) -> Unit,
+    onCwdChange: (String) -> Unit,
+    onAdditionalDirsChange: (String) -> Unit,
+    onConnect: () -> Unit,
+    onScanQr: () -> Unit,
+    onSelectDiscoveredHost: (DiscoveredLanHost) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        ConnectionSettingsContent(
+            url = url,
+            cwd = cwd,
+            additionalDirs = additionalDirs,
+            discoveredHosts = discoveredHosts,
+            onUrlChange = onUrlChange,
+            onCwdChange = onCwdChange,
+            onAdditionalDirsChange = onAdditionalDirsChange,
+            onConnect = onConnect,
+            onScanQr = onScanQr,
+            onSelectDiscoveredHost = onSelectDiscoveredHost,
+        )
+    }
+}
+
+@Composable
+internal fun ConnectionSettingsContent(
+    url: String,
+    cwd: String,
+    additionalDirs: String,
+    discoveredHosts: List<DiscoveredLanHost>,
+    onUrlChange: (String) -> Unit,
+    onCwdChange: (String) -> Unit,
+    onAdditionalDirsChange: (String) -> Unit,
+    onConnect: () -> Unit,
+    onScanQr: () -> Unit,
+    onSelectDiscoveredHost: (DiscoveredLanHost) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 28.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Connection Settings",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            TextButton(onClick = onScanQr) {
+                Text("Scan QR")
+            }
+        }
+        HorizontalDivider()
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (discoveredHosts.isNotEmpty()) {
+                Text(
+                    text = "Nearby on LAN",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                discoveredHosts.forEach { host ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectDiscoveredHost(host) },
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text(text = host.name, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = host.url,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+            }
+
+            OutlinedTextField(
+                value = url,
+                onValueChange = onUrlChange,
+                label = { Text("Tailscale ACP URL") },
+                placeholder = { Text("wss://bazzite.tailc8ba29.ts.net:8444/acp") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = cwd,
+                onValueChange = onCwdChange,
+                label = { Text("Workspace Directory") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = additionalDirs,
+                onValueChange = onAdditionalDirsChange,
+                label = { Text("Additional Directories (optional, comma-separated)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onConnect,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Connect")
+                }
+                Button(
+                    onClick = onScanQr,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                    ),
+                ) {
+                    Text("Scan QR")
+                }
+            }
+        }
     }
 }
 

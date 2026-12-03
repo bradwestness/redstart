@@ -587,115 +587,25 @@ fun RedstartApp(
                 }
 
                 if (state.showConnectionEditor) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Connection Settings",
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                IconButton(
-                                    onClick = vm::toggleConnectionEditor,
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Close connection settings",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            if (state.discoveredHosts.isNotEmpty()) {
-                            Text(
-                                text = "Nearby on LAN",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            state.discoveredHosts.forEach { host ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = MaterialTheme.shapes.small,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { vm.connectToDiscoveredHost(host) },
-                                ) {
-                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                        Text(
-                                            text = host.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                        )
-                                        Text(
-                                            text = host.url,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = FontFamily.Monospace,
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        OutlinedTextField(
-                            value = urlInput,
-                            onValueChange = { urlInput = it },
-                            label = { Text("Tailscale ACP URL") },
-                            placeholder = { Text("wss://bazzite.tailc8ba29.ts.net:8444/acp") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = cwdInput,
-                            onValueChange = { cwdInput = it },
-                            label = { Text("Workspace Directory") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = additionalDirsInput,
-                            onValueChange = {
-                                additionalDirsInput = it
-                                vm.updateAdditionalDirs(it)
-                            },
-                            label = { Text("Additional Directories (optional, comma-separated)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                onClick = { vm.connect(urlInput, cwdInput) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Connect")
-                            }
-                            Button(
-                                onClick = onScanQr,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                ),
-                            ) {
-                                Text("Scan QR")
-                            }
-                        }
-                        }
-                    }
+                    ConnectionSettingsBottomSheet(
+                        url = urlInput,
+                        cwd = cwdInput,
+                        additionalDirs = additionalDirsInput,
+                        discoveredHosts = state.discoveredHosts,
+                        onUrlChange = { urlInput = it },
+                        onCwdChange = { cwdInput = it },
+                        onAdditionalDirsChange = {
+                            additionalDirsInput = it
+                            vm.updateAdditionalDirs(it)
+                        },
+                        onConnect = { vm.connect(urlInput, cwdInput) },
+                        onScanQr = {
+                            vm.toggleConnectionEditor()
+                            onScanQr()
+                        },
+                        onSelectDiscoveredHost = vm::connectToDiscoveredHost,
+                        onDismiss = vm::toggleConnectionEditor,
+                    )
                 }
 
                 PlanTrackerBanner(state.planSteps)

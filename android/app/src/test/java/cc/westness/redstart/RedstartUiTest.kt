@@ -152,4 +152,31 @@ class RedstartUiTest {
         composeRule.onNodeWithText("Android (1)").performClick()
         composeRule.onNodeWithText("androidx.compose.material3:material3").assertIsDisplayed()
     }
+
+    @Test
+    fun connectionSettingsContentShowsLanHostsAndConnects() {
+        val host = DiscoveredLanHost("bazzite", "wss://bazzite.tailc8ba29.ts.net:8444/acp", "/repos")
+        var selectedHost: DiscoveredLanHost? = null
+        composeRule.setContent {
+            RedstartTheme {
+                ConnectionSettingsContent(
+                    url = "",
+                    cwd = "/repos",
+                    additionalDirs = "",
+                    discoveredHosts = listOf(host),
+                    onUrlChange = {},
+                    onCwdChange = {},
+                    onAdditionalDirsChange = {},
+                    onConnect = {},
+                    onScanQr = {},
+                    onSelectDiscoveredHost = { selectedHost = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Connection Settings").assertIsDisplayed()
+        composeRule.onNodeWithText("Nearby on LAN").assertIsDisplayed()
+        composeRule.onNodeWithText("bazzite").performClick()
+        assertEquals(host, selectedHost)
+    }
 }
