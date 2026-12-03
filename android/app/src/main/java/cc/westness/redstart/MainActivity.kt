@@ -623,7 +623,7 @@ fun RedstartApp(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 86.dp),
+                            contentPadding = PaddingValues(bottom = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                         ) {
                             items(state.items, key = { it.id }) { item ->

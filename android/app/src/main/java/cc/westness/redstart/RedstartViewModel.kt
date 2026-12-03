@@ -110,6 +110,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
+    private var suppressErrorDialog = false
 
     init {
         val initial = _state.value
@@ -376,6 +377,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         reconnectJob?.cancel()
         connectJob?.cancel()
         val epoch = ++connectionEpoch
+        suppressErrorDialog = isAutoReconnect
 
         _state.update {
             it.copy(
@@ -386,6 +388,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 connectionState = if (isAutoReconnect) "Reconnecting…" else "Connecting…",
                 showConnectionEditor = if (isAutoReconnect) it.showConnectionEditor else false,
                 bannerMessage = null,
+                errorDialogMessage = if (isAutoReconnect) null else it.errorDialogMessage,
             )
         }
 
@@ -754,11 +757,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 _state.update {
                     it.copy(
-                        connectionState = label,
+                        connectionState = if (suppressErrorDialog && !connected) "Reconnecting…" else label,
                         isConnected = connected,
                         isGenerating = if (!connected) false else it.isGenerating,
                         activityLabel = if (!connected) null else it.activityLabel,
-                        errorDialogMessage = errMsg ?: it.errorDialogMessage,
+                        errorDialogMessage = when {
+                            connected -> null
+                            suppressErrorDialog -> null
+                            errMsg != null -> errMsg
+                            else -> it.errorDialogMessage
+                        },
                     )
                 }
                 if (event.state is ConnectionState.Disconnected) {
