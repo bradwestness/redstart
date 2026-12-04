@@ -227,21 +227,31 @@
             <div class="coverflow-floor" aria-hidden="true"></div>
           </div>
 
+          <div class="coverflow-scrubber-wrap" aria-label="Cover Flow scrubber">
+            <div class="coverflow-ticks" aria-hidden="true">
+              <span class="coverflow-tick" data-slide="0"></span>
+              <span class="coverflow-tick" data-slide="1"></span>
+              <span class="coverflow-tick" data-slide="2"></span>
+              <span class="coverflow-tick" data-slide="3"></span>
+              <span class="coverflow-tick" data-slide="4"></span>
+              <span class="coverflow-tick" data-slide="5"></span>
+            </div>
+            <input id="coverflow-scrubber"
+                   class="coverflow-scrubber"
+                   type="range"
+                   min="0"
+                   max="5"
+                   step="0.01"
+                   value="0"
+                   aria-label="Scrub through Redstart screenshots" />
+          </div>
+
           <div class="coverflow-caption-bar" aria-live="polite">
             <div class="coverflow-caption-text">
               <strong id="coverflow-title">Web UI · 3-Pane Workspace</strong>
               <span id="coverflow-desc">Multi-agent session sidebar, grouped tool runs, syntax-highlighted Markdown &amp; code cards, plan &amp; model strip, and live Git changes.</span>
             </div>
-            <span class="coverflow-hint">Click side previews to browse &middot; Click center to zoom</span>
-          </div>
-
-          <div class="carousel-dots" role="tablist" aria-label="Choose screenshot slide">
-            <button type="button" class="carousel-dot active" data-slide="0" aria-label="Slide 1: Web Workspace"></button>
-            <button type="button" class="carousel-dot" data-slide="1" aria-label="Slide 2: Web Git Graph"></button>
-            <button type="button" class="carousel-dot" data-slide="2" aria-label="Slide 3: Web Light Theme"></button>
-            <button type="button" class="carousel-dot" data-slide="3" aria-label="Slide 4: Android Chat"></button>
-            <button type="button" class="carousel-dot" data-slide="4" aria-label="Slide 5: Android Drawer"></button>
-            <button type="button" class="carousel-dot" data-slide="5" aria-label="Slide 6: Android Git Graph"></button>
+            <span class="coverflow-hint">Drag, scrub, or click side previews &middot; Click center to zoom</span>
           </div>
         </div>
       </div>
@@ -387,9 +397,11 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
   <script>
     (function () {
       var carousel = document.getElementById("showcase-carousel");
+      var stage = carousel ? carousel.querySelector(".coverflow-stage") : null;
       var slides = Array.prototype.slice.call(document.querySelectorAll("#carousel-track > .carousel-slide"));
       var tabs = Array.prototype.slice.call(document.querySelectorAll(".showcase-tab"));
-      var dots = Array.prototype.slice.call(document.querySelectorAll(".carousel-dot"));
+      var ticks = Array.prototype.slice.call(document.querySelectorAll(".coverflow-tick"));
+      var scrubber = document.getElementById("coverflow-scrubber");
       var prevBtn = document.getElementById("carousel-prev");
       var nextBtn = document.getElementById("carousel-next");
       var counter = document.getElementById("carousel-counter");
@@ -397,39 +409,121 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
       var cfDesc = document.getElementById("coverflow-desc");
       var total = slides.length;
       var index = 0;
+      var suppressNextClick = false;
+
+      // Prevent native browser image drag from hijacking Cover Flow pointer drags.
+      slides.forEach(function (slide) {
+        slide.querySelectorAll("img").forEach(function (img) {
+          img.setAttribute("draggable", "false");
+        });
+      });
+
+      function wrapIndex(n) {
+        return ((n % total) + total) % total;
+      }
 
       function signedOffset(i, active, n) {
         var diff = i - active;
-        var half = Math.floor(n / 2);
-        if (diff > half) diff -= n;
-        if (diff < -half) diff += n;
+        var half = n / 2;
+        while (diff > half) diff -= n;
+        while (diff <= -half) diff += n;
         return diff;
+      }
+
+      function clearInlineSlideStyles() {
+        slides.forEach(function (slide) {
+          slide.style.transform = "";
+          slide.style.opacity = "";
+          slide.style.filter = "";
+          slide.style.zIndex = "";
+          slide.style.pointerEvents = "";
+        });
+      }
+
+      function updateMetaUi(activeIdx, scrubberVal) {
+        var curSlide = slides[activeIdx];
+        if (curSlide) {
+          if (cfTitle) cfTitle.textContent = curSlide.dataset.title || "";
+          if (cfDesc) cfDesc.textContent = curSlide.dataset.desc || "";
+        }
+        tabs.forEach(function (t, i) {
+          var active = i === activeIdx;
+          t.classList.toggle("active", active);
+          t.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        ticks.forEach(function (tk, i) {
+          tk.classList.toggle("active", i === activeIdx);
+        });
+        if (counter) counter.textContent = (activeIdx + 1) + " / " + total;
+        if (scrubber && typeof scrubberVal === "number") {
+          scrubber.value = String(scrubberVal);
+        }
+      }
+
+      function renderContinuous(pos, circular) {
+        var isCompact = window.innerWidth <= 780;
+        var x1 = isCompact ? 34 : 48;
+        var x2 = isCompact ? 56 : 76;
+        var z1 = isCompact ? 130 : 150;
+        var rot1 = isCompact ? 30 : 38;
+        slides.forEach(function (slide, i) {
+          var d = circular ? signedOffset(i, pos, total) : (i - pos);
+          var ad = Math.abs(d);
+          var sign = d < 0 ? -1 : 1;
+          var tx, tz, ry, sc, op, br;
+          if (ad <= 1) {
+            tx = sign * x1 * ad;
+            tz = -z1 * ad;
+            ry = -sign * rot1 * ad;
+            sc = 1 - 0.2 * ad;
+            op = 1 - 0.22 * ad;
+            br = 1 - 0.24 * ad;
+          } else if (ad <= 2) {
+            var t1 = ad - 1;
+            tx = sign * (x1 + (x2 - x1) * t1);
+            tz = -z1 - (290 - z1) * t1;
+            ry = -sign * (rot1 + (50 - rot1) * t1);
+            sc = 0.8 - 0.16 * t1;
+            op = isCompact ? Math.max(0, 0.78 * (1 - t1)) : (0.78 - 0.42 * t1);
+            br = 0.76 - 0.2 * t1;
+          } else {
+            var t2 = Math.min(1, ad - 2);
+            tx = sign * (x2 + 10 * t2);
+            tz = -290 - 90 * t2;
+            ry = -sign * 50;
+            sc = 0.64 - 0.1 * t2;
+            op = isCompact ? 0 : Math.max(0, 0.36 * (1 - t2));
+            br = 0.56;
+          }
+          slide.style.transform =
+            "translate3d(calc(-50% + " + tx.toFixed(2) + "%), -50%, " + tz.toFixed(1) + "px) " +
+            "rotateY(" + ry.toFixed(2) + "deg) scale(" + sc.toFixed(3) + ")";
+          slide.style.opacity = op.toFixed(3);
+          slide.style.filter = "brightness(" + br.toFixed(3) + ")";
+          slide.style.zIndex = String(Math.max(1, Math.round(30 - ad * 10)));
+          slide.style.pointerEvents = ad > 2.2 ? "none" : "auto";
+          slide.classList.toggle("is-active", ad < 0.35);
+        });
+        var nearest = circular
+          ? wrapIndex(Math.round(pos))
+          : Math.max(0, Math.min(total - 1, Math.round(pos)));
+        updateMetaUi(nearest, circular ? Math.max(0, Math.min(total - 1, nearest)) : pos);
       }
 
       function goTo(nextIdx) {
         if (!total) return;
-        index = ((nextIdx % total) + total) % total;
+        index = wrapIndex(nextIdx);
+        if (carousel) carousel.classList.remove("is-scrubbing");
+        clearInlineSlideStyles();
         slides.forEach(function (slide, i) {
           var off = signedOffset(i, index, total);
           var pos = Math.abs(off) >= 3 ? "hidden" : String(off);
           slide.dataset.pos = pos;
           slide.classList.toggle("is-active", off === 0);
           slide.setAttribute("aria-hidden", off === 0 ? "false" : "true");
+          slide.title = off === 0 ? "" : ("Show " + (slide.dataset.title || "slide"));
         });
-        var curSlide = slides[index];
-        if (curSlide) {
-          if (cfTitle) cfTitle.textContent = curSlide.dataset.title || "";
-          if (cfDesc) cfDesc.textContent = curSlide.dataset.desc || "";
-        }
-        tabs.forEach(function (t, i) {
-          var active = i === index;
-          t.classList.toggle("active", active);
-          t.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        dots.forEach(function (d, i) {
-          d.classList.toggle("active", i === index);
-        });
-        if (counter) counter.textContent = (index + 1) + " / " + total;
+        updateMetaUi(index, index);
       }
 
       var lb = document.getElementById("lightbox");
@@ -444,6 +538,11 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
 
       slides.forEach(function (slide, i) {
         slide.addEventListener("click", function (ev) {
+          if (suppressNextClick) {
+            suppressNextClick = false;
+            ev.preventDefault();
+            return;
+          }
           if (i !== index) {
             ev.preventDefault();
             goTo(i);
@@ -457,27 +556,90 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
       tabs.forEach(function (t, i) {
         t.addEventListener("click", function () { goTo(i); });
       });
-      dots.forEach(function (d, i) {
-        d.addEventListener("click", function () { goTo(i); });
-      });
       if (prevBtn) prevBtn.addEventListener("click", function () { goTo(index - 1); });
       if (nextBtn) nextBtn.addEventListener("click", function () { goTo(index + 1); });
 
+      if (scrubber) {
+        scrubber.max = String(Math.max(0, total - 1));
+        scrubber.addEventListener("input", function () {
+          var v = parseFloat(scrubber.value);
+          if (isNaN(v)) return;
+          if (carousel) carousel.classList.add("is-scrubbing");
+          renderContinuous(v, false);
+        });
+        var snapScrubber = function () {
+          var v = parseFloat(scrubber.value);
+          goTo(isNaN(v) ? index : Math.round(v));
+        };
+        scrubber.addEventListener("change", snapScrubber);
+        scrubber.addEventListener("pointerup", snapScrubber);
+      }
+
+      if (stage) {
+        var dragging = false;
+        var dragMoved = false;
+        var dragPointerId = null;
+        var dragStartX = 0;
+        var dragStartY = 0;
+        var dragCurrentPos = 0;
+        var dragAxisLocked = null;
+
+        stage.addEventListener("pointerdown", function (ev) {
+          if (ev.pointerType === "mouse" && ev.button !== 0) return;
+          dragging = true;
+          dragMoved = false;
+          dragAxisLocked = null;
+          dragPointerId = ev.pointerId;
+          dragStartX = ev.clientX;
+          dragStartY = ev.clientY;
+          dragCurrentPos = index;
+        });
+
+        stage.addEventListener("pointermove", function (ev) {
+          if (!dragging || ev.pointerId !== dragPointerId) return;
+          var dx = ev.clientX - dragStartX;
+          var dy = ev.clientY - dragStartY;
+          if (!dragAxisLocked) {
+            if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+            if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+              dragging = false;
+              return;
+            }
+            dragAxisLocked = "x";
+            dragMoved = true;
+            if (carousel) carousel.classList.add("is-scrubbing");
+            try { stage.setPointerCapture(ev.pointerId); } catch (e) {}
+          }
+          var stepPx = Math.max(160, stage.clientWidth * 0.3);
+          dragCurrentPos = index - (dx / stepPx);
+          renderContinuous(dragCurrentPos, true);
+        });
+
+        var endDrag = function (ev) {
+          if (!dragging || (dragPointerId !== null && ev.pointerId !== dragPointerId)) return;
+          var dx = ev.clientX - dragStartX;
+          dragging = false;
+          dragPointerId = null;
+          if (dragMoved) {
+            suppressNextClick = true;
+            setTimeout(function () { suppressNextClick = false; }, 120);
+            var target = Math.round(dragCurrentPos);
+            if (target === index && Math.abs(dx) > 40) {
+              target = dx < 0 ? index + 1 : index - 1;
+            }
+            goTo(target);
+          }
+        };
+
+        stage.addEventListener("pointerup", endDrag);
+        stage.addEventListener("pointercancel", endDrag);
+      }
+
       if (carousel) {
         carousel.addEventListener("keydown", function (ev) {
+          if (ev.target === scrubber) return;
           if (ev.key === "ArrowLeft") { ev.preventDefault(); goTo(index - 1); }
           else if (ev.key === "ArrowRight") { ev.preventDefault(); goTo(index + 1); }
-        });
-        var dragStartX = null;
-        carousel.addEventListener("pointerdown", function (ev) {
-          if (ev.button !== 0 && ev.pointerType === "mouse") return;
-          dragStartX = ev.clientX;
-        });
-        carousel.addEventListener("pointerup", function (ev) {
-          if (dragStartX === null) return;
-          var dx = ev.clientX - dragStartX;
-          dragStartX = null;
-          if (Math.abs(dx) > 48) goTo(dx < 0 ? index + 1 : index - 1);
         });
         var lastWheelAt = 0;
         carousel.addEventListener("wheel", function (ev) {
