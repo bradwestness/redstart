@@ -57,9 +57,15 @@ function respondPermission(item, opt, answers) {
   if (permSid && state.pendingPermissions.has(permSid)) {
     const rem = state.pendingPermissions.get(permSid).filter((p) => p.requestId !== item.requestId);
     if (rem.length) state.pendingPermissions.set(permSid, rem);
-    else state.pendingPermissions.delete(permSid);
+    else {
+      state.pendingPermissions.delete(permSid);
+      if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(permSid);
+    }
+  } else if (permSid && typeof clearSessionNeedsInput === 'function') {
+    clearSessionNeedsInput(permSid);
   }
   if (opt || (answers && Object.keys(answers).length)) setLiveActivity('Working…');
+  else if (typeof syncTabStatus === 'function') syncTabStatus();
   renderTimeline();
 }
 
@@ -249,6 +255,7 @@ function renderSessions() {
   } else if (moreBtn) {
     moreBtn.remove();
   }
+  if (typeof syncTabStatus === 'function') syncTabStatus();
 }
 
 async function updateMeta(sessionId, patch) {

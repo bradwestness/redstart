@@ -119,6 +119,7 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   const savedPendingFiles = pendingFilesSnapshot;
   upsertLocalSession(promptSessionId, { cwd: promptCwd }, true);
   state.localPromptSessions.set(promptSessionId, dispatchToken);
+  if (typeof markSessionActiveStart === 'function') markSessionActiveStart(promptSessionId);
   setSessionActiveTurn(promptSessionId, 'Thinking…', state.activeAgentId);
   setLiveActivity('Thinking…');
   renderTimeline();
@@ -126,8 +127,10 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   let switchedAway = false;
   const retryDelaysMs = [350, 500, 750, 1000, 1300, 1600, 2000, 2500];
   try {
-    if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
+    if (prefs.browserNotifications && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().then(() => {
+        if (typeof applyPrefsUI === 'function') applyPrefsUI();
+      }).catch(() => {});
     }
     let attempt = 0;
     let reloadedMissingSession = false;
@@ -169,8 +172,8 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
     if (isLatestDispatch && state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
       state.planSteps = finalizePlanSteps(state.planSteps, promptRes && promptRes.stopReason);
     }
-    if (isLatestDispatch) {
-      notifyBrowserAttention('Redstart · Waiting for response', 'Agent finished its turn.', promptSessionId);
+    if (isLatestDispatch && typeof notifyTurnReady === 'function') {
+      notifyTurnReady(promptSessionId, promptRes && promptRes.stopReason);
     }
   } catch (err) {
     const msg = String((err && err.message) || '');

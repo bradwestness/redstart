@@ -290,6 +290,7 @@ async function selectSession(rawSession, persist = true) {
   state.isReplaying = true;
   setLiveActivity(knownActiveTurn ? (knownActiveTurn.label || 'Working…') : null);
   $('rs-session-title').textContent = s.title || s.sessionId.slice(0, 12);
+  if (typeof syncTabStatus === 'function') syncTabStatus();
   renderSessions();
 
   const tl = $('rs-timeline');
@@ -434,6 +435,7 @@ async function startNewSession(targetCwd) {
   state.configOptions = extractConfigOptions(res);
   renderConfigOptions();
   $('rs-session-title').textContent = 'New session';
+  if (typeof syncTabStatus === 'function') syncTabStatus();
   upsertLocalSession(newId, { cwd: state.cwd, title: null }, true);
   persistClientState({ active_agent_id: state.activeAgentId, active_session_id: newId, active_cwd: state.cwd });
   await refreshSessions();

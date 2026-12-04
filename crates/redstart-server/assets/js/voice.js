@@ -22,6 +22,7 @@ const prefs = {
     try { return localStorage.getItem('rs_pref_busy_send_mode') === 'interrupt' ? 'interrupt' : 'queue'; } catch { return 'queue'; }
   })(),
   enterToSend: readBoolPref('rs_pref_enter_to_send', true),
+  browserNotifications: readBoolPref('rs_pref_browser_notifications', true),
   pttAutoSend: readBoolPref('rs_pref_ptt_auto_send', true),
   voiceReplies: readBoolPref('rs_pref_voice_replies', false),
   pttRawAudio: readBoolPref('rs_pref_ptt_raw_audio', !SpeechRecognitionCtor),

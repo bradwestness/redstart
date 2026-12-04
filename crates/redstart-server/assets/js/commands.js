@@ -183,6 +183,7 @@ async function executeLocalSlashCommand(rawText) {
       upsertLocalSession(state.sessionId, { title: arg }, false);
       const titleEl = $('rs-session-title');
       if (titleEl) titleEl.textContent = arg;
+      if (typeof syncTabStatus === 'function') syncTabStatus();
     } catch (err) {
       showLocalCommandNote(`Couldn't rename session: ${err.message || err}`);
     }

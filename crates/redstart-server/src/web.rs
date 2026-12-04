@@ -56,7 +56,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content";
                 title { "Redstart — " (host_name) }
-                link rel="icon" type="image/png" href=(favicon_href);
+                link id="rs-favicon" rel="icon" type="image/png" href=(favicon_href);
                 link rel="stylesheet" href=(assets.pico_css);
                 link rel="stylesheet" href=(assets.web_css);
                 script src=(assets.htmx_js) {}
@@ -355,6 +355,22 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
                         div class="rs-pref-seg" id="rs-pref-busy-mode" role="radiogroup" aria-label="Sending while busy" {
                             button type="button" class="rs-pref-seg-btn active" data-busy-mode="queue" aria-pressed="true" { "Queue" }
                             button type="button" class="rs-pref-seg-btn" data-busy-mode="interrupt" aria-pressed="false" { "Interrupt" }
+                        }
+                    }
+                    label class="rs-pref-row" {
+                        div class="rs-pref-copy" {
+                            div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
+                                strong { "Browser Notifications" }
+                                span class="rs-pref-sync-badge" id="rs-pref-notif-badge" { "Off" }
+                            }
+                            span class="rs-muted" id="rs-pref-notif-desc" { "Notify when an agent finishes a turn or needs your input while this tab is in the background." }
+                        }
+                        input type="checkbox" role="switch" id="rs-pref-notifications" checked;
+                    }
+                    div class="rs-pref-sub" id="rs-pref-notif-actions" hidden {
+                        div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;" {
+                            button type="button" class="rs-sm-btn" id="rs-pref-notif-enable" hidden { "Enable browser notifications" }
+                            button type="button" class="outline secondary rs-sm-btn" id="rs-pref-notif-test" hidden { "Send test notification" }
                         }
                     }
                     label class="rs-pref-row" {

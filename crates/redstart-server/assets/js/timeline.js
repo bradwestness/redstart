@@ -17,7 +17,40 @@ function timelineItemKeyAndSig(item, idx, lastUserIdx) {
   return [`a:${idx}`, `${th.length}:${bd.length}:${bd.slice(-24)}`];
 }
 
-function patchAgentNode(div, item, idx, isTopLevel = true) {
+function patchAgentNode(div, item, idx, isTopLevel = true, groupHasTools = false) {
+  if (!isTopLevel && item.thought && !item.body) {
+    div.classList.add('rs-group-thought');
+    const staleThought = div.querySelector(':scope > details.rs-thought');
+    if (staleThought) staleThought.remove();
+    const staleBody = div.querySelector(':scope > .rs-agent-body');
+    if (staleBody) staleBody.remove();
+    const staleFooter = div.querySelector(':scope > .rs-agent-footer');
+    if (staleFooter) staleFooter.remove();
+    let labelEl = div.querySelector(':scope > .rs-group-thought-label');
+    if (groupHasTools) {
+      if (!labelEl) {
+        labelEl = document.createElement('div');
+        labelEl.className = 'rs-group-thought-label';
+        labelEl.textContent = 'Thought';
+        div.prepend(labelEl);
+      }
+    } else if (labelEl) {
+      labelEl.remove();
+    }
+    let textEl = div.querySelector(':scope > .rs-group-thought-body');
+    if (!textEl) {
+      textEl = document.createElement('div');
+      textEl.className = 'rs-group-thought-body';
+      div.appendChild(textEl);
+    }
+    if (textEl.textContent !== item.thought) textEl.textContent = item.thought;
+    return;
+  }
+  div.classList.remove('rs-group-thought');
+  const staleGrpLbl = div.querySelector(':scope > .rs-group-thought-label');
+  if (staleGrpLbl) staleGrpLbl.remove();
+  const staleGrpBody = div.querySelector(':scope > .rs-group-thought-body');
+  if (staleGrpBody) staleGrpBody.remove();
   if (item.thought) {
     const thoughtKey = `thought:${idx}`;
     let td = div.querySelector(':scope > details.rs-thought');
@@ -114,7 +147,7 @@ function renderTimeline(forceReset = false) {
     else container.appendChild(node);
   };
 
-  const buildSingleNode = (item, idx, isTopLevel = true) => {
+  const buildSingleNode = (item, idx, isTopLevel = true, groupHasTools = false) => {
     if (item.type === 'user') {
       const div = document.createElement('div');
       div.className = 'rs-user-msg';
@@ -299,17 +332,18 @@ function renderTimeline(forceReset = false) {
     }
     const div = document.createElement('div');
     div.className = 'rs-agent-msg';
-    patchAgentNode(div, item, idx, isTopLevel);
+    patchAgentNode(div, item, idx, isTopLevel, groupHasTools);
     return div;
   };
 
-  const reconcileSingleNode = (container, slotIdx, item, idx, isTopLevel) => {
-    const [key, sig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
+  const reconcileSingleNode = (container, slotIdx, item, idx, isTopLevel, groupHasTools = false) => {
+    const [key, rawSig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
+    const sig = (!isTopLevel && item.type === 'agent') ? `${rawSig}:gt${groupHasTools ? 1 : 0}` : rawSig;
     const existing = container.children[slotIdx];
     if (existing && existing.dataset.rsKey === key) {
       if (existing.dataset.rsSig === sig) return;
       if (item.type === 'agent' && existing.classList.contains('rs-agent-msg')) {
-        patchAgentNode(existing, item, idx, isTopLevel);
+        patchAgentNode(existing, item, idx, isTopLevel, groupHasTools);
         existing.dataset.rsSig = sig;
         return;
       }
@@ -323,25 +357,40 @@ function renderTimeline(forceReset = false) {
         }
       }
     }
-    commitNode(container, slotIdx, key, sig, buildSingleNode(item, idx, isTopLevel));
+    commitNode(container, slotIdx, key, sig, buildSingleNode(item, idx, isTopLevel, groupHasTools));
+  };
+
+  const renderGroupStatusIconHtml = (status) => {
+    if (status === 'active') return '<span class="rs-live-dot" aria-hidden="true"></span>';
+    if (status === 'error') return `<span style="color:#f87171;display:inline-flex">${lucideSvg('alertCircle', 14)}</span>`;
+    return `<span style="color:#4ade80;display:inline-flex">${lucideSvg('checkCircle', 14)}</span>`;
   };
 
   const displayEntries = typeof groupWebTimelineEntries === 'function'
-    ? groupWebTimelineEntries(state.items, state.isGenerating, lastUserIdx, state.expandedTopLevelDetails)
+    ? groupWebTimelineEntries(state.items, state.isGenerating, lastUserIdx)
     : state.items.map((item, idx) => ({ kind: 'single', item, idx }));
 
   displayEntries.forEach((entry, renderIdx) => {
     if (entry.kind === 'group') {
+      const groupHasTools = entry.toolCount > 0;
       const existing = el.children[renderIdx];
       if (existing && existing.dataset.rsKey === entry.key && existing.classList.contains('rs-tool-group')) {
         if (existing.dataset.rsSig === entry.sig) return;
+        const iconWrap = existing.querySelector(':scope > summary .rs-tool-group-icon');
         const lbl = existing.querySelector(':scope > summary .rs-tool-group-label');
         const cnt = existing.querySelector(':scope > summary .rs-tool-group-count');
         const body = existing.querySelector(':scope > .rs-tool-group-body');
+        if (iconWrap && iconWrap.dataset.status !== entry.status) {
+          iconWrap.dataset.status = entry.status;
+          iconWrap.innerHTML = renderGroupStatusIconHtml(entry.status);
+        }
         if (lbl && lbl.textContent !== entry.summary) lbl.textContent = entry.summary;
-        if (cnt && cnt.textContent !== String(entry.toolCount)) cnt.textContent = String(entry.toolCount);
+        if (cnt) {
+          cnt.hidden = !groupHasTools;
+          if (groupHasTools && cnt.textContent !== String(entry.toolCount)) cnt.textContent = String(entry.toolCount);
+        }
         if (body) {
-          entry.entries.forEach((child, cIdx) => reconcileSingleNode(body, cIdx, child.item, child.idx, false));
+          entry.entries.forEach((child, cIdx) => reconcileSingleNode(body, cIdx, child.item, child.idx, false, groupHasTools));
           while (body.children.length > entry.entries.length) body.lastElementChild.remove();
         }
         existing.dataset.rsSig = entry.sig;
@@ -351,10 +400,10 @@ function renderTimeline(forceReset = false) {
       grp.className = 'rs-tool-group';
       const sum = document.createElement('summary');
       sum.className = 'rs-tool-group-sum';
-      sum.innerHTML = `<span style="color:#4ade80;display:inline-flex">${lucideSvg('checkCircle', 14)}</span><span class="rs-tool-group-label rs-mono">${escapeHtml(entry.summary)}</span><span class="rs-tool-group-count rs-mono">${entry.toolCount}</span>`;
+      sum.innerHTML = `<span class="rs-tool-group-icon" data-status="${escapeHtml(entry.status)}">${renderGroupStatusIconHtml(entry.status)}</span><span class="rs-tool-group-label rs-mono">${escapeHtml(entry.summary)}</span><span class="rs-tool-group-count rs-mono"${groupHasTools ? '' : ' hidden'}>${entry.toolCount}</span>`;
       const body = document.createElement('div');
       body.className = 'rs-tool-group-body';
-      entry.entries.forEach((child, cIdx) => reconcileSingleNode(body, cIdx, child.item, child.idx, false));
+      entry.entries.forEach((child, cIdx) => reconcileSingleNode(body, cIdx, child.item, child.idx, false, groupHasTools));
       grp.append(sum, body);
       bindDetailsToggle(grp, entry.key, false);
       commitNode(el, renderIdx, entry.key, entry.sig, grp);
@@ -407,4 +456,5 @@ function setLiveActivity(label) {
     scheduleRenderTimeline();
     if (typeof renderPlanBar === 'function') renderPlanBar();
   }
+  if (typeof syncTabStatus === 'function') syncTabStatus();
 }

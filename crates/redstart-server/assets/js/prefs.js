@@ -56,6 +56,39 @@ function applyPrefsUI() {
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
   }
+  const cbNotif = $('rs-pref-notifications');
+  const notifBadge = $('rs-pref-notif-badge');
+  const notifDesc = $('rs-pref-notif-desc');
+  const notifActions = $('rs-pref-notif-actions');
+  const notifEnableBtn = $('rs-pref-notif-enable');
+  const notifTestBtn = $('rs-pref-notif-test');
+  if (cbNotif) {
+    const perm = typeof getBrowserNotificationStatus === 'function' ? getBrowserNotificationStatus() : 'unsupported';
+    const supported = perm !== 'unsupported';
+    cbNotif.disabled = !supported || perm === 'denied';
+    cbNotif.checked = supported && perm !== 'denied' && prefs.browserNotifications;
+    if (notifBadge) {
+      if (!supported) notifBadge.textContent = 'Unsupported';
+      else if (perm === 'denied') notifBadge.textContent = 'Blocked';
+      else if (!prefs.browserNotifications) notifBadge.textContent = 'Muted';
+      else if (perm === 'granted') notifBadge.textContent = 'Enabled';
+      else notifBadge.textContent = 'Needs permission';
+    }
+    if (notifDesc) {
+      if (!supported) {
+        notifDesc.textContent = 'This browser does not support desktop notifications (tab title and favicon still update).';
+      } else if (perm === 'denied') {
+        notifDesc.textContent = 'Blocked by browser site settings. Re-enable notifications for this site in your browser toolbar.';
+      } else {
+        notifDesc.textContent = 'Notify when an agent finishes a turn or needs your input while this tab is in the background.';
+      }
+    }
+    const showEnable = supported && perm === 'default' && prefs.browserNotifications;
+    const showTest = supported && perm === 'granted' && prefs.browserNotifications;
+    if (notifEnableBtn) notifEnableBtn.hidden = !showEnable;
+    if (notifTestBtn) notifTestBtn.hidden = !showTest;
+    if (notifActions) notifActions.hidden = !(showEnable || showTest);
+  }
   const cbEnter = $('rs-pref-enter-send');
   if (cbEnter) cbEnter.checked = prefs.enterToSend;
   const cbPttAuto = $('rs-pref-ptt-autosend');
@@ -186,6 +219,31 @@ if ($('rs-pref-busy-mode')) {
   $('rs-pref-busy-mode').querySelectorAll('[data-busy-mode]').forEach((btn) => {
     btn.onclick = () => setBusySendMode(btn.dataset.busyMode);
   });
+}
+if ($('rs-pref-notifications')) {
+  $('rs-pref-notifications').onchange = async (ev) => {
+    prefs.browserNotifications = Boolean(ev.target.checked);
+    writePref('rs_pref_browser_notifications', prefs.browserNotifications ? '1' : '0');
+    if (prefs.browserNotifications && typeof getBrowserNotificationStatus === 'function' && getBrowserNotificationStatus() === 'default') {
+      await requestBrowserNotificationPermission();
+    }
+    applyPrefsUI();
+  };
+}
+if ($('rs-pref-notif-enable')) {
+  $('rs-pref-notif-enable').onclick = async () => {
+    prefs.browserNotifications = true;
+    writePref('rs_pref_browser_notifications', '1');
+    await requestBrowserNotificationPermission();
+    applyPrefsUI();
+  };
+}
+if ($('rs-pref-notif-test')) {
+  $('rs-pref-notif-test').onclick = () => {
+    if (typeof notifyBrowserAttention === 'function') {
+      notifyBrowserAttention('Redstart · Test notification', 'Desktop notifications are working for this browser.', null, { force: true });
+    }
+  };
 }
 if ($('rs-pref-enter-send')) {
   $('rs-pref-enter-send').onchange = (ev) => {

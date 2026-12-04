@@ -248,6 +248,7 @@ function setSessionActiveTurn(sid, label, agentId) {
   if (changed) {
     updateAgentChipActivity();
     if (!state.isReplaying) renderSessions();
+    if (typeof syncTabStatus === 'function') syncTabStatus();
   }
   scheduleActiveTurnsPoll();
 }
@@ -264,6 +265,7 @@ function clearSessionActiveTurn(sid, token = null) {
   if (removed) {
     updateAgentChipActivity();
     if (!state.isReplaying) renderSessions();
+    if (typeof syncTabStatus === 'function') syncTabStatus();
   }
   scheduleActiveTurnsPoll();
 }
@@ -304,9 +306,11 @@ async function syncActiveTurns() {
       } else if (!state.localPromptSessions.has(state.sessionId)) {
         const wasGen = state.isGenerating;
         setLiveActivity(null);
+        if (wasGen && typeof notifyTurnReady === 'function') notifyTurnReady(state.sessionId, 'end_turn');
         if (wasGen && typeof drainPromptQueue === 'function') drainPromptQueue(state.sessionId);
       }
     }
+    if (typeof syncTabStatus === 'function') syncTabStatus();
     scheduleActiveTurnsPoll();
   } catch {}
 }
@@ -337,6 +341,7 @@ function restoreDraft(sessionId) {
 }
 
 function finishTurnForSession(sid, stopReason) {
+  const wasActive = Boolean(sid && (state.activeTurns.has(sid) || (sid === state.sessionId && state.isGenerating)));
   if (sid) clearSessionActiveTurn(sid);
   if (sid && sid === state.sessionId) {
     ttsFlush();
@@ -345,6 +350,9 @@ function finishTurnForSession(sid, stopReason) {
     }
     setLiveActivity(null);
     renderPlanBar();
+  }
+  if (wasActive && typeof notifyTurnReady === 'function') {
+    notifyTurnReady(sid, stopReason);
   }
   syncActiveTurns();
   refreshSessions();

@@ -1362,9 +1362,8 @@ fun RedstartApp(
                 val lastUserIdx = remember(visibleItems) {
                     visibleItems.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
                 }
-                val expandedTopLevelKeys = expansionState.expandedTopLevelKeys
-                val displayEntries = remember(visibleItems, state.isGenerating, lastUserIdx, expandedTopLevelKeys) {
-                    groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx, expandedTopLevelKeys)
+                val displayEntries = remember(visibleItems, state.isGenerating, lastUserIdx) {
+                    groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx)
                 }
                 val totalRowCount = displayEntries.size + (if (hiddenCount > 0) 1 else 0)
 

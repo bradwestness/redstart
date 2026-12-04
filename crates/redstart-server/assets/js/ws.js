@@ -106,7 +106,6 @@ function handleWsMessage(raw) {
     const permTitle = (tc && tc.title) || 'Approve tool?';
     const permSid = (msg.params && msg.params.sessionId) || state.sessionId;
     const permItem = { type: 'permission', sessionId: permSid, requestId: msg.id, title: permTitle, options: (msg.params && msg.params.options) || [], questions };
-    notifyBrowserAttention('Redstart · Needs your input', permTitle, permSid);
     if (permSid) {
       const list = state.pendingPermissions.get(permSid) || [];
       if (!list.some((p) => p.requestId === permItem.requestId)) {
@@ -115,6 +114,9 @@ function handleWsMessage(raw) {
       }
       setSessionActiveTurn(permSid, 'Waiting for input…', state.activeAgentId);
     }
+    const permSessionTitle = typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(permSid) : '';
+    const permHeading = permSessionTitle ? `Action needed · ${permSessionTitle}` : 'Redstart · Needs your input';
+    notifyBrowserAttention(permHeading, permTitle, permSid, { kind: 'attention' });
     if (!permSid || permSid === state.sessionId) {
       const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
       targetItems.push(permItem);
@@ -129,7 +131,10 @@ function handleWsMessage(raw) {
     const kind = u.sessionUpdate;
     if ((kind === 'tool_call' || kind === 'tool_call_update') && isAskQuestionTitle(u.title) && (!u.status || u.status === 'in_progress' || u.status === 'pending')) {
       const qPreview = u.rawInput && Array.isArray(u.rawInput.questions) && u.rawInput.questions[0] ? u.rawInput.questions[0].question : 'Agent asked a question.';
-      notifyBrowserAttention('Redstart · Needs your answer', qPreview, sid || state.sessionId);
+      const qSid = sid || state.sessionId;
+      const qSessionTitle = typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(qSid) : '';
+      const qHeading = qSessionTitle ? `Action needed · ${qSessionTitle}` : 'Redstart · Needs your answer';
+      notifyBrowserAttention(qHeading, qPreview, qSid, { kind: 'attention' });
     }
     if (kind === 'session_info_update' && u.title) {
       if (!state.sessionId || sid === state.sessionId) {
@@ -141,6 +146,7 @@ function handleWsMessage(raw) {
         const found = state.sessions.find((s) => s.sessionId === sid);
         if (found) found.title = u.title;
       }
+      if (typeof syncTabStatus === 'function') syncTabStatus();
       return;
     }
     const isBackground = Boolean(sid && sid !== state.sessionId);
@@ -348,6 +354,7 @@ async function connectAgent(agentId) {
   syncActiveTurns();
   shell.classList.remove('show-mobile-sidebar');
   $('rs-session-title').textContent = 'Redstart';
+  if (typeof syncTabStatus === 'function') syncTabStatus();
   $('rs-conn-status').textContent = 'Connecting…';
   const ws = new WebSocket(wsUrlForAgent(agentId));
   state.ws = ws;

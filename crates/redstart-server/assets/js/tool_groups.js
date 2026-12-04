@@ -23,25 +23,77 @@ function classifyWebTool(item) {
   return 'other';
 }
 
-function summarizeWebToolGroup(entries) {
+function isWebToolDoneStatus(status) {
+  const norm = String(status || 'in_progress').trim().toLowerCase();
+  return norm === 'completed' || norm === 'cancelled' || norm === 'canceled' || norm === 'failed' || norm === 'error';
+}
+
+function isWebToolFailedStatus(status) {
+  const norm = String(status || '').trim().toLowerCase();
+  return norm === 'failed' || norm === 'error';
+}
+
+function summarizeWebToolGroup(entries, isGenerating = false, lastIdx = -1) {
   let reads = 0; let edits = 0; let cmds = 0; let others = 0;
+  let failed = 0; let thoughts = 0;
+  let activeTool = null;
   for (const e of entries) {
-    if (e.item.type !== 'tool') continue;
-    const cat = classifyWebTool(e.item);
-    if (cat === 'read') reads++;
-    else if (cat === 'edit') edits++;
-    else if (cat === 'cmd') cmds++;
-    else others++;
+    if (e.item.type === 'tool') {
+      if (isWebToolFailedStatus(e.item.status)) failed++;
+      if (!isWebToolDoneStatus(e.item.status)) {
+        activeTool = e.item;
+        continue;
+      }
+      const cat = classifyWebTool(e.item);
+      if (cat === 'read') reads++;
+      else if (cat === 'edit') edits++;
+      else if (cat === 'cmd') cmds++;
+      else others++;
+    } else if (e.item.type === 'agent' && e.item.thought && String(e.item.thought).trim()) {
+      thoughts++;
+    }
   }
+  const lastEntry = entries.length ? entries[entries.length - 1] : null;
+  const isThinking = Boolean(
+    isGenerating
+    && !activeTool
+    && lastEntry
+    && !lastEntry.splitThought
+    && lastEntry.item.type === 'agent'
+    && lastEntry.idx === lastIdx,
+  );
+  const completedTools = reads + edits + cmds + others;
+  const totalTools = entries.filter((e) => e.item.type === 'tool').length;
   const parts = [];
   if (reads > 0) parts.push(reads === 1 ? 'Read 1 file' : `Read ${reads} files`);
   if (edits > 0) parts.push(edits === 1 ? 'Edited 1 file' : `Edited ${edits} files`);
   if (cmds > 0) parts.push(cmds === 1 ? 'Ran 1 command' : `Ran ${cmds} commands`);
   if (others > 0) parts.push(others === 1 ? '1 tool' : `${others} tools`);
-  const total = reads + edits + cmds + others;
+  if (activeTool) {
+    const activeTitle = formatCompactWebToolTitle(activeTool.title || 'Running tool…');
+    parts.push(activeTitle || 'Running tool…');
+  } else if (isThinking) {
+    parts.push('Thinking…');
+  }
+  if (failed > 0 && !activeTool) {
+    parts.push(`${failed} failed`);
+  }
+  let summary;
+  if (parts.length) {
+    summary = parts.join(' · ');
+  } else if (thoughts > 0) {
+    summary = thoughts === 1 ? 'Thought' : `Thought (${thoughts})`;
+  } else {
+    summary = `${entries.length} steps`;
+  }
+  const status = (activeTool || isThinking) ? 'active' : (failed > 0 ? 'error' : 'done');
   return {
-    summary: parts.length ? parts.join(' · ') : `${entries.length} steps`,
-    toolCount: total,
+    summary,
+    toolCount: totalTools,
+    status,
+    isActive: status === 'active',
+    hasError: failed > 0,
+    completedTools,
   };
 }
 
@@ -70,29 +122,14 @@ function webItemDetailKey(item, idx) {
   return null;
 }
 
-function isCollapsibleWebItem(item, idx, lastIdx, isGenerating, lastUserIdx, expandedTopLevel) {
-  if (item.type === 'user' || item.type === 'permission') return false;
-  if (expandedTopLevel && expandedTopLevel.size > 0) {
-    const dk = webItemDetailKey(item, idx);
-    if (dk && expandedTopLevel.has(dk)) return false;
-  }
-  if (item.type === 'agent') {
-    const hasBody = Boolean(item.body && String(item.body).trim());
-    const hasThought = Boolean(item.thought && String(item.thought).trim());
-    return !hasBody && hasThought && !(isGenerating && idx === lastIdx);
-  }
-  if (item.type === 'tool') {
-    const norm = String(item.status || 'in_progress').toLowerCase();
-    const done = norm === 'completed' || norm === 'cancelled' || norm === 'canceled';
-    if (!done) return false;
-    const qList = parseAskQuestionTool(item.title, item.rawObj);
-    const unanswered = Boolean(qList && idx >= lastUserIdx && norm !== 'completed');
-    return !unanswered;
-  }
-  return false;
+function isUnansweredAskQuestionWebTool(item, idx, lastUserIdx) {
+  if (!item || item.type !== 'tool') return false;
+  const norm = String(item.status || 'in_progress').toLowerCase();
+  const qList = parseAskQuestionTool(item.title, item.rawObj);
+  return Boolean(qList && idx >= lastUserIdx && norm !== 'completed');
 }
 
-function groupWebTimelineEntries(items, isGenerating, lastUserIdx, expandedTopLevel) {
+function groupWebTimelineEntries(items, isGenerating, lastUserIdx) {
   if (!items || !items.length) return [];
   const out = [];
   const run = [];
@@ -100,27 +137,52 @@ function groupWebTimelineEntries(items, isGenerating, lastUserIdx, expandedTopLe
 
   const flushRun = () => {
     if (!run.length) return;
-    const toolCount = run.filter((e) => e.item.type === 'tool').length;
-    if (toolCount >= 2) {
-      const { summary, toolCount: count } = summarizeWebToolGroup(run);
-      const firstId = run[0].item.toolCallId || run[0].idx;
-      // Anchor group identity to its first item so appending new tools never collapses an open group.
-      const key = `grp:${firstId}`;
-      const sig = `${count}:${summary}:${run.map((e) => timelineItemKeyAndSig(e.item, e.idx, lastUserIdx)[1]).join('|')}`;
-      out.push({ kind: 'group', key, sig, summary, toolCount: count, entries: run.slice() });
-    } else {
-      for (const e of run) out.push({ kind: 'single', item: e.item, idx: e.idx });
-    }
+    const { summary, toolCount: count, status } = summarizeWebToolGroup(run, isGenerating, lastIdx);
+    const first = run[0];
+    const firstKeyPart = first.item.type === 'tool'
+      ? `t:${first.item.toolCallId || first.idx}`
+      : `th:${first.idx}`;
+    // Anchor group identity to its first work step so thoughts/tools start grouped and never flicker.
+    const key = `grp:${firstKeyPart}`;
+    const sig = `${status}:${count}:${summary}:${run.map((e) => timelineItemKeyAndSig(e.item, e.idx, lastUserIdx)[1]).join('|')}`;
+    out.push({ kind: 'group', key, sig, summary, toolCount: count, status, entries: run.slice() });
     run.length = 0;
   };
 
   items.forEach((item, idx) => {
-    if (isCollapsibleWebItem(item, idx, lastIdx, isGenerating, lastUserIdx, expandedTopLevel)) {
-      run.push({ item, idx });
-    } else {
+    if (item.type === 'user' || item.type === 'permission') {
       flushRun();
       out.push({ kind: 'single', item, idx });
+      return;
     }
+    if (item.type === 'tool') {
+      if (isUnansweredAskQuestionWebTool(item, idx, lastUserIdx)) {
+        flushRun();
+        out.push({ kind: 'single', item, idx });
+      } else {
+        run.push({ item, idx });
+      }
+      return;
+    }
+    if (item.type === 'agent') {
+      const hasThought = Boolean(item.thought && String(item.thought).trim());
+      const hasBody = Boolean(item.body && String(item.body).trim());
+      if (hasThought && !hasBody) {
+        run.push({ item, idx });
+        return;
+      }
+      if (hasThought && hasBody) {
+        run.push({ item: { ...item, body: '' }, idx, splitThought: true });
+        flushRun();
+        out.push({ kind: 'single', item: { ...item, thought: '' }, idx });
+        return;
+      }
+      flushRun();
+      out.push({ kind: 'single', item, idx });
+      return;
+    }
+    flushRun();
+    out.push({ kind: 'single', item, idx });
   });
   flushRun();
   return out;
