@@ -145,14 +145,29 @@ fn map_blackboard(s: &str) -> String {
         .collect()
 }
 
+const MAX_MATH_NODES: usize = 1_024;
+
 struct MathParser<'a> {
     src: &'a str,
     pos: usize,
+    node_count: usize,
 }
 
 impl<'a> MathParser<'a> {
     fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
+        Self {
+            src,
+            pos: 0,
+            node_count: 0,
+        }
+    }
+
+    fn bump_node(&mut self) -> bool {
+        if self.node_count >= MAX_MATH_NODES {
+            return false;
+        }
+        self.node_count += 1;
+        true
     }
 
     fn peek(&self) -> Option<char> {
@@ -177,13 +192,22 @@ impl<'a> MathParser<'a> {
 
     fn parse_seq(&mut self, stop_brace: bool, depth: usize) -> Vec<MathNode> {
         if depth > MAX_MATH_DEPTH {
+            if stop_brace {
+                self.skip_balanced_braces();
+            }
             return Vec::new();
         }
-        let mut out = Vec::new();
+        let mut out: Vec<MathNode> = Vec::new();
         while let Some(ch) = self.peek() {
-            if stop_brace && ch == '}' {
-                self.pos += 1;
+            if self.node_count >= MAX_MATH_NODES {
                 break;
+            }
+            if ch == '}' {
+                self.pos += 1;
+                if stop_brace {
+                    break;
+                }
+                continue;
             }
             if ch.is_whitespace() {
                 self.skip_ws();
@@ -192,9 +216,30 @@ impl<'a> MathParser<'a> {
             let Some(atom) = self.parse_atom(depth) else {
                 break;
             };
-            out.push(self.parse_scripts(atom, depth));
+            let node = self.parse_scripts(atom, depth);
+            if let (Some(MathNode::Text(prev)), MathNode::Text(next)) = (out.last_mut(), &node) {
+                prev.push_str(next);
+            } else {
+                out.push(node);
+            }
         }
         out
+    }
+
+    fn skip_balanced_braces(&mut self) {
+        let mut nest = 1usize;
+        while let Some(ch) = self.next_char() {
+            if ch == '\\' {
+                let _ = self.next_char();
+            } else if ch == '{' {
+                nest += 1;
+            } else if ch == '}' {
+                nest -= 1;
+                if nest == 0 {
+                    break;
+                }
+            }
+        }
     }
 
     fn parse_group(&mut self, depth: usize) -> Vec<MathNode> {
@@ -216,23 +261,37 @@ impl<'a> MathParser<'a> {
         }
         self.pos += 1;
         let mut depth = 1usize;
-        let start = self.pos;
+        let mut out = String::new();
         while self.pos < self.src.len() && depth > 0 {
             let Some(ch) = self.next_char() else { break };
+            if ch == '\\'
+                && let Some(esc) = self.next_char()
+            {
+                if matches!(esc, '{' | '}' | '\\') {
+                    out.push(esc);
+                } else {
+                    out.push('\\');
+                    out.push(esc);
+                }
+                continue;
+            }
             if ch == '{' {
                 depth += 1;
+                out.push(ch);
             } else if ch == '}' {
                 depth -= 1;
-                if depth == 0 {
-                    return self.src[start..self.pos - 1].to_owned();
+                if depth > 0 {
+                    out.push(ch);
                 }
+            } else {
+                out.push(ch);
             }
         }
-        self.src[start..self.pos].to_owned()
+        out
     }
 
     fn parse_atom(&mut self, depth: usize) -> Option<MathNode> {
-        if depth > MAX_MATH_DEPTH {
+        if depth > MAX_MATH_DEPTH || !self.bump_node() {
             return None;
         }
         self.skip_ws();
@@ -250,22 +309,13 @@ impl<'a> MathParser<'a> {
         self.pos += ch.len_utf8();
         let formatted = match ch {
             '-' => "−".to_owned(),
-            '=' | '+' | '<' | '>' => format!(" {ch} "),
+            '=' | '+' | '<' | '>' => format!("\u{00A0}{ch}\u{00A0}"),
             _ => ch.to_string(),
         };
         Some(MathNode::Text(formatted))
     }
 
-    fn parse_command(&mut self, depth: usize) -> MathNode {
-        self.pos += 1;
-        let Some(first) = self.peek() else {
-            return MathNode::Text("\\".to_owned());
-        };
-        if !first.is_ascii_alphabetic() {
-            self.pos += first.len_utf8();
-            let s = first.to_string();
-            return MathNode::Text(lookup_latex_symbol(&s).unwrap_or(&s).to_owned());
-        }
+    fn read_command_name(&mut self) -> Option<&'a str> {
         let start = self.pos;
         while let Some(c) = self.peek() {
             if c.is_ascii_alphabetic() {
@@ -274,7 +324,53 @@ impl<'a> MathParser<'a> {
                 break;
             }
         }
-        let cmd = &self.src[start..self.pos];
+        (self.pos > start).then(|| &self.src[start..self.pos])
+    }
+
+    fn parse_command(&mut self, depth: usize) -> MathNode {
+        if depth > MAX_MATH_DEPTH || self.node_count > MAX_MATH_NODES {
+            self.pos = self.src.len();
+            return MathNode::Text(String::new());
+        }
+        let mut modifier_steps = 0usize;
+        loop {
+            if self.peek() == Some('\\') {
+                self.pos += 1;
+            }
+            let Some(first) = self.peek() else {
+                return MathNode::Text(if modifier_steps > 0 {
+                    String::new()
+                } else {
+                    "\\".to_owned()
+                });
+            };
+            if !first.is_ascii_alphabetic() {
+                self.pos += first.len_utf8();
+                let s = first.to_string();
+                return MathNode::Text(lookup_latex_symbol(&s).unwrap_or(&s).to_owned());
+            }
+            let cmd = self.read_command_name().unwrap_or("");
+            if matches!(cmd, "left" | "right" | "big" | "Big" | "bigg" | "Bigg") {
+                modifier_steps += 1;
+                self.skip_ws();
+                match self.peek() {
+                    Some('.') => {
+                        self.pos += 1;
+                        return MathNode::Text(String::new());
+                    }
+                    Some('\\') if modifier_steps < MAX_MATH_DEPTH => continue,
+                    Some('\\') | None => return MathNode::Text(String::new()),
+                    Some(c) => {
+                        self.pos += c.len_utf8();
+                        return MathNode::Text(c.to_string());
+                    }
+                }
+            }
+            return self.dispatch_command(cmd, depth);
+        }
+    }
+
+    fn dispatch_command(&mut self, cmd: &str, depth: usize) -> MathNode {
         match cmd {
             "frac" | "dfrac" | "tfrac" => {
                 MathNode::Frac(self.parse_group(depth + 1), self.parse_group(depth + 1))
@@ -294,26 +390,11 @@ impl<'a> MathParser<'a> {
                 MathNode::Text(self.parse_plain_group())
             }
             "mathbb" => MathNode::Text(map_blackboard(&self.parse_plain_group())),
-            "left" | "right" | "big" | "Big" | "bigg" | "Bigg" => {
-                self.skip_ws();
-                match self.peek() {
-                    Some('.') => {
-                        self.pos += 1;
-                        MathNode::Text(String::new())
-                    }
-                    Some('\\') => self.parse_command(depth + 1),
-                    Some(c) => {
-                        self.pos += c.len_utf8();
-                        MathNode::Text(c.to_string())
-                    }
-                    None => MathNode::Text(String::new()),
-                }
-            }
             _ => lookup_latex_symbol(cmd).map_or_else(
                 || MathNode::Text(cmd.to_owned()),
                 |sym| {
                     MathNode::Text(if is_padded_operator(cmd) {
-                        format!(" {sym} ")
+                        format!("\u{00A0}{sym}\u{00A0}")
                     } else {
                         sym.to_owned()
                     })

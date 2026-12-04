@@ -1,5 +1,6 @@
 $('rs-composer-form').onsubmit = async (e) => {
   e.preventDefault();
+  if (typeof resetComposerHistoryNav === 'function') resetComposerHistoryNav();
   const input = $('rs-prompt-input');
   const text = input.value.trim();
   if (state.pendingFiles.some((f) => f.uploading)) return;
@@ -224,6 +225,7 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
 let promptShiftHeld = false;
 applyPrefsUI();
 promptInputEl.addEventListener('input', () => {
+  if (typeof resetComposerHistoryNav === 'function') resetComposerHistoryNav();
   renderSlashPopup();
   syncComposerActionButton();
 });
@@ -254,6 +256,9 @@ promptInputEl.addEventListener('keydown', (e) => {
       hideAutocompletePopup(popup);
       return;
     }
+  }
+  if (typeof handleComposerArrowKey === 'function' && handleComposerArrowKey(e, promptInputEl)) {
+    return;
   }
   const isEnter = (e.key === 'Enter' || e.keyCode === 13) && !e.isComposing;
   if (isEnter && ((prefs.enterToSend && !e.shiftKey) || (!prefs.enterToSend && (e.ctrlKey || e.metaKey)))) {

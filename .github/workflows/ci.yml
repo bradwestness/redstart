@@ -27,6 +27,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Run deterministic MadSim fuzz simulation
+        env:
+          MADSIM_ALLOW_SYSTEM_THREAD: "1"
+          RUSTFLAGS: "--cfg madsim"
+          MADSIM_TEST_NUM: "5"
+        run: cargo test -p redstart-server --test madsim_fuzz
 
   android-apk:
     runs-on: ubuntu-latest

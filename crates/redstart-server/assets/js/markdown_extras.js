@@ -1,60 +1,119 @@
-const SVG_CACHE_MAX = 64;
-const svgBlobCache = new Map();
+const SVG_CACHE_MAX_ENTRIES = 64;
+const SVG_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+const SVG_ERR_CACHE_MAX = 64;
+const MAX_SVG_RESPONSE_BYTES = 256 * 1024;
+const MAX_SVG_SOURCE_CHARS = 32 * 1024;
+const MAX_LIST_DEPTH = 8;
+
+const svgDataCache = new Map();
+let svgDataCacheBytes = 0;
+const svgErrCache = new Set();
 const svgInFlight = new Map();
+
+function safeEncodeURIComponent(raw) {
+  const s = String(raw || '');
+  try {
+    return encodeURIComponent(typeof s.toWellFormed === 'function' ? s.toWellFormed() : s);
+  } catch {
+    return encodeURIComponent(s.replace(/[\uD800-\uDFFF]/g, '\uFFFD'));
+  }
+}
 
 function currentSvgTheme() {
   if (typeof document === 'undefined' || !document.documentElement) return 'dark';
   return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
 }
 
-function putSvgCacheEntry(key, entry) {
-  if (svgBlobCache.has(key)) {
-    const prev = svgBlobCache.get(key);
-    if (prev && prev.blobUrl && prev.blobUrl !== entry.blobUrl) {
-      try { URL.revokeObjectURL(prev.blobUrl); } catch {}
-    }
-    svgBlobCache.delete(key);
-  }
-  svgBlobCache.set(key, entry);
-  while (svgBlobCache.size > SVG_CACHE_MAX) {
-    const oldestKey = svgBlobCache.keys().next().value;
-    const oldest = svgBlobCache.get(oldestKey);
-    svgBlobCache.delete(oldestKey);
-    if (oldest && oldest.blobUrl) {
-      try { URL.revokeObjectURL(oldest.blobUrl); } catch {}
-    }
-  }
+function getSvgCacheEntry(key) {
+  if (!svgDataCache.has(key)) return null;
+  const val = svgDataCache.get(key);
+  svgDataCache.delete(key);
+  svgDataCache.set(key, val);
+  return val;
 }
 
-async function requestRenderedSvg(kind, source, theme) {
-  const key = `${kind}:${theme}:${source}`;
-  if (svgBlobCache.has(key)) {
-    const cached = svgBlobCache.get(key);
-    return cached.status === 'ok' ? cached.blobUrl : null;
+function putSvgCacheEntry(key, dataUrl) {
+  if (svgDataCache.has(key)) {
+    svgDataCacheBytes -= svgDataCache.get(key).length;
+    svgDataCache.delete(key);
   }
+  if (dataUrl.length > SVG_CACHE_MAX_BYTES) return;
+  while (svgDataCache.size >= SVG_CACHE_MAX_ENTRIES || svgDataCacheBytes + dataUrl.length > SVG_CACHE_MAX_BYTES) {
+    const oldestKey = svgDataCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    svgDataCacheBytes -= svgDataCache.get(oldestKey).length;
+    svgDataCache.delete(oldestKey);
+  }
+  svgDataCache.set(key, dataUrl);
+  svgDataCacheBytes += dataUrl.length;
+}
+
+function putSvgErrEntry(key) {
+  if (svgErrCache.has(key)) return;
+  if (svgErrCache.size >= SVG_ERR_CACHE_MAX) {
+    const oldest = svgErrCache.values().next().value;
+    if (oldest !== undefined) svgErrCache.delete(oldest);
+  }
+  svgErrCache.add(key);
+}
+
+function currentSvgMaxWidth() {
+  if (typeof window === 'undefined') return 900;
+  const tl = typeof document !== 'undefined' ? document.getElementById('rs-timeline') : null;
+  const w = (tl && tl.clientWidth > 120 ? tl.clientWidth - 48 : window.innerWidth - 48);
+  return Math.max(280, Math.min(1200, Math.round(w / 80) * 80));
+}
+
+function normalizeSvgKind(kind) {
+  if (kind === 'math') return 'math';
+  if (kind === 'svg') return 'svg';
+  return 'mermaid';
+}
+
+function svgAltText(kind) {
+  if (kind === 'math') return 'Rendered math equation';
+  if (kind === 'svg') return 'Rendered SVG graphic';
+  return 'Rendered Mermaid diagram';
+}
+
+async function requestRenderedSvg(kind, source, theme, maxWidth) {
+  if (!source || source.length > MAX_SVG_SOURCE_CHARS) return null;
+  const cleanKind = normalizeSvgKind(kind);
+  const wHint = cleanKind === 'mermaid' ? (maxWidth || currentSvgMaxWidth()) : 0;
+  const key = `${cleanKind}:${theme}:${wHint}:${source}`;
+  const cached = getSvgCacheEntry(key);
+  if (cached) return cached;
+  if (svgErrCache.has(key)) return null;
   if (svgInFlight.has(key)) return svgInFlight.get(key);
   const promise = (async () => {
     try {
+      const payload = { kind: cleanKind, source, theme };
+      if (wHint > 0) payload.max_width = wHint;
       const res = await fetch(`${basePrefix}/api/render/svg`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ kind, source, theme }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         if (res.status === 422 || res.status === 413 || res.status === 400) {
-          putSvgCacheEntry(key, { blobUrl: null, status: 'err' });
+          putSvgErrEntry(key);
         }
         return null;
       }
-      const rawText = await res.text();
-      if (!rawText || !rawText.trimStart().startsWith('<svg')) {
-        putSvgCacheEntry(key, { blobUrl: null, status: 'err' });
+      const ct = (res.headers.get('Content-Type') || '').toLowerCase();
+      if (!ct.startsWith('image/svg+xml')) {
+        putSvgErrEntry(key);
         return null;
       }
-      const blob = new Blob([rawText], { type: 'image/svg+xml;charset=utf-8' });
-      const blobUrl = URL.createObjectURL(blob);
-      putSvgCacheEntry(key, { blobUrl, status: 'ok' });
-      return blobUrl;
+      const rawText = await res.text();
+      if (!rawText || rawText.length > MAX_SVG_RESPONSE_BYTES || !rawText.trimStart().startsWith('<svg')) {
+        putSvgErrEntry(key);
+        return null;
+      }
+      // Opaque data: URI guarantees null origin even if opened in a new tab and avoids Blob revocation leaks.
+      const dataUrl = `data:image/svg+xml;charset=utf-8,${safeEncodeURIComponent(rawText)}`;
+      putSvgCacheEntry(key, dataUrl);
+      return dataUrl;
     } catch {
       return null;
     } finally {
@@ -66,15 +125,15 @@ async function requestRenderedSvg(kind, source, theme) {
 }
 
 function renderSvgCardHtml(kind, source, isComplete = true) {
-  const cleanKind = kind === 'math' ? 'math' : 'mermaid';
-  const encoded = encodeURIComponent(source || '');
-  const alt = cleanKind === 'math' ? 'Rendered math equation' : 'Rendered Mermaid diagram';
+  const cleanKind = normalizeSvgKind(kind);
+  const encoded = safeEncodeURIComponent(source || '');
+  const alt = svgAltText(cleanKind);
   const copyIcon = typeof lucideSvg === 'function' ? lucideSvg('copy', 13) : '';
   const codeBody = typeof highlightLine === 'function'
     ? String(source || '').split('\n').map(highlightLine).join('\n')
     : escapeHtml(source || '');
   return `<div class="rs-code-card rs-svg-card" data-svg-kind="${cleanKind}" data-svg-source="${encoded}" data-svg-complete="${isComplete ? '1' : '0'}">`
-    + `<div class="rs-code-hdr"><span>${cleanKind}</span>`
+    + `<div class="rs-code-hdr"><span class="rs-svg-kind-lbl">${cleanKind}</span>`
     + `<span class="rs-svg-actions">`
     + `<button type="button" class="rs-mini-btn rs-svg-toggle" title="Toggle source" hidden>Source</button>`
     + `<button type="button" class="rs-mini-icon-btn rs-copy-code" data-code="${encoded}" title="Copy source">${copyIcon}</button>`
@@ -108,27 +167,37 @@ function hydrateSvgCard(card, forceRefresh = false) {
       applySvgCardView(card);
     };
   }
+  const img = card.querySelector('.rs-rendered-svg');
+  if (img && !img._rsErrWired) {
+    img._rsErrWired = true;
+    img.onerror = () => {
+      card.dataset.svgReady = '0';
+      applySvgCardView(card);
+    };
+  }
   if (card.dataset.svgComplete !== '1') {
+    delete card._rsSvgKey;
     card.dataset.svgReady = '0';
     applySvgCardView(card);
     return;
   }
-  const kind = card.dataset.svgKind === 'math' ? 'math' : 'mermaid';
+  const kind = normalizeSvgKind(card.dataset.svgKind);
   let source = '';
   try { source = decodeURIComponent(card.dataset.svgSource || ''); } catch { source = ''; }
-  if (!source.trim()) return;
+  if (!source.trim() || source.length > MAX_SVG_SOURCE_CHARS) return;
   const theme = currentSvgTheme();
-  const reqKey = `${kind}:${theme}:${source}`;
+  const maxWidth = kind === 'mermaid' ? currentSvgMaxWidth() : 0;
+  const reqKey = `${kind}:${theme}:${maxWidth}:${source}`;
   if (!forceRefresh && card._rsSvgKey === reqKey) {
     applySvgCardView(card);
     return;
   }
   card._rsSvgKey = reqKey;
-  requestRenderedSvg(kind, source, theme).then((blobUrl) => {
-    if (card._rsSvgKey !== reqKey) return;
-    const img = card.querySelector('.rs-rendered-svg');
-    if (blobUrl && img) {
-      img.src = blobUrl;
+  requestRenderedSvg(kind, source, theme, maxWidth).then((dataUrl) => {
+    if (!card.isConnected || card._rsSvgKey !== reqKey) return;
+    const targetImg = card.querySelector('.rs-rendered-svg');
+    if (dataUrl && targetImg) {
+      targetImg.src = dataUrl;
       card.dataset.svgReady = '1';
     } else {
       card.dataset.svgReady = '0';
@@ -152,9 +221,14 @@ function patchSvgCardInPlace(curCard, nextCard) {
   const curCopy = curCard.querySelector('.rs-copy-code');
   const nextCopy = nextCard.querySelector('.rs-copy-code');
   if (!curSrcPre || !nextSrcPre) return false;
-  curCard.dataset.svgKind = nextCard.dataset.svgKind || 'mermaid';
+  const nextKind = normalizeSvgKind(nextCard.dataset.svgKind);
+  curCard.dataset.svgKind = nextKind;
   curCard.dataset.svgSource = nextCard.dataset.svgSource || '';
   curCard.dataset.svgComplete = nextCard.dataset.svgComplete || '0';
+  const hdrSpan = curCard.querySelector('.rs-svg-kind-lbl');
+  if (hdrSpan && hdrSpan.textContent !== nextKind) hdrSpan.textContent = nextKind;
+  const img = curCard.querySelector('.rs-rendered-svg');
+  if (img) img.alt = svgAltText(nextKind);
   if (curCopy && nextCopy) curCopy.dataset.code = nextCopy.dataset.code || '';
   if (curSrcPre.innerHTML !== nextSrcPre.innerHTML) curSrcPre.innerHTML = nextSrcPre.innerHTML;
   curCard._rsHtml = nextCard.outerHTML;
@@ -167,7 +241,7 @@ function refreshAllSvgCardsForTheme() {
   document.querySelectorAll('.rs-svg-card').forEach((card) => hydrateSvgCard(card, true));
 }
 
-const LATEX_SYMBOLS = {
+const LATEX_SYMBOLS = Object.assign(Object.create(null), {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε',
   zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ',
   lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ',
@@ -185,9 +259,11 @@ const LATEX_SYMBOLS = {
   sum: '∑', prod: '∏', int: '∫', otimes: '⊗', oplus: '⊕',
   dots: '…', ldots: '…', cdots: '⋯', neg: '¬', land: '∧', lor: '∨',
   langle: '⟨', rangle: '⟩', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋',
-};
+});
 
-const LATEX_BB = { R: 'ℝ', N: 'ℕ', Z: 'ℤ', Q: 'ℚ', C: 'ℂ', E: '𝔼', P: 'ℙ' };
+const LATEX_BB = Object.assign(Object.create(null), {
+  R: 'ℝ', N: 'ℕ', Z: 'ℤ', Q: 'ℚ', C: 'ℂ', E: '𝔼', P: 'ℙ',
+});
 
 function readLatexGroup(str, idx) {
   while (idx < str.length && str[idx] === ' ') idx++;
@@ -219,6 +295,7 @@ function formatLatexInner(src, depth = 0) {
   if (depth > 8) return escapeHtml(src);
   let out = '';
   let i = 0;
+  let noCloseBracket = false;
   const n = src.length;
   while (i < n) {
     const ch = src[i];
@@ -244,9 +321,10 @@ function formatLatexInner(src, depth = 0) {
         continue;
       }
       if (cmd === 'sqrt') {
-        if (src[i] === '[') {
+        if (src[i] === '[' && !noCloseBracket) {
           const endB = src.indexOf(']', i + 1);
           if (endB !== -1) i = endB + 1;
+          else noCloseBracket = true;
         }
         const arg = readLatexGroup(src, i);
         i = arg.next;
@@ -256,7 +334,7 @@ function formatLatexInner(src, depth = 0) {
       if (cmd === 'mathbb') {
         const arg = readLatexGroup(src, i);
         i = arg.next;
-        out += Array.from(arg.text).map((c) => LATEX_BB[c] || escapeHtml(c)).join('');
+        out += Array.from(arg.text).map((c) => (Object.hasOwn(LATEX_BB, c) ? LATEX_BB[c] : escapeHtml(c))).join('');
         continue;
       }
       if (cmd === 'text' || cmd === 'mathrm' || cmd === 'operatorname') {
@@ -271,8 +349,8 @@ function formatLatexInner(src, depth = 0) {
         out += `<strong>${formatLatexInner(arg.text, depth + 1)}</strong>`;
         continue;
       }
-      if (LATEX_SYMBOLS[cmd]) {
-        out += LATEX_SYMBOLS[cmd];
+      if (Object.hasOwn(LATEX_SYMBOLS, cmd)) {
+        out += escapeHtml(LATEX_SYMBOLS[cmd]);
       } else {
         out += `<span class="rs-math-rm">${escapeHtml(cmd)}</span>`;
       }
@@ -300,20 +378,21 @@ function renderInlineLatexHtml(src) {
   return `<span class="rs-math-inline">${formatLatexInner(String(src || '').trim(), 0)}</span>`;
 }
 
-const CALLOUT_META = {
+const CALLOUT_META = Object.assign(Object.create(null), {
   note: { label: 'Note', icon: 'info' },
   tip: { label: 'Tip', icon: 'lightbulb' },
   important: { label: 'Important', icon: 'alertCircle' },
   warning: { label: 'Warning', icon: 'alertTriangle' },
   caution: { label: 'Caution', icon: 'flame' },
-};
+});
 
 function renderCalloutHtml(rawKind, bodyLines) {
-  const key = String(rawKind || 'note').toLowerCase();
-  const meta = CALLOUT_META[key] || CALLOUT_META.note;
+  const rawKey = String(rawKind || 'note').toLowerCase();
+  const safeKey = Object.hasOwn(CALLOUT_META, rawKey) ? rawKey : 'note';
+  const meta = CALLOUT_META[safeKey];
   const icon = typeof lucideSvg === 'function' ? lucideSvg(meta.icon, 15) : '';
   const bodyHtml = bodyLines.map((l) => renderInlineMd(l)).join('<br>');
-  return `<div class="rs-callout rs-callout-${key}">`
+  return `<div class="rs-callout rs-callout-${safeKey}">`
     + `<div class="rs-callout-title">${icon}<span>${meta.label}</span></div>`
     + (bodyHtml ? `<div class="rs-callout-body">${bodyHtml}</div>` : '')
     + `</div>`;
@@ -350,7 +429,7 @@ function parseListLine(line) {
 function renderListItemsTree(items) {
   if (!items.length) return '';
   let idx = 0;
-  function buildLevel(baseIndent, kind) {
+  function buildLevel(baseIndent, kind, depth) {
     const firstStart = items[idx].start;
     const tag = kind === 'ol' ? 'ol' : 'ul';
     const attrs = kind === 'task'
@@ -361,16 +440,16 @@ function renderListItemsTree(items) {
       const it = items[idx];
       if (it.indent < baseIndent) break;
       if (it.indent === baseIndent && it.kind !== kind) break;
-      if (it.indent > baseIndent) {
-        out += buildLevel(it.indent, it.kind);
+      if (it.indent > baseIndent && depth < MAX_LIST_DEPTH) {
+        out += buildLevel(it.indent, it.kind, depth + 1);
         continue;
       }
       idx++;
       let liInner = it.kind === 'task'
         ? `<input type="checkbox" disabled ${it.checked ? 'checked' : ''}><span class="rs-task-text">${it.checked ? `<del>${renderInlineMd(it.text)}</del>` : renderInlineMd(it.text)}</span>`
         : renderInlineMd(it.text);
-      while (idx < items.length && items[idx].indent > baseIndent) {
-        liInner += buildLevel(items[idx].indent, items[idx].kind);
+      while (idx < items.length && items[idx].indent > baseIndent && depth < MAX_LIST_DEPTH) {
+        liInner += buildLevel(items[idx].indent, items[idx].kind, depth + 1);
       }
       out += `<li>${liInner}</li>`;
     }
@@ -379,7 +458,7 @@ function renderListItemsTree(items) {
   }
   let html = '';
   while (idx < items.length) {
-    html += buildLevel(items[idx].indent, items[idx].kind);
+    html += buildLevel(items[idx].indent, items[idx].kind, 0);
   }
   return html;
 }

@@ -1,17 +1,35 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use axum::Json;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::post;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
 use crate::render_math_svg::render_math_svg;
 use crate::render_mermaid_flow::render_mermaid_flow_svg;
 use crate::render_mermaid_seq::render_sequence_svg;
+use crate::render_svg_sanitize::sanitize_raw_svg;
+use crate::server::{RouterState, is_authorized};
 
-const MAX_RENDER_SOURCE_BYTES: usize = 32 * 1024;
+/// Maximum JSON request body accepted by `POST /api/render/svg`.
+pub const MAX_RENDER_BODY_BYTES: usize = 64 * 1024;
+/// Maximum Mermaid/LaTeX source text length accepted for host rendering.
+pub const MAX_RENDER_SOURCE_BYTES: usize = 32 * 1024;
+/// Maximum rendered SVG payload size emitted by the host.
+pub const MAX_SVG_OUTPUT_BYTES: usize = 256 * 1024;
+
 const MAX_SVG_CACHE_ENTRIES: usize = 256;
+const MAX_SVG_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_KIND_BYTES: usize = 32;
+const MAX_THEME_BYTES: usize = 16;
+
+static RENDER_SEMAPHORE: Semaphore = Semaphore::const_new(4);
 
 /// Visual palette for themed SVG output matching Redstart's dark and light themes.
 #[derive(Debug, Clone, Copy)]
@@ -58,13 +76,55 @@ pub fn usize_to_f64(n: usize) -> f64 {
     f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// Formats a positive SVG pixel dimension rounded up to an integer string (clamped to `1..=4096`).
+/// Formats a positive SVG pixel dimension rounded up to an integer string (clamped to `1..=16384`).
 #[must_use]
 pub fn ceil_px(v: f64) -> String {
-    format!("{:.0}", v.ceil().clamp(1.0, 4096.0))
+    let safe = if v.is_finite() { v } else { 1.0 };
+    format!("{:.0}", safe.ceil().clamp(1.0, 16_384.0))
 }
 
-/// Escapes text for safe inclusion inside XML/SVG text nodes and attribute values.
+/// Computes `(display_w, display_h, viewbox_w, viewbox_h)` so oversized layouts scale proportionally
+/// instead of clipping inside the SVG `viewBox`.
+#[must_use]
+pub fn scaled_svg_dims(
+    raw_w: f64,
+    raw_h: f64,
+    max_w: f64,
+    max_h: f64,
+) -> (String, String, String, String) {
+    let vw = if raw_w.is_finite() {
+        raw_w.clamp(1.0, 16_384.0)
+    } else {
+        200.0
+    };
+    let vh = if raw_h.is_finite() {
+        raw_h.clamp(1.0, 16_384.0)
+    } else {
+        100.0
+    };
+    let scale = (max_w / vw).min(max_h / vh).min(1.0);
+    (
+        ceil_px(vw * scale),
+        ceil_px(vh * scale),
+        ceil_px(vw),
+        ceil_px(vh),
+    )
+}
+
+/// Truncates diagram labels to `max_chars` Unicode scalar values so SVG boxes stay bounded.
+#[must_use]
+pub fn truncate_label(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    let mut chars = trimmed.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+/// Escapes text for safe inclusion inside XML 1.0 / SVG text nodes and attribute values.
 #[must_use]
 pub fn xml_escape(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -75,7 +135,8 @@ pub fn xml_escape(raw: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
-            c if c.is_control() && !matches!(c, '\n' | '\t') => {}
+            c if (c.is_control() && !matches!(c, '\n' | '\t'))
+                || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
             c => out.push(c),
         }
     }
@@ -88,11 +149,16 @@ pub struct RenderSvgRequest {
     pub source: String,
     #[serde(default)]
     pub theme: Option<String>,
+    #[serde(default)]
+    pub max_width: Option<u32>,
 }
 
+type CacheKey = [u8; 32];
+
 struct SvgCache {
-    order: VecDeque<u64>,
-    map: HashMap<u64, String>,
+    order: VecDeque<CacheKey>,
+    map: HashMap<CacheKey, Arc<str>>,
+    total_bytes: usize,
 }
 
 impl SvgCache {
@@ -100,22 +166,29 @@ impl SvgCache {
         Self {
             order: VecDeque::with_capacity(MAX_SVG_CACHE_ENTRIES),
             map: HashMap::with_capacity(MAX_SVG_CACHE_ENTRIES),
+            total_bytes: 0,
         }
     }
 
-    fn get(&self, key: u64) -> Option<String> {
-        self.map.get(&key).cloned()
+    fn get(&self, key: &CacheKey) -> Option<Arc<str>> {
+        self.map.get(key).map(Arc::clone)
     }
 
-    fn insert(&mut self, key: u64, svg: String) {
-        if self.map.contains_key(&key) {
+    fn insert(&mut self, key: CacheKey, svg: Arc<str>) {
+        if self.map.contains_key(&key) || svg.len() > MAX_SVG_OUTPUT_BYTES {
             return;
         }
-        if self.order.len() >= MAX_SVG_CACHE_ENTRIES
-            && let Some(oldest) = self.order.pop_front()
+        while self.order.len() >= MAX_SVG_CACHE_ENTRIES
+            || self.total_bytes.saturating_add(svg.len()) > MAX_SVG_CACHE_BYTES
         {
-            self.map.remove(&oldest);
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.map.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+            }
         }
+        self.total_bytes = self.total_bytes.saturating_add(svg.len());
         self.order.push_back(key);
         self.map.insert(key, svg);
     }
@@ -123,48 +196,81 @@ impl SvgCache {
 
 static SVG_CACHE: LazyLock<Mutex<SvgCache>> = LazyLock::new(|| Mutex::new(SvgCache::new()));
 
-fn cache_key(kind: &str, dark: bool, source: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in kind
-        .as_bytes()
-        .iter()
-        .chain(&[u8::from(dark), 0xff])
-        .chain(source.as_bytes())
-    {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
+fn bucket_max_width(max_width: Option<u32>) -> Option<u32> {
+    max_width.map(|w| ((w.clamp(240, 2000) + 40) / 80) * 80)
 }
 
-/// Renders a supported Mermaid diagram (`flowchart`, `graph`, `stateDiagram`, `sequenceDiagram`)
-/// or LaTeX display math expression into a themed, self-contained SVG string.
+fn cache_key(kind: &str, dark: bool, max_width: Option<u32>, source: &str) -> CacheKey {
+    let mut hasher = Sha256::new();
+    hasher.update(kind.as_bytes());
+    hasher.update([u8::from(dark), 0xff]);
+    hasher.update(max_width.unwrap_or(0).to_le_bytes());
+    hasher.update(source.as_bytes());
+    hasher.finalize().into()
+}
+
+/// Renders a supported Mermaid diagram, LaTeX math expression, or sanitized raw SVG.
 #[must_use]
-pub fn render_svg_cached(kind: &str, source: &str, dark: bool) -> Option<String> {
-    if source.len() > MAX_RENDER_SOURCE_BYTES || source.trim().is_empty() {
+pub fn render_svg_cached(kind: &str, source: &str, dark: bool) -> Option<Arc<str>> {
+    render_svg_cached_with_width(kind, source, dark, None)
+}
+
+/// Same as [`render_svg_cached`], accepting an optional viewport `max_width` hint so wide
+/// horizontal Mermaid diagrams can adapt to vertical layout on narrow mobile screens.
+#[must_use]
+pub fn render_svg_cached_with_width(
+    kind: &str,
+    source: &str,
+    dark: bool,
+    max_width: Option<u32>,
+) -> Option<Arc<str>> {
+    if kind.len() > MAX_KIND_BYTES
+        || source.len() > MAX_RENDER_SOURCE_BYTES
+        || source.trim().is_empty()
+    {
         return None;
     }
     let norm_kind = kind.trim().to_ascii_lowercase();
-    let key = cache_key(&norm_kind, dark, source);
+    let norm_w = if norm_kind == "mermaid" {
+        bucket_max_width(max_width)
+    } else {
+        None
+    };
+    let key = cache_key(&norm_kind, dark, norm_w, source);
     if let Ok(guard) = SVG_CACHE.lock()
-        && let Some(hit) = guard.get(key)
+        && let Some(hit) = guard.get(&key)
     {
         return Some(hit);
     }
     let rendered = match norm_kind.as_str() {
         "math" | "latex" => render_math_svg(source, dark),
-        "mermaid" => render_mermaid_svg(source, dark),
+        "mermaid" => render_mermaid_svg_with_width(source, dark, norm_w),
+        "svg" => sanitize_raw_svg(source),
         _ => None,
     }?;
-    if let Ok(mut guard) = SVG_CACHE.lock() {
-        guard.insert(key, rendered.clone());
+    if rendered.len() > MAX_SVG_OUTPUT_BYTES {
+        return None;
     }
-    Some(rendered)
+    let shared: Arc<str> = Arc::from(rendered);
+    if let Ok(mut guard) = SVG_CACHE.lock() {
+        guard.insert(key, Arc::clone(&shared));
+    }
+    Some(shared)
 }
 
 /// Renders a Mermaid flowchart, state diagram, or sequence diagram to SVG.
 #[must_use]
 pub fn render_mermaid_svg(src: &str, dark: bool) -> Option<String> {
+    render_mermaid_svg_with_width(src, dark, None)
+}
+
+/// Renders a Mermaid diagram with an optional viewport width hint for adaptive orientation.
+#[must_use]
+pub fn render_mermaid_svg_with_width(
+    src: &str,
+    dark: bool,
+    max_width: Option<u32>,
+) -> Option<String> {
     let lines: Vec<&str> = src
         .lines()
         .map(str::trim)
@@ -172,14 +278,46 @@ pub fn render_mermaid_svg(src: &str, dark: bool) -> Option<String> {
         .collect();
     let first = *lines.first()?;
     let pal = SvgPalette::for_theme(dark);
-    if first.starts_with("sequenceDiagram") {
-        return render_sequence_svg(&lines[1..], pal);
-    }
-    render_mermaid_flow_svg(first, &lines[1..], pal)
+    let svg = if first.starts_with("sequenceDiagram") {
+        render_sequence_svg(&lines[1..], pal)
+    } else {
+        render_mermaid_flow_svg(first, &lines[1..], pal, max_width)
+    }?;
+    (svg.len() <= MAX_SVG_OUTPUT_BYTES).then_some(svg)
 }
 
-/// Axum handler for `POST /api/render/svg` (and `/acp/api/render/svg`).
-pub async fn render_svg_handler(Json(req): Json<RenderSvgRequest>) -> Response {
+/// Authenticated routes for `POST /api/render/svg` and `/acp/api/render/svg`.
+pub(crate) fn routes() -> Router<RouterState> {
+    let limit = DefaultBodyLimit::max(MAX_RENDER_BODY_BYTES);
+    Router::new()
+        .route("/api/render/svg", post(render_svg_handler).layer(limit))
+        .route("/acp/api/render/svg", post(render_svg_handler).layer(limit))
+}
+
+/// Authenticated Axum handler for `POST /api/render/svg` (and `/acp/api/render/svg`).
+pub(crate) async fn render_svg_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if body.len() > MAX_RENDER_BODY_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response();
+    }
+    let Ok(req) = serde_json::from_slice::<RenderSvgRequest>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid JSON payload").into_response();
+    };
+    if req.kind.len() > MAX_KIND_BYTES
+        || req
+            .theme
+            .as_deref()
+            .is_some_and(|t| t.len() > MAX_THEME_BYTES)
+    {
+        return (StatusCode::BAD_REQUEST, "invalid render parameters").into_response();
+    }
     if req.source.len() > MAX_RENDER_SOURCE_BYTES {
         return (StatusCode::PAYLOAD_TOO_LARGE, "source too large").into_response();
     }
@@ -187,28 +325,56 @@ pub async fn render_svg_handler(Json(req): Json<RenderSvgRequest>) -> Response {
         .theme
         .as_deref()
         .is_some_and(|t| t.eq_ignore_ascii_case("light"));
-    let Some(svg) = render_svg_cached(&req.kind, &req.source, dark) else {
+    let norm_kind = req.kind.trim().to_ascii_lowercase();
+    let norm_w = if norm_kind == "mermaid" {
+        bucket_max_width(req.max_width)
+    } else {
+        None
+    };
+    let key = cache_key(&norm_kind, dark, norm_w, &req.source);
+    let cached = SVG_CACHE.lock().ok().and_then(|g| g.get(&key));
+    let svg = if let Some(hit) = cached {
+        Some(hit)
+    } else {
+        let Ok(_permit) = RENDER_SEMAPHORE.acquire().await else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let kind = req.kind;
+        let source = req.source;
+        tokio::task::spawn_blocking(move || {
+            render_svg_cached_with_width(&kind, &source, dark, norm_w)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let Some(svg) = svg else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             "unsupported diagram syntax",
         )
             .into_response();
     };
-    let mut resp = (StatusCode::OK, svg).into_response();
-    let headers = resp.headers_mut();
-    headers.insert(
+    let mut resp = (StatusCode::OK, svg.as_ref().to_owned()).into_response();
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("image/svg+xml; charset=utf-8"),
     );
-    headers.insert(
+    resp_headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; sandbox"),
+    resp_headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    resp_headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
     );
-    headers.insert(
+    resp_headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; sandbox"),
+    );
+    resp_headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=300"),
     );
@@ -243,15 +409,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_mermaid_and_escapes_xss() {
+    fn rejects_unsupported_mermaid_and_escapes_xss_and_xml_nonchars() {
         assert!(render_svg_cached("mermaid", "gantt\n  title Demo", true).is_none());
         let xss = render_svg_cached(
             "mermaid",
-            "flowchart TD\n  A[\"<script>alert(1)</script>\"] --> B[Safe]",
+            "flowchart TD\n  A[\"<script>alert(1)</script>\u{FFFE}\u{FFFF}\"] --> B[Safe]",
             true,
         )
         .expect("escaped flowchart");
         assert!(!xss.contains("<script>"));
         assert!(xss.contains("&lt;script&gt;"));
+        assert!(!xss.contains('\u{FFFE}'));
+        assert!(!xss.contains('\u{FFFF}'));
+    }
+
+    #[test]
+    fn handles_deep_delimiter_chain_and_large_math_without_amplification() {
+        let big_chain = "\\big".repeat(8_192);
+        let _ = render_svg_cached("math", &big_chain, true);
+
+        let repeated_lt = "<".repeat(MAX_RENDER_SOURCE_BYTES);
+        if let Some(svg) = render_svg_cached("math", &repeated_lt, true) {
+            assert!(svg.len() <= MAX_SVG_OUTPUT_BYTES);
+        }
     }
 }

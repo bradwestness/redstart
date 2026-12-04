@@ -27,13 +27,17 @@ function formatFileHrefDisplayPath(fileHref) {
 
 function renderInlineMd(s) {
   const tokens = [];
-  const stash = (html) => {
+  const plainTokens = [];
+  const stash = (html, plain = '') => {
     const idx = tokens.length;
     tokens.push(html);
+    plainTokens.push(plain);
     return `\u0000T${idx}\u0000`;
   };
   const renderLabelHtml = (label) =>
     escapeHtml(label).replace(/\u0000T(\d+)\u0000/g, (_, i) => tokens[Number(i)] || '');
+  const renderPlainText = (text) =>
+    text.replace(/\u0000T(\d+)\u0000/g, (_, i) => plainTokens[Number(i)] || '');
   let raw = String(s || '').replace(/\u0000/g, '');
   // Extract code spans (multi-backtick first per CommonMark), inline LaTeX math,
   // images, and links into inert placeholders BEFORE emphasis formatting
@@ -42,22 +46,23 @@ function renderInlineMd(s) {
     const inner = (code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0)
       ? code.slice(1, -1)
       : code;
-    return stash(`<code>${escapeHtml(inner)}</code>`);
+    return stash(`<code>${escapeHtml(inner)}</code>`, inner);
   });
-  raw = raw.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+  raw = raw.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`, code));
   if (typeof renderInlineLatexHtml === 'function') {
     raw = raw.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (full, pre, expr) => {
       if (/^\d[\d,.]*[kKmMbB]?$/.test(expr.trim())) return full;
-      return `${pre}${stash(renderInlineLatexHtml(expr))}`;
+      return `${pre}${stash(renderInlineLatexHtml(expr), expr)}`;
     });
   }
-  raw = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
+  raw = raw.replace(/!\[([^\[\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
     const safe = safeUrl(url);
+    const plainAlt = renderPlainText(alt);
     return safe
-      ? stash(`<img src="${escapeHtml(safe)}" alt="${escapeHtml(alt)}" loading="lazy">`)
-      : escapeHtml(alt);
+      ? stash(`<img src="${escapeHtml(safe)}" alt="${escapeHtml(plainAlt)}" loading="lazy">`, plainAlt)
+      : alt;
   });
-  raw = raw.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+  raw = raw.replace(/\[([^\[\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
     const fileHref = safeFileUrl(url);
     if (fileHref) {
       const isArtifact = isDownloadableArtifactPath(fileHref);
@@ -65,12 +70,12 @@ function renderInlineMd(s) {
       const icon = typeof lucideSvg === 'function' ? lucideSvg(isArtifact ? 'download' : 'file', 13) : '';
       const targetPath = formatFileHrefDisplayPath(fileHref);
       const tip = isArtifact ? `Download from host: ${targetPath}` : `Open from host: ${targetPath}`;
-      return stash(`<a href="#" class="${cls}" data-file-href="${escapeHtml(fileHref)}" title="${escapeHtml(tip)}">${icon}<span>${renderLabelHtml(label)}</span></a>`);
+      return stash(`<a href="#" class="${cls}" data-file-href="${escapeHtml(fileHref)}" title="${escapeHtml(tip)}">${icon}<span>${renderLabelHtml(label)}</span></a>`, renderPlainText(label));
     }
     const safe = safeUrl(url);
     return safe
-      ? stash(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${renderLabelHtml(label)}</a>`)
-      : renderLabelHtml(label);
+      ? stash(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${renderLabelHtml(label)}</a>`, renderPlainText(label))
+      : label;
   });
   let out = escapeHtml(raw);
   out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
@@ -155,7 +160,7 @@ function renderCodeCard(lang, code) {
   const bodyHtml = isDiff
     ? `<pre style="padding:0.45rem 0;">${highlightDiffHtml(code)}</pre>`
     : `<pre><code>${code.split('\n').map(highlightLine).join('\n')}</code></pre>`;
-  const encoded = encodeURIComponent(code);
+  const encoded = typeof safeEncodeURIComponent === 'function' ? safeEncodeURIComponent(code) : encodeURIComponent(code);
   return `<div class="rs-code-card"><div class="rs-code-hdr"><span>${escapeHtml(cleanLang || (isDiff ? 'diff' : 'code'))}</span><button type="button" class="rs-mini-icon-btn rs-copy-code" data-code="${encoded}" title="Copy code">${lucideSvg('copy', 13)}</button></div>${bodyHtml}</div>`;
 }
 
@@ -184,8 +189,9 @@ function renderMarkdown(md) {
         closed = true;
         i++;
       }
-      if (lang.toLowerCase() === 'mermaid' && typeof renderSvgCardHtml === 'function') {
-        html += renderSvgCardHtml('mermaid', code.join('\n'), closed);
+      const langLower = lang.toLowerCase();
+      if ((langLower === 'mermaid' || langLower === 'svg') && typeof renderSvgCardHtml === 'function') {
+        html += renderSvgCardHtml(langLower, code.join('\n'), closed);
       } else {
         html += renderCodeCard(lang, code.join('\n'));
       }
@@ -304,7 +310,7 @@ function renderMarkdown(md) {
 function wireCopyCodeButtons(root) {
   root.querySelectorAll('.rs-copy-code').forEach((btn) => {
     btn.onclick = () => {
-      navigator.clipboard.writeText(decodeURIComponent(btn.dataset.code || ''));
+      navigator.clipboard.writeText(decodeURIComponent(btn.dataset.code || '')).catch(() => {});
       btn.innerHTML = lucideSvg('check', 13);
       setTimeout(() => { btn.innerHTML = lucideSvg('copy', 13); }, 1200);
     };
@@ -329,7 +335,7 @@ function patchStreamingInlineElement(cur, nextEl, isStreaming) {
   }
   if (isStreaming && nextInner.startsWith(prevInner) && nextInner.length > prevInner.length) {
     const tailHtml = nextInner.slice(prevInner.length);
-    if (tailHtml && !/[<>]/.test(tailHtml) && !/&[^;\s]*$/.test(prevInner)) {
+    if (tailHtml && !/[<>]/.test(tailHtml) && !/&[^;\s]*$/.test(prevInner.slice(-16))) {
       const span = document.createElement('span');
       span.className = 'rs-token-fade';
       span.innerHTML = tailHtml;

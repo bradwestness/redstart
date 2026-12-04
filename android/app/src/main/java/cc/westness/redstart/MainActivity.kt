@@ -566,14 +566,14 @@ fun RedstartApp(
 
     var pendingChatDownloadPath by remember { mutableStateOf<String?>(null) }
     val latestCwd by rememberUpdatedState(state.cwd)
-    val latestUrl by rememberUpdatedState(state.url)
-    val latestToken by rememberUpdatedState(state.token)
     val triggerHostFileDownload: (String) -> Unit = remember(vm) {
         { targetPath -> WorkspaceDownloadCoordinator.enqueue(vm, targetPath) }
     }
-    val hostSvgFetcher: suspend (String, String, Boolean) -> String? = remember {
-        { kind, source, isDark ->
-            HostSvgClient.fetchRenderedSvg(latestUrl, latestToken, kind, source, isDark)
+    val hostSvgProvider = remember(state.url, state.token) {
+        val url = state.url
+        val tok = state.token
+        HostSvgProvider(hostKey = url.trim()) { kind, source, isDark, maxWidthDp ->
+            HostSvgClient.fetchRenderedSvg(url, tok, kind, source, isDark, maxWidthDp)
         }
     }
 
@@ -594,7 +594,7 @@ fun RedstartApp(
 
     CompositionLocalProvider(
         LocalWorkspaceFileHandler provides handleWorkspaceFileHref,
-        LocalHostSvgFetcher provides hostSvgFetcher,
+        LocalHostSvgFetcher provides hostSvgProvider,
     ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -2140,9 +2140,13 @@ fun RedstartApp(
                                         )
                                     }
 
+                                    val historyNav = remember { ComposerHistoryNavigator() }
                                     TextField(
                                         value = promptInput,
-                                        onValueChange = vm::updateComposerDraft,
+                                        onValueChange = { next ->
+                                            historyNav.reset()
+                                            vm.updateComposerDraft(next)
+                                        },
                                         maxLines = 4,
                                         keyboardOptions = KeyboardOptions(
                                             capitalization = KeyboardCapitalization.Sentences,
@@ -2174,16 +2178,15 @@ fun RedstartApp(
                                         modifier = Modifier
                                             .weight(1f)
                                             .onPreviewKeyEvent { ev ->
-                                                if (state.enterToSendEnabled &&
-                                                    ev.type == KeyEventType.KeyDown &&
-                                                    (ev.key == Key.Enter || ev.key == Key.NumPadEnter) &&
-                                                    !ev.isShiftPressed
-                                                ) {
-                                                    sendCurrentDraft()
-                                                    true
-                                                } else {
-                                                    false
-                                                }
+                                                handleComposerKeyEvent(
+                                                    ev = ev,
+                                                    state = state,
+                                                    promptInput = promptInput,
+                                                    historyNav = historyNav,
+                                                    onSend = sendCurrentDraft,
+                                                    onEditQueued = vm::editQueuedPrompt,
+                                                    onReplaceDraft = vm::updateComposerDraft,
+                                                )
                                             },
                                     )
                                 }

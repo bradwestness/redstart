@@ -86,7 +86,7 @@ internal fun MarkdownCalloutCard(
     val style = calloutStyleFor(kind, isDark)
     val context = LocalContext.current
     val workspaceFileHandler = LocalWorkspaceFileHandler.current
-    val annotated = remember(text, codeBg, primaryColor, workspaceFileHandler) {
+    val annotated = remember(text, codeBg, primaryColor, workspaceFileHandler, context) {
         renderInlineMarkdown(
             text = text,
             codeBg = codeBg,
@@ -184,6 +184,8 @@ private fun readBracedGroup(src: String, start: Int): Pair<String, Int> {
     return src.substring(start + 1) to src.length
 }
 
+private fun isAsciiAlpha(ch: Char): Boolean = ch in 'A'..'Z' || ch in 'a'..'z'
+
 private fun readLatexGroup(src: String, start: Int): Pair<String, Int> {
     var idx = start
     while (idx < src.length && src[idx] == ' ') idx++
@@ -191,7 +193,7 @@ private fun readLatexGroup(src: String, start: Int): Pair<String, Int> {
     if (src[idx] == '{') return readBracedGroup(src, idx)
     if (src[idx] != '\\') return src[idx].toString() to (idx + 1)
     var j = idx + 1
-    while (j < src.length && src[j].isLetter()) j++
+    while (j < src.length && isAsciiAlpha(src[j])) j++
     if (j == idx + 1 && j < src.length) j++
     return src.substring(idx, j) to j
 }
@@ -218,7 +220,12 @@ private fun AnnotatedString.Builder.appendLatexNamedCmd(
         n2
     }
     "sqrt" -> {
-        val (arg, n1) = readLatexGroup(src, argStart)
+        var nextStart = argStart
+        if (nextStart < src.length && src[nextStart] == '[') {
+            val endB = src.indexOf(']', nextStart + 1)
+            if (endB != -1) nextStart = endB + 1
+        }
+        val (arg, n1) = readLatexGroup(src, nextStart)
         append("√(")
         appendInlineLatex(arg, depth + 1)
         append(")")
@@ -247,7 +254,7 @@ private fun AnnotatedString.Builder.appendLatexNamedCmd(
 
 private fun AnnotatedString.Builder.appendLatexCommand(src: String, start: Int, depth: Int): Int {
     var j = start + 1
-    while (j < src.length && src[j].isLetter()) j++
+    while (j < src.length && isAsciiAlpha(src[j])) j++
     if (j == start + 1) {
         val esc = src.getOrNull(j)
         append(if (esc == ',' || esc == ';' || esc == ':') "\u2009" else esc?.toString().orEmpty())

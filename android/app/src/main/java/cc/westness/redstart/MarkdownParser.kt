@@ -193,7 +193,7 @@ private fun parseTaskListBlock(lines: List<String>, startIdx: Int): ParsedBlock?
             TaskListItem(
                 checked = m.groupValues[2].equals("x", ignoreCase = true),
                 text = m.groupValues[3],
-                indentLevel = m.groupValues[1].length / 2,
+                indentLevel = (m.groupValues[1].length / 2).coerceAtMost(4),
             ),
         )
         idx++

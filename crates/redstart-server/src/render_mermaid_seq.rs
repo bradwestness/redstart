@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use crate::render_svg::{SvgPalette, ceil_px, usize_to_f64, xml_escape};
+use crate::render_svg::{SvgPalette, scaled_svg_dims, truncate_label, usize_to_f64, xml_escape};
 
 const MAX_ACTORS: usize = 12;
 const MAX_MESSAGES: usize = 128;
@@ -31,7 +31,7 @@ fn ensure_actor(
     }
     let i = actors.len();
     idx.insert(key.to_owned(), i);
-    actors.push((key.to_owned(), label.unwrap_or(key).trim().to_owned()));
+    actors.push((key.to_owned(), truncate_label(label.unwrap_or(key), 40)));
     Some(i)
 }
 
@@ -68,7 +68,7 @@ fn parse_sequence(lines: &[&str]) -> (Vec<(String, String)>, Vec<SeqMessage>) {
                     msgs.push(SeqMessage {
                         from: u,
                         to: v,
-                        label: label.to_owned(),
+                        label: truncate_label(label, 56),
                         dashed,
                     });
                 }
@@ -94,12 +94,11 @@ pub fn render_sequence_svg(lines: &[&str], pal: SvgPalette) -> Option<String> {
         .map(|i| pad_x + (usize_to_f64(i) + 0.5) * col_w)
         .collect();
 
+    let (dw, dh, vbw, vbh) = scaled_svg_dims(total_w, total_h, 1400.0, 1200.0);
     let mut svg = String::with_capacity(2048);
     let _ = write!(
         svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="Mermaid sequence diagram"><defs><marker id="sarr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="{accent}"/></marker></defs><g font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif">"#,
-        w = ceil_px(total_w),
-        h = ceil_px(total_h),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{dw}" height="{dh}" viewBox="0 0 {vbw} {vbh}" role="img" aria-label="Mermaid sequence diagram"><defs><marker id="sarr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="{accent}"/></marker></defs><g font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif">"#,
         accent = pal.accent,
     );
 

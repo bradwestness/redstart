@@ -189,7 +189,7 @@ private fun MarkdownBlockItem(
         is MdBlock.TextBlock -> {
             val context = LocalContext.current
             val workspaceFileHandler = LocalWorkspaceFileHandler.current
-            val baseAnnotated = remember(block.text, codeBg, primaryColor, workspaceFileHandler) {
+            val baseAnnotated = remember(block.text, codeBg, primaryColor, workspaceFileHandler, context) {
                 renderInlineMarkdown(
                     text = block.text,
                     codeBg = codeBg,
@@ -221,8 +221,9 @@ private fun MarkdownBlockItem(
             )
         }
         is MdBlock.CodeBlock -> {
-            if (block.language.equals("mermaid", ignoreCase = true)) {
-                HostSvgCard(kind = "mermaid", source = block.code, isComplete = block.closed)
+            val lang = block.language.lowercase()
+            if (lang == "mermaid" || lang == "svg") {
+                HostSvgCard(kind = lang, source = block.code, isComplete = block.closed)
             } else {
                 CodeBlockCard(language = block.language, code = block.code)
             }
@@ -911,12 +912,23 @@ private fun AnnotatedString.Builder.tryAppendInlineCode(
     return end + 1
 }
 
+private fun findClosingLinkBracket(line: String, start: Int): Int {
+    var scan = start + 1
+    while (scan < line.length) {
+        val ch = line[scan]
+        if (ch == '[') return -1
+        if (ch == ']') return scan
+        scan++
+    }
+    return -1
+}
+
 private fun AnnotatedString.Builder.tryAppendMarkdownLink(
     line: String,
     start: Int,
     ctx: InlineFormatContext,
 ): Int {
-    val closeBracket = line.indexOf(']', start + 1)
+    val closeBracket = findClosingLinkBracket(line, start)
     val validBrackets = closeBracket > start + 1 && closeBracket + 1 < line.length && line[closeBracket + 1] == '('
     val closeParen = if (validBrackets) line.indexOf(')', closeBracket + 2) else -1
     if (closeParen <= closeBracket + 2) {

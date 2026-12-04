@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use crate::render_math_parse::{MathNode, parse_latex_nodes};
-use crate::render_svg::{SvgPalette, ceil_px, xml_escape};
+use crate::render_svg::{MAX_SVG_OUTPUT_BYTES, SvgPalette, scaled_svg_dims, xml_escape};
 
 #[derive(Debug, Clone, Copy)]
 struct BoxMetrics {
@@ -14,7 +14,7 @@ fn measure_text(text: &str, font_size: f64) -> BoxMetrics {
     let width: f64 = text
         .chars()
         .map(|c| match c {
-            ' ' => font_size * 0.28,
+            ' ' | '\u{00A0}' => font_size * 0.28,
             'i' | 'l' | '1' | '(' | ')' | '[' | ']' | '|' | '.' | ',' | ':' | ';' | '·' => {
                 font_size * 0.36
             }
@@ -205,17 +205,19 @@ pub fn render_math_svg(raw_latex: &str, dark: bool) -> Option<String> {
     let font_size = 20.0;
     let metrics = measure_seq(&nodes, font_size);
     let (pad_x, pad_y) = (20.0, 14.0);
-    let width = (metrics.width + pad_x * 2.0).clamp(80.0, 1200.0);
-    let height = (metrics.ascent + metrics.descent + pad_y * 2.0).clamp(44.0, 480.0);
+    let raw_w = (metrics.width + pad_x * 2.0).max(80.0);
+    let raw_h = (metrics.ascent + metrics.descent + pad_y * 2.0).max(44.0);
+    let (dw, dh, vbw, vbh) = scaled_svg_dims(raw_w, raw_h, 1200.0, 480.0);
     let baseline_y = pad_y + metrics.ascent;
 
     let mut body = String::with_capacity(512);
     emit_seq(&nodes, pad_x, baseline_y, font_size, pal, &mut body);
+    if body.len() > MAX_SVG_OUTPUT_BYTES {
+        return None;
+    }
 
     Some(format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="Math equation"><g font-family="Georgia, 'Times New Roman', serif">{body}</g></svg>"#,
-        w = ceil_px(width),
-        h = ceil_px(height),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{dw}" height="{dh}" viewBox="0 0 {vbw} {vbh}" role="img" aria-label="Math equation"><g font-family="Georgia, 'Times New Roman', serif">{body}</g></svg>"#,
     ))
 }
 

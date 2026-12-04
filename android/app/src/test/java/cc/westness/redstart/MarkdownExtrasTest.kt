@@ -69,4 +69,32 @@ class MarkdownExtrasTest {
         assertTrue("Expected numbered item preserved: $rendered", rendered.contains("1. "))
         assertTrue("Expected nested bullet preserved: $rendered", rendered.contains("  • nested item"))
     }
+
+    @Test
+    fun rejectsUnsafeSvgPayloadsAndHandlesComposerHistoryNav() {
+        assertTrue(isSafeHostSvg("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"))
+        assertFalse(isSafeHostSvg("<!DOCTYPE svg><svg></svg>"))
+        assertFalse(isSafeHostSvg("<svg><script>alert(1)</script></svg>"))
+        assertFalse(isSafeHostSvg("<svg><use href=\"#a\"/></svg>"))
+
+        val nav = ComposerHistoryNavigator()
+        var editedId: String? = null
+        var draft = ""
+        val queued = listOf(QueuedFollowUp(id = "q-1", text = "queued follow-up"))
+        val history = listOf("first prompt", "second prompt")
+
+        // ArrowUp when composer is empty edits latest queued prompt.
+        assertTrue(nav.onUp("s1", "", queued, history, { editedId = it }, { draft = it }))
+        assertEquals("q-1", editedId)
+
+        // ArrowUp with empty queue walks backward through sent history, ArrowDown restores draft.
+        assertTrue(nav.onUp("s1", "wip", emptyList(), history, {}, { draft = it }))
+        assertEquals("second prompt", draft)
+        assertTrue(nav.onUp("s1", draft, emptyList(), history, {}, { draft = it }))
+        assertEquals("first prompt", draft)
+        assertTrue(nav.onDown("s1", history) { draft = it })
+        assertEquals("second prompt", draft)
+        assertTrue(nav.onDown("s1", history) { draft = it })
+        assertEquals("wip", draft)
+    }
 }

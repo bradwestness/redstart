@@ -1,42 +1,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
-use crate::render_svg::{SvgPalette, ceil_px, usize_to_f64, xml_escape};
-
-const MAX_DIAGRAM_NODES: usize = 64;
-const MAX_DIAGRAM_EDGES: usize = 128;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NodeShape {
-    Rect,
-    Rounded,
-    Pill,
-    Diamond,
-    Circle,
-    Database,
-}
-
-#[derive(Debug, Clone)]
-struct FlowNode {
-    id: String,
-    label: String,
-    shape: NodeShape,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EdgeStyle {
-    Solid,
-    Dashed,
-    Thick,
-}
-
-#[derive(Debug, Clone)]
-struct FlowEdge {
-    from: String,
-    to: String,
-    label: String,
-    style: EdgeStyle,
-}
+use crate::render_mermaid_parse::{EdgeStyle, FlowEdge, FlowNode, NodeShape, parse_flow_graph};
+use crate::render_svg::{SvgPalette, scaled_svg_dims, usize_to_f64, xml_escape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FlowDir {
@@ -52,181 +18,38 @@ struct FlowLayout {
 }
 
 /// Parses and renders Mermaid `flowchart`, `graph`, and `stateDiagram` blocks to SVG.
+/// When `max_width` indicates a narrow viewport (e.g. phone portrait) and a horizontal `LR`
+/// chart would render much wider than the screen, automatically flips to vertical `TD` layout.
 #[must_use]
-pub fn render_mermaid_flow_svg(header: &str, lines: &[&str], pal: SvgPalette) -> Option<String> {
-    if header.starts_with("flowchart") || header.starts_with("graph") {
-        let dir = if header.ends_with("LR") || header.ends_with("RL") {
+pub fn render_mermaid_flow_svg(
+    header: &str,
+    lines: &[&str],
+    pal: SvgPalette,
+    max_width: Option<u32>,
+) -> Option<String> {
+    let (dir, is_state) = if header.starts_with("flowchart") || header.starts_with("graph") {
+        let d = if header.ends_with("LR") || header.ends_with("RL") {
             FlowDir::Lr
         } else {
             FlowDir::Td
         };
-        return parse_and_render_flow(lines, dir, false, pal);
-    }
-    if header.starts_with("stateDiagram") {
-        return parse_and_render_flow(lines, FlowDir::Td, true, pal);
-    }
-    None
-}
-
-fn strip_quotes(s: &str) -> String {
-    let t = s.trim();
-    t.strip_prefix('"')
-        .and_then(|r| r.strip_suffix('"'))
-        .or_else(|| t.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')))
-        .unwrap_or(t)
-        .to_owned()
-}
-
-fn parse_node_token(raw: &str, is_state: bool) -> Option<FlowNode> {
-    let t = raw.trim().trim_end_matches(';').trim();
-    if t.is_empty() {
+        (d, false)
+    } else if header.starts_with("stateDiagram") {
+        (FlowDir::Td, true)
+    } else {
         return None;
-    }
-    if is_state && t == "[*]" {
-        return Some(FlowNode {
-            id: "__star__".to_owned(),
-            label: "●".to_owned(),
-            shape: NodeShape::Circle,
-        });
-    }
-    let patterns: &[(&str, &str, NodeShape)] = &[
-        ("([", "])", NodeShape::Pill),
-        ("[(", ")]", NodeShape::Database),
-        ("((", "))", NodeShape::Circle),
-        ("[", "]", NodeShape::Rect),
-        ("(", ")", NodeShape::Rounded),
-        ("{", "}", NodeShape::Diamond),
-    ];
-    for &(open, close, shape) in patterns {
-        if let Some(open_idx) = t.find(open)
-            && t.ends_with(close)
-            && open_idx + open.len() <= t.len() - close.len()
-        {
-            let id = t[..open_idx].trim();
-            if !id.is_empty() && !id.contains(' ') {
-                let inner = &t[open_idx + open.len()..t.len() - close.len()];
-                return Some(FlowNode {
-                    id: id.to_owned(),
-                    label: strip_quotes(inner),
-                    shape,
-                });
-            }
-        }
-    }
-    let id = t.split_whitespace().next()?;
-    (!id.is_empty()).then(|| FlowNode {
-        id: id.to_owned(),
-        label: id.to_owned(),
-        shape: if is_state {
-            NodeShape::Rounded
-        } else {
-            NodeShape::Rect
-        },
+    };
+    let graph = parse_flow_graph(lines, is_state);
+    (!graph.nodes.is_empty()).then(|| {
+        emit_flow_svg(
+            &graph.nodes,
+            &graph.node_map,
+            &graph.edges,
+            dir,
+            pal,
+            max_width,
+        )
     })
-}
-
-fn split_flow_edge(line: &str) -> Option<(&str, &str, String, EdgeStyle)> {
-    let arrows: &[(&str, EdgeStyle)] = &[
-        ("-.->", EdgeStyle::Dashed),
-        ("==>", EdgeStyle::Thick),
-        ("-->", EdgeStyle::Solid),
-        ("---", EdgeStyle::Solid),
-    ];
-    for &(arrow, style) in arrows {
-        if let Some(pos) = line.find(arrow) {
-            let lhs = line[..pos].trim();
-            let rhs_full = line[pos + arrow.len()..].trim();
-            if let Some(rest) = rhs_full.strip_prefix('|')
-                && let Some(end_pipe) = rest.find('|')
-            {
-                let label = strip_quotes(&rest[..end_pipe]);
-                return Some((lhs, rest[end_pipe + 1..].trim(), label, style));
-            }
-            if let Some(dash_pos) = lhs.find(" -- ") {
-                let label = strip_quotes(&lhs[dash_pos + 4..]);
-                return Some((lhs[..dash_pos].trim(), rhs_full, label, style));
-            }
-            return Some((lhs, rhs_full, String::new(), style));
-        }
-    }
-    None
-}
-
-fn upsert_node(nodes: &mut Vec<FlowNode>, node_map: &mut HashMap<String, usize>, node: FlowNode) {
-    if let Some(&idx) = node_map.get(&node.id) {
-        if nodes[idx].label == nodes[idx].id && node.label != node.id {
-            nodes[idx] = node;
-        }
-    } else if nodes.len() < MAX_DIAGRAM_NODES {
-        node_map.insert(node.id.clone(), nodes.len());
-        nodes.push(node);
-    }
-}
-
-fn parse_and_render_flow(
-    lines: &[&str],
-    dir: FlowDir,
-    is_state: bool,
-    pal: SvgPalette,
-) -> Option<String> {
-    let mut nodes: Vec<FlowNode> = Vec::new();
-    let mut node_map: HashMap<String, usize> = HashMap::new();
-    let mut edges: Vec<FlowEdge> = Vec::new();
-    let mut star_counter = 0usize;
-
-    for raw_line in lines {
-        let line = raw_line.trim().trim_end_matches(';').trim();
-        let skip = line.is_empty()
-            || line == "end"
-            || ["subgraph ", "style ", "classDef ", "class ", "direction "]
-                .iter()
-                .any(|p| line.starts_with(p));
-        if skip {
-            continue;
-        }
-        if let Some((lhs, rhs_raw, mut label, style)) = split_flow_edge(line) {
-            let (rhs, colon_lbl) = if is_state && label.is_empty() {
-                rhs_raw
-                    .split_once(':')
-                    .map_or((rhs_raw, String::new()), |(r, l)| {
-                        (r.trim(), l.trim().to_owned())
-                    })
-            } else {
-                (rhs_raw, String::new())
-            };
-            if label.is_empty() {
-                label = colon_lbl;
-            }
-            let (Some(mut from_n), Some(mut to_n)) = (
-                parse_node_token(lhs, is_state),
-                parse_node_token(rhs, is_state),
-            ) else {
-                continue;
-            };
-            if from_n.id == "__star__" {
-                star_counter += 1;
-                from_n.id = format!("__start_{star_counter}");
-            }
-            if to_n.id == "__star__" {
-                star_counter += 1;
-                to_n.id = format!("__end_{star_counter}");
-            }
-            let (from_id, to_id) = (from_n.id.clone(), to_n.id.clone());
-            upsert_node(&mut nodes, &mut node_map, from_n);
-            upsert_node(&mut nodes, &mut node_map, to_n);
-            if edges.len() < MAX_DIAGRAM_EDGES {
-                edges.push(FlowEdge {
-                    from: from_id,
-                    to: to_id,
-                    label,
-                    style,
-                });
-            }
-        } else if let Some(single) = parse_node_token(line, is_state) {
-            upsert_node(&mut nodes, &mut node_map, single);
-        }
-    }
-    (!nodes.is_empty()).then(|| emit_flow_svg(&nodes, &node_map, &edges, dir, pal))
 }
 
 fn assign_layers(
@@ -251,17 +74,22 @@ fn assign_layers(
         q.push_back(0);
     }
     let mut visited = HashSet::new();
-    while let Some(u) = q.pop_front() {
-        if !visited.insert(u) {
-            continue;
+    for seed in 0..n {
+        if q.is_empty() && !visited.contains(&seed) {
+            q.push_back(seed);
         }
-        for &v in &adj[u] {
-            if layers[v] <= layers[u] && layers[u] + 1 < n {
-                layers[v] = layers[u] + 1;
+        while let Some(u) = q.pop_front() {
+            if !visited.insert(u) {
+                continue;
             }
-            in_degree[v] = in_degree[v].saturating_sub(1);
-            if in_degree[v] == 0 {
-                q.push_back(v);
+            for &v in &adj[u] {
+                if layers[v] <= layers[u] && layers[u] + 1 < n {
+                    layers[v] = layers[u] + 1;
+                }
+                in_degree[v] = in_degree[v].saturating_sub(1);
+                if in_degree[v] == 0 {
+                    q.push_back(v);
+                }
             }
         }
     }
@@ -281,6 +109,10 @@ fn measure_node_size(node: &FlowNode) -> (f64, f64) {
     }
 }
 
+fn edge_label_box_width(label: &str) -> f64 {
+    (usize_to_f64(label.chars().count()) * 7.2 + 22.0).max(32.0)
+}
+
 fn compute_layout(
     nodes: &[FlowNode],
     node_map: &HashMap<String, usize>,
@@ -294,7 +126,29 @@ fn compute_layout(
         buckets[layer].push(idx);
     }
     let sizes: Vec<(f64, f64)> = nodes.iter().map(measure_node_size).collect();
-    let (gap_main, gap_cross, pad) = (64.0, 28.0, 24.0);
+    let has_labels = edges.iter().any(|e| !e.label.is_empty());
+    let (base_gap_main, gap_cross, pad) = (68.0, if has_labels { 40.0 } else { 28.0 }, 26.0);
+    let mut layer_gaps = vec![base_gap_main; max_layer + 1];
+    for e in edges {
+        if e.label.is_empty() {
+            continue;
+        }
+        if let (Some(&u), Some(&v)) = (node_map.get(&e.from), node_map.get(&e.to)) {
+            let (lo, hi) = (layers[u].min(layers[v]), layers[u].max(layers[v]));
+            if hi > lo {
+                let needed = if dir == FlowDir::Lr {
+                    edge_label_box_width(&e.label) + 38.0
+                } else {
+                    82.0
+                };
+                let span_layers = usize_to_f64(hi - lo);
+                let per_gap = (needed / span_layers).max(base_gap_main);
+                for g in &mut layer_gaps[lo..hi] {
+                    *g = g.max(per_gap);
+                }
+            }
+        }
+    }
     let cross_of = |sz: (f64, f64)| if dir == FlowDir::Td { sz.0 } else { sz.1 };
     let main_of = |sz: (f64, f64)| if dir == FlowDir::Td { sz.1 } else { sz.0 };
     let bucket_totals: Vec<f64> = buckets
@@ -323,9 +177,14 @@ fn compute_layout(
                 cross += h + gap_cross;
             }
         }
-        cursor_main += depth + gap_main;
+        cursor_main += depth
+            + if layer_idx < max_layer {
+                layer_gaps[layer_idx]
+            } else {
+                0.0
+            };
     }
-    let (span_main, span_cross) = (cursor_main - gap_main + pad, max_cross + pad * 2.0);
+    let (span_main, span_cross) = (cursor_main + pad, max_cross + pad * 2.0);
     let (width, height) = if dir == FlowDir::Td {
         (span_cross.max(200.0), span_main.max(120.0))
     } else {
@@ -339,18 +198,10 @@ fn compute_layout(
     }
 }
 
-fn emit_flow_edge(
-    svg: &mut String,
-    e: &FlowEdge,
-    layout: &FlowLayout,
-    u: usize,
-    v: usize,
-    dir: FlowDir,
-    pal: SvgPalette,
-) {
+fn edge_endpoints(layout: &FlowLayout, u: usize, v: usize, dir: FlowDir) -> (f64, f64, f64, f64) {
     let ((x1, y1), (x2, y2)) = (layout.centers[u], layout.centers[v]);
     let ((uw, uh), (vw, vh)) = (layout.sizes[u], layout.sizes[v]);
-    let (sx, sy, ex, ey) = if dir == FlowDir::Td {
+    if dir == FlowDir::Td {
         if y2 >= y1 {
             (x1, y1 + uh * 0.5, x2, y2 - vh * 0.5 - 2.0)
         } else {
@@ -360,7 +211,19 @@ fn emit_flow_edge(
         (x1 + uw * 0.5, y1, x2 - vw * 0.5 - 2.0, y2)
     } else {
         (x1 - uw * 0.5, y1, x2 + vw * 0.5 + 2.0, y2)
-    };
+    }
+}
+
+fn emit_flow_edge_path(
+    svg: &mut String,
+    e: &FlowEdge,
+    layout: &FlowLayout,
+    u: usize,
+    v: usize,
+    dir: FlowDir,
+    pal: SvgPalette,
+) {
+    let (sx, sy, ex, ey) = edge_endpoints(layout, u, v, dir);
     let (cx1, cy1, cx2, cy2) = if dir == FlowDir::Td {
         let my = f64::midpoint(sy, ey);
         (sx, my, ex, my)
@@ -378,21 +241,34 @@ fn emit_flow_edge(
         r#"<path d="M {sx:.1} {sy:.1} C {cx1:.1} {cy1:.1}, {cx2:.1} {cy2:.1}, {ex:.1} {ey:.1}" fill="none" stroke="{}" stroke-width="{stroke_w}"{dash} marker-end="url(#arr)"/>"#,
         pal.muted
     );
-    if !e.label.is_empty() {
-        let (lx, ly) = (f64::midpoint(sx, ex), f64::midpoint(sy, ey));
-        let lw = (usize_to_f64(e.label.chars().count()) * 6.8 + 14.0).max(28.0);
-        let _ = write!(
-            svg,
-            r#"<rect x="{:.1}" y="{:.1}" width="{lw:.1}" height="20" rx="5" fill="{}" stroke="{}" stroke-width="1"/><text x="{lx:.1}" y="{:.1}" text-anchor="middle" font-size="11.5" fill="{}">{}</text>"#,
-            lx - lw * 0.5,
-            ly - 10.0,
-            pal.bg,
-            pal.border,
-            ly + 4.0,
-            pal.muted,
-            xml_escape(&e.label)
-        );
+}
+
+fn emit_flow_edge_label(
+    svg: &mut String,
+    e: &FlowEdge,
+    layout: &FlowLayout,
+    u: usize,
+    v: usize,
+    dir: FlowDir,
+    pal: SvgPalette,
+) {
+    if e.label.is_empty() {
+        return;
     }
+    let (sx, sy, ex, ey) = edge_endpoints(layout, u, v, dir);
+    let (lx, ly) = (f64::midpoint(sx, ex), f64::midpoint(sy, ey));
+    let lw = edge_label_box_width(&e.label);
+    let _ = write!(
+        svg,
+        r#"<rect x="{:.1}" y="{:.1}" width="{lw:.1}" height="22" rx="6" fill="{}" stroke="{}" stroke-width="1"/><text x="{lx:.1}" y="{:.1}" text-anchor="middle" font-size="11.5" fill="{}">{}</text>"#,
+        lx - lw * 0.5,
+        ly - 11.0,
+        pal.bg,
+        pal.border,
+        ly + 4.0,
+        pal.text,
+        xml_escape(&e.label)
+    );
 }
 
 fn emit_flow_node(
@@ -464,21 +340,32 @@ fn emit_flow_svg(
     nodes: &[FlowNode],
     node_map: &HashMap<String, usize>,
     edges: &[FlowEdge],
-    dir: FlowDir,
+    requested_dir: FlowDir,
     pal: SvgPalette,
+    max_width: Option<u32>,
 ) -> String {
-    let layout = compute_layout(nodes, node_map, edges, dir);
+    let mut dir = requested_dir;
+    let mut layout = compute_layout(nodes, node_map, edges, dir);
+    if dir == FlowDir::Lr
+        && let Some(mw) = max_width
+        && layout.width > f64::from(mw) * 1.25
+    {
+        let td = compute_layout(nodes, node_map, edges, FlowDir::Td);
+        if td.width < layout.width * 0.85 {
+            dir = FlowDir::Td;
+            layout = td;
+        }
+    }
+    let (dw, dh, vbw, vbh) = scaled_svg_dims(layout.width, layout.height, 1400.0, 1200.0);
     let mut svg = String::with_capacity(2048);
     let _ = write!(
         svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="Mermaid diagram"><defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="{muted}"/></marker></defs><g font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif">"#,
-        w = ceil_px(layout.width),
-        h = ceil_px(layout.height),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{dw}" height="{dh}" viewBox="0 0 {vbw} {vbh}" role="img" aria-label="Mermaid diagram"><defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="{muted}"/></marker></defs><g font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif">"#,
         muted = pal.muted,
     );
     for e in edges {
         if let (Some(&u), Some(&v)) = (node_map.get(&e.from), node_map.get(&e.to)) {
-            emit_flow_edge(&mut svg, e, &layout, u, v, dir, pal);
+            emit_flow_edge_path(&mut svg, e, &layout, u, v, dir, pal);
         }
     }
     for (i, node) in nodes.iter().enumerate() {
@@ -490,6 +377,11 @@ fn emit_flow_svg(
             i == 0 || node.shape == NodeShape::Diamond,
             pal,
         );
+    }
+    for e in edges {
+        if let (Some(&u), Some(&v)) = (node_map.get(&e.from), node_map.get(&e.to)) {
+            emit_flow_edge_label(&mut svg, e, &layout, u, v, dir, pal);
+        }
     }
     svg.push_str("</g></svg>");
     svg
