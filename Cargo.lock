@@ -1336,6 +1336,7 @@ dependencies = [
  "chrono",
  "clap",
  "futures-util",
+ "getrandom 0.3.4",
  "maud",
  "mdns-sd",
  "qrcode",

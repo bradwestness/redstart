@@ -50,6 +50,18 @@ That's a one-time tailnet toggle—Tailscale will now automatically provision an
 
 ---
 
+## Fast Path: Interactive Setup Wizard (Linux, macOS & Windows)
+
+From a clone of this repo, run the interactive bootstrap script—it will offer to install Rust (`rustup`) if missing, build `redstart-server`, discover your installed ACP agents, generate a strong 256-bit access token into a private `server.env`, optionally configure Tailscale HTTPS (`8444` or `/acp` on `443`), register a persistent background service (`systemd --user` + linger on Linux, `launchd` LaunchAgent on macOS, or Task Scheduler on Windows), and print your Android QR code + Web UI unlock link:
+
+- **Linux / macOS:** `./scripts/setup-server.sh`
+- **Windows (PowerShell):** `.\scripts\setup-server.ps1`
+- **Already installed:** `redstart-server setup`
+
+If you prefer manual step-by-step installation, continue below.
+
+---
+
 ## Step 2: Install Rust & `redstart-server`
 
 ### 2.1 Install Rust (if you don't have it yet)

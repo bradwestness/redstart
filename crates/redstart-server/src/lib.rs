@@ -11,6 +11,7 @@ pub mod registry;
 pub mod scheduler;
 pub mod server;
 pub mod setup;
+pub mod setup_service;
 pub mod terminal;
 pub mod web;
 pub mod web_assets;

@@ -27,19 +27,22 @@ A **redstart** is a small songbird known for its bright flame-orange tail. Its n
 
 ## Quick Start (Redstart Server)
 
-> Looking for a complete step-by-step guide (Tailscale MagicDNS & HTTPS setup, `systemd --user` daemon, multi-agent discovery, and troubleshooting)? See the full **[Getting Started Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started)**.
+> Looking for a complete step-by-step guide (Tailscale MagicDNS & HTTPS setup, background services on Linux/macOS/Windows, multi-agent discovery, and troubleshooting)? See the full **[Getting Started Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started)**.
+
+Run the interactive setup wizard (installs Rust via `rustup` if needed, builds `redstart-server`, discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent `systemd` / `launchd` / Task Scheduler service, and prints your Android QR code & Web UI unlock URL):
 
 ```bash
-cargo install --git https://github.com/bradwestness/redstart redstart-server
-redstart-server --bind 127.0.0.1:9123 --cwd ~/source/repos
-tailscale serve --bg --https=8444 http://127.0.0.1:9123
+# Linux / macOS
+./scripts/setup-server.sh
 
-# Print a cross-platform terminal QR code (auto-detects your Tailscale MagicDNS URL)
-redstart-server pair --cwd ~/source/repos
+# Windows (PowerShell)
+.\scripts\setup-server.ps1
 
-# Open the built-in Web UI (or /pair for a branded QR page):
-# https://<your-node>.ts.net:8444/  (or http://127.0.0.1:9123/)
+# Or if you already have redstart-server installed:
+redstart-server setup
 ```
+
+*(Prefer manual setup? `cargo install --git https://github.com/bradwestness/redstart redstart-server && redstart-server setup`.)*
 
 ## Generating Kotlin UniFFI Bindings & Building the Android Library
 
