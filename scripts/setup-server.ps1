@@ -1,12 +1,13 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Interactive Redstart server bootstrap script for Windows.
+  Interactive Redstart server bootstrap script for Windows (user-level, no Administrator required).
 .DESCRIPTION
-  - Offers to install Rust (rustup) via winget or rustup-init.exe if `cargo` is missing
-  - Builds & installs `redstart-server.exe` if missing, outdated, or with -Rebuild
+  - Offers to install Rust into user space (%USERPROFILE%\.cargo) via rustup-init.exe (no UAC)
+    with a fallback to `winget --scope user`
+  - Builds & installs `redstart-server.exe` into user space if missing, outdated, or with -Rebuild
   - Runs `redstart-server.exe setup` (agent discovery, 256-bit token, Tailscale HTTPS,
-    Windows logon Scheduled Task, and QR pairing)
+    least-privilege Windows logon task / Startup folder fallback, and QR pairing)
 #>
 [CmdletBinding()]
 param(
@@ -22,6 +23,9 @@ $ErrorActionPreference = "Stop"
 function Show-Usage {
     Write-Host @"
 Usage: .\scripts\setup-server.ps1 [OPTIONS] [SETUP_ARGS...]
+
+Installs everything at the user level (%USERPROFILE%\.cargo, %APPDATA%\redstart,
+LeastPrivilege Task Scheduler / Startup fallback) — no Administrator elevation required.
 
 Bootstrap options:
   -Rebuild / --rebuild                Force rebuilding and reinstalling redstart-server
@@ -52,8 +56,16 @@ if ($Help) {
     exit 0
 }
 
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host "Note: Administrator elevation is not required; Redstart installs strictly at the user level." -ForegroundColor Yellow
+}
+
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$RustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+$env:CARGO_HOME = $CargoHome
+$env:RUSTUP_HOME = $RustupHome
 $CargoBin = Join-Path $CargoHome "bin"
 
 function Add-CargoBinToPath {
@@ -71,51 +83,59 @@ function Refresh-ProcessPath {
 
 Add-CargoBinToPath
 
+function Install-RustUserLevel {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
+    $url = "https://win.rustup.rs/$arch"
+    $tmpDir = Join-Path $env:TEMP ("redstart-rustup-" + [IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    $installer = Join-Path $tmpDir "rustup-init.exe"
+    try {
+        Write-Host "Downloading user-level rustup-init.exe from $url (no Administrator elevation required)..."
+        Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+        $sig = Get-AuthenticodeSignature -FilePath $installer
+        if ($sig.Status -ne "Valid") {
+            Write-Error "Refusing to run rustup-init.exe: Authenticode signature status is $($sig.Status)."
+            exit 1
+        }
+        & $installer -y
+        if ($LASTEXITCODE -ne 0) {
+            return $false
+        }
+        return $true
+    } catch {
+        return $false
+    } finally {
+        Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+    }
+}
+
 function Ensure-Rust {
     if (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue) {
         return
     }
     Write-Host "Rust toolchain (cargo) was not found on PATH." -ForegroundColor Yellow
     if (-not $NonInteractive) {
-        $ans = Read-Host "Install Rust via rustup now? [Y/n]"
+        $ans = Read-Host "Install Rust (user-level into $CargoHome, no elevation) via rustup now? [Y/n]"
         if ($ans -match '^[Nn]') {
             Write-Host "Please install Rust from https://rustup.rs and re-run this script."
             exit 1
         }
     }
-    if (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue) {
-        Write-Host "Installing Rustup via winget..."
-        & winget.exe install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements
+    # Prefer direct user-level rustup-init.exe first (zero UAC elevation); fall back to user-scoped winget.
+    $installed = Install-RustUserLevel
+    if (-not $installed -and (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+        Write-Host "Falling back to user-scoped winget install for Rustlang.Rustup..."
+        & winget.exe install --id Rustlang.Rustup -e --scope user --accept-source-agreements --accept-package-agreements
         if ($LASTEXITCODE -ne 0) {
             Write-Error "winget failed installing Rustlang.Rustup (exit code $LASTEXITCODE)."
             exit $LASTEXITCODE
         }
-        Refresh-ProcessPath
-    } else {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
-        $url = "https://win.rustup.rs/$arch"
-        $tmpDir = Join-Path $env:TEMP ("redstart-rustup-" + [IO.Path]::GetRandomFileName())
-        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
-        $installer = Join-Path $tmpDir "rustup-init.exe"
-        try {
-            Write-Host "Downloading rustup-init.exe from $url..."
-            Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
-            $sig = Get-AuthenticodeSignature -FilePath $installer
-            if ($sig.Status -ne "Valid") {
-                Write-Error "Refusing to run rustup-init.exe: Authenticode signature status is $($sig.Status)."
-                exit 1
-            }
-            & $installer -y
-            if ($LASTEXITCODE -ne 0) {
-                Write-Error "rustup-init.exe failed (exit code $LASTEXITCODE)."
-                exit $LASTEXITCODE
-            }
-        } finally {
-            Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
-        }
-        Refresh-ProcessPath
+    } elseif (-not $installed) {
+        Write-Error "Failed installing Rust via rustup-init.exe. Please install Rust from https://rustup.rs and re-run."
+        exit 1
     }
+    Refresh-ProcessPath
     if (-not (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue)) {
         Write-Host "Rust was installed, but cargo is not yet on this shell's PATH. Open a new PowerShell window and re-run this script." -ForegroundColor Yellow
         exit 1
@@ -169,8 +189,8 @@ function Test-NeedsBuild {
 if (Test-NeedsBuild) {
     Ensure-Rust
     $cratePath = Join-Path $RootDir "crates\redstart-server"
-    Write-Host "Building and installing redstart-server from $cratePath..."
-    & cargo.exe install --path $cratePath --locked --force
+    Write-Host "Building and installing redstart-server (user-level into $CargoBin)..."
+    & cargo.exe install --root $CargoHome --path $cratePath --locked --force
     if ($LASTEXITCODE -ne 0) {
         Write-Error "cargo install failed (exit code $LASTEXITCODE)."
         exit $LASTEXITCODE

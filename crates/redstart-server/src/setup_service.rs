@@ -64,6 +64,10 @@ fn resolve_unix_username() -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+pub(crate) fn current_user_linger_enabled() -> bool {
+    resolve_unix_username().is_some_and(|u| is_linger_enabled(&u))
+}
+
 fn is_linger_enabled(user: &str) -> bool {
     Command::new("loginctl")
         .args(["show-user", user, "-p", "Linger", "--value"])
@@ -115,15 +119,21 @@ fn install_linux_systemd(env_path: &Path, port: u16, cwd: &str, enable_linger: b
         if is_linger_enabled(&user) {
             println!("   Systemd linger is already enabled for `{user}`.");
         } else {
+            // Use --no-ask-password so user-level setup never prompts for sudo/polkit elevation.
             let ok = Command::new("loginctl")
-                .args(["enable-linger", &user])
+                .args(["--no-ask-password", "enable-linger", &user])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success());
             if ok {
                 println!("   Enabled systemd linger for `{user}` (starts on boot before login).");
             } else {
                 println!(
-                    "   Tip: run `loginctl enable-linger {user}` to keep running after reboot."
+                    "   Skipped linger (requires admin/polkit approval on this distro); your user service still runs automatically whenever you're logged in."
+                );
+                println!(
+                    "   Optional (if you want boot-before-login): loginctl enable-linger {user}"
                 );
             }
         }
@@ -265,12 +275,61 @@ fn install_windows_task(env_path: &Path, port: u16, cwd: &str) -> Result<()> {
                 "   Registered `RedstartServer`; run `schtasks /Run /TN RedstartServer` to start now."
             );
         }
+    } else if install_windows_startup_fallback(&launcher_path) {
+        println!(
+            "   Task Scheduler restricted; installed user-level Startup folder launcher (no elevation required)."
+        );
     } else {
         println!(
-            "   Could not register Task Scheduler task automatically. Run:\n\
+            "   Could not register logon startup automatically. Run:\n\
      powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
             launcher_path.display()
         );
     }
     Ok(())
+}
+
+fn install_windows_startup_fallback(launcher_path: &Path) -> bool {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return false;
+    };
+    let launcher_str = launcher_path.display().to_string();
+    if launcher_str.contains('"') || launcher_str.contains('\r') || launcher_str.contains('\n') {
+        return false;
+    }
+    let startup_dir = PathBuf::from(appdata)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join("Startup");
+    if fs::create_dir_all(&startup_dir).is_err() {
+        return false;
+    }
+    let cmd_path = startup_dir.join("RedstartServer.cmd");
+    let escaped = launcher_str.replace('%', "%%");
+    let body = format!(
+        "@echo off\r\nstart \"\" /min powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{escaped}\"\r\n"
+    );
+    if write_private_file(&cmd_path, body.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &format!(
+                "Start-Process -WindowStyle Hidden -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File','{}')",
+                launcher_str.replace('\'', "''")
+            ),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    true
 }

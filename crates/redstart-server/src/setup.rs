@@ -14,7 +14,7 @@ use crate::env_file::{
 };
 use crate::pairing::{render_terminal_qr, resolve_pairing_uri_with_port};
 use crate::registry::discover_local_agents;
-use crate::setup_service::install_background_service;
+use crate::setup_service::{current_user_linger_enabled, install_background_service};
 pub use crate::setup_tailscale::TailscaleMode;
 use crate::setup_tailscale::configure_tailscale;
 
@@ -356,8 +356,9 @@ fn maybe_install_service(args: &SetupArgs, env_path: &Path, port: u16, cwd: &str
     let mut started = false;
     if prompt_yes_no(svc_label, true, args.non_interactive)? {
         let linger = cfg!(target_os = "linux")
+            && !current_user_linger_enabled()
             && prompt_yes_no(
-                "   Enable `loginctl enable-linger` so it starts at boot before login?",
+                "   Try enabling `loginctl enable-linger` (no-sudo if permitted) so it starts at boot before login?",
                 true,
                 args.non_interactive,
             )?;

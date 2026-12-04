@@ -29,7 +29,7 @@ A **redstart** is a small songbird known for its bright flame-orange tail. Its n
 
 > Looking for a complete step-by-step guide (Tailscale MagicDNS & HTTPS setup, background services on Linux/macOS/Windows, multi-agent discovery, and troubleshooting)? See the full **[Getting Started Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started)**.
 
-Run the interactive setup wizard (installs Rust via `rustup` if needed, builds `redstart-server`, discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent `systemd` / `launchd` / Task Scheduler service, and prints your Android QR code & Web UI unlock URL):
+Run the interactive setup wizard (100% user-level — no `sudo` or Administrator elevation required; installs Rust via `rustup` into user space if needed, builds `redstart-server`, discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent user-level `systemd` / `launchd` / Task Scheduler service, and prints your Android QR code & Web UI unlock URL):
 
 ```bash
 # Linux / macOS
