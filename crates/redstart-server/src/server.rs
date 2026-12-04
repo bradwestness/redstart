@@ -295,6 +295,7 @@ struct UpdateStateRequest {
     active_agent_id: Option<String>,
     active_session_id: Option<String>,
     active_cwd: Option<String>,
+    busy_send_mode: Option<String>,
 }
 
 async fn get_state_handler(
@@ -337,10 +338,16 @@ async fn update_state_handler(
             req.active_agent_id.as_deref(),
             req.active_session_id.as_deref(),
             req.active_cwd.as_deref(),
+            req.busy_send_mode.as_deref(),
         )
         .await
     {
-        Ok(st) => Json(st).into_response(),
+        Ok(st) => {
+            if req.busy_send_mode.is_some() {
+                broadcast_client_refresh(&state.phone_action_tx, "refresh_state");
+            }
+            Json(st).into_response()
+        }
         Err(err) => {
             warn!(error = %err, "Failed updating client state");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal database error").into_response()

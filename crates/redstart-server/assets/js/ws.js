@@ -34,6 +34,14 @@ function handleWsMessage(raw) {
     } else if (action === 'refresh_schedules') {
       const dlg = $('rs-schedules-dialog');
       if (dlg && dlg.open) refreshSchedules();
+    } else if (action === 'refresh_state') {
+      apiGet('/api/state')
+        .then((st) => {
+          if (st && st.busy_send_mode && typeof applyBusySendModeFromServer === 'function') {
+            applyBusySendModeFromServer(st.busy_send_mode);
+          }
+        })
+        .catch(() => {});
     }
     return;
   }
@@ -295,6 +303,9 @@ async function boot() {
     if (saved) {
       state.savedState = saved;
       if (saved.active_cwd) state.cwd = saved.active_cwd;
+      if (saved.busy_send_mode && typeof applyBusySendModeFromServer === 'function') {
+        applyBusySendModeFromServer(saved.busy_send_mode);
+      }
     }
     updateTopbarCwd();
     state.agents = cat.agents || [];

@@ -92,6 +92,7 @@ data class RedstartUiState(
     val mediaButtonEnabled: Boolean = false,
     val pttAutoSendEnabled: Boolean = true,
     val enterToSendEnabled: Boolean = true,
+    val busySendMode: BusySendMode = BusySendMode.QUEUE,
     val isListening: Boolean = false,
     val isRecordingAudioClip: Boolean = false,
     val partialTranscript: String = "",
@@ -290,6 +291,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedMediaButton = prefs.getBoolean("media_button_enabled", false)
         val savedPttAutoSend = prefs.getBoolean("ptt_auto_send", true)
         val savedEnterToSend = prefs.getBoolean("enter_to_send", true)
+        val savedBusySendMode = BusySendMode.fromWire(prefs.getString("busy_send_mode", null))
         mediaButton.setEnabled(savedMediaButton)
         val savedVoiceName = prefs.getString("tts_voice_name", null)
         val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
@@ -318,6 +320,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             mediaButtonEnabled = savedMediaButton,
             pttAutoSendEnabled = savedPttAutoSend,
             enterToSendEnabled = savedEnterToSend,
+            busySendMode = savedBusySendMode,
             selectedVoiceName = savedVoiceName,
             speechRate = savedSpeechRate,
             speechPitch = savedSpeechPitch,
@@ -325,13 +328,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectVoice(voiceName: String?) {
-        val editor = prefs.edit()
-        if (voiceName.isNullOrBlank()) {
-            editor.remove("tts_voice_name")
-        } else {
-            editor.putString("tts_voice_name", voiceName)
-        }
-        editor.apply()
+        prefs.edit().apply {
+            if (voiceName.isNullOrBlank()) remove("tts_voice_name") else putString("tts_voice_name", voiceName)
+        }.apply()
         _state.update { it.copy(selectedVoiceName = voiceName) }
         voice.setVoice(voiceName, preview = true)
     }
@@ -350,16 +349,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         voice.setSpeechPitch(clamped)
     }
 
-    fun previewVoice() {
-        voice.previewVoice()
-    }
+    fun previewVoice() = voice.previewVoice()
 
     fun toggleVoiceReplies() {
         val next = !_state.value.voiceRepliesEnabled
-        prefs.edit().putBoolean("voice_replies_enabled", next).apply()
-        if (!next) {
-            voice.stopSpeaking()
-        }
+        prefs.edit().putBoolean("voice_replies_enabled", next).apply {
+            if (!next) putBoolean("hands_free_loop", false)
+        }.apply()
+        if (!next) voice.stopSpeaking()
         _state.update {
             it.copy(
                 voiceRepliesEnabled = next,
@@ -367,25 +364,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 speakingItemId = if (!next) null else it.speakingItemId,
             )
         }
-        if (!next) {
-            prefs.edit().putBoolean("hands_free_loop", false).apply()
-        }
     }
 
     fun setHandsFreeEnabled(enabled: Boolean) {
-        prefs.edit()
-            .putBoolean("hands_free_loop", enabled)
-            .apply { if (enabled) putBoolean("voice_replies_enabled", true) }
-            .apply()
-        if (!enabled) {
-            voice.cancelListening()
-        }
-        _state.update {
-            it.copy(
-                handsFreeEnabled = enabled,
-                voiceRepliesEnabled = if (enabled) true else it.voiceRepliesEnabled,
-            )
-        }
+        prefs.edit().putBoolean("hands_free_loop", enabled).apply {
+            if (enabled) putBoolean("voice_replies_enabled", true)
+        }.apply()
+        if (!enabled) voice.cancelListening()
+        _state.update { it.copy(handsFreeEnabled = enabled, voiceRepliesEnabled = enabled || it.voiceRepliesEnabled) }
     }
 
     fun setRawAudioPromptsEnabled(enabled: Boolean) {
@@ -412,6 +398,25 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun setEnterToSendEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("enter_to_send", enabled).apply()
         _state.update { it.copy(enterToSendEnabled = enabled) }
+    }
+
+    fun setBusySendMode(mode: BusySendMode) {
+        prefs.edit().putString("busy_send_mode", mode.wireValue).apply()
+        _state.update { it.copy(busySendMode = mode) }
+        val url = _state.value.url.trim()
+        if (url.isNotEmpty()) {
+            val tok = _state.value.token
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { WorkspaceClient.saveClientState(url, tok, busySendMode = mode.wireValue) }
+            }
+        }
+    }
+
+    private fun applyRemoteBusySendMode(raw: String?) {
+        if (raw.isNullOrBlank()) return
+        val mode = BusySendMode.fromWire(raw)
+        prefs.edit().putString("busy_send_mode", mode.wireValue).apply()
+        _state.update { it.copy(busySendMode = mode) }
     }
 
     private fun handleMediaButtonKey(keyCode: Int) {
@@ -1221,6 +1226,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     null
                 }
+                applyRemoteBusySendMode(remoteState?.busySendMode)
                 val currentAgentId = _state.value.activeAgentId ?: ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl)
                 val remotePreferred = remoteState?.let { rs ->
                     (currentAgentId?.let { rs.lastSessionsByAgent[it] } ?: rs.activeSessionId)
@@ -2125,7 +2131,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null) {
-        val interrupt = nextPromptInterrupt.also { nextPromptInterrupt = false }
+        val interrupt = nextPromptInterrupt.also { nextPromptInterrupt = false } ||
+            _state.value.busySendMode == BusySendMode.INTERRUPT
         val overrideAttachments = nextPromptAttachments.also { nextPromptAttachments = null }
         val trimmed = text.trim()
         val imagesToSend = overrideAttachments?.first ?: _state.value.pendingImages
@@ -2965,21 +2972,20 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     RedstartNotifications.notifyTurnCompleted(getApplication(), title, body)
                 }
             }
-            "refresh_sessions" -> {
-                refreshSessions()
-            }
-            "refresh_schedules" -> {
-                refreshSchedules()
+            "refresh_sessions" -> refreshSessions()
+            "refresh_schedules" -> refreshSchedules()
+            "refresh_state" -> viewModelScope.launch(Dispatchers.IO) {
+                val s = _state.value
+                if (s.url.isNotBlank()) {
+                    applyRemoteBusySendMode(
+                        runCatching { WorkspaceClient.fetchClientState(s.url, s.token) }.getOrNull()?.busySendMode,
+                    )
+                }
             }
             "open_url" -> {
                 val url = params.optString("url")
                 if (url.startsWith("http://") || url.startsWith("https://")) {
-                    _state.update {
-                        it.copy(
-                            pendingPhoneUrl = url,
-                            hapticEventSeq = it.hapticEventSeq + 1,
-                        )
-                    }
+                    _state.update { it.copy(pendingPhoneUrl = url, hapticEventSeq = it.hapticEventSeq + 1) }
                 }
             }
         }
@@ -3000,11 +3006,5 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         return true
     }
 
-    private fun formatError(err: Throwable): String = when (err) {
-        is RedstartException.RequestFailed -> err.reason
-        is RedstartException.ConnectionFailed -> err.reason
-        is RedstartException.InvalidUrl -> err.reason
-        is RedstartException.NotConnected -> "Not connected to server"
-        else -> err.message ?: "Unknown error"
-    }
+    private fun formatError(err: Throwable): String = formatRedstartError(err)
 }

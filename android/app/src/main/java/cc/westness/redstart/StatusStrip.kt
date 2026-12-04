@@ -319,6 +319,7 @@ fun SessionAudioBottomSheet(
     mediaButtonEnabled: Boolean,
     pttAutoSendEnabled: Boolean,
     enterToSendEnabled: Boolean,
+    busySendMode: BusySendMode,
     agentSupportsAudio: Boolean,
     isSpeaking: Boolean,
     onToggleVoiceReplies: () -> Unit,
@@ -328,33 +329,20 @@ fun SessionAudioBottomSheet(
     onMediaButtonChange: (Boolean) -> Unit,
     onPttAutoSendChange: (Boolean) -> Unit,
     onEnterToSendChange: (Boolean) -> Unit,
+    onBusySendModeChange: (BusySendMode) -> Unit,
     onStopSpeaking: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Voice & Composer",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                if (isSpeaking) {
-                    TextButton(onClick = onStopSpeaking) {
-                        Text("Stop speaking")
-                    }
-                }
+                Text(text = "Voice & Composer", style = MaterialTheme.typography.titleMedium)
+                if (isSpeaking) TextButton(onClick = onStopSpeaking) { Text("Stop speaking") }
             }
             HorizontalDivider()
 
@@ -545,12 +533,9 @@ fun SessionAudioBottomSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
-                    checked = enterToSendEnabled,
-                    onCheckedChange = onEnterToSendChange,
-                )
+                Switch(checked = enterToSendEnabled, onCheckedChange = onEnterToSendChange)
             }
-
+            BusySendModeSettingRow(mode = busySendMode, onModeChange = onBusySendModeChange)
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
             Row(
                 modifier = Modifier

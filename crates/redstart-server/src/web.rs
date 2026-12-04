@@ -342,6 +342,19 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
                     strong { "Voice & Composer Preferences" }
                 }
                 div class="rs-prefs-list" {
+                    div class="rs-pref-row rs-pref-row-stack" {
+                        div class="rs-pref-copy" {
+                            div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
+                                strong { "Sending While Busy" }
+                                span class="rs-pref-sync-badge" title="Synced across Web and Android via redstart-server" { "Synced" }
+                            }
+                            span class="rs-muted" { "Choose whether sending during an active turn queues your message or interrupts immediately." }
+                        }
+                        div class="rs-pref-seg" id="rs-pref-busy-mode" role="radiogroup" aria-label="Sending while busy" {
+                            button type="button" class="rs-pref-seg-btn active" data-busy-mode="queue" aria-pressed="true" { "Queue" }
+                            button type="button" class="rs-pref-seg-btn" data-busy-mode="interrupt" aria-pressed="false" { "Interrupt" }
+                        }
+                    }
                     label class="rs-pref-row" {
                         div class="rs-pref-copy" {
                             strong { "Send on Enter" }

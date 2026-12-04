@@ -1101,7 +1101,7 @@ mod tests {
         let refresh1 = rx.recv().await.expect("refresh schedules");
         assert!(refresh1.contains("refresh_schedules"));
 
-        db.update_client_state(Some("agy"), Some("sess-42"), Some("/repo"))
+        db.update_client_state(Some("agy"), Some("sess-42"), Some("/repo"), None)
             .await
             .expect("client state");
         let arch_resp = handle_mcp_request(

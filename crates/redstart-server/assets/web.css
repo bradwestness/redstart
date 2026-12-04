@@ -388,6 +388,24 @@ button.rs-icon-btn.active {
   border: 1px solid var(--rs-border); background: var(--rs-surface-2); cursor: pointer;
 }
 .rs-pref-row input[type="checkbox"] { flex-shrink: 0; margin: 0; }
+.rs-pref-row-stack { cursor: default; }
+.rs-pref-sync-badge {
+  display: inline-flex; align-items: center; padding: 0.08rem 0.42rem; border-radius: 999px;
+  font-size: 0.66rem; font-weight: 600; letter-spacing: 0.02em;
+  color: var(--rs-accent); border: 1px solid rgba(var(--rs-accent-rgb), 0.35);
+  background: rgba(var(--rs-accent-rgb), 0.12);
+}
+.rs-pref-seg {
+  display: inline-flex; flex-shrink: 0; padding: 2px; gap: 2px; border-radius: 0.55rem;
+  border: 1px solid var(--rs-border); background: var(--rs-bg);
+}
+.rs-pref-seg-btn {
+  margin: 0; padding: 0.28rem 0.65rem; border: 0; border-radius: 0.42rem;
+  background: transparent; color: var(--rs-muted); font-size: 0.78rem; font-weight: 600;
+  cursor: pointer; line-height: 1.2; width: auto;
+}
+.rs-pref-seg-btn:hover { color: inherit; }
+.rs-pref-seg-btn.active { background: var(--rs-accent); color: #fff; }
 .rs-pref-copy { display: flex; flex-direction: column; gap: 0.12rem; min-width: 0; }
 .rs-pref-copy strong { font-size: 0.88rem; font-weight: 600; }
 .rs-pref-copy span { font-size: 0.76rem; line-height: 1.35; }

@@ -1,98 +1,15 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SessionMeta {
-    pub session_id: String,
-    pub pinned: bool,
-    pub archived: bool,
-    pub title: Option<String>,
-    pub cwd: Option<String>,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SearchHit {
-    pub session_id: String,
-    pub snippet: String,
-}
-
-/// Structured timeline item persisted in `SQLite` so Web and mobile clients can hydrate and
-/// reconcile full conversation transcripts even when ACP `session/load` replay is partial or absent.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PersistedSessionEvent {
-    pub item_key: String,
-    pub kind: String,
-    pub tool_call_id: Option<String>,
-    pub title: Option<String>,
-    pub tool_kind: Option<String>,
-    pub status: Option<String>,
-    pub thought: String,
-    pub body: String,
-    pub raw_json: Option<String>,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ClientState {
-    pub active_agent_id: Option<String>,
-    pub active_session_id: Option<String>,
-    pub active_cwd: Option<String>,
-    pub last_sessions_by_agent: HashMap<String, String>,
-}
-
-/// Persistent cron-scheduled prompt stored in `redstart-server`'s `SQLite` database.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ScheduledTask {
-    pub id: String,
-    pub name: String,
-    pub prompt: String,
-    pub cron_expr: String,
-    pub agent_id: Option<String>,
-    pub cwd: String,
-    pub reuse_session: bool,
-    pub enabled: bool,
-    pub last_run_at: Option<i64>,
-    pub last_status: Option<String>,
-    pub last_error: Option<String>,
-    pub last_session_id: Option<String>,
-    pub last_preview: Option<String>,
-    pub next_run_at: Option<i64>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-/// A shared cross-agent memory entry persisted in `SQLite` so all ACP agents on the host
-/// can share homelab notes, repository conventions, and deployment tips.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AgentMemory {
-    pub scope: String,
-    pub key: String,
-    pub content: String,
-    pub tags: Vec<String>,
-    pub updated_at: i64,
-}
-
-/// Input parameters for creating or updating a [`ScheduledTask`].
-#[derive(Debug, Clone)]
-pub struct UpsertScheduledTask {
-    pub id: String,
-    pub name: String,
-    pub prompt: String,
-    pub cron_expr: String,
-    pub agent_id: Option<String>,
-    pub cwd: String,
-    pub reuse_session: bool,
-    pub enabled: bool,
-    pub next_run_at: Option<i64>,
-}
+pub use crate::db_types::{
+    AgentMemory, ClientState, PersistedSessionEvent, ScheduledTask, SearchHit, SessionMeta,
+    UpsertScheduledTask, normalize_busy_send_mode,
+};
 
 /// Server-owned `SQLite` + `FTS5` database shared across Web and Android clients.
 #[derive(Clone)]
@@ -275,6 +192,11 @@ impl ServerDb {
                 "active_agent_id" => state.active_agent_id = Some(value),
                 "active_session_id" => state.active_session_id = Some(value),
                 "active_cwd" => state.active_cwd = Some(value),
+                "busy_send_mode" => {
+                    if let Some(norm) = normalize_busy_send_mode(&value) {
+                        norm.clone_into(&mut state.busy_send_mode);
+                    }
+                }
                 other => {
                     if let Some(agent_id) = other.strip_prefix("last_session:") {
                         state
@@ -287,12 +209,13 @@ impl ServerDb {
         Ok(state)
     }
 
-    /// Updates the shared last-active agent, session, and/or cwd across all clients.
+    /// Updates the shared last-active agent, session, cwd, and/or preferences across all clients.
     pub async fn update_client_state(
         &self,
         active_agent_id: Option<&str>,
         active_session_id: Option<&str>,
         active_cwd: Option<&str>,
+        busy_send_mode: Option<&str>,
     ) -> Result<ClientState> {
         let now = now_epoch_secs();
         let mut tx = self.pool.begin().await?;
@@ -319,6 +242,9 @@ impl ServerDb {
             .filter(|s| !s.is_empty() && s.len() <= 4096)
         {
             set_state_kv_tx(&mut tx, "active_cwd", cwd, now).await?;
+        }
+        if let Some(mode) = busy_send_mode.and_then(normalize_busy_send_mode) {
+            set_state_kv_tx(&mut tx, "busy_send_mode", mode, now).await?;
         }
         tx.commit().await?;
         self.get_client_state().await
@@ -1236,7 +1162,7 @@ mod tests {
         assert!(hits[0].snippet.contains("FTS5"));
 
         let st = db
-            .update_client_state(Some("qwen"), Some("q-sess-9"), Some("/home/dev/repo"))
+            .update_client_state(Some("qwen"), Some("q-sess-9"), Some("/home/dev/repo"), None)
             .await
             .expect("update state");
         assert_eq!(st.active_agent_id.as_deref(), Some("qwen"));
@@ -1376,5 +1302,31 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn persists_and_normalizes_busy_send_mode_in_client_state() {
+        let db = ServerDb::open_in_memory().await.expect("in-memory db");
+        let initial = db.get_client_state().await.expect("initial");
+        assert_eq!(initial.busy_send_mode, "queue");
+
+        let updated = db
+            .update_client_state(None, None, None, Some("INTERRUPT"))
+            .await
+            .expect("set interrupt");
+        assert_eq!(updated.busy_send_mode, "interrupt");
+
+        // Invalid values are ignored without overwriting the valid setting.
+        let ignored = db
+            .update_client_state(None, None, None, Some("bogus"))
+            .await
+            .expect("ignore invalid");
+        assert_eq!(ignored.busy_send_mode, "interrupt");
+
+        let restored = db
+            .update_client_state(None, None, None, Some("queue"))
+            .await
+            .expect("set queue");
+        assert_eq!(restored.busy_send_mode, "queue");
     }
 }

@@ -30,4 +30,13 @@ class PromptQueueTest {
         assertNull(none)
         assertEquals(1, store.forSession("s2").size)
     }
+
+    @Test
+    fun parsesBusySendModeWithQueueDefault() {
+        assertEquals(BusySendMode.QUEUE, BusySendMode.fromWire(null))
+        assertEquals(BusySendMode.QUEUE, BusySendMode.fromWire("queue"))
+        assertEquals(BusySendMode.QUEUE, BusySendMode.fromWire("unknown"))
+        assertEquals(BusySendMode.INTERRUPT, BusySendMode.fromWire("interrupt"))
+        assertEquals(BusySendMode.INTERRUPT, BusySendMode.fromWire(" INTERRUPT "))
+    }
 }

@@ -28,7 +28,9 @@ function syncComposerActionButton() {
     btn.setAttribute('aria-label', 'Push-to-Talk');
   } else {
     if (prevMode !== 'send') btn.innerHTML = lucideSvg('send', 20);
-    btn.title = state.isGenerating ? 'Queue follow-up' : 'Send';
+    btn.title = state.isGenerating
+      ? (prefs.busySendMode === 'interrupt' ? 'Interrupt & send' : 'Queue follow-up')
+      : 'Send';
     btn.setAttribute('aria-label', btn.title);
   }
 }
@@ -46,6 +48,14 @@ function applyPrefsUI() {
     ttsBtn.title = prefs.voiceReplies ? 'Spoken Replies (On — click to turn off)' : 'Spoken Replies (Off — click to enable)';
   }
   syncComposerActionButton();
+  const busySeg = $('rs-pref-busy-mode');
+  if (busySeg) {
+    busySeg.querySelectorAll('[data-busy-mode]').forEach((b) => {
+      const active = b.dataset.busyMode === prefs.busySendMode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
   const cbEnter = $('rs-pref-enter-send');
   if (cbEnter) cbEnter.checked = prefs.enterToSend;
   const cbPttAuto = $('rs-pref-ptt-autosend');
@@ -70,6 +80,27 @@ function applyPrefsUI() {
   if (rawDesc && !SpeechRecognitionCtor) {
     rawDesc.textContent = 'This browser does not support SpeechRecognition; Push-to-Talk automatically records local audio clips via MediaRecorder.';
   }
+}
+
+function normalizeBusySendMode(mode) {
+  return String(mode || '').toLowerCase() === 'interrupt' ? 'interrupt' : 'queue';
+}
+
+function applyBusySendModeFromServer(mode) {
+  if (!mode) return;
+  const next = normalizeBusySendMode(mode);
+  if (prefs.busySendMode === next) return;
+  prefs.busySendMode = next;
+  writePref('rs_pref_busy_send_mode', next);
+  applyPrefsUI();
+}
+
+function setBusySendMode(mode) {
+  const next = normalizeBusySendMode(mode);
+  prefs.busySendMode = next;
+  writePref('rs_pref_busy_send_mode', next);
+  applyPrefsUI();
+  persistClientState({ busy_send_mode: next });
 }
 
 function setVoiceRepliesEnabled(next) {
@@ -149,6 +180,11 @@ if ($('rs-prefs-done')) $('rs-prefs-done').onclick = () => prefsDialog.close();
 if (prefsDialog) {
   prefsDialog.addEventListener('click', (ev) => {
     if (ev.target === prefsDialog) prefsDialog.close();
+  });
+}
+if ($('rs-pref-busy-mode')) {
+  $('rs-pref-busy-mode').querySelectorAll('[data-busy-mode]').forEach((btn) => {
+    btn.onclick = () => setBusySendMode(btn.dataset.busyMode);
   });
 }
 if ($('rs-pref-enter-send')) {

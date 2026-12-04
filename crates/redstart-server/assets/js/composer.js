@@ -65,7 +65,7 @@ $('rs-composer-form').onsubmit = async (e) => {
   const images = state.pendingImages.slice();
   const files = state.pendingFiles.slice();
   const activeTurn = state.sessionId && (state.isGenerating || state.activeTurns.has(state.sessionId));
-  if (activeTurn) {
+  if (activeTurn && prefs.busySendMode !== 'interrupt') {
     enqueuePrompt(state.sessionId, { text, images, files });
     input.value = '';
     state.pendingImages = [];
@@ -80,14 +80,14 @@ $('rs-composer-form').onsubmit = async (e) => {
   state.pendingFiles = [];
   state.drafts.delete(state.sessionId);
   renderPendingAttachments();
-  await dispatchPrompt({ text, images, files, interrupt: false });
+  await dispatchPrompt({ text, images, files, interrupt: Boolean(activeTurn) });
 };
 
 async function dispatchPrompt({ text, images = [], files = [], interrupt = false }) {
   const input = $('rs-prompt-input');
   const ready = await ensureSessionConnectedForSend();
   if (!ready || !state.sessionId) return;
-  if (interrupt && state.isGenerating && state.ws) {
+  if (interrupt && (state.isGenerating || state.activeTurns.has(state.sessionId)) && state.ws) {
     state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: state.sessionId } }));
   }
   const blocks = images.map((img) => ({ type: 'image', mimeType: img.mimeType, data: img.data }));

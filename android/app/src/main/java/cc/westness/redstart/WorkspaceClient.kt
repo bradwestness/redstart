@@ -151,6 +151,7 @@ data class ClientStateUi(
     val activeSessionId: String?,
     val activeCwd: String?,
     val lastSessionsByAgent: Map<String, String>,
+    val busySendMode: String? = null,
 )
 
 data class ScheduledTaskUi(
@@ -670,7 +671,6 @@ object WorkspaceClient {
         }.toString()
         return postJson(wsUrl, token, "/api/meta", payload) != null
     }
-
     fun fetchClientState(wsUrl: String, token: String?): ClientStateUi? {
         val obj = getJson(wsUrl, token, "/api/state", "") ?: return null
         val byAgentObj = obj.optJSONObject("last_sessions_by_agent")
@@ -688,20 +688,22 @@ object WorkspaceClient {
             activeSessionId = obj.optString("active_session_id").takeIf { it.isNotBlank() },
             activeCwd = obj.optString("active_cwd").takeIf { it.isNotBlank() },
             lastSessionsByAgent = byAgent,
+            busySendMode = obj.optString("busy_send_mode").takeIf { it.isNotBlank() },
         )
     }
-
     fun saveClientState(
         wsUrl: String,
         token: String?,
         activeAgentId: String? = null,
         activeSessionId: String? = null,
         activeCwd: String? = null,
+        busySendMode: String? = null,
     ): Boolean {
         val payload = JSONObject().apply {
             if (!activeAgentId.isNullOrBlank()) put("active_agent_id", activeAgentId)
             if (!activeSessionId.isNullOrBlank()) put("active_session_id", activeSessionId)
             if (!activeCwd.isNullOrBlank()) put("active_cwd", activeCwd)
+            if (!busySendMode.isNullOrBlank()) put("busy_send_mode", busySendMode)
         }.toString()
         return postJson(wsUrl, token, "/api/state", payload) != null
     }
@@ -713,15 +715,12 @@ object WorkspaceClient {
             val o = arr.optJSONObject(i) ?: continue
             val sid = o.optString("session_id")
             val snip = o.optString("snippet")
-            if (sid.isNotBlank() && snip.isNotBlank()) {
-                out[sid] = snip
-            }
+            if (sid.isNotBlank() && snip.isNotBlank()) out[sid] = snip
         }
         return out
     }
 
     private fun enc(raw: String): String = URLEncoder.encode(raw, "UTF-8")
-
     private const val MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
     private const val MAX_RAW_RESPONSE_BYTES = 8 * 1024 * 1024
 

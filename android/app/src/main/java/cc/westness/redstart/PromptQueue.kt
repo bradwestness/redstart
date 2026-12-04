@@ -1,6 +1,7 @@
 package cc.westness.redstart
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,6 +29,15 @@ import androidx.compose.ui.unit.dp
 import java.util.concurrent.atomic.AtomicLong
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.PromptResourceAttachment
+import uniffi.redstart_core.RedstartException
+
+internal fun formatRedstartError(err: Throwable): String = when (err) {
+    is RedstartException.RequestFailed -> err.reason
+    is RedstartException.ConnectionFailed -> err.reason
+    is RedstartException.InvalidUrl -> err.reason
+    is RedstartException.NotConnected -> "Not connected to server"
+    else -> err.message ?: "Unknown error"
+}
 
 data class TurnStats(
     val durationMs: Long? = null,
@@ -82,6 +93,19 @@ enum class SessionFilter {
     PINNED,
     ARCHIVED,
     ALL,
+}
+
+enum class BusySendMode(val wireValue: String, val label: String) {
+    QUEUE("queue", "Queue"),
+    INTERRUPT("interrupt", "Interrupt"),
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): BusySendMode = when (raw?.trim()?.lowercase()) {
+            "interrupt" -> INTERRUPT
+            else -> QUEUE
+        }
+    }
 }
 
 data class HostProfile(
@@ -170,6 +194,96 @@ internal class PromptQueueStore {
         val item = list.removeAt(idx)
         if (list.isEmpty()) bySession.remove(sessionId)
         item to list.toList()
+    }
+}
+
+@Composable
+internal fun BusySendModeSettingRow(
+    mode: BusySendMode,
+    onModeChange: (BusySendMode) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Default.FlashOn,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Sending While Busy", style = MaterialTheme.typography.bodyLarge)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                ) {
+                    Text(
+                        text = "Synced",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(
+                text = "Queue follow-ups or interrupt immediately · synced across Web & mobile",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    BusySendMode.entries.forEach { opt ->
+                        val selected = opt == mode
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(7.dp))
+                                .clickable { if (!selected) onModeChange(opt) },
+                        ) {
+                            Text(
+                                text = opt.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier
+                                    .padding(vertical = 7.dp)
+                                    .fillMaxWidth(),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
