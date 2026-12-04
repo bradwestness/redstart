@@ -6,8 +6,12 @@ function handleWsMessage(raw) {
     if (pending) {
       state.pendingRpc.delete(msg.id);
       if (typeof applyUsageFromResult === 'function') applyUsageFromResult(msg.result);
-      if (msg.error) pending.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-      else pending.resolve(msg.result);
+      if (msg.error) {
+        const d = msg.error.data && typeof msg.error.data.details === 'string' && msg.error.data.details.trim();
+        const m = (msg.error.message || '').trim();
+        const errText = (d && (!m || /^(internal error|server error|invalid params)$/i.test(m))) ? d : (m || d || JSON.stringify(msg.error));
+        pending.reject(new Error(errText));
+      } else pending.resolve(msg.result);
     } else if (msg.result) {
       if (typeof applyUsageFromResult === 'function') applyUsageFromResult(msg.result);
       if (msg.result.stopReason) {
@@ -186,26 +190,28 @@ function handleWsMessage(raw) {
         const parsedPlan = extractPlanStepsFromObj({ entries: u.entries });
         if (parsedPlan) bgCache.planSteps = parsedPlan;
       } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-        const st = (u.status || 'in_progress').toLowerCase();
-        const label = (st === 'completed' || st === 'failed' || st === 'error')
-          ? 'Working…'
-          : `Running ${u.title ? String(u.title).slice(0, 32) : 'tool'}…`;
-        setSessionActiveTurn(sid, label, state.activeAgentId);
-        const rawObj = (u.rawInput && typeof u.rawInput === 'object') ? u.rawInput : ((u.rawOutput && typeof u.rawOutput === 'object') ? u.rawOutput : null);
+        const detail = extractToolDetail(u);
+        const rawObj = (u.rawInput && typeof u.rawInput === 'object' && Object.keys(u.rawInput).length) ? u.rawInput : ((u.rawOutput && typeof u.rawOutput === 'object' && Object.keys(u.rawOutput).length) ? u.rawOutput : null);
+        if (kind === 'tool_call_update' && !u.status && !u.title && !u.kind && !detail && !rawObj) return;
+        const bgExisting = bgCache ? bgCache.items.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId) : null;
+        if (u.status || u.title) {
+          const st = (u.status || 'in_progress').toLowerCase();
+          const titleHint = u.title || (bgExisting && bgExisting.title) || 'tool';
+          const label = (st === 'completed' || st === 'failed' || st === 'error') ? 'Working…' : `Running ${String(titleHint).slice(0, 32)}…`;
+          setSessionActiveTurn(sid, label, state.activeAgentId);
+        }
         const planFromTool = extractPlanStepsFromObj(rawObj);
         if (planFromTool && bgCache) {
           bgCache.planSteps = planFromTool;
           if (isChecklistToolTitle(u.title)) return;
         }
         if (bgCache) {
-          const detail = formatToolOutput(u.content ?? u.rawOutput ?? u.rawInput);
-          const existing = bgCache.items.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId);
-          if (existing) {
-            if (u.title) existing.title = u.title;
-            if (u.kind) existing.kind = u.kind;
-            if (u.status) existing.status = u.status;
-            if (detail) existing.detail = detail;
-            if (rawObj) existing.rawObj = rawObj;
+          if (bgExisting) {
+            if (u.title) bgExisting.title = u.title;
+            if (u.kind) bgExisting.kind = u.kind;
+            if (u.status) bgExisting.status = u.status;
+            if (detail) bgExisting.detail = detail;
+            if (rawObj) bgExisting.rawObj = rawObj;
           } else {
             bgCache.items.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', kind: u.kind || '', status: u.status || 'in_progress', detail, rawObj });
           }
@@ -257,8 +263,9 @@ function handleWsMessage(raw) {
         else applyPlanSteps(parsedPlan);
       }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-      const detail = formatToolOutput(u.content ?? u.rawOutput ?? u.rawInput);
-      const rawObj = (u.rawInput && typeof u.rawInput === 'object') ? u.rawInput : ((u.rawOutput && typeof u.rawOutput === 'object') ? u.rawOutput : null);
+      const detail = extractToolDetail(u);
+      const rawObj = (u.rawInput && typeof u.rawInput === 'object' && Object.keys(u.rawInput).length) ? u.rawInput : ((u.rawOutput && typeof u.rawOutput === 'object' && Object.keys(u.rawOutput).length) ? u.rawOutput : null);
+      if (kind === 'tool_call_update' && !u.status && !u.title && !u.kind && !detail && !rawObj) return;
       const planFromTool = extractPlanStepsFromObj(rawObj);
       if (planFromTool) {
         if (state.isReplaying) state.replayPlanSteps = planFromTool;
@@ -268,15 +275,14 @@ function handleWsMessage(raw) {
           return;
         }
       }
-      if (!state.isReplaying) {
+      const existing = targetItems.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId);
+      if (!state.isReplaying && (u.status || u.title)) {
         const st = (u.status || 'in_progress').toLowerCase();
-        const label = (st === 'completed' || st === 'failed' || st === 'error')
-          ? 'Working…'
-          : `Running ${u.title ? String(u.title).slice(0, 32) : 'tool'}…`;
+        const titleHint = u.title || (existing && existing.title) || 'tool';
+        const label = (st === 'completed' || st === 'failed' || st === 'error') ? 'Working…' : `Running ${String(titleHint).slice(0, 32)}…`;
         setLiveActivity(label);
         if (state.sessionId) setSessionActiveTurn(state.sessionId, label, state.activeAgentId);
       }
-      const existing = targetItems.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId);
       if (existing) {
         if (u.title) existing.title = u.title;
         if (u.kind) existing.kind = u.kind;

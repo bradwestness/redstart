@@ -333,8 +333,10 @@ function renderConfigPopover() {
       if (!sid || nextVal === curVal) return;
       try {
         const r = await rpcCall('session/set_config_option', { sessionId: sid, configId: id, value: nextVal });
-        if (state.sessionId === sid && r && r.configOptions) { state.configOptions = r.configOptions; renderConfigOptions(); }
-      } catch {}
+        if (state.sessionId === sid && r && r.configOptions) { state.configOptions = r.configOptions.filter(isConfigOptionAvailable); renderConfigOptions(); }
+      } catch (err) {
+        if (err && err.message) showTransientNotice(err.message);
+      }
     };
   });
 }
@@ -342,7 +344,7 @@ function renderConfigPopover() {
 function renderConfigOptions() {
   const wrap = $('rs-config-chips');
   if (!wrap) return;
-  const valid = (state.configOptions || []).filter((o) => o && o.options && o.options.length);
+  const valid = (state.configOptions || []).filter((o) => isConfigOptionAvailable(o) && o.options && o.options.length);
   const desiredIds = new Set(valid.map((o) => String(o.id)));
   if (state.openConfigId != null && !desiredIds.has(String(state.openConfigId))) {
     state.openConfigId = null;
@@ -471,13 +473,12 @@ async function refreshSessions() {
   const ws = state.ws;
   const agentId = state.activeAgentId;
   const reqSeq = ++state.refreshSessionsSeq;
-  const [listRes, metaRes] = await Promise.all([
-    rpcCall('session/list', {}).catch(() => ({ sessions: [] })),
+  const [nextList, metaRes] = await Promise.all([
+    fetchMergedAgentSessions(agentId),
     apiGet('/api/meta').catch(() => []),
   ]);
   if (reqSeq !== state.refreshSessionsSeq || state.ws !== ws || state.activeAgentId !== agentId) return;
   const prevById = new Map(state.sessions.map((s) => [s.sessionId, s]));
-  const nextList = ((listRes && listRes.sessions) || []).map(normalizeSession).filter(Boolean);
   state.meta = {};
   for (const m of metaRes || []) state.meta[m.session_id] = m;
   // Preserve newly created active session if the ACP agent hasn't persisted it to session/list yet.

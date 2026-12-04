@@ -9,11 +9,11 @@ use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
     PairingUri, PromptAudio, PromptImage, PromptResource, build_cancel_notification,
     build_close_session_request, build_fork_session_request, build_initialize_request,
-    build_list_sessions_request, build_permission_response, build_permission_response_with_answers,
-    build_ping_request, build_prompt_request_full, build_resume_session_request,
-    build_session_lifecycle_request, build_set_config_option_request, format_rpc_error,
-    parse_agent_capabilities, parse_agent_info, parse_context_usage, parse_session_list,
-    parse_stop_reason,
+    build_list_sessions_request, build_list_sessions_request_for_cwd, build_permission_response,
+    build_permission_response_with_answers, build_ping_request, build_prompt_request_full,
+    build_resume_session_request, build_session_lifecycle_request, build_set_config_option_request,
+    format_rpc_error, parse_agent_capabilities, parse_agent_info, parse_context_usage,
+    parse_session_list, parse_stop_reason,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -691,6 +691,25 @@ impl RedstartClient {
     pub async fn list_sessions_parsed(&self) -> Result<Vec<SessionInfo>, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (resp, _) = self.call_rpc(id, build_list_sessions_request(id)).await?;
+        Ok(parse_session_list(&resp)
+            .into_iter()
+            .map(|s| SessionInfo {
+                id: s.id,
+                title: s.title,
+                cwd: s.cwd,
+            })
+            .collect())
+    }
+
+    /// Lists available sessions scoped to `cwd` (used by per-workspace ACP agents such as `qwen`).
+    pub async fn list_sessions_for_cwd(
+        &self,
+        cwd: String,
+    ) -> Result<Vec<SessionInfo>, RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (resp, _) = self
+            .call_rpc(id, build_list_sessions_request_for_cwd(id, Some(&cwd)))
+            .await?;
         Ok(parse_session_list(&resp)
             .into_iter()
             .map(|s| SessionInfo {

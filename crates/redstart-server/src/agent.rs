@@ -13,7 +13,10 @@ use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 use tracing::{error, info, warn};
 
-use crate::agent_state::{EventRingBuffer, InitCache};
+use crate::agent_dialect::{
+    compact_oversized_commands_update, try_handle_unsupported_agent_request,
+};
+use crate::agent_state::{EventRingBuffer, InitCache, LiveEmptySessionCache};
 use crate::terminal::TerminalManager;
 
 const STDIN_QUEUE_CAPACITY: usize = 256;
@@ -154,22 +157,44 @@ impl ActiveTurnTracker {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 match kind {
-                    "agent_thought_chunk" => "Thinking…".clone_into(&mut entry.label),
-                    "agent_message_chunk" => "Responding…".clone_into(&mut entry.label),
-                    "tool_call" | "tool_call_update" => {
-                        let status = update
-                            .get("status")
+                    "agent_thought_chunk" => {
+                        if update
+                            .get("content")
+                            .and_then(|c| c.get("text"))
                             .and_then(Value::as_str)
-                            .unwrap_or("in_progress");
+                            .is_some_and(|t| !t.is_empty())
+                        {
+                            "Thinking…".clone_into(&mut entry.label);
+                        }
+                    }
+                    "agent_message_chunk" => {
+                        if update
+                            .get("content")
+                            .and_then(|c| c.get("text"))
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| !t.is_empty())
+                        {
+                            "Responding…".clone_into(&mut entry.label);
+                        }
+                    }
+                    "tool_call" | "tool_call_update" => {
+                        let raw_status = update.get("status").and_then(Value::as_str);
+                        let raw_title = update
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .filter(|t| !t.trim().is_empty());
+                        if kind == "tool_call_update" && raw_status.is_none() && raw_title.is_none()
+                        {
+                            return;
+                        }
+                        let status = raw_status.unwrap_or("in_progress");
                         if matches!(status, "completed" | "failed" | "error") {
                             "Working…".clone_into(&mut entry.label);
-                        } else {
-                            let title = update
-                                .get("title")
-                                .and_then(Value::as_str)
-                                .unwrap_or("tool");
+                        } else if let Some(title) = raw_title {
                             let short: String = title.chars().take(32).collect();
                             entry.label = format!("Running {short}…");
+                        } else if !entry.label.starts_with("Running ") {
+                            "Running tool…".clone_into(&mut entry.label);
                         }
                     }
                     _ => {}
@@ -367,6 +392,7 @@ pub struct AgentHandle {
     shutdown_tx: watch::Sender<bool>,
     child_gen_tx: watch::Sender<u64>,
     init_cache: InitCache,
+    live_empty: LiveEmptySessionCache,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
     indexer_tx: IndexerSlot,
@@ -382,6 +408,7 @@ impl AgentHandle {
         let (child_gen_tx, _) = watch::channel(0u64);
         let running = Arc::new(AtomicBool::new(false));
         let init_cache = InitCache::default();
+        let live_empty = LiveEmptySessionCache::default();
         let replay_ring = EventRingBuffer::default();
         let active_turns = ActiveTurnTracker::default();
         let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
@@ -393,6 +420,7 @@ impl AgentHandle {
             shutdown_tx,
             child_gen_tx: child_gen_tx.clone(),
             init_cache: init_cache.clone(),
+            live_empty: live_empty.clone(),
             replay_ring: replay_ring.clone(),
             active_turns: active_turns.clone(),
             indexer_tx: Arc::clone(&indexer_tx),
@@ -409,6 +437,7 @@ impl AgentHandle {
             shutdown_rx,
             child_gen_tx,
             init_cache,
+            live_empty,
             replay_ring,
             active_turns,
             indexer_tx,
@@ -474,6 +503,13 @@ impl AgentHandle {
         self.active_turns.try_handle_active_session_load(line)
     }
 
+    /// Short-circuits `session/load` or `session/resume` for brand-new empty sessions created
+    /// on this live child process (avoiding Qwen `-32023` `session_writer_unavailable` errors).
+    #[must_use]
+    pub fn try_handle_live_empty_session_load(&self, line: &str) -> Option<String> {
+        self.live_empty.try_handle_load_or_resume(line)
+    }
+
     /// Sends a single NDJSON-safe JSON-RPC line to the ACP child process's stdin.
     pub async fn send_line(&self, line: String) -> Result<()> {
         if line.contains('\n') || line.contains('\r') {
@@ -482,6 +518,7 @@ impl AgentHandle {
             ));
         }
         self.active_turns.observe_stdin_line(&line);
+        self.live_empty.observe_stdin_line(&line);
         emit_index(
             &self.indexer_tx,
             crate::indexer::IndexEvent::Inbound(line.clone()),
@@ -531,6 +568,7 @@ async fn supervise_agent(
     mut shutdown_rx: watch::Receiver<bool>,
     child_gen_tx: watch::Sender<u64>,
     init_cache: InitCache,
+    live_empty: LiveEmptySessionCache,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
     indexer_tx: IndexerSlot,
@@ -545,6 +583,7 @@ async fn supervise_agent(
         if is_restart {
             drain_stale_stdin(&stdin_rx).await;
             init_cache.reset();
+            live_empty.reset();
             let _ = active_turns.reset();
         }
         is_restart = true;
@@ -559,6 +598,7 @@ async fn supervise_agent(
             &running,
             &mut shutdown_rx,
             &init_cache,
+            &live_empty,
             &replay_ring,
             &active_turns,
             &terminal_mgr,
@@ -574,6 +614,7 @@ async fn supervise_agent(
         let next_gen = child_gen_tx.borrow().wrapping_add(1);
         let _ = child_gen_tx.send(next_gen);
         init_cache.reset();
+        live_empty.reset();
         let interrupted = active_turns.reset();
         if !interrupted.is_empty() {
             emit_index(
@@ -673,6 +714,7 @@ async fn run_once(
     running: &Arc<AtomicBool>,
     shutdown_rx: &mut watch::Receiver<bool>,
     init_cache: &InitCache,
+    live_empty: &LiveEmptySessionCache,
     replay_ring: &EventRingBuffer,
     active_turns: &ActiveTurnTracker,
     terminal_mgr: &TerminalManager,
@@ -725,6 +767,7 @@ async fn run_once(
 
     let stdout_sender = stdout_tx.clone();
     let stdout_init_cache = init_cache.clone();
+    let stdout_live_empty = live_empty.clone();
     let stdout_replay_ring = replay_ring.clone();
     let stdout_active_turns = active_turns.clone();
     let stdout_term_mgr = terminal_mgr.clone();
@@ -749,7 +792,13 @@ async fn run_once(
                 });
                 continue;
             }
+            if let Some(unsupported_reply) = try_handle_unsupported_agent_request(&line) {
+                let _ = stdout_stdin_tx.send(unsupported_reply).await;
+                continue;
+            }
+            let line = compact_oversized_commands_update(line);
             stdout_init_cache.observe_stdout_line(&line);
+            stdout_live_empty.observe_stdout_line(&line);
             let (finished_session_id, loading_session_id) =
                 stdout_active_turns.observe_stdout_line(&line);
             let is_loading = loading_session_id.is_some();

@@ -71,11 +71,19 @@ for line in sys.stdin:
             sessions = [{"sessionId": f"{dialect}-s1", "title": f"{dialect} Session", "cwd": "/tmp"}]
         send({"jsonrpc": "2.0", "id": req_id, "result": {"sessions": sessions}})
 
+    elif method == "session/load":
+        sid = msg["params"]["sessionId"]
+        if dialect == "qwen":
+            # Reproduce Qwen 0.28.0 rejecting session/load on brand-new empty sessions.
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32023, "message": "Session write ownership could not be verified.", "data": {"errorKind": "session_writer_unavailable"}}})
+        else:
+            send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+
     elif method == "session/new":
         sid = f"{dialect}-new-1"
         result = {"sessionId": sid}
         if dialect == "qwen":
-            # Legacy models + modes shape instead of configOptions
+            # Qwen 0.28.0 emits configOptions (including unavailable workflow_mode) alongside models/modes.
             result["models"] = {
                 "currentModelId": "qwen3-coder",
                 "availableModels": [{"modelId": "qwen3-coder", "name": "Qwen 3 Coder"}],
@@ -84,6 +92,22 @@ for line in sys.stdin:
                 "currentModeId": "default",
                 "availableModes": [{"id": "default", "name": "Default"}],
             }
+            result["configOptions"] = [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "currentValue": "qwen3-coder",
+                    "options": [{"value": "qwen3-coder", "name": "Qwen 3 Coder"}],
+                },
+                {
+                    "id": "workflow_mode",
+                    "name": "Workflow mode",
+                    "currentValue": "off",
+                    "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}],
+                    "_meta": {"qwen.workflowMode": {"available": False, "reason": "workflow_unavailable"}},
+                },
+            ]
         elif dialect == "claude":
             # Grouped ACP SessionConfigSelectGroup shape
             result["configOptions"] = [{
@@ -174,9 +198,41 @@ for line in sys.stdin:
                     "sessionId": sid,
                     "update": {
                         "sessionUpdate": "available_commands_update",
-                        "availableCommands": [{"name": "compact", "description": "Compact context"}]
+                        "availableCommands": [{"name": "compact", "description": "Compact context"}],
+                        "_meta": {"availableSkills": ["review"], "availableSkillDetails": [{"name": "review", "body": "X" * 40000}]}
                     }
                 }
+            })
+            # Empty agent_message_chunk lifecycle frame + metadata-only tool_call_update + mid-turn drain RPC
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": ""},
+                        "_meta": {"executionLifecycle": {"phase": "started"}}
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "tc-qwen-life",
+                        "_meta": {"toolLifecycle": {"phase": "started"}}
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "craft/drainMidTurnQueue",
+                "params": {"sessionId": sid}
             })
             send({
                 "jsonrpc": "2.0",
@@ -274,6 +330,20 @@ async fn run_dialect_conformance(dialect: &str) {
         .expect("new_session");
     assert_eq!(sid, format!("{dialect}-new-1"));
 
+    if dialect == "qwen" {
+        // Loading a brand-new empty Qwen session must short-circuit locally rather than hitting -32023.
+        let load_json = client
+            .load_session(sid.clone(), "/tmp".to_owned())
+            .await
+            .expect("empty qwen session/load should short-circuit");
+        assert!(load_json.contains("_redstartLiveEmpty"));
+        let scoped = client
+            .list_sessions_for_cwd("/tmp".to_owned())
+            .await
+            .expect("list_sessions_for_cwd");
+        assert_eq!(scoped.len(), 1);
+    }
+
     let _ = client
         .send_prompt(sid.clone(), "Ping".to_owned())
         .await
@@ -347,6 +417,24 @@ async fn run_dialect_conformance(dialect: &str) {
                 e,
                 RedstartEvent::AvailableCommands { commands, .. } if commands.len() == 1 && commands[0].name == "/compact"
             )));
+            assert!(
+                !captured
+                    .iter()
+                    .any(|e| matches!(e, RedstartEvent::ToolCall { tool_call_id, .. } if tool_call_id == "tc-qwen-life")),
+                "metadata-only tool_call_update should not emit ToolCall"
+            );
+            assert!(
+                !captured
+                    .iter()
+                    .any(|e| matches!(e, RedstartEvent::ConfigOptionsUpdated { options } if options.iter().any(|o| o.id == "workflow_mode"))),
+                "unavailable workflow_mode option should be filtered"
+            );
+            assert!(
+                !captured
+                    .iter()
+                    .any(|e| matches!(e, RedstartEvent::RawNotification { json } if json.contains("craft/drainMidTurnQueue"))),
+                "craft/drainMidTurnQueue should be handled by server with -32601"
+            );
             assert!(captured.iter().any(|e| matches!(
                 e,
                 RedstartEvent::PermissionRequest { request_id: 9001, questions, .. }

@@ -668,7 +668,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }.getOrNull()
                     if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
                     if (newId != null) {
-                        val sessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
+                        val sessions = AgentDialectHelpers.fetchMergedSessions(activeClient, _state.value.activeAgentId, _state.value.url, targetCwd).ifEmpty { _state.value.sessions }
                         _state.update { SessionHistoryReconciler.resetForFreshSession(it, newId, targetCwd, sessions) }
                         payload.prompt?.let { text ->
                             withContext(Dispatchers.Main) {
@@ -1137,15 +1137,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (epoch != connectionEpoch.get()) throw CancellationException()
                 nextClient.initialize()
                 if (epoch != connectionEpoch.get()) throw CancellationException()
-                val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
                 val remoteState = if (!isAutoReconnect) {
                     runCatching { WorkspaceClient.fetchClientState(trimmedUrl, _state.value.token) }.getOrNull()
                 } else {
                     null
                 }
                 if (epoch != connectionEpoch.get()) throw CancellationException()
-                applyRemoteBusySendMode(remoteState?.busySendMode)
                 val currentAgentId = _state.value.activeAgentId ?: ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl)
+                val listCwdHint = remoteState?.activeCwd?.takeIf { it.isNotBlank() } ?: _state.value.cwd
+                val sessions = AgentDialectHelpers.fetchMergedSessions(nextClient, currentAgentId, trimmedUrl, listCwdHint)
+                if (epoch != connectionEpoch.get()) throw CancellationException()
+                applyRemoteBusySendMode(remoteState?.busySendMode)
                 val remotePreferred = remoteState?.let { rs ->
                     (currentAgentId?.let { rs.lastSessionsByAgent[it] }
                         ?: rs.activeSessionId.takeIf { rs.activeAgentId == null || rs.activeAgentId == currentAgentId })
@@ -1250,7 +1252,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 if (epoch != connectionEpoch.get()) throw CancellationException()
                 val updatedSessions = mergeSessionsPreservingActive(
-                    remote = runCatching { nextClient.listSessionsParsed() }.getOrDefault(sessions),
+                    remote = AgentDialectHelpers.fetchMergedSessions(nextClient, currentAgentId, trimmedUrl, _state.value.cwd).ifEmpty { sessions },
                     existing = _state.value.sessions,
                     activeSessionId = activeSession,
                     activeCwd = _state.value.cwd,
@@ -1599,20 +1601,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val activeClient = client ?: return
         val myEpoch = connectionEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { activeClient.listSessionsParsed() }
-                .onSuccess { list ->
-                    if (myEpoch != connectionEpoch.get()) return@onSuccess
-                    _state.update { cur ->
-                        cur.copy(
-                            sessions = mergeSessionsPreservingActive(
-                                remote = list,
-                                existing = cur.sessions,
-                                activeSessionId = cur.sessionId,
-                                activeCwd = cur.cwd,
-                            ),
-                        )
-                    }
-                }
+            val s = _state.value
+            val list = AgentDialectHelpers.fetchMergedSessions(activeClient, s.activeAgentId, s.url, s.cwd)
+            if (myEpoch != connectionEpoch.get()) return@launch
+            _state.update { cur ->
+                cur.copy(
+                    sessions = mergeSessionsPreservingActive(
+                        remote = list,
+                        existing = cur.sessions,
+                        activeSessionId = cur.sessionId,
+                        activeCwd = cur.cwd,
+                    ),
+                )
+            }
         }
     }
 
@@ -1896,7 +1897,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 val id = activeClient.newSessionFull(cleanCwd, parsedAdditionalDirs(), parsedMcpServers())
                 if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
-                val remoteSessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
+                val remoteSessions = AgentDialectHelpers.fetchMergedSessions(activeClient, _state.value.activeAgentId, _state.value.url, cleanCwd).ifEmpty { _state.value.sessions }
                 val sessions = mergeSessionsPreservingActive(remoteSessions, _state.value.sessions, id, cleanCwd)
                 persistConnection(_state.value.url, _state.value.hostName, cleanCwd, _state.value.token, id)
                 _state.update { SessionHistoryReconciler.resetForFreshSession(it, id, cleanCwd, sessions) }
@@ -1920,7 +1921,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 val forkedId = activeClient.forkSession(session.id, targetCwd, parsedAdditionalDirs(), parsedMcpServers())
                 if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
-                val remoteSessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
+                val remoteSessions = AgentDialectHelpers.fetchMergedSessions(activeClient, _state.value.activeAgentId, _state.value.url, targetCwd).ifEmpty { _state.value.sessions }
                 val sessions = mergeSessionsPreservingActive(remoteSessions, _state.value.sessions, forkedId, targetCwd)
                 persistConnection(_state.value.url, _state.value.hostName, targetCwd, _state.value.token, forkedId)
                 if (session.id == prevSid) {
@@ -2322,9 +2323,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 RedstartNotifications.notifyTurnCompleted(getApplication(), sessionTitleFor(sessionId), replyText, sessionId, isStillActive)
             }
         }
-        runCatching { activeClient.listSessionsParsed() }.onSuccess { list ->
-            if (myEpoch != connectionEpoch.get()) return@onSuccess
-            _state.update { cur -> cur.copy(sessions = mergeSessionsPreservingActive(list, cur.sessions, cur.sessionId, cur.cwd)) }
+        val refreshed = AgentDialectHelpers.fetchMergedSessions(activeClient, _state.value.activeAgentId, _state.value.url, _state.value.cwd)
+        if (myEpoch == connectionEpoch.get() && refreshed.isNotEmpty()) {
+            _state.update { cur -> cur.copy(sessions = mergeSessionsPreservingActive(refreshed, cur.sessions, cur.sessionId, cur.cwd)) }
         }
         if (succeeded && _state.value.sessionId == sessionId) refreshQueueForSession(sessionId)
     }
@@ -2680,8 +2681,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (isGen) {
                     synchronized(turnToolCallIds) { turnToolCallIds.add(event.toolCallId) }
                 }
-                if (isGen && !isQuestionTool && (effectiveStatusHint == "in_progress" || effectiveStatusHint == "pending")) {
-                    updateTurnServiceStatus("Running ${effectiveTitleHint.take(24)}…")
+                val existingTool = _state.value.items.filterIsInstance<TimelineItem.Tool>().firstOrNull { it.toolCallId == event.toolCallId }
+                val nextToolActivity = AgentDialectHelpers.resolveToolCallActivity(existingTool?.title, event.title, event.status)
+                if (isGen && !isQuestionTool && nextToolActivity != null && nextToolActivity.startsWith("Running ")) {
+                    updateTurnServiceStatus(nextToolActivity)
                 }
                 mutateTimeline(
                     eventSessionId = event.sessionId,
@@ -2709,15 +2712,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         }
                     },
                     uiUpdater = { current, list ->
-                        val nextActivity = if (effectiveStatusHint == "in_progress" || effectiveStatusHint == "pending") {
-                            "Running ${effectiveTitleHint.take(24)}…"
-                        } else {
-                            "Working…"
-                        }
                         current.copy(
                             items = list,
                             isGenerating = true,
-                            activityLabel = nextActivity,
+                            activityLabel = nextToolActivity ?: current.activityLabel,
                         )
                     },
                 )

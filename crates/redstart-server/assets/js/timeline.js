@@ -10,7 +10,7 @@ function timelineItemKeyAndSig(item, idx, lastUserIdx) {
     return [k, `${item.status || ''}:${(item.title || '').length}:${(item.detail || '').length}:${qAns ? 1 : 0}:${item.rawObj ? 1 : 0}`];
   }
   if (item.type === 'permission') {
-    return [`p:${item.requestId || idx}`, `${item.resolved || ''}:${(item.options || []).length}`];
+    return [`p:${item.requestId ?? idx}`, `${item.resolved || ''}:${(item.options || []).length}`];
   }
   const th = item.thought || '';
   const bd = item.body || '';

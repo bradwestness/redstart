@@ -244,17 +244,21 @@ async fn index_live_session_update(db: &ServerDb, val: &Value) {
         return;
     }
     if let Some((sid, thought)) = parse_session_thought_delta(val) {
-        let _ = db
-            .append_session_message(&sid, "agent", &thought, "", false)
-            .await;
+        if !thought.is_empty() {
+            let _ = db
+                .append_session_message(&sid, "agent", &thought, "", false)
+                .await;
+        }
         return;
     }
     if let Some((sid, text)) = parse_session_text_delta(val) {
-        let _ = db
-            .append_session_message(&sid, "agent", "", &text, false)
-            .await;
-        if text.trim().len() >= 4 {
-            let _ = db.index_turn(&sid, "Agent", &text).await;
+        if !text.is_empty() {
+            let _ = db
+                .append_session_message(&sid, "agent", "", &text, false)
+                .await;
+            if text.trim().len() >= 4 {
+                let _ = db.index_turn(&sid, "Agent", &text).await;
+            }
         }
         return;
     }

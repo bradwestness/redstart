@@ -145,6 +145,8 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
         emit(RedstartEvent::SessionInfoUpdated { session_id, title });
     } else if let Some(usage) = parse_context_usage(value) {
         emit(usage_to_event(usage));
+    } else if is_metadata_only_tool_update(value) {
+        // Ignore Qwen `_meta.toolLifecycle`-only `tool_call_update` pings without polluting RawNotification.
     } else {
         let opts = map_config_options(value);
         if opts.is_empty() {
@@ -155,6 +157,16 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
             emit(RedstartEvent::ConfigOptionsUpdated { options: opts });
         }
     }
+}
+
+fn is_metadata_only_tool_update(value: &Value) -> bool {
+    value.get("method").and_then(Value::as_str) == Some("session/update")
+        && value
+            .get("params")
+            .and_then(|p| p.get("update"))
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(Value::as_str)
+            == Some("tool_call_update")
 }
 
 pub(crate) fn map_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerSpec> {

@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_dialect;
 pub mod agent_discovery;
 pub mod agent_state;
 pub mod config;

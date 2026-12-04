@@ -338,6 +338,7 @@ function formatToolOutput(raw) {
     return raw;
   }
   if (Array.isArray(raw)) {
+    if (!raw.length) return '';
     const diffs = raw.filter((c) => c && c.type === 'diff').map((c) => {
       const p = c.path || 'file';
       const oldLines = String(c.oldText || '').split('\n').slice(0, 20).map((l) => `-${l}`);
@@ -349,6 +350,7 @@ function formatToolOutput(raw) {
     if (texts.length) return formatToolOutput(texts.join('\n'));
   }
   if (typeof raw === 'object') {
+    if (!Array.isArray(raw) && !Object.keys(raw).length) return '';
     if (typeof raw.output === 'string') return formatToolOutput(raw.output);
     if (typeof raw.stdout === 'string' || typeof raw.stderr === 'string') {
       return [raw.stdout, raw.stderr].filter(Boolean).join('\n');
@@ -357,6 +359,15 @@ function formatToolOutput(raw) {
     return formatJsonAsKv(raw);
   }
   return String(raw);
+}
+
+function extractToolDetail(u) {
+  if (!u || typeof u !== 'object') return '';
+  for (const cand of [u.content, u.rawOutput, u.rawInput]) {
+    const out = formatToolOutput(cand);
+    if (out && out.trim()) return out;
+  }
+  return '';
 }
 
 function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel) {

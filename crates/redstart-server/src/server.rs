@@ -20,6 +20,7 @@ use tokio::sync::{OnceCell, broadcast};
 use tracing::{debug, info, warn};
 
 use crate::agent::{ActiveTurnInfo, AgentHandle};
+use crate::agent_dialect::canonicalize_session_cwd;
 use crate::db::{PersistedSessionEvent, ServerDb, UpsertScheduledTask};
 use crate::git_graph::{git_commit_diff, git_history_graph};
 use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, handle_mcp_request};
@@ -1326,9 +1327,10 @@ async fn handle_socket(
             inbound = ws_rx.next() => {
                 match inbound {
                     Some(Ok(Message::Text(text))) => {
-                        let Some(line) = normalize_inbound_message(text.as_str()) else {
+                        let Some(raw_line) = normalize_inbound_message(text.as_str()) else {
                             continue;
                         };
+                        let line = canonicalize_session_cwd(raw_line);
                         if let Some(pong) = try_handle_ping(&line) {
                             debug!("Handled ACP $/ping locally");
                             if ws_tx.send(Message::Text(pong.into())).await.is_err() {
@@ -1350,6 +1352,21 @@ async fn handle_socket(
                             );
                             if ws_tx
                                 .send(Message::Text(active_load_resp.into()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+                        if let Some(empty_load_resp) =
+                            agent.try_handle_live_empty_session_load(&line)
+                        {
+                            info!(
+                                "Short-circuited session/load for live empty session"
+                            );
+                            if ws_tx
+                                .send(Message::Text(empty_load_resp.into()))
                                 .await
                                 .is_err()
                             {

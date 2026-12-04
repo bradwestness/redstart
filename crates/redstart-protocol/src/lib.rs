@@ -1,5 +1,7 @@
+mod pairing;
 mod usage;
 
+pub use pairing::PairingUri;
 pub use usage::{ContextUsage, parse_context_usage};
 
 use serde::{Deserialize, Serialize};
@@ -112,140 +114,6 @@ pub struct PermissionPrompt {
     pub questions: Vec<UserQuestion>,
 }
 
-/// Pairing payload encoded in `redstart://connect?...` QR codes and deep links.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairingUri {
-    pub url: String,
-    pub name: Option<String>,
-    pub cwd: Option<String>,
-    pub token: Option<String>,
-}
-
-impl std::fmt::Debug for PairingUri {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PairingUri")
-            .field("url", &self.url)
-            .field("name", &self.name)
-            .field("cwd", &self.cwd)
-            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
-            .finish()
-    }
-}
-
-impl PairingUri {
-    /// Serializes this pairing config as a `redstart://connect?...` URI.
-    #[must_use]
-    pub fn to_uri_string(&self) -> String {
-        let mut params = vec![format!("url={}", percent_encode(&self.url))];
-        if let Some(name) = &self.name
-            && !name.is_empty()
-        {
-            params.push(format!("name={}", percent_encode(name)));
-        }
-        if let Some(cwd) = &self.cwd
-            && !cwd.is_empty()
-        {
-            params.push(format!("cwd={}", percent_encode(cwd)));
-        }
-        if let Some(token) = &self.token
-            && !token.is_empty()
-        {
-            params.push(format!("token={}", percent_encode(token)));
-        }
-        format!("redstart://connect?{}", params.join("&"))
-    }
-
-    /// Parses a `redstart://connect?...` URI back into a `PairingUri`.
-    #[must_use]
-    pub fn parse_uri(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
-        let rest = without_fragment.strip_prefix("redstart://connect?")?;
-        let mut url = None;
-        let mut name = None;
-        let mut cwd = None;
-        let mut token = None;
-
-        for pair in rest.split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let (k, v) = pair.split_once('=')?;
-            let decoded = percent_decode(v)?;
-            let non_empty = if decoded.is_empty() {
-                None
-            } else {
-                Some(decoded)
-            };
-            match k {
-                "url" => url = non_empty,
-                "name" => name = non_empty,
-                "cwd" => cwd = non_empty,
-                "token" => token = non_empty,
-                _ => {}
-            }
-        }
-
-        let url = url.filter(|u| {
-            let lower = u.to_ascii_lowercase();
-            (lower.starts_with("wss://") || lower.starts_with("ws://"))
-                && !u.chars().any(char::is_control)
-        })?;
-        Some(Self {
-            url,
-            name,
-            cwd,
-            token,
-        })
-    }
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' => {
-                if i + 2 >= bytes.len() {
-                    return None;
-                }
-                let hi = hex_val(bytes[i + 1])?;
-                let lo = hex_val(bytes[i + 2])?;
-                out.push((hi << 4) | lo);
-                i += 3;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
 /// Builds a JSON-RPC 2.0 `initialize` request for ACP protocol version 1.
 #[must_use]
 pub fn build_initialize_request(id: u64, client_name: &str, client_version: &str) -> String {
@@ -354,11 +222,22 @@ pub fn build_close_session_request(id: u64, session_id: &str) -> String {
 /// Builds a JSON-RPC 2.0 `session/list` request.
 #[must_use]
 pub fn build_list_sessions_request(id: u64) -> String {
+    build_list_sessions_request_for_cwd(id, None)
+}
+
+/// Builds a JSON-RPC 2.0 `session/list` request optionally scoped to `cwd`
+/// (needed by per-workspace ACP agents such as `qwen --acp`).
+#[must_use]
+pub fn build_list_sessions_request_for_cwd(id: u64, cwd: Option<&str>) -> String {
+    let params = match cwd.map(str::trim).filter(|s| !s.is_empty() && *s != ".") {
+        Some(dir) => json!({ "cwd": dir }),
+        None => json!({}),
+    };
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/list",
-        "params": {}
+        "params": params
     })
     .to_string()
 }
@@ -750,11 +629,28 @@ pub fn format_rpc_error(err: &Value) -> String {
             None => "Method not supported by this agent".to_owned(),
         };
     }
+    let details = err
+        .get("data")
+        .and_then(|d| d.get("details"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if let Some(msg) = err.get("message").and_then(Value::as_str) {
         let cleaned = msg.replace("\\\"", "\"").trim().to_owned();
+        if let Some(detail) = details
+            && (cleaned.is_empty()
+                || cleaned.eq_ignore_ascii_case("internal error")
+                || cleaned.eq_ignore_ascii_case("server error")
+                || cleaned.eq_ignore_ascii_case("invalid params"))
+        {
+            return detail.to_owned();
+        }
         if !cleaned.is_empty() {
             return cleaned;
         }
+    }
+    if let Some(detail) = details {
+        return detail.to_owned();
     }
     err.to_string()
 }
@@ -838,6 +734,16 @@ pub fn parse_tool_call_update(notification: &Value) -> Option<ToolCallUpdate> {
         .unwrap_or(if is_partial_update { "" } else { "in_progress" })
         .to_owned();
     let detail = extract_tool_detail(update);
+    // Ignore metadata-only partial `tool_call_update` pings (e.g. Qwen's `_meta.toolLifecycle`)
+    // that carry no title, kind, status, or content/raw payload.
+    if is_partial_update
+        && title.is_empty()
+        && kind.is_none()
+        && status.is_empty()
+        && detail.is_none()
+    {
+        return None;
+    }
     Some(ToolCallUpdate {
         session_id,
         tool_call_id,
@@ -1293,6 +1199,7 @@ pub fn parse_config_options(payload: &Value) -> Vec<SessionConfigOption> {
     if let Some(arr) = container.get("configOptions").and_then(Value::as_array) {
         let parsed: Vec<SessionConfigOption> = arr
             .iter()
+            .filter(|item| is_config_option_available(item))
             .filter_map(|item| {
                 let id = item.get("id")?.as_str()?.to_owned();
                 let name = item.get("name")?.as_str()?.to_owned();
@@ -1320,6 +1227,15 @@ pub fn parse_config_options(payload: &Value) -> Vec<SessionConfigOption> {
     }
 
     parse_legacy_models_and_modes(container)
+}
+
+fn is_config_option_available(item: &Value) -> bool {
+    let Some(meta) = item.get("_meta").and_then(Value::as_object) else {
+        return true;
+    };
+    !meta
+        .values()
+        .any(|v| v.get("available").and_then(Value::as_bool) == Some(false))
 }
 
 fn parse_config_choices(opts: &[Value]) -> Vec<ConfigChoice> {
@@ -1889,5 +1805,59 @@ mod tests {
         assert_eq!(cmds.len(), 2);
         assert_eq!(cmds[0].name, "/compact");
         assert_eq!(cmds[1].name, "/plan");
+    }
+
+    #[test]
+    fn qwen_dialect_filters_unavailable_config_options_and_lifecycle_pings() {
+        let req = build_list_sessions_request_for_cwd(9, Some("/var/home/user/repo"));
+        let req_v: Value = serde_json::from_str(&req).expect("valid json");
+        assert_eq!(req_v["params"]["cwd"], "/var/home/user/repo");
+
+        let cfg_payload = json!({
+            "result": {
+                "configOptions": [
+                    {
+                        "id": "mode",
+                        "name": "Mode",
+                        "currentValue": "auto",
+                        "options": [{"value": "auto", "name": "Auto"}]
+                    },
+                    {
+                        "id": "workflow_mode",
+                        "name": "Workflow mode",
+                        "currentValue": "off",
+                        "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}],
+                        "_meta": {"qwen.workflowMode": {"available": false, "reason": "workflow_unavailable"}}
+                    }
+                ]
+            }
+        });
+        let parsed_opts = parse_config_options(&cfg_payload);
+        assert_eq!(parsed_opts.len(), 1);
+        assert_eq!(parsed_opts[0].id, "mode");
+
+        let lifecycle_ping = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-qwen",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-qwen-1",
+                    "_meta": {"toolLifecycle": {"phase": "started"}}
+                }
+            }
+        });
+        assert!(parse_tool_call_update(&lifecycle_ping).is_none());
+
+        let internal_err = json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": {"details": "Workflow mode is unavailable in this session"}
+        });
+        assert_eq!(
+            format_rpc_error(&internal_err),
+            "Workflow mode is unavailable in this session"
+        );
     }
 }
