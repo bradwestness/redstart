@@ -1,14 +1,12 @@
 [Unit]
 Description=Redstart ACP host server and Web UI
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h
 Environment=RUST_LOG=info
 EnvironmentFile=-%h/.config/redstart/server.env
-ExecStart=%h/.cargo/bin/redstart-server --bind 127.0.0.1:9123 --cwd %h
+ExecStart="%h/.cargo/bin/redstart-server" --bind 127.0.0.1:9123
 Restart=always
 RestartSec=3
 

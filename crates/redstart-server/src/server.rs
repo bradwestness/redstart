@@ -30,7 +30,9 @@ use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, han
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
 use crate::scheduler::{SchedulerHandle, compute_next_run};
-use crate::web_auth::{extract_session_cookie, serve_web_ui_with_auth};
+use crate::web_auth::{
+    csrf_origin_guard, hardened_constant_time_eq, has_valid_session_cookie, serve_web_ui_with_auth,
+};
 use crate::web_routes;
 use crate::workspace::{
     collect_host_stats, git_file_diff, git_status_summary, list_host_directories,
@@ -211,6 +213,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/favicon.ico", get(favicon_handler))
         .route("/{agent}", get(ws_named_handler))
         .merge(web_routes::routes())
+        .layer(axum::middleware::from_fn(csrf_origin_guard))
         .with_state(router_state)
 }
 
@@ -1119,14 +1122,7 @@ fn is_allowed_ws_origin(headers: &HeaderMap) -> bool {
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    hardened_constant_time_eq(a, b)
 }
 
 pub(crate) fn is_authorized(
@@ -1147,9 +1143,7 @@ pub(crate) fn is_authorized(
         return true;
     }
 
-    if let Some(cookie_token) = extract_session_cookie(headers)
-        && constant_time_eq(cookie_token.as_bytes(), expected.as_bytes())
-    {
+    if has_valid_session_cookie(headers, expected) {
         return true;
     }
 

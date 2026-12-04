@@ -3,73 +3,36 @@ use std::collections::HashMap;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Markup, html};
+use tracing::warn;
 
 use crate::server::{RouterState, constant_time_eq, is_authorized};
 use crate::web::render_web_ui;
 use crate::web_assets;
+pub use crate::web_session::{
+    SESSION_COOKIE_NAME, build_clear_cookie, build_session_cookie, extract_session_cookies,
+    hardened_constant_time_eq, has_valid_session_cookie, mint_session_cookie_value,
+    revoke_all_sessions, verify_session_cookie_value,
+};
+pub(crate) use crate::web_session::{
+    csrf_origin_guard, is_login_rate_limited, record_failed_login,
+};
 
-pub const SESSION_COOKIE_NAME: &str = "redstart_session";
-const SESSION_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
-
-/// Extracts the `redstart_session` cookie value from HTTP request headers.
-#[must_use]
-pub fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
-    for raw in headers.get_all(header::COOKIE) {
-        let Ok(header_str) = raw.to_str() else {
-            continue;
-        };
-        for pair in header_str.split(';') {
-            let trimmed = pair.trim();
-            if let Some(val) = trimmed.strip_prefix(SESSION_COOKIE_NAME)
-                && let Some(val) = val.strip_prefix('=')
-                && !val.is_empty()
-            {
-                return Some(val);
-            }
-        }
-    }
-    None
-}
-
-fn should_set_secure_cookie(headers: &HeaderMap) -> bool {
-    if headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|proto| proto.eq_ignore_ascii_case("https"))
-    {
-        return true;
-    }
-    headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|host| {
-            let host_only = host.split(':').next().unwrap_or(host);
-            host_only.ends_with(".ts.net")
-        })
-}
-
-/// Builds a `Set-Cookie` header value storing the validated bearer token in an `HttpOnly` cookie.
-#[must_use]
-pub fn build_session_cookie(token: &str, headers: &HeaderMap) -> String {
-    let secure = if should_set_secure_cookie(headers) {
-        "; Secure"
-    } else {
-        ""
-    };
-    format!(
-        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE_SECS}{secure}"
-    )
-}
-
-/// Builds a `Set-Cookie` header value clearing the session cookie.
-#[must_use]
-pub fn build_clear_cookie(headers: &HeaderMap) -> String {
-    let secure = if should_set_secure_cookie(headers) {
-        "; Secure"
-    } else {
-        ""
-    };
-    format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}")
+/// Applies consistent anti-clickjacking, referrer, MIME-sniffing, and cache headers to auth/UI responses.
+pub(crate) fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'; form-action 'self'"),
+    );
 }
 
 /// Renders the branded Redstart Unlock screen when token auth is enabled and the browser is not yet
@@ -98,7 +61,7 @@ pub fn render_unlock_page(host_name: &str, base_prefix: &str, error: Option<&str
                         h2 style="margin:0.25rem 0 0;font-size:1.25rem;" { "Unlock Redstart" }
                         div class="rs-muted rs-mono" style="font-size:0.8rem;" { (host_name) }
                         p class="rs-muted" style="margin:0.25rem 0 0;font-size:0.82rem;" {
-                            "Enter your server access token to sign in. Your session is stored in an HttpOnly cookie."
+                            "Enter your server access token to sign in. Your session is stored in an HttpOnly signed cookie."
                         }
                     }
                     @if let Some(msg) = error {
@@ -154,80 +117,36 @@ pub(crate) fn serve_web_ui_with_auth(
         .as_ref()
         .and_then(|p| p.cwd.as_deref())
         .unwrap_or(".");
+    let public_url = state.app.pairing.as_ref().map(|p| p.url.as_str());
 
     if let Some(expected) = state.app.token.as_deref() {
-        // Exchange `?token=<valid>` into an HttpOnly cookie and strip it from the browser URL bar.
         if let Some(provided) = query.get("token")
-            && constant_time_eq(provided.as_bytes(), expected.as_bytes())
+            && !is_login_rate_limited()
         {
-            let cookie = build_session_cookie(expected, headers);
-            let mut resp = StatusCode::SEE_OTHER.into_response();
-            if let Ok(loc) = HeaderValue::from_str(clean_redirect_path) {
-                resp.headers_mut().insert(header::LOCATION, loc);
+            if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+                let cookie = build_session_cookie(expected, headers, base_prefix, public_url);
+                let mut resp = StatusCode::SEE_OTHER.into_response();
+                if let Ok(loc) = HeaderValue::from_str(clean_redirect_path) {
+                    resp.headers_mut().insert(header::LOCATION, loc);
+                }
+                if let Ok(ck) = HeaderValue::from_str(&cookie) {
+                    resp.headers_mut().insert(header::SET_COOKIE, ck);
+                }
+                apply_security_headers(resp.headers_mut());
+                return resp;
             }
-            if let Ok(ck) = HeaderValue::from_str(&cookie) {
-                resp.headers_mut().insert(header::SET_COOKIE, ck);
-            }
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return resp;
+            record_failed_login();
+            warn!("Rejected invalid ?token= unlock attempt");
         }
 
         if !is_authorized(Some(expected), headers, query) {
-            return (
-                [
-                    (header::CACHE_CONTROL, "no-store"),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                    (header::X_FRAME_OPTIONS, "DENY"),
-                    (header::REFERRER_POLICY, "no-referrer"),
-                ],
-                render_unlock_page(host_name, base_prefix, None),
-            )
-                .into_response();
+            let mut resp = render_unlock_page(host_name, base_prefix, None).into_response();
+            apply_security_headers(resp.headers_mut());
+            return resp;
         }
     }
 
-    (
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::X_FRAME_OPTIONS, "DENY"),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        render_web_ui(host_name, default_cwd, base_prefix),
-    )
-        .into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extracts_session_cookie_from_cookie_header() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::COOKIE,
-            HeaderValue::from_static("theme=dark; redstart_session=abc123; foo=bar"),
-        );
-        assert_eq!(extract_session_cookie(&headers), Some("abc123"));
-    }
-
-    #[test]
-    fn adds_secure_flag_for_https_and_tailscale_hosts() {
-        let mut ts_headers = HeaderMap::new();
-        ts_headers.insert(
-            header::HOST,
-            HeaderValue::from_static("box.tailnet.ts.net:8444"),
-        );
-        let cookie = build_session_cookie("tok", &ts_headers);
-        assert!(cookie.contains("HttpOnly"));
-        assert!(cookie.contains("SameSite=Strict"));
-        assert!(cookie.contains("; Secure"));
-
-        let mut local_headers = HeaderMap::new();
-        local_headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:9123"));
-        let local_cookie = build_session_cookie("tok", &local_headers);
-        assert!(!local_cookie.contains("; Secure"));
-    }
+    let mut resp = render_web_ui(host_name, default_cwd, base_prefix).into_response();
+    apply_security_headers(resp.headers_mut());
+    resp
 }

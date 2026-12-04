@@ -1,24 +1,28 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use redstart_server::config::{PairArgs, ProbeArgs, ServerCommand, ServerConfig};
+use redstart_server::config::{
+    PairArgs, ProbeArgs, ServerCommand, ServerConfig, normalized_command_stem,
+};
+use redstart_server::env_file::{derive_web_url, read_saved_env_value, write_private_file};
 use redstart_server::mdns::MdnsAdvertiser;
 use redstart_server::pairing::{
-    render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri, resolve_pairing_uri_with_port,
+    render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri_with_port,
 };
 use redstart_server::probe::probe_agent_spec;
 use redstart_server::registry::{AgentRegistry, AgentSpec, discover_local_agents};
 use redstart_server::server::{AppState, build_router};
-use redstart_server::setup::{read_saved_env_value, run_setup};
+use redstart_server::setup::run_setup;
 use tokio::net::TcpListener;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config = ServerConfig::parse();
+    let mut config = ServerConfig::parse();
 
     match config.subcommand {
         Some(ServerCommand::Setup(setup_args)) => return run_setup(&setup_args),
@@ -39,24 +43,33 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    config.apply_env_file_fallbacks()?;
+
+    if std::env::args().any(|a| a == "--token" || a.starts_with("--token=")) {
+        warn!(
+            "Passing --token on the command line exposes secrets in process listings; prefer REDSTART_TOKEN or server.env"
+        );
+    }
+
+    let effective_bind = config.effective_bind();
     let effective_args = config.effective_args();
     let effective_token = config.effective_token();
 
-    if !config.bind.ip().is_loopback() && effective_token.is_none() {
+    if !effective_bind.ip().is_loopback() && effective_token.is_none() {
         warn!(
-            bind = %config.bind,
+            bind = %effective_bind,
             "Binding to a non-loopback address without REDSTART_TOKEN/--token exposes full agent access without authentication!"
         );
     }
 
-    let listener = TcpListener::bind(config.bind)
+    let listener = TcpListener::bind(effective_bind)
         .await
-        .with_context(|| format!("failed to bind to {}", config.bind))?;
-    let bound_addr = listener.local_addr().unwrap_or(config.bind);
+        .with_context(|| format!("failed to bind to {effective_bind}"))?;
+    let bound_addr = listener.local_addr().unwrap_or(effective_bind);
 
     let cwd_string = config.cwd.as_ref().map(|p| p.display().to_string());
     let pairing = resolve_pairing_uri_with_port(
-        None,
+        config.effective_public_url(),
         None,
         cwd_string,
         effective_token.clone(),
@@ -116,12 +129,8 @@ fn build_agent_specs(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let raw_bin = std::path::Path::new(cmd)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("agent")
-            .to_ascii_lowercase();
-        let (primary_id, primary_label) = match raw_bin.as_str() {
+        let stem = normalized_command_stem(cmd);
+        let (primary_id, primary_label) = match stem.as_str() {
             "agy" => ("agy".to_owned(), "Antigravity".to_owned()),
             "qwen" => ("qwen".to_owned(), "Qwen Code".to_owned()),
             "claude-code-acp" => ("claude".to_owned(), "Claude Code".to_owned()),
@@ -249,6 +258,7 @@ async fn run_probe(args: &ProbeArgs, cwd: Option<&std::path::PathBuf>) -> Result
 }
 
 fn run_pair(args: PairArgs) -> Result<()> {
+    let url_overridden = args.url.is_some();
     let url = args
         .url
         .or_else(|| read_saved_env_value("REDSTART_PUBLIC_URL"));
@@ -256,7 +266,11 @@ fn run_pair(args: PairArgs) -> Result<()> {
     let token = args
         .token
         .or_else(|| read_saved_env_value("REDSTART_TOKEN"));
-    let pairing = resolve_pairing_uri(url, args.name, cwd, token.clone(), &args.path);
+    let fallback_port = read_saved_env_value("REDSTART_BIND")
+        .and_then(|raw| raw.parse::<SocketAddr>().ok())
+        .map_or(9123, |addr| addr.port());
+    let pairing =
+        resolve_pairing_uri_with_port(url, args.name, cwd, token, &args.path, fallback_port);
     let uri = pairing.to_uri_string();
 
     if let Some(svg_path) = args.svg {
@@ -274,13 +288,16 @@ fn run_pair(args: PairArgs) -> Result<()> {
     if let Some(cwd) = &pairing.cwd {
         println!("Workspace   : {cwd}");
     }
-    if let Some(tok) = token {
-        let web_url = pairing
-            .url
-            .replacen("wss://", "https://", 1)
-            .replacen("ws://", "http://", 1);
-        let base_web = web_url.strip_suffix("/acp").unwrap_or(&web_url);
-        println!("Web Unlock  : {base_web}/?token={tok}");
+    let saved_web = if url_overridden {
+        None
+    } else {
+        read_saved_env_value("REDSTART_WEB_URL")
+    };
+    let web_url = derive_web_url(&pairing.url, saved_web.as_deref());
+    println!("Web UI      : {web_url}");
+    if let Some(tok) = pairing.token.as_deref() {
+        let sep = if web_url.contains('?') { '&' } else { '?' };
+        println!("Web Unlock  : {web_url}{sep}token={tok}");
     }
     Ok(())
 }
@@ -307,17 +324,4 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     info!("Shutdown signal received");
-}
-
-fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path)?;
-    file.write_all(contents)
 }

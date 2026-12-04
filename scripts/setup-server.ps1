@@ -4,7 +4,7 @@
   Interactive Redstart server bootstrap script for Windows.
 .DESCRIPTION
   - Offers to install Rust (rustup) via winget or rustup-init.exe if `cargo` is missing
-  - Builds & installs `redstart-server.exe` if missing (or with -Rebuild)
+  - Builds & installs `redstart-server.exe` if missing, outdated, or with -Rebuild
   - Runs `redstart-server.exe setup` (agent discovery, 256-bit token, Tailscale HTTPS,
     Windows logon Scheduled Task, and QR pairing)
 #>
@@ -12,19 +12,67 @@
 param(
     [switch]$Rebuild,
     [switch]$NonInteractive,
+    [switch]$Help,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$SetupArgs
 )
 
 $ErrorActionPreference = "Stop"
-$RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$CargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-if (Test-Path $CargoBin) {
-    $env:PATH = "$CargoBin;$env:PATH"
+
+function Show-Usage {
+    Write-Host @"
+Usage: .\scripts\setup-server.ps1 [OPTIONS] [SETUP_ARGS...]
+
+Bootstrap options:
+  -Rebuild / --rebuild                Force rebuilding and reinstalling redstart-server
+  -NonInteractive / --non-interactive Accept recommended defaults without prompts
+  -Help / -h / --help                 Show this help message
+
+Any additional flags (e.g. --port, --https-port, --cwd, --no-tailscale, --no-service,
+--tailscale-mode, --rotate-token, --no-auth, --print-token) are forwarded to
+``redstart-server.exe setup``.
+"@
 }
 
+$filteredArgs = @()
+if ($SetupArgs) {
+    foreach ($arg in $SetupArgs) {
+        switch ($arg) {
+            "-h"                { $Help = $true }
+            "--help"            { $Help = $true }
+            "--rebuild"         { $Rebuild = $true }
+            "--non-interactive" { $NonInteractive = $true }
+            default             { $filteredArgs += $arg }
+        }
+    }
+}
+
+if ($Help) {
+    Show-Usage
+    exit 0
+}
+
+$RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$CargoBin = Join-Path $CargoHome "bin"
+
+function Add-CargoBinToPath {
+    if ($env:PATH -notlike "*$CargoBin*") {
+        $env:PATH = "$CargoBin;$env:PATH"
+    }
+}
+
+function Refresh-ProcessPath {
+    $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user = [Environment]::GetEnvironmentVariable("Path", "User")
+    $combined = @($CargoBin, $user, $machine) | Where-Object { $_ }
+    $env:PATH = ($combined -join ";")
+}
+
+Add-CargoBinToPath
+
 function Ensure-Rust {
-    if (Get-Command cargo -ErrorAction SilentlyContinue) {
+    if (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue) {
         return
     }
     Write-Host "Rust toolchain (cargo) was not found on PATH." -ForegroundColor Yellow
@@ -35,32 +83,109 @@ function Ensure-Rust {
             exit 1
         }
     }
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
+    if (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue) {
         Write-Host "Installing Rustup via winget..."
-        winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements
+        & winget.exe install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "winget failed installing Rustlang.Rustup (exit code $LASTEXITCODE)."
+            exit $LASTEXITCODE
+        }
+        Refresh-ProcessPath
     } else {
-        $installer = Join-Path $env:TEMP "rustup-init.exe"
-        Write-Host "Downloading rustup-init.exe from https://win.rustup.rs/x86_64..."
-        Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $installer
-        & $installer -y
-        Remove-Item -Force $installer -ErrorAction SilentlyContinue
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
+        $url = "https://win.rustup.rs/$arch"
+        $tmpDir = Join-Path $env:TEMP ("redstart-rustup-" + [IO.Path]::GetRandomFileName())
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        $installer = Join-Path $tmpDir "rustup-init.exe"
+        try {
+            Write-Host "Downloading rustup-init.exe from $url..."
+            Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+            $sig = Get-AuthenticodeSignature -FilePath $installer
+            if ($sig.Status -ne "Valid") {
+                Write-Error "Refusing to run rustup-init.exe: Authenticode signature status is $($sig.Status)."
+                exit 1
+            }
+            & $installer -y
+            if ($LASTEXITCODE -ne 0) {
+                Write-Error "rustup-init.exe failed (exit code $LASTEXITCODE)."
+                exit $LASTEXITCODE
+            }
+        } finally {
+            Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+        }
+        Refresh-ProcessPath
     }
-    $env:PATH = "$CargoBin;$env:PATH"
-    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    if (-not (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue)) {
         Write-Host "Rust was installed, but cargo is not yet on this shell's PATH. Open a new PowerShell window and re-run this script." -ForegroundColor Yellow
         exit 1
     }
 }
 
-$serverExe = Get-Command redstart-server -ErrorAction SilentlyContinue
-if ($Rebuild -or -not $serverExe) {
+function Get-WorkspaceVersion {
+    $cargoToml = Join-Path $RootDir "Cargo.toml"
+    if (Test-Path $cargoToml) {
+        $match = Select-String -Path $cargoToml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($match) {
+            return $match.Matches[0].Groups[1].Value
+        }
+    }
+    return $null
+}
+
+function Resolve-ServerExe {
+    $candidate = Join-Path $CargoBin "redstart-server.exe"
+    if (Test-Path $candidate) {
+        return $candidate
+    }
+    $cmd = Get-Command redstart-server.exe -CommandType Application -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+    return $null
+}
+
+function Test-NeedsBuild {
+    if ($Rebuild) { return $true }
+    $exe = Resolve-ServerExe
+    if (-not $exe) { return $true }
+    & $exe setup --help *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Installed redstart-server.exe predates the setup wizard; rebuilding..." -ForegroundColor Yellow
+        return $true
+    }
+    $repoVer = Get-WorkspaceVersion
+    $installedOut = (& $exe --version 2>$null)
+    if ($repoVer -and $installedOut) {
+        $parts = ($installedOut -split '\s+')
+        if ($parts.Length -ge 2 -and $parts[1] -ne $repoVer) {
+            Write-Host "Installed redstart-server.exe ($($parts[1])) differs from repo ($repoVer); rebuilding..." -ForegroundColor Yellow
+            return $true
+        }
+    }
+    return $false
+}
+
+if (Test-NeedsBuild) {
     Ensure-Rust
     $cratePath = Join-Path $RootDir "crates\redstart-server"
     Write-Host "Building and installing redstart-server from $cratePath..."
-    cargo install --path $cratePath --force
+    & cargo.exe install --path $cratePath --locked --force
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "cargo install failed (exit code $LASTEXITCODE)."
+        exit $LASTEXITCODE
+    }
+    Add-CargoBinToPath
+}
+
+$serverExe = Resolve-ServerExe
+if (-not $serverExe) {
+    Write-Error "redstart-server.exe was not found after installation."
+    exit 1
 }
 
 $forward = @()
 if ($NonInteractive) { $forward += "--non-interactive" }
-if ($SetupArgs) { $forward += $SetupArgs }
-& redstart-server setup @forward
+if ($filteredArgs.Count -gt 0) { $forward += $filteredArgs }
+& $serverExe setup @forward
+exit $LASTEXITCODE

@@ -82,7 +82,7 @@ If you prefer manual step-by-step installation, continue below.
 Install directly from GitHub:
 
 ```bash
-cargo install --git https://github.com/bradwestness/redstart redstart-server
+cargo install --git https://github.com/bradwestness/redstart redstart-server --force
 ```
 
 Or install from a local clone:
@@ -90,7 +90,7 @@ Or install from a local clone:
 ```bash
 git clone https://github.com/bradwestness/redstart.git
 cd redstart
-cargo install --path crates/redstart-server
+cargo install --path crates/redstart-server --locked --force
 ```
 
 Make sure `~/.cargo/bin` (or `%USERPROFILE%\.cargo\bin` on Windows) is in your `PATH`, then verify:
@@ -119,13 +119,13 @@ redstart-server probe
 
 ### 3.1 Test interactively first
 
-Start `redstart-server` bound to localhost (defaults to `127.0.0.1:9123` supervising `agy acp`):
+Start `redstart-server` bound to localhost (defaults to `127.0.0.1:9123` and auto-discovers all installed ACP CLIs on `PATH`):
 
 ```bash
 redstart-server --bind 127.0.0.1:9123 --cwd ~/source/repos
 ```
 
-*(Using a different primary agent? Pass `--command`, e.g. `redstart-server --command claude-code-acp --cwd ~/source/repos`. See [[Redstart Server|Redstart-Server]] for all agent examples and optional `--token` bearer auth.)*
+*(Prefer guided setup? Run `redstart-server setup` — or `./scripts/setup-server.sh` on Linux/macOS / `.\scripts\setup-server.ps1` on Windows — to auto-generate a 256-bit `REDSTART_TOKEN`, configure Tailscale Serve, register a persistent `systemd` / `launchd` / Task Scheduler service, and print your QR code.)*
 
 Check that it's healthy locally:
 
@@ -174,14 +174,13 @@ Edit `~/.config/systemd/user/redstart-server.service` if you want to change your
 ```ini
 [Unit]
 Description=Redstart ACP host server and Web UI
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/source/repos
+WorkingDirectory=%h
 Environment=RUST_LOG=info
-ExecStart=%h/.cargo/bin/redstart-server --bind 127.0.0.1:9123 --cwd %h/source/repos --command %h/.local/bin/agy -- acp
+EnvironmentFile=-%h/.config/redstart/server.env
+ExecStart="%h/.cargo/bin/redstart-server" --bind 127.0.0.1:9123
 Restart=always
 RestartSec=3
 
@@ -206,9 +205,12 @@ journalctl --user -u redstart-server.service -f
 
 > **Note:** `tailscale serve --bg ...` persists its proxy configuration automatically across reboots—you don't need a separate service for it.
 
-### macOS (`launchd`) / Windows
+### macOS (`launchd`) & Windows (Task Scheduler)
 
-On macOS you can wrap `redstart-server` in a `~/Library/LaunchAgents/cc.westness.redstart.plist` agent with `KeepAlive` enabled; on Windows you can run it via Task Scheduler ("At log on") or a background PowerShell terminal.
+`redstart-server setup` automatically installs and starts the native background service on all three platforms:
+
+- **macOS:** Writes an owner-only `~/Library/LaunchAgents/cc.westness.redstart.plist` (`KeepAlive`, loading secrets from `0600` `~/.config/redstart/server.env` via `--env-file`) and loads it with `launchctl bootstrap`.
+- **Windows:** Registers a user-scoped Task Scheduler logon task (`RedstartServer`, no Administrator rights required, no 72-hour timeout, allowed on battery) launching `redstart-server.exe --env-file %APPDATA%\redstart\server.env` invisibly.
 
 ---
 
@@ -229,9 +231,9 @@ On first visit, the Web UI shows a **Pair Android Phone** QR modal—you can sca
 ### Pair the Android app
 
 1. Make sure **Tailscale** is connected on your Android phone.
-2. Print a QR code in your terminal:
+2. Print a QR code in your terminal (automatically reads your saved `server.env` token, workspace, and Tailscale URL):
    ```bash
-   redstart-server pair --cwd ~/source/repos
+   redstart-server pair
    ```
    *(Or click the QR icon in the Web UI top bar / open `https://<your-host>.<your-tailnet>.ts.net:8444/pair`.)*
 3. In the Redstart Android app, tap **Scan QR** to import your `wss://` URL, default working directory, and optional bearer token in one tap.

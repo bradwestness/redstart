@@ -601,20 +601,34 @@ async fn server_serves_fingerprinted_assets_and_htmx_partials() {
     assert!(unlock_resp.contains(&urls.web_css));
     assert!(unlock_resp.contains(&urls.pico_css));
 
-    // 1b. Visiting /ui?token=<valid> sets an HttpOnly session cookie and 303-redirects cleanly.
+    // 1b. Visiting /ui?token=<valid> sets an HMAC-signed HttpOnly session cookie (never raw token)
+    // and 303-redirects cleanly.
     let exchange_resp = raw_http(
         addr,
         "GET /ui?token=secret-token HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
     )
     .await;
     assert!(exchange_resp.starts_with("HTTP/1.1 303"));
-    assert!(exchange_resp.contains("redstart_session=secret-token"));
     assert!(exchange_resp.contains("HttpOnly"));
+    assert!(!exchange_resp.contains("redstart_session=secret-token"));
+    let cookie_pair = exchange_resp
+        .lines()
+        .find_map(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.starts_with("set-cookie:").then(|| {
+                line.split_once(':')
+                    .map_or_default(|(_, v)| v.trim().split(';').next().unwrap_or("").to_owned())
+            })
+        })
+        .expect("expected Set-Cookie header");
+    assert!(cookie_pair.starts_with("redstart_session=v1."));
 
-    // 1c. Authenticated /ui via session cookie renders the full Web UI with all fingerprinted assets.
+    // 1c. Authenticated /ui via signed session cookie renders the full Web UI with all assets.
     let ui_resp = raw_http(
         addr,
-        "GET /ui HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: redstart_session=secret-token\r\nConnection: close\r\n\r\n",
+        &format!(
+            "GET /ui HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookie_pair}\r\nConnection: close\r\n\r\n"
+        ),
     )
     .await;
     assert!(ui_resp.starts_with("HTTP/1.1 200"));
@@ -624,6 +638,20 @@ async fn server_serves_fingerprinted_assets_and_htmx_partials() {
     for script in &urls.app_scripts {
         assert!(ui_resp.contains(script), "missing script {script}");
     }
+
+    // 1d. Cross-port same-site CSRF POST with session cookie is blocked with 403 Forbidden.
+    let csrf_resp = raw_http(
+        addr,
+        &format!(
+            "POST /partials/schedules HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:3000\r\nSec-Fetch-Site: same-site\r\nCookie: {cookie_pair}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            addr.port()
+        ),
+    )
+    .await;
+    assert!(
+        csrf_resp.starts_with("HTTP/1.1 403"),
+        "expected 403 for cross-port CSRF, got: {csrf_resp}"
+    );
 
     // 2. Fingerprinted CSS/JS assets are served with immutable cache headers; unknown returns 404.
     let css_resp = raw_http(

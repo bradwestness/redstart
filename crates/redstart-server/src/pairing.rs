@@ -21,11 +21,39 @@ pub struct TailscaleHost {
     pub host_name: String,
 }
 
+/// Resolves the Tailscale CLI binary path across Linux, macOS, and Windows.
+#[must_use]
+pub fn tailscale_bin() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if std::path::Path::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale").is_file() {
+            return "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+        }
+    }
+    #[cfg(windows)]
+    {
+        if std::path::Path::new(r"C:\Program Files\Tailscale\tailscale.exe").is_file() {
+            return r"C:\Program Files\Tailscale\tailscale.exe";
+        }
+    }
+    "tailscale"
+}
+
+fn is_valid_dns_name(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 253
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && !raw.starts_with('.')
+        && !raw.starts_with('-')
+}
+
 /// Attempts to query the local Tailscale daemon for this machine's `MagicDNS` name and hostname,
 /// timing out after 3 seconds so a hung `tailscaled` never stalls server startup.
 #[must_use]
 pub fn detect_tailscale_host() -> Option<TailscaleHost> {
-    let mut child = Command::new("tailscale")
+    let mut child = Command::new(tailscale_bin())
         .args(["status", "--self", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -62,13 +90,20 @@ pub fn detect_tailscale_host() -> Option<TailscaleHost> {
         .read_to_end(&mut stdout)
         .ok()?;
     let parsed: Value = serde_json::from_slice(&stdout).ok()?;
+    if parsed
+        .get("BackendState")
+        .and_then(Value::as_str)
+        .is_some_and(|state| state != "Running")
+    {
+        return None;
+    }
     let self_node = parsed.get("Self")?;
     let dns_name = self_node
         .get("DNSName")?
         .as_str()?
         .trim_end_matches('.')
         .to_owned();
-    if dns_name.is_empty() {
+    if !is_valid_dns_name(&dns_name) {
         return None;
     }
     let host_name = self_node

@@ -1,21 +1,27 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
+use crate::env_file::{default_env_path, load_env_file};
 use crate::setup::SetupArgs;
 
 /// Redstart ACP host server, Web UI, workspace inspector, and MCP server.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "redstart-server", version, about)]
 pub struct ServerConfig {
-    /// Optional subcommand (`pair` prints a terminal QR code; omit to run the server).
+    /// Optional subcommand (`setup`, `pair`, `discover`, `probe`; omit to run the server).
     #[command(subcommand)]
     pub subcommand: Option<ServerCommand>,
 
-    /// Address to bind the HTTP/WebSocket server to.
-    #[arg(long, env = "REDSTART_BIND", default_value = "127.0.0.1:9123")]
-    pub bind: SocketAddr,
+    /// Path to an environment file (`KEY=VALUE`) loaded as fallback defaults for server settings.
+    #[arg(long, env = "REDSTART_ENV_FILE")]
+    pub env_file: Option<PathBuf>,
+
+    /// Address to bind the HTTP/WebSocket server to (defaults to `127.0.0.1:9123`).
+    #[arg(long, env = "REDSTART_BIND")]
+    pub bind: Option<SocketAddr>,
 
     /// Optional command to spawn for the primary ACP stdio server (auto-discovers installed CLIs when omitted).
     #[arg(long, env = "REDSTART_CMD")]
@@ -25,9 +31,13 @@ pub struct ServerConfig {
     #[arg(long, env = "REDSTART_CWD")]
     pub cwd: Option<PathBuf>,
 
-    /// Optional shared bearer token (checked via `Authorization: Bearer <token>` or `?token=<token>`).
+    /// Optional shared bearer token (prefer `REDSTART_TOKEN` env var or `server.env` over CLI flags).
     #[arg(long, env = "REDSTART_TOKEN")]
     pub token: Option<String>,
+
+    /// Explicit public WebSocket URL used for `/pair` and Web UI QR codes (e.g. `wss://host.ts.net:8444/acp`).
+    #[arg(long, env = "REDSTART_PUBLIC_URL")]
+    pub public_url: Option<String>,
 
     /// Public Tailscale serve path for pairing QR generation (defaults to `/acp`).
     #[arg(long, env = "REDSTART_PUBLIC_PATH", default_value = "/acp")]
@@ -53,7 +63,7 @@ pub struct ServerConfig {
 /// Subcommands supported by `redstart-server`.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ServerCommand {
-    /// Interactive setup wizard (token generation, Tailscale HTTPS, systemd service, and QR pairing).
+    /// Interactive setup wizard (token generation, Tailscale HTTPS, systemd/launchd/Task Scheduler service, and QR pairing).
     Setup(SetupArgs),
     /// Print a cross-platform terminal QR code and pairing URI for the Redstart Android app.
     Pair(PairArgs),
@@ -107,11 +117,99 @@ pub struct PairArgs {
     pub svg: Option<PathBuf>,
 }
 
+/// Normalizes a command path or filename to its lowercase stem without Windows executable suffixes.
+#[must_use]
+pub fn normalized_command_stem(cmd: &str) -> String {
+    let raw = cmd
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agent")
+        .to_ascii_lowercase();
+    for suffix in [".exe", ".cmd", ".bat", ".com"] {
+        if let Some(stem) = raw.strip_suffix(suffix) {
+            return stem.to_owned();
+        }
+    }
+    raw
+}
+
 impl ServerConfig {
+    /// Loads fallback values from `--env-file` (or the default `server.env` if present on disk)
+    /// for any server options not already provided via CLI flags or process environment variables.
+    pub fn apply_env_file_fallbacks(&mut self) -> Result<()> {
+        let env_path = if let Some(explicit) = &self.env_file {
+            if !explicit.is_file() {
+                anyhow::bail!(
+                    "specified --env-file does not exist: {}",
+                    explicit.display()
+                );
+            }
+            explicit.clone()
+        } else if let Ok(default_path) = default_env_path()
+            && default_path.is_file()
+        {
+            default_path
+        } else {
+            return Ok(());
+        };
+
+        let values = load_env_file(&env_path);
+        if self.token.is_none()
+            && let Some(tok) = values.get("REDSTART_TOKEN")
+        {
+            self.token = Some(tok.clone());
+        }
+        if self.cwd.is_none()
+            && let Some(cwd) = values.get("REDSTART_CWD")
+        {
+            self.cwd = Some(PathBuf::from(cwd));
+        }
+        if self.public_url.is_none()
+            && let Some(url) = values.get("REDSTART_PUBLIC_URL")
+        {
+            self.public_url = Some(url.clone());
+        }
+        if self.bind.is_none()
+            && let Some(bind_str) = values.get("REDSTART_BIND")
+        {
+            let parsed: SocketAddr = bind_str.parse().with_context(|| {
+                format!(
+                    "invalid REDSTART_BIND `{bind_str}` in {}",
+                    env_path.display()
+                )
+            })?;
+            self.bind = Some(parsed);
+        }
+        Ok(())
+    }
+
+    /// Returns the effective bind address, defaulting to `127.0.0.1:9123`.
+    #[must_use]
+    pub fn effective_bind(&self) -> SocketAddr {
+        self.bind
+            .unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9123))
+    }
+
+    /// Returns the normalized explicit public WebSocket URL, if configured.
+    #[must_use]
+    pub fn effective_public_url(&self) -> Option<String> {
+        self.public_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
     /// Returns the effective argument list for an explicit `--command` ACP process.
     #[must_use]
     pub fn effective_args(&self) -> Vec<String> {
-        if self.args.is_empty() && self.command.as_deref() == Some("agy") {
+        if self.args.is_empty()
+            && self
+                .command
+                .as_deref()
+                .is_some_and(|cmd| normalized_command_stem(cmd) == "agy")
+        {
             vec!["acp".to_owned()]
         } else {
             self.args.clone()
@@ -126,5 +224,18 @@ impl ServerConfig {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(ToOwned::to_owned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_windows_and_unix_command_stems() {
+        assert_eq!(normalized_command_stem("agy"), "agy");
+        assert_eq!(normalized_command_stem("/usr/local/bin/agy"), "agy");
+        assert_eq!(normalized_command_stem(r"C:\Tools\AGY.EXE"), "agy");
+        assert_eq!(normalized_command_stem("qwen.cmd"), "qwen");
     }
 }

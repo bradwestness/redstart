@@ -1,15 +1,22 @@
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 
+use crate::env_file::{
+    EnvFileFields, default_env_path, derive_web_url, expand_tilde, read_env_value_from,
+    user_home_dir, write_env_file,
+};
 use crate::pairing::{render_terminal_qr, resolve_pairing_uri_with_port};
 use crate::registry::discover_local_agents;
 use crate::setup_service::install_background_service;
+pub use crate::setup_tailscale::TailscaleMode;
+use crate::setup_tailscale::configure_tailscale;
 
 /// Arguments for the interactive `redstart-server setup` wizard.
 #[derive(Debug, Clone, Args)]
@@ -20,24 +27,28 @@ pub struct SetupArgs {
     pub non_interactive: bool,
 
     /// Force generating a fresh 256-bit `REDSTART_TOKEN` even if one already exists.
-    #[arg(long, default_value_t = false)]
+    #[arg(long, default_value_t = false, conflicts_with = "no_auth")]
     pub rotate_token: bool,
 
     /// Disable bearer token authentication (not recommended on shared tailnets).
     #[arg(long, default_value_t = false)]
     pub no_auth: bool,
 
-    /// Localhost bind port for `redstart-server`.
-    #[arg(long, default_value_t = 9123)]
-    pub port: u16,
+    /// Localhost bind port for `redstart-server` (defaults to saved port or `9123`).
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=65535))]
+    pub port: Option<u16>,
 
     /// Default workspace directory (`--cwd`).
     #[arg(long)]
     pub cwd: Option<PathBuf>,
 
-    /// Tailscale Serve HTTPS port (default `8444`).
-    #[arg(long, default_value_t = 8444)]
-    pub https_port: u16,
+    /// Tailscale Serve HTTPS port (defaults to saved HTTPS port or `8444`).
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=65535))]
+    pub https_port: Option<u16>,
+
+    /// Tailscale Serve mode (`port`, `subpath`, or `none`).
+    #[arg(long, value_enum)]
+    pub tailscale_mode: Option<TailscaleMode>,
 
     /// Skip configuring `tailscale serve`.
     #[arg(long, default_value_t = false)]
@@ -46,60 +57,10 @@ pub struct SetupArgs {
     /// Skip installing/restarting the OS background service (systemd / launchd / Task Scheduler).
     #[arg(long, alias = "no-systemd", default_value_t = false)]
     pub no_service: bool,
-}
 
-/// Returns the default owner-only server environment file path across Linux, macOS, and Windows.
-#[must_use]
-pub fn default_env_path() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Ok(appdata) = std::env::var("APPDATA")
-            && !appdata.trim().is_empty()
-        {
-            return PathBuf::from(appdata).join("redstart").join("server.env");
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
-        return PathBuf::from(xdg).join("redstart").join("server.env");
-    }
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("redstart")
-            .join("server.env");
-    }
-    PathBuf::from("redstart-server.env")
-}
-
-/// Reads a single `KEY=VALUE` entry from the saved `server.env` (if present).
-#[must_use]
-pub fn read_saved_env_value(key: &str) -> Option<String> {
-    read_env_value_from(&default_env_path(), key)
-}
-
-/// Reads a `KEY=VALUE` entry from a specific env file path.
-#[must_use]
-pub fn read_env_value_from(path: &Path, key: &str) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=')
-            && k.trim() == key
-        {
-            let val = v.trim().trim_matches('"').trim_matches('\'');
-            if !val.is_empty() {
-                return Some(val.to_owned());
-            }
-        }
-    }
-    None
+    /// Print the raw bearer token even when `--non-interactive` is set.
+    #[arg(long, default_value_t = false)]
+    pub print_token: bool,
 }
 
 /// Generates a cryptographically strong 256-bit (64 hex char) random bearer token using OS CSPRNG.
@@ -113,65 +74,14 @@ pub fn generate_strong_token() -> Result<String> {
     Ok(hex)
 }
 
-/// Writes `server.env` with owner-only permissions (`0600` on Unix, restricted ACL on Windows).
-pub fn write_env_file(
-    path: &Path,
-    token: Option<&str>,
-    cwd: &str,
-    public_url: Option<&str>,
-) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed creating {}", parent.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
+fn read_stdin_line() -> Result<(String, bool)> {
+    let mut buf = String::new();
+    let n = io::stdin().lock().read_line(&mut buf)?;
+    if n == 0 {
+        println!();
+        return Ok((String::new(), true));
     }
-    let mut content = String::from("# Redstart server environment (owner-readable only)\n");
-    if let Some(tok) = token {
-        let _ = writeln!(content, "REDSTART_TOKEN={tok}");
-    }
-    let _ = writeln!(content, "REDSTART_CWD={cwd}");
-    if let Some(url) = public_url {
-        let _ = writeln!(content, "REDSTART_PUBLIC_URL={url}");
-    }
-    write_private_file(path, content.as_bytes())
-}
-
-pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("failed writing {}", path.display()))?;
-        f.write_all(bytes)
-            .with_context(|| format!("failed writing {}", path.display()))?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, bytes).with_context(|| format!("failed writing {}", path.display()))?;
-        #[cfg(windows)]
-        if let Ok(user) = std::env::var("USERNAME") {
-            let grant = format!("{user}:(R,W)");
-            let _ = Command::new("icacls")
-                .args([
-                    &path.display().to_string(),
-                    "/inheritance:r",
-                    "/grant:r",
-                    &grant,
-                ])
-                .output();
-        }
-        Ok(())
-    }
+    Ok((buf.trim().to_owned(), false))
 }
 
 fn prompt_line(label: &str, default: &str, non_interactive: bool) -> Result<String> {
@@ -180,71 +90,119 @@ fn prompt_line(label: &str, default: &str, non_interactive: bool) -> Result<Stri
     }
     print!("{label} [{default}]: ");
     io::stdout().flush()?;
-    let mut buf = String::new();
-    io::stdin().lock().read_line(&mut buf)?;
-    let trimmed = buf.trim();
-    Ok(if trimmed.is_empty() {
+    let (input, _) = read_stdin_line()?;
+    Ok(if input.is_empty() {
         default.to_owned()
     } else {
-        trimmed.to_owned()
+        input
     })
 }
 
-fn prompt_yes_no(label: &str, default_yes: bool, non_interactive: bool) -> Result<bool> {
+pub(crate) fn prompt_yes_no(label: &str, default_yes: bool, non_interactive: bool) -> Result<bool> {
     if non_interactive {
         return Ok(default_yes);
     }
     let hint = if default_yes { "Y/n" } else { "y/N" };
-    print!("{label} [{hint}]: ");
-    io::stdout().flush()?;
-    let mut buf = String::new();
-    io::stdin().lock().read_line(&mut buf)?;
-    Ok(match buf.trim().to_ascii_lowercase().as_str() {
-        "" => default_yes,
-        "y" | "yes" => true,
-        _ => false,
-    })
+    loop {
+        print!("{label} [{hint}]: ");
+        io::stdout().flush()?;
+        let (input, eof) = read_stdin_line()?;
+        if eof || input.is_empty() {
+            return Ok(default_yes);
+        }
+        match input.to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "n" | "no" => return Ok(false),
+            _ => println!("   Please enter y or n."),
+        }
+    }
 }
 
-fn detect_default_cwd(arg_cwd: Option<&PathBuf>) -> String {
+fn prompt_port(label: &str, default: u16, non_interactive: bool) -> Result<u16> {
+    if non_interactive {
+        return Ok(default);
+    }
+    loop {
+        let raw = prompt_line(label, &default.to_string(), false)?;
+        match raw.parse::<u16>() {
+            Ok(p) if p >= 1 => return Ok(p),
+            _ => println!("   Please enter a valid port number between 1 and 65535."),
+        }
+    }
+}
+
+pub(crate) fn prompt_menu_choice(default: &str, non_interactive: bool) -> Result<String> {
+    if non_interactive {
+        return Ok(default.to_owned());
+    }
+    loop {
+        print!("   Select option [1/2/3] [{default}]: ");
+        io::stdout().flush()?;
+        let (input, eof) = read_stdin_line()?;
+        if eof || input.is_empty() {
+            return Ok(default.to_owned());
+        }
+        if matches!(input.as_str(), "1" | "2" | "3") {
+            return Ok(input);
+        }
+        println!("   Please enter 1, 2, or 3.");
+    }
+}
+
+fn resolve_and_validate_cwd(raw: &str, non_interactive: bool) -> Result<String> {
+    let mut current = raw.to_owned();
+    loop {
+        let expanded = expand_tilde(&current);
+        let abs = if expanded.is_absolute() {
+            expanded
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(expanded)
+        };
+        if abs.is_dir() {
+            let final_path = fs::canonicalize(&abs).unwrap_or(abs);
+            return Ok(final_path.display().to_string());
+        }
+        if non_interactive {
+            bail!(
+                "workspace directory does not exist: {} (create it first or pass --cwd)",
+                abs.display()
+            );
+        }
+        println!("   Directory does not exist: {}", abs.display());
+        if prompt_yes_no("   Create this directory now?", true, false)? {
+            fs::create_dir_all(&abs)
+                .with_context(|| format!("failed creating {}", abs.display()))?;
+            let final_path = fs::canonicalize(&abs).unwrap_or(abs);
+            return Ok(final_path.display().to_string());
+        }
+        current = prompt_line("1. Default workspace directory", &current, false)?;
+    }
+}
+
+fn detect_default_cwd(arg_cwd: Option<&PathBuf>, env_path: &Path) -> String {
     if let Some(p) = arg_cwd {
         return p.display().to_string();
     }
-    if let Some(saved) = read_saved_env_value("REDSTART_CWD") {
+    if let Some(saved) = read_env_value_from(env_path, "REDSTART_CWD") {
         return saved;
     }
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        let repos = PathBuf::from(&home).join("source").join("repos");
+    if let Some(home) = user_home_dir() {
+        let repos = home.join("source").join("repos");
         if repos.is_dir() {
             return repos.display().to_string();
         }
-        return home;
+        return home.display().to_string();
     }
     std::env::current_dir().map_or_else(|_| ".".to_owned(), |p| p.display().to_string())
 }
 
-fn tailscale_bin() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        if Path::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale").is_file() {
-            return "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
-        }
-    }
-    "tailscale"
-}
-
-fn detect_tailscale_dns() -> Option<String> {
-    let out = Command::new(tailscale_bin())
-        .args(["status", "--self", "--json"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let dns = parsed.get("Self")?.get("DNSName")?.as_str()?;
-    let trimmed = dns.trim_end_matches('.');
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+fn detect_saved_port(env_path: &Path) -> Option<u16> {
+    read_env_value_from(env_path, "REDSTART_BIND")
+        .and_then(|raw| raw.parse::<SocketAddr>().ok())
+        .map(|addr| addr.port())
+        .filter(|&p| p > 0)
 }
 
 fn configure_token(args: &SetupArgs, env_path: &Path) -> Result<Option<String>> {
@@ -280,65 +238,27 @@ fn configure_token(args: &SetupArgs, env_path: &Path) -> Result<Option<String>> 
     Ok(chosen)
 }
 
-fn configure_tailscale(args: &SetupArgs, port: u16) -> Result<(Option<String>, Option<String>)> {
-    if args.no_tailscale {
-        return Ok((None, None));
+fn verify_local_health(port: u16) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+            let req = format!(
+                "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
+            if stream.write_all(req.as_bytes()).is_ok() {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = stream.read(&mut buf)
+                    && String::from_utf8_lossy(&buf[..n]).contains(" 200 ")
+                {
+                    return true;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
-    let Some(dns) = detect_tailscale_dns() else {
-        println!("4. Tailscale CLI not logged in or not found; skipping HTTPS serve setup.\n");
-        return Ok((None, None));
-    };
-    println!("4. Tailscale detected: {dns}");
-    println!("   Choose how to expose Redstart privately on your tailnet:");
-    println!(
-        "     1) Dedicated HTTPS port {} (Recommended — https://{dns}:{})",
-        args.https_port, args.https_port
-    );
-    println!("     2) Sub-path /acp on port 443 (https://{dns}/acp/ui)");
-    println!("     3) Skip (localhost only)");
-    let choice = prompt_line("   Select option [1/2/3]", "1", args.non_interactive)?;
-    let target = format!("http://127.0.0.1:{port}");
-    let ts = tailscale_bin();
-    let urls = match choice.trim() {
-        "1" => {
-            let flag = format!("--https={}", args.https_port);
-            if Command::new(ts)
-                .args(["serve", "--bg", &flag, &target])
-                .status()
-                .is_ok_and(|s| s.success())
-            {
-                println!("   Configured `tailscale serve --bg {flag} {target}`.\n");
-                (
-                    Some(format!("wss://{dns}:{}/acp", args.https_port)),
-                    Some(format!("https://{dns}:{}/", args.https_port)),
-                )
-            } else {
-                println!("   Run manually: tailscale serve --bg {flag} {target}\n");
-                (None, None)
-            }
-        }
-        "2" => {
-            if Command::new(ts)
-                .args(["serve", "--bg", "--set-path", "/acp", &target])
-                .status()
-                .is_ok_and(|s| s.success())
-            {
-                println!("   Configured `tailscale serve --bg --set-path /acp {target}`.\n");
-                (
-                    Some(format!("wss://{dns}/acp")),
-                    Some(format!("https://{dns}/acp/ui")),
-                )
-            } else {
-                println!("   Run manually: tailscale serve --bg --set-path /acp {target}\n");
-                (None, None)
-            }
-        }
-        _ => {
-            println!("   Skipped Tailscale Serve (bound to 127.0.0.1:{port}).\n");
-            (None, None)
-        }
-    };
-    Ok(urls)
+    false
 }
 
 /// Runs the interactive cross-platform Redstart host setup wizard.
@@ -348,12 +268,15 @@ pub fn run_setup(args: &SetupArgs) -> Result<()> {
         "One `redstart-server` service auto-discovers and supervises all your ACP agents on demand.\n"
     );
 
-    let default_cwd = detect_default_cwd(args.cwd.as_ref());
-    let cwd = prompt_line(
+    let env_path = default_env_path()?;
+    let default_cwd = detect_default_cwd(args.cwd.as_ref(), &env_path);
+    let raw_cwd = prompt_line(
         "1. Default workspace directory",
         &default_cwd,
         args.non_interactive,
     )?;
+    let cwd = resolve_and_validate_cwd(&raw_cwd, args.non_interactive)?;
+
     let discovered = discover_local_agents(Some(&PathBuf::from(&cwd)));
     if discovered.is_empty() {
         println!(
@@ -372,64 +295,142 @@ pub fn run_setup(args: &SetupArgs) -> Result<()> {
         println!();
     }
 
-    let port_str = prompt_line(
+    let default_port = args
+        .port
+        .or_else(|| detect_saved_port(&env_path))
+        .unwrap_or(9123);
+    let port = prompt_port(
         "2. Local bind port (127.0.0.1)",
-        &args.port.to_string(),
+        default_port,
         args.non_interactive,
     )?;
-    let port: u16 = port_str.parse().unwrap_or(args.port);
     println!();
 
-    let env_path = default_env_path();
     let token = configure_token(args, &env_path)?;
-    let (public_ws_url, public_web_url) = configure_tailscale(args, port)?;
+    let (public_ws_url, public_web_url) = configure_tailscale(args, port, &env_path)?;
 
-    write_env_file(&env_path, token.as_deref(), &cwd, public_ws_url.as_deref())?;
+    let bind_addr = format!("127.0.0.1:{port}");
+    write_env_file(
+        &env_path,
+        &EnvFileFields {
+            token: token.as_deref(),
+            cwd: &cwd,
+            bind: Some(&bind_addr),
+            public_url: Some(&public_ws_url),
+            web_url: Some(&public_web_url),
+        },
+    )?;
     println!("   Saved configuration to {}.\n", env_path.display());
 
-    if !args.no_service {
-        let svc_label = if cfg!(target_os = "macos") {
-            "5. Install & start persistent macOS LaunchAgent (`launchd`)?"
-        } else if cfg!(target_os = "windows") {
-            "5. Register Windows logon Scheduled Task (`RedstartServer`)?"
-        } else {
-            "5. Install & start persistent `systemd --user` service (`redstart-server.service`)?"
-        };
-        if prompt_yes_no(svc_label, true, args.non_interactive)? {
-            let linger = cfg!(target_os = "linux")
-                && prompt_yes_no(
-                    "   Enable `loginctl enable-linger` so it starts at boot before login?",
-                    true,
-                    args.non_interactive,
-                )?;
-            install_background_service(
-                &env_path,
-                port,
-                &cwd,
-                token.as_deref(),
-                public_ws_url.as_deref(),
-                linger,
-            )?;
-        }
-        println!();
+    let started_service = maybe_install_service(args, &env_path, port, &cwd)?;
+    if !started_service {
+        println!(
+            "Start manually anytime:\n  redstart-server --env-file \"{}\"\n",
+            env_path.display()
+        );
     }
 
-    let pairing =
-        resolve_pairing_uri_with_port(public_ws_url, None, Some(cwd), token.clone(), "/acp", port);
-    println!("Pairing QR Code (scan in the Redstart Android app):\n");
-    if let Ok(qr) = render_terminal_qr(&pairing.to_uri_string()) {
-        println!("{qr}");
-    }
-    println!("Pairing URI: {}", pairing.to_uri_string());
-    let web_base = public_web_url.unwrap_or_else(|| format!("http://127.0.0.1:{port}/"));
-    if let Some(tok) = token {
-        let sep = if web_base.contains('?') { '&' } else { '?' };
-        println!("\nWeb UI one-click unlock URL (sets HttpOnly cookie & strips token from URL):");
-        println!("  {web_base}{sep}token={tok}\n");
-    } else {
-        println!("\nWeb UI URL: {web_base}\n");
-    }
+    print_pairing_summary(
+        args,
+        &env_path,
+        port,
+        cwd,
+        token,
+        &public_ws_url,
+        &public_web_url,
+    );
     Ok(())
+}
+
+fn maybe_install_service(args: &SetupArgs, env_path: &Path, port: u16, cwd: &str) -> Result<bool> {
+    if args.no_service {
+        return Ok(false);
+    }
+    let svc_label = if cfg!(target_os = "macos") {
+        "5. Install & start persistent macOS LaunchAgent (`launchd`)?"
+    } else if cfg!(target_os = "windows") {
+        "5. Register Windows logon Scheduled Task (`RedstartServer`)?"
+    } else {
+        "5. Install & start persistent `systemd --user` service (`redstart-server.service`)?"
+    };
+    let mut started = false;
+    if prompt_yes_no(svc_label, true, args.non_interactive)? {
+        let linger = cfg!(target_os = "linux")
+            && prompt_yes_no(
+                "   Enable `loginctl enable-linger` so it starts at boot before login?",
+                true,
+                args.non_interactive,
+            )?;
+        install_background_service(env_path, port, cwd, linger)?;
+        started = true;
+        if verify_local_health(port) {
+            println!("   ✓ Server is live (http://127.0.0.1:{port}/healthz).");
+        } else {
+            println!("   Warning: http://127.0.0.1:{port}/healthz did not respond yet.");
+            if cfg!(target_os = "macos") {
+                println!(
+                    "   Check logs: tail -n 30 ~/Library/Logs/Redstart/redstart-server.err.log"
+                );
+            } else if cfg!(target_os = "windows") {
+                println!(
+                    "   Check logs: Get-Content -Tail 30 \"{}\"",
+                    env_path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join("redstart-server.log")
+                        .display()
+                );
+            } else {
+                println!("   Check logs: journalctl --user -u redstart-server.service -n 30");
+            }
+        }
+    }
+    println!();
+    Ok(started)
+}
+
+fn print_pairing_summary(
+    args: &SetupArgs,
+    env_path: &Path,
+    port: u16,
+    cwd: String,
+    token: Option<String>,
+    public_ws_url: &str,
+    public_web_url: &str,
+) {
+    let redact_secrets = args.non_interactive && !args.print_token;
+    let pairing = resolve_pairing_uri_with_port(
+        Some(public_ws_url.to_owned()),
+        None,
+        Some(cwd),
+        token.clone(),
+        "/acp",
+        port,
+    );
+    let web_base = derive_web_url(public_ws_url, Some(public_web_url));
+
+    if redact_secrets && token.is_some() {
+        println!("Endpoint    : {public_ws_url}");
+        println!("Web UI URL  : {web_base}");
+        println!(
+            "Auth token  : saved to {} (hidden in --non-interactive mode; run `redstart-server pair` or pass --print-token).\n",
+            env_path.display()
+        );
+    } else {
+        println!("Pairing QR Code (scan in the Redstart Android app):\n");
+        if let Ok(qr) = render_terminal_qr(&pairing.to_uri_string()) {
+            println!("{qr}");
+        }
+        println!("Pairing URI : {}", pairing.to_uri_string());
+        if let Some(tok) = token {
+            let sep = if web_base.contains('?') { '&' } else { '?' };
+            println!("\nWeb UI URL  : {web_base}");
+            println!("One-click unlock URL (sets HttpOnly cookie & strips token from URL):");
+            println!("  {web_base}{sep}token={tok}\n");
+        } else {
+            println!("\nWeb UI URL  : {web_base}\n");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -444,31 +445,5 @@ mod tests {
         assert_eq!(b.len(), 64);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
-    }
-
-    #[test]
-    fn writes_and_reads_private_env_file() {
-        let dir = std::env::temp_dir().join(format!("redstart-setup-test-{}", std::process::id()));
-        let env_path = dir.join("server.env");
-        write_env_file(
-            &env_path,
-            Some("deadbeef1234"),
-            "/tmp/repos",
-            Some("wss://box.ts.net:8444/acp"),
-        )
-        .expect("write env");
-        assert_eq!(
-            read_env_value_from(&env_path, "REDSTART_TOKEN").as_deref(),
-            Some("deadbeef1234")
-        );
-        assert_eq!(
-            read_env_value_from(&env_path, "REDSTART_CWD").as_deref(),
-            Some("/tmp/repos")
-        );
-        assert_eq!(
-            read_env_value_from(&env_path, "REDSTART_PUBLIC_URL").as_deref(),
-            Some("wss://box.ts.net:8444/acp")
-        );
-        let _ = fs::remove_dir_all(&dir);
     }
 }

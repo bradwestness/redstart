@@ -42,7 +42,7 @@ Run the interactive setup wizard (installs Rust via `rustup` if needed, builds `
 redstart-server setup
 ```
 
-*(Prefer manual setup? `cargo install --git https://github.com/bradwestness/redstart redstart-server && redstart-server setup`.)*
+*(Prefer manual setup? `cargo install --git https://github.com/bradwestness/redstart redstart-server --force && redstart-server setup`.)*
 
 ## Generating Kotlin UniFFI Bindings & Building the Android Library
 

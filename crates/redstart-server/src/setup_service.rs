@@ -1,239 +1,213 @@
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-/// Renders a Linux `systemd --user` unit that loads secrets via `EnvironmentFile` (never CLI args).
-#[must_use]
-pub fn render_systemd_unit(
-    bin_path: &str,
-    env_path: &Path,
-    port: u16,
-    cwd: &str,
-    path_env: &str,
-) -> String {
-    let env = env_path.display();
-    format!(
-        "[Unit]\nDescription=Redstart ACP host server and Web UI\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory={cwd}\nEnvironment=PATH={path_env}\nEnvironment=RUST_LOG=info\nEnvironmentFile=-{env}\nExecStart={bin_path} --bind 127.0.0.1:{port} --cwd {cwd}\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
-    )
-}
-
-fn xml_escape(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-/// Renders a macOS `launchd` `LaunchAgent` plist (`~/Library/LaunchAgents/cc.westness.redstart.plist`).
-#[must_use]
-pub fn render_launchd_plist(
-    bin_path: &str,
-    port: u16,
-    cwd: &str,
-    path_env: &str,
-    token: Option<&str>,
-    public_url: Option<&str>,
-    log_dir: &Path,
-) -> String {
-    let stdout_log = xml_escape(&log_dir.join("redstart-server.log").display().to_string());
-    let stderr_log = xml_escape(
-        &log_dir
-            .join("redstart-server.err.log")
-            .display()
-            .to_string(),
-    );
-    let bin = xml_escape(bin_path);
-    let cwd_esc = xml_escape(cwd);
-    let path_esc = xml_escape(path_env);
-    let mut extra_env = String::new();
-    if let Some(tok) = token {
-        let _ = writeln!(
-            extra_env,
-            "    <key>REDSTART_TOKEN</key>\n    <string>{}</string>",
-            xml_escape(tok)
-        );
-    }
-    if let Some(url) = public_url {
-        let _ = writeln!(
-            extra_env,
-            "    <key>REDSTART_PUBLIC_URL</key>\n    <string>{}</string>",
-            xml_escape(url)
-        );
-    }
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-<plist version=\"1.0\">\n\
-<dict>\n\
-  <key>Label</key>\n\
-  <string>cc.westness.redstart</string>\n\
-  <key>ProgramArguments</key>\n\
-  <array>\n\
-    <string>{bin}</string>\n\
-    <string>--bind</string>\n\
-    <string>127.0.0.1:{port}</string>\n\
-    <string>--cwd</string>\n\
-    <string>{cwd_esc}</string>\n\
-  </array>\n\
-  <key>WorkingDirectory</key>\n\
-  <string>{cwd_esc}</string>\n\
-  <key>EnvironmentVariables</key>\n\
-  <dict>\n\
-    <key>PATH</key>\n\
-    <string>{path_esc}</string>\n\
-    <key>RUST_LOG</key>\n\
-    <string>info</string>\n\
-    <key>REDSTART_CWD</key>\n\
-    <string>{cwd_esc}</string>\n\
-{extra_env}  </dict>\n\
-  <key>RunAtLoad</key>\n\
-  <true/>\n\
-  <key>KeepAlive</key>\n\
-  <true/>\n\
-  <key>StandardOutPath</key>\n\
-  <string>{stdout_log}</string>\n\
-  <key>StandardErrorPath</key>\n\
-  <string>{stderr_log}</string>\n\
-</dict>\n\
-</plist>\n"
-    )
-}
-
-/// Renders a Windows launcher `.cmd` script invoked by Task Scheduler at user logon.
-#[must_use]
-pub fn render_windows_launcher(bin_path: &str, env_path: &Path, port: u16, cwd: &str) -> String {
-    let env = env_path.display();
-    format!(
-        "@echo off\r\n\
-setlocal enabledelayedexpansion\r\n\
-if exist \"{env}\" (\r\n\
-  for /f \"usebackq eol=# tokens=1,* delims==\" %%A in (\"{env}\") do set \"%%A=%%B\"\r\n\
-)\r\n\
-cd /d \"{cwd}\"\r\n\
-\"{bin_path}\" --bind 127.0.0.1:{port} --cwd \"{cwd}\"\r\n"
-    )
-}
+use crate::env_file::{user_home_dir, write_private_file};
+pub use crate::setup_templates::{
+    build_merged_unix_path, render_launchd_plist, render_systemd_unit, render_windows_ps_launcher,
+    render_windows_task_xml,
+};
 
 /// Installs & enables the OS-appropriate persistent background service for the current platform.
 pub fn install_background_service(
     env_path: &Path,
     port: u16,
     cwd: &str,
-    token: Option<&str>,
-    public_url: Option<&str>,
     enable_linger: bool,
 ) -> Result<()> {
     if cfg!(target_os = "linux") {
         return install_linux_systemd(env_path, port, cwd, enable_linger);
     }
     if cfg!(target_os = "macos") {
-        return install_macos_launchd(port, cwd, token, public_url);
+        return install_macos_launchd(env_path, port, cwd);
     }
     if cfg!(target_os = "windows") {
         return install_windows_task(env_path, port, cwd);
     }
     println!(
-        "   Background service auto-install is not supported on this OS; run `redstart-server` manually."
+        "   Background service auto-install is not supported on this OS; run `redstart-server --env-file {}` manually.",
+        env_path.display()
     );
     Ok(())
 }
 
 fn current_bin_path(fallback: String) -> String {
-    std::env::current_exe().map_or(fallback, |p| p.display().to_string())
+    let resolved = std::env::current_exe().map_or(fallback, |p| p.display().to_string());
+    if resolved.contains("/target/debug/")
+        || resolved.contains("\\target\\debug\\")
+        || resolved.contains("/target/release/")
+        || resolved.contains("\\target\\release\\")
+    {
+        println!(
+            "   Warning: registering binary inside a Cargo build directory ({resolved}); consider installing with `cargo install --path crates/redstart-server --locked --force`."
+        );
+    }
+    resolved
+}
+
+fn resolve_unix_username() -> Option<String> {
+    for key in ["USER", "LOGNAME"] {
+        if let Ok(val) = std::env::var(key)
+            && !val.trim().is_empty()
+        {
+            return Some(val.trim().to_owned());
+        }
+    }
+    let out = Command::new("id").arg("-un").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+fn is_linger_enabled(user: &str) -> bool {
+    Command::new("loginctl")
+        .args(["show-user", user, "-p", "Linger", "--value"])
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "yes")
 }
 
 fn install_linux_systemd(env_path: &Path, port: u16, cwd: &str, enable_linger: bool) -> Result<()> {
-    let home = std::env::var("HOME").context("HOME environment variable not set")?;
-    let unit_dir = PathBuf::from(&home).join(".config/systemd/user");
+    let home = user_home_dir().context("HOME environment variable not set")?;
+    let home_str = home.display().to_string();
+    let config_root = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from);
+    let unit_dir = config_root.join("systemd").join("user");
     fs::create_dir_all(&unit_dir)?;
     let unit_path = unit_dir.join("redstart-server.service");
-    let bin_path = current_bin_path(format!("{home}/.cargo/bin/redstart-server"));
-    let path_env = std::env::var("PATH")
-        .unwrap_or_else(|_| format!("{home}/.local/bin:{home}/.cargo/bin:/usr/local/bin:/usr/bin"));
-    fs::write(
-        &unit_path,
-        render_systemd_unit(&bin_path, env_path, port, cwd, &path_env),
-    )?;
+    let bin_path = current_bin_path(format!("{home_str}/.cargo/bin/redstart-server"));
+    let path_env = build_merged_unix_path(std::env::var("PATH").ok().as_deref(), &home_str, false);
+    let unit = render_systemd_unit(&bin_path, env_path, port, cwd, &path_env)?;
+    fs::write(&unit_path, unit)?;
     println!("   Wrote {}", unit_path.display());
 
-    let _ = Command::new("systemctl")
+    let reloaded = Command::new("systemctl")
         .args(["--user", "daemon-reload"])
-        .status();
-    let enabled = Command::new("systemctl")
-        .args(["--user", "enable", "--now", "redstart-server.service"])
         .status()
         .is_ok_and(|s| s.success());
-    let _ = Command::new("systemctl")
-        .args(["--user", "restart", "redstart-server.service"])
-        .status();
-    if enabled {
-        println!("   Enabled and started `redstart-server.service`.");
-    } else {
-        println!("   Run `systemctl --user enable --now redstart-server.service` to start.");
-    }
-    if enable_linger && let Ok(user) = std::env::var("USER") {
-        let ok = Command::new("loginctl")
-            .args(["enable-linger", &user])
+    let enabled = reloaded
+        && Command::new("systemctl")
+            .args(["--user", "enable", "redstart-server.service"])
             .status()
             .is_ok_and(|s| s.success());
-        if ok {
-            println!("   Enabled systemd linger for `{user}` (starts on boot before login).");
+    let restarted = enabled
+        && Command::new("systemctl")
+            .args(["--user", "restart", "redstart-server.service"])
+            .status()
+            .is_ok_and(|s| s.success());
+
+    if restarted {
+        println!("   Enabled and restarted `redstart-server.service`.");
+    } else {
+        println!(
+            "   Warning: could not reload/start `redstart-server.service` automatically. Run:\n\
+     systemctl --user daemon-reload && systemctl --user enable --now redstart-server.service"
+        );
+    }
+
+    if enable_linger && let Some(user) = resolve_unix_username() {
+        if is_linger_enabled(&user) {
+            println!("   Systemd linger is already enabled for `{user}`.");
         } else {
-            println!("   Tip: run `loginctl enable-linger {user}` to keep running after reboot.");
+            let ok = Command::new("loginctl")
+                .args(["enable-linger", &user])
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok {
+                println!("   Enabled systemd linger for `{user}` (starts on boot before login).");
+            } else {
+                println!(
+                    "   Tip: run `loginctl enable-linger {user}` to keep running after reboot."
+                );
+            }
         }
     }
     Ok(())
 }
 
-fn install_macos_launchd(
-    port: u16,
-    cwd: &str,
-    token: Option<&str>,
-    public_url: Option<&str>,
-) -> Result<()> {
-    let home = std::env::var("HOME").context("HOME environment variable not set")?;
-    let agents_dir = PathBuf::from(&home).join("Library/LaunchAgents");
-    let log_dir = PathBuf::from(&home).join("Library/Logs/Redstart");
+fn install_macos_launchd(env_path: &Path, port: u16, cwd: &str) -> Result<()> {
+    let home = user_home_dir().context("HOME environment variable not set")?;
+    let home_str = home.display().to_string();
+    let agents_dir = home.join("Library/LaunchAgents");
+    let log_dir = home.join("Library/Logs/Redstart");
     fs::create_dir_all(&agents_dir)?;
     fs::create_dir_all(&log_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&log_dir, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("failed setting 0700 on {}", log_dir.display()))?;
+    }
     let plist_path = agents_dir.join("cc.westness.redstart.plist");
-    let bin_path = current_bin_path(format!("{home}/.cargo/bin/redstart-server"));
-    let path_env = std::env::var("PATH").unwrap_or_else(|_| {
-        format!(
-            "{home}/.local/bin:{home}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        )
-    });
-    let plist = render_launchd_plist(&bin_path, port, cwd, &path_env, token, public_url, &log_dir);
-    crate::setup::write_private_file(&plist_path, plist.as_bytes())?;
+    let bin_path = current_bin_path(format!("{home_str}/.cargo/bin/redstart-server"));
+    let path_env = build_merged_unix_path(std::env::var("PATH").ok().as_deref(), &home_str, true);
+    let plist = render_launchd_plist(&bin_path, env_path, port, cwd, &path_env, &log_dir)?;
+    write_private_file(&plist_path, plist.as_bytes())?;
     println!("   Wrote {} (mode 0600).", plist_path.display());
 
-    let uid_out = Command::new("id").arg("-u").output().ok();
-    let uid = uid_out
-        .as_ref()
+    let uid = Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .filter(|s| !s.is_empty());
+
     if let Some(uid_str) = uid {
-        let domain = format!("gui/{uid_str}");
         let plist_str = plist_path.display().to_string();
-        let _ = Command::new("launchctl")
-            .args(["bootout", &domain, &plist_str])
-            .status();
-        let ok = Command::new("launchctl")
-            .args(["bootstrap", &domain, &plist_str])
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            println!("   Loaded LaunchAgent `cc.westness.redstart` via launchctl.");
-            return Ok(());
+        for domain in [format!("gui/{uid_str}"), format!("user/{uid_str}")] {
+            let service_target = format!("{domain}/cc.westness.redstart");
+            let _ = Command::new("launchctl")
+                .args(["bootout", &domain, &plist_str])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = Command::new("launchctl")
+                .args(["enable", &service_target])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                let ok = Command::new("launchctl")
+                    .args(["bootstrap", &domain, &plist_str])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    println!("   Loaded LaunchAgent `cc.westness.redstart` via `{domain}`.");
+                    return Ok(());
+                }
+            }
         }
     }
     println!(
-        "   Run `launchctl load -w {}` to start the LaunchAgent.",
+        "   Run `launchctl bootstrap gui/$(id -u) {}` to start the LaunchAgent.",
         plist_path.display()
     );
     Ok(())
+}
+
+fn current_windows_user_id() -> String {
+    if let Ok(out) = Command::new("whoami").output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    std::env::var("USERNAME").unwrap_or_default()
 }
 
 fn install_windows_task(env_path: &Path, port: u16, cwd: &str) -> Result<()> {
@@ -241,84 +215,62 @@ fn install_windows_task(env_path: &Path, port: u16, cwd: &str) -> Result<()> {
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     fs::create_dir_all(&base)?;
-    let launcher_path = base.join("start-redstart-server.cmd");
+    let launcher_path = base.join("start-redstart-server.ps1");
+    let log_path = base.join("redstart-server.log");
+    let xml_path = base.join("redstart-task.xml");
     let bin_path = current_bin_path("redstart-server.exe".to_owned());
-    let script = render_windows_launcher(&bin_path, env_path, port, cwd);
-    fs::write(&launcher_path, script)?;
+
+    let script = render_windows_ps_launcher(&bin_path, env_path, port, cwd, &log_path)?;
+    write_private_file(&launcher_path, script.as_bytes())?;
     println!("   Wrote {}", launcher_path.display());
 
-    let tr = format!("\"{}\"", launcher_path.display());
-    let ok = Command::new("schtasks")
+    let user_id = current_windows_user_id();
+    let task_xml = render_windows_task_xml(&user_id, &launcher_path)?;
+    let mut utf16_bytes = Vec::with_capacity(2 + task_xml.len() * 2);
+    utf16_bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in task_xml.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    write_private_file(&xml_path, &utf16_bytes)?;
+
+    let _ = Command::new("schtasks")
+        .args(["/End", "/TN", "RedstartServer"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    std::thread::sleep(Duration::from_millis(300));
+
+    let created = Command::new("schtasks")
         .args([
             "/Create",
             "/TN",
             "RedstartServer",
-            "/SC",
-            "ONLOGON",
-            "/TR",
-            &tr,
+            "/XML",
+            &xml_path.display().to_string(),
             "/F",
         ])
         .status()
         .is_ok_and(|s| s.success());
-    if ok {
-        let _ = Command::new("schtasks")
+    let _ = fs::remove_file(&xml_path);
+
+    if created {
+        let ran = Command::new("schtasks")
             .args(["/Run", "/TN", "RedstartServer"])
-            .status();
-        println!("   Registered and started Scheduled Task `RedstartServer` (runs at logon).");
+            .status()
+            .is_ok_and(|s| s.success());
+        if ran {
+            println!("   Registered and started Scheduled Task `RedstartServer` (runs at logon).");
+        } else {
+            println!(
+                "   Registered `RedstartServer`; run `schtasks /Run /TN RedstartServer` to start now."
+            );
+        }
     } else {
         println!(
-            "   Run `{}` manually or create a Task Scheduler logon task.",
+            "   Could not register Task Scheduler task automatically. Run:\n\
+     powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
             launcher_path.display()
         );
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn systemd_unit_uses_environment_file_without_cli_token() {
-        let unit = render_systemd_unit(
-            "/bin/redstart-server",
-            Path::new("/etc/redstart/server.env"),
-            9123,
-            "/repos",
-            "/usr/bin",
-        );
-        assert!(unit.contains("EnvironmentFile=-/etc/redstart/server.env"));
-        assert!(!unit.contains("--token") && !unit.contains("--command"));
-    }
-
-    #[test]
-    fn launchd_plist_contains_keepalive_and_escapes_xml() {
-        let plist = render_launchd_plist(
-            "/Users/dev/.cargo/bin/redstart-server",
-            9123,
-            "/Users/dev/repos & work",
-            "/opt/homebrew/bin:/usr/bin",
-            Some("tok123"),
-            Some("wss://my-host.ts.net:8444/acp"),
-            Path::new("/Users/dev/Library/Logs/Redstart"),
-        );
-        assert!(plist.contains("<string>cc.westness.redstart</string>"));
-        assert!(plist.contains("<key>KeepAlive</key>"));
-        assert!(plist.contains("repos &amp; work"));
-        assert!(plist.contains("<key>REDSTART_TOKEN</key>"));
-    }
-
-    #[test]
-    fn windows_launcher_loads_env_file_without_cli_token() {
-        let cmd = render_windows_launcher(
-            r"C:\Users\dev\.cargo\bin\redstart-server.exe",
-            Path::new(r"C:\Users\dev\AppData\Roaming\redstart\server.env"),
-            9123,
-            r"C:\Users\dev\repos",
-        );
-        assert!(cmd.contains("server.env"));
-        assert!(cmd.contains("--bind 127.0.0.1:9123"));
-        assert!(!cmd.contains("--token"));
-    }
 }

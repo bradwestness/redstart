@@ -15,7 +15,10 @@ use crate::mcp::{broadcast_client_refresh, generate_schedule_id};
 use crate::scheduler::compute_next_run;
 use crate::server::{RouterState, constant_time_eq, is_authorized, resolve_query_cwd};
 use crate::web_assets;
-use crate::web_auth::{build_clear_cookie, build_session_cookie, render_unlock_page};
+use crate::web_auth::{
+    apply_security_headers, build_clear_cookie, build_session_cookie, is_login_rate_limited,
+    record_failed_login, render_unlock_page, revoke_all_sessions,
+};
 use crate::web_partials::{
     render_dirs_partial, render_git_changes_panel, render_git_history_panel, render_host_panel,
 };
@@ -125,58 +128,82 @@ async fn auth_login_handler(
 ) -> impl IntoResponse {
     let prefix = prefix_from_uri(&uri);
     let redirect_target = if prefix.is_empty() { "/" } else { "/acp/ui" };
-    let Some(expected) = state.app.token.as_deref() else {
-        return (StatusCode::SEE_OTHER, [(header::LOCATION, redirect_target)]).into_response();
-    };
-    let provided = form.token.trim();
-    if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-        let cookie = build_session_cookie(expected, &headers);
-        let mut resp = StatusCode::SEE_OTHER.into_response();
-        resp.headers_mut()
-            .insert(header::LOCATION, HeaderValue::from_static(redirect_target));
-        if let Ok(ck) = HeaderValue::from_str(&cookie) {
-            resp.headers_mut().insert(header::SET_COOKIE, ck);
-        }
-        resp.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return resp;
-    }
+    let public_url = state.app.pairing.as_ref().map(|p| p.url.as_str());
     let host_name = state
         .app
         .pairing
         .as_ref()
         .and_then(|p| p.name.as_deref())
         .unwrap_or("Redstart");
-    (
+
+    let Some(expected) = state.app.token.as_deref() else {
+        let mut resp =
+            (StatusCode::SEE_OTHER, [(header::LOCATION, redirect_target)]).into_response();
+        apply_security_headers(resp.headers_mut());
+        return resp;
+    };
+
+    if is_login_rate_limited() {
+        warn!("Rate-limited Web UI login attempt");
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            render_unlock_page(
+                host_name,
+                prefix,
+                Some("Too many failed unlock attempts. Please wait a minute and try again."),
+            ),
+        )
+            .into_response();
+        apply_security_headers(resp.headers_mut());
+        return resp;
+    }
+
+    let provided = form.token.trim();
+    if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        let cookie = build_session_cookie(expected, &headers, prefix, public_url);
+        let mut resp = StatusCode::SEE_OTHER.into_response();
+        resp.headers_mut()
+            .insert(header::LOCATION, HeaderValue::from_static(redirect_target));
+        if let Ok(ck) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, ck);
+        }
+        apply_security_headers(resp.headers_mut());
+        return resp;
+    }
+
+    record_failed_login();
+    warn!("Rejected invalid Web UI access token login");
+    let mut resp = (
         StatusCode::UNAUTHORIZED,
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::X_FRAME_OPTIONS, "DENY"),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
         render_unlock_page(
             host_name,
             prefix,
             Some("Invalid access token. Run `redstart-server pair` on your host to view or scan your token."),
         ),
     )
-        .into_response()
+        .into_response();
+    apply_security_headers(resp.headers_mut());
+    resp
 }
 
-async fn auth_logout_handler(uri: Uri, headers: HeaderMap) -> impl IntoResponse {
-    let redirect_target = if prefix_from_uri(&uri).is_empty() {
-        "/"
-    } else {
-        "/acp/ui"
-    };
-    let cookie = build_clear_cookie(&headers);
+async fn auth_logout_handler(
+    State(state): State<RouterState>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let prefix = prefix_from_uri(&uri);
+    let redirect_target = if prefix.is_empty() { "/" } else { "/acp/ui" };
+    let public_url = state.app.pairing.as_ref().map(|p| p.url.as_str());
+    revoke_all_sessions();
+    let cookie = build_clear_cookie(&headers, prefix, public_url);
     let mut resp = StatusCode::SEE_OTHER.into_response();
     resp.headers_mut()
         .insert(header::LOCATION, HeaderValue::from_static(redirect_target));
     if let Ok(ck) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, ck);
     }
+    apply_security_headers(resp.headers_mut());
     resp
 }
 

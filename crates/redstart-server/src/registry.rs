@@ -189,10 +189,7 @@ fn build_search_dirs() -> Vec<PathBuf> {
         dirs.extend(env::split_paths(&path_os));
     }
 
-    let home = env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    if let Some(home) = home {
+    if let Some(home) = crate::env_file::user_home_dir() {
         for rel in [".local/bin", ".cargo/bin", ".npm-global/bin"] {
             let p = home.join(rel);
             if !dirs.contains(&p) {
