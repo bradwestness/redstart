@@ -128,8 +128,8 @@ function Invoke-NativeCommand {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        & $FilePath @Arguments
-        return $LASTEXITCODE
+        & $FilePath @Arguments 2>&1 | ForEach-Object { Write-Host "$_" }
+        return [int]$LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevEap
     }
