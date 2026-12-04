@@ -1527,38 +1527,48 @@ fun RedstartApp(
                                     WorkspaceClient.fetchRawMedia(state.url, state.token?.ifBlank { null }, mediaCwd, mediaPath)
                                 }
                                 items(displayEntries.size, key = { idx -> displayEntries[idx].stableKey }) { dIdx ->
-                                    when (val entry = displayEntries[dIdx]) {
-                                        is TimelineDisplayEntry.ActivityGroup -> ToolGroupCard(
-                                            group = entry,
-                                            sessionCwd = state.cwd,
-                                            lastUserIdx = lastUserIdx,
-                                            isAgentGenerating = state.isGenerating,
-                                            onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
-                                            loadMediaBytes = loadMedia,
-                                        )
-                                        is TimelineDisplayEntry.Single -> {
-                                            val idx = entry.entry.index
-                                            when (val item = entry.entry.item) {
-                                                is TimelineItem.Chat -> ChatMessageCard(
-                                                    item = item,
-                                                    isLive = state.isGenerating && item.id == lastVisibleId,
-                                                    isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
-                                                    onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
-                                                        { vm.toggleSpeakTurn(item.id, item.body) }
-                                                    } else null,
-                                                )
-                                                is TimelineItem.Tool -> ToolCallCard(
-                                                    item = item,
-                                                    sessionCwd = state.cwd,
-                                                    hasSubsequentUserMessage = idx < lastUserIdx,
-                                                    isAgentGenerating = state.isGenerating,
-                                                    onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
-                                                    loadMediaBytes = loadMedia,
-                                                )
-                                                is TimelineItem.Permission -> PermissionRequestCard(
-                                                    item = item,
-                                                    onRespond = { reqId, opt, answers -> vm.respondToPermission(reqId, opt, answers) },
-                                                )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateItem(
+                                                fadeInSpec = if (state.isLoadingSession) null else RedstartMotion.itemFadeInSpec(),
+                                                placementSpec = RedstartMotion.itemPlacementSpec(),
+                                                fadeOutSpec = RedstartMotion.itemFadeOutSpec(),
+                                            ),
+                                    ) {
+                                        when (val entry = displayEntries[dIdx]) {
+                                            is TimelineDisplayEntry.ActivityGroup -> ToolGroupCard(
+                                                group = entry,
+                                                sessionCwd = state.cwd,
+                                                lastUserIdx = lastUserIdx,
+                                                isAgentGenerating = state.isGenerating,
+                                                onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
+                                                loadMediaBytes = loadMedia,
+                                            )
+                                            is TimelineDisplayEntry.Single -> {
+                                                val idx = entry.entry.index
+                                                when (val item = entry.entry.item) {
+                                                    is TimelineItem.Chat -> ChatMessageCard(
+                                                        item = item,
+                                                        isLive = state.isGenerating && item.id == lastVisibleId,
+                                                        isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
+                                                        onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
+                                                            { vm.toggleSpeakTurn(item.id, item.body) }
+                                                        } else null,
+                                                    )
+                                                    is TimelineItem.Tool -> ToolCallCard(
+                                                        item = item,
+                                                        sessionCwd = state.cwd,
+                                                        hasSubsequentUserMessage = idx < lastUserIdx,
+                                                        isAgentGenerating = state.isGenerating,
+                                                        onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
+                                                        loadMediaBytes = loadMedia,
+                                                    )
+                                                    is TimelineItem.Permission -> PermissionRequestCard(
+                                                        item = item,
+                                                        onRespond = { reqId, opt, answers -> vm.respondToPermission(reqId, opt, answers) },
+                                                    )
+                                                }
                                             }
                                         }
                                     }

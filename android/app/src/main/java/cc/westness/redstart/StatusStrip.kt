@@ -4,11 +4,16 @@ import cc.westness.redstart.ui.theme.ThemePreference
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -114,12 +119,17 @@ fun TuiStatusStrip(
     ) {
         AnimatedVisibility(
             visible = activityLabel != null,
-            enter = fadeIn() + expandHorizontally(),
-            exit = fadeOut() + shrinkHorizontally(),
+            enter = fadeIn(tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing)) +
+                expandHorizontally(tween(RedstartMotion.DUR_MED_MS, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing)) +
+                shrinkHorizontally(tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing)),
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                 shape = MaterialTheme.shapes.small,
+                modifier = Modifier.animateContentSize(
+                    animationSpec = tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing),
+                ),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -131,12 +141,21 @@ fun TuiStatusStrip(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(11.dp),
                     )
-                    Text(
-                        text = activityLabel ?: "",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                    )
+                    AnimatedContent(
+                        targetState = activityLabel ?: "",
+                        transitionSpec = {
+                            fadeIn(tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(RedstartMotion.DUR_FAST_MS / 2, easing = FastOutSlowInEasing))
+                        },
+                        label = "activity_label_swap",
+                    ) { labelText ->
+                        Text(
+                            text = labelText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

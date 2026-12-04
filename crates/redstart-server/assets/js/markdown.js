@@ -262,3 +262,43 @@ function renderMarkdown(md) {
   }
   return html;
 }
+
+function wireCopyCodeButtons(root) {
+  root.querySelectorAll('.rs-copy-code').forEach((btn) => {
+    btn.onclick = () => {
+      navigator.clipboard.writeText(decodeURIComponent(btn.dataset.code || ''));
+      btn.innerHTML = lucideSvg('check', 13);
+      setTimeout(() => { btn.innerHTML = lucideSvg('copy', 13); }, 1200);
+    };
+  });
+}
+
+function patchMarkdownBlocksInPlace(body, markdown, animateNewBlocks) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = renderMarkdown(markdown);
+  const nextChildren = Array.from(tpl.content.children);
+  const prevCount = body.children.length;
+  const shouldAnimate = animateNewBlocks && prevCount > 0;
+
+  nextChildren.forEach((nextEl, i) => {
+    const nextHtml = nextEl.outerHTML;
+    const cur = body.children[i];
+    if (cur && cur._rsHtml === nextHtml) return;
+    if (cur && cur.tagName === nextEl.tagName && (cur.tagName === 'P' || cur.tagName === 'BLOCKQUOTE' || /^H[1-6]$/.test(cur.tagName))) {
+      cur.innerHTML = nextEl.innerHTML;
+      cur._rsHtml = nextHtml;
+      return;
+    }
+    nextEl._rsHtml = nextHtml;
+    wireCopyCodeButtons(nextEl);
+    if (shouldAnimate && i >= prevCount) {
+      nextEl.classList.add('rs-stream-block-in');
+      nextEl.addEventListener('animationend', () => nextEl.classList.remove('rs-stream-block-in'), { once: true });
+    }
+    if (cur) cur.replaceWith(nextEl);
+    else body.appendChild(nextEl);
+  });
+  while (body.children.length > nextChildren.length) {
+    body.lastElementChild.remove();
+  }
+}

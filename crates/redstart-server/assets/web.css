@@ -477,7 +477,15 @@ html, body {
 }
 .rs-status-strip { display: flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .rs-status-strip::-webkit-scrollbar { display: none; }
-.rs-activity-pill { display: inline-flex; align-items: center; gap: 0.38rem; font-size: 0.75rem; padding: 0.15rem 0.55rem; border-radius: 999px; background: rgba(var(--rs-accent-rgb), 0.18); color: var(--rs-accent); font-weight: 500; flex-shrink: 0; white-space: nowrap; }
+.rs-activity-pill {
+  display: inline-flex; align-items: center; gap: 0.38rem; font-size: 0.75rem; padding: 0.15rem 0.55rem;
+  border-radius: 999px; background: rgba(var(--rs-accent-rgb), 0.18); color: var(--rs-accent);
+  font-weight: 500; flex-shrink: 0; white-space: nowrap;
+  animation: rs-fade-in var(--rs-dur-fast) var(--rs-ease) both;
+}
+.rs-activity-text.is-swapping {
+  animation: rs-stream-block-in var(--rs-dur-fast) var(--rs-ease) both;
+}
 .rs-branch-pill, .rs-usage-pill { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.74rem; padding: 0.15rem 0.45rem; border-radius: 0.4rem; border: 1px solid var(--rs-border); background: transparent; color: var(--rs-muted); flex-shrink: 0; white-space: nowrap; margin: 0; width: auto; }
 button.rs-usage-pill { cursor: pointer; transition: border-color 140ms ease, color 140ms ease, background 140ms ease; }
 button.rs-usage-pill:hover, button.rs-usage-pill.active { border-color: var(--rs-accent); color: var(--rs-accent); background: rgba(var(--rs-accent-rgb), 0.12); }
@@ -931,6 +939,44 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   from { opacity: 0; transform: translateY(-3px); }
   to { opacity: 1; transform: translateY(0); }
 }
+@keyframes rs-item-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rs-stream-block-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rs-caret-blink {
+  0%, 45% { opacity: 0.9; }
+  60%, 100% { opacity: 0.18; }
+}
+.rs-enter {
+  animation: rs-item-in var(--rs-dur-med) var(--rs-ease) both;
+}
+.rs-stream-block-in {
+  animation: rs-stream-block-in var(--rs-dur-fast) var(--rs-ease) both;
+}
+.rs-agent-body.rs-streaming > p:last-child::after,
+.rs-agent-body.rs-streaming > h1:last-child::after,
+.rs-agent-body.rs-streaming > h2:last-child::after,
+.rs-agent-body.rs-streaming > h3:last-child::after,
+.rs-agent-body.rs-streaming > h4:last-child::after,
+.rs-agent-body.rs-streaming > h5:last-child::after,
+.rs-agent-body.rs-streaming > h6:last-child::after,
+.rs-agent-body.rs-streaming > blockquote:last-child::after,
+.rs-agent-body.rs-streaming > ul:last-child > li:last-child::after,
+.rs-agent-body.rs-streaming > ol:last-child > li:last-child::after {
+  content: "▍";
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--rs-accent);
+  font-family: var(--rs-font-mono);
+  font-size: 0.92em;
+  line-height: 1;
+  vertical-align: -0.05em;
+  animation: rs-caret-blink 1.05s ease-in-out infinite;
+}
 dialog[open] {
   animation: rs-dialog-in var(--rs-dur-med) var(--rs-ease) both;
 }
@@ -958,7 +1004,11 @@ details.rs-tool-card[open] > :not(summary) {
     transition: none !important;
   }
   dialog[open], dialog[open]::backdrop, .rs-drop-overlay, .rs-plan-bar, .rs-usage-popover,
-  .rs-slash-popup, .rs-queue-tray, .rs-continue-banner,
+  .rs-slash-popup, .rs-queue-tray, .rs-continue-banner, .rs-enter, .rs-stream-block-in,
+  .rs-activity-pill, .rs-activity-text.is-swapping,
+  .rs-agent-body.rs-streaming > *::after,
+  .rs-agent-body.rs-streaming > ul:last-child > li:last-child::after,
+  .rs-agent-body.rs-streaming > ol:last-child > li:last-child::after,
   details.rs-tool-group[open] > .rs-tool-group-body,
   details.rs-tool-card[open] > :not(summary) {
     animation: none !important;

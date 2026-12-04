@@ -17,7 +17,7 @@ function timelineItemKeyAndSig(item, idx, lastUserIdx) {
   return [`a:${idx}`, `${th.length}:${bd.length}:${bd.slice(-24)}`];
 }
 
-function patchAgentNode(div, item, idx, isTopLevel = true, groupHasTools = false) {
+function patchAgentNode(div, item, idx, isTopLevel = true, groupHasTools = false, isStreaming = false, animateNewBlocks = false) {
   if (!isTopLevel && item.thought && !item.body) {
     div.classList.add('rs-group-thought');
     const staleThought = div.querySelector(':scope > details.rs-thought');
@@ -81,16 +81,10 @@ function patchAgentNode(div, item, idx, isTopLevel = true, groupHasTools = false
       body.className = 'rs-agent-body';
       div.appendChild(body);
     }
+    body.classList.toggle('rs-streaming', Boolean(isStreaming));
     if (div._rsBody !== item.body) {
       div._rsBody = item.body;
-      body.innerHTML = renderMarkdown(item.body);
-      body.querySelectorAll('.rs-copy-code').forEach((btn) => {
-        btn.onclick = () => {
-          navigator.clipboard.writeText(decodeURIComponent(btn.dataset.code || ''));
-          btn.innerHTML = lucideSvg('check', 13);
-          setTimeout(() => { btn.innerHTML = lucideSvg('copy', 13); }, 1200);
-        };
-      });
+      patchMarkdownBlocksInPlace(body, item.body, animateNewBlocks);
     }
     let footer = div.querySelector(':scope > .rs-agent-footer');
     if (!footer) {
@@ -139,15 +133,23 @@ function renderTimeline(forceReset = false) {
   let lastUserIdx = -1;
   state.items.forEach((it, idx) => { if (it.type === 'user') lastUserIdx = idx; });
 
-  const commitNode = (container, idx, key, sig, node) => {
+  const animateNew = !forceReset && !state.isReplaying;
+
+  const commitNode = (container, idx, key, sig, node, animateAppend = false) => {
     node.dataset.rsKey = key;
     node.dataset.rsSig = sig;
     const existing = container.children[idx];
     if (existing) existing.replaceWith(node);
-    else container.appendChild(node);
+    else {
+      if (animateAppend) {
+        node.classList.add('rs-enter');
+        node.addEventListener('animationend', () => node.classList.remove('rs-enter'), { once: true });
+      }
+      container.appendChild(node);
+    }
   };
 
-  const buildSingleNode = (item, idx, isTopLevel = true, groupHasTools = false) => {
+  const buildSingleNode = (item, idx, isTopLevel = true, groupHasTools = false, isStreaming = false) => {
     if (item.type === 'user') {
       const div = document.createElement('div');
       div.className = 'rs-user-msg';
@@ -332,18 +334,21 @@ function renderTimeline(forceReset = false) {
     }
     const div = document.createElement('div');
     div.className = 'rs-agent-msg';
-    patchAgentNode(div, item, idx, isTopLevel, groupHasTools);
+    patchAgentNode(div, item, idx, isTopLevel, groupHasTools, isStreaming, false);
     return div;
   };
 
   const reconcileSingleNode = (container, slotIdx, item, idx, isTopLevel, groupHasTools = false) => {
+    const isStreaming = Boolean(state.isGenerating && isTopLevel && item.type === 'agent' && idx === state.items.length - 1);
     const [key, rawSig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
-    const sig = (!isTopLevel && item.type === 'agent') ? `${rawSig}:gt${groupHasTools ? 1 : 0}` : rawSig;
+    const sig = item.type === 'agent'
+      ? `${rawSig}:${isTopLevel ? `st${isStreaming ? 1 : 0}` : `gt${groupHasTools ? 1 : 0}`}`
+      : rawSig;
     const existing = container.children[slotIdx];
     if (existing && existing.dataset.rsKey === key) {
       if (existing.dataset.rsSig === sig) return;
       if (item.type === 'agent' && existing.classList.contains('rs-agent-msg')) {
-        patchAgentNode(existing, item, idx, isTopLevel, groupHasTools);
+        patchAgentNode(existing, item, idx, isTopLevel, groupHasTools, isStreaming, animateNew);
         existing.dataset.rsSig = sig;
         return;
       }
@@ -357,7 +362,7 @@ function renderTimeline(forceReset = false) {
         }
       }
     }
-    commitNode(container, slotIdx, key, sig, buildSingleNode(item, idx, isTopLevel, groupHasTools));
+    commitNode(container, slotIdx, key, sig, buildSingleNode(item, idx, isTopLevel, groupHasTools, isStreaming), animateNew && isTopLevel);
   };
 
   const renderGroupStatusIconHtml = (status) => {
@@ -406,7 +411,7 @@ function renderTimeline(forceReset = false) {
       entry.entries.forEach((child, cIdx) => reconcileSingleNode(body, cIdx, child.item, child.idx, false, groupHasTools));
       grp.append(sum, body);
       bindDetailsToggle(grp, entry.key, false);
-      commitNode(el, renderIdx, entry.key, entry.sig, grp);
+      commitNode(el, renderIdx, entry.key, entry.sig, grp, animateNew);
       return;
     }
     reconcileSingleNode(el, renderIdx, entry.item, entry.idx, true);
@@ -452,7 +457,17 @@ function setLiveActivity(label) {
   if (pill) {
     pill.hidden = !nextGen;
     if (nextLabel) {
-      pill.innerHTML = `<span class="rs-live-dot" aria-hidden="true"></span><span>${escapeHtml(nextLabel)}</span>`;
+      let textEl = pill.querySelector('.rs-activity-text');
+      if (!textEl) {
+        pill.innerHTML = '<span class="rs-live-dot" aria-hidden="true"></span><span class="rs-activity-text"></span>';
+        textEl = pill.querySelector('.rs-activity-text');
+      }
+      if (textEl && textEl.textContent !== nextLabel) {
+        textEl.textContent = nextLabel;
+        textEl.classList.remove('is-swapping');
+        void textEl.offsetWidth;
+        textEl.classList.add('is-swapping');
+      }
     } else {
       pill.textContent = '';
     }

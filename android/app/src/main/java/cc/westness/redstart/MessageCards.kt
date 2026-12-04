@@ -337,7 +337,10 @@ fun ChatMessageCard(
                 }
             }
             if (item.body.isNotBlank()) {
-                MarkdownText(markdown = item.body)
+                MarkdownText(
+                    markdown = item.body,
+                    isStreaming = isLive && item.sender == "Agent",
+                )
             }
             if (item.sender == "Agent" && item.body.isNotBlank()) {
                 val effectiveStats = item.stats ?: TurnStats(

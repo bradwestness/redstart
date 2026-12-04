@@ -149,78 +149,94 @@ private suspend fun loadMarkdownBitmap(url: String): Bitmap? = withContext(Dispa
 fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
+    isStreaming: Boolean = false,
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     val primaryColor = MaterialTheme.colorScheme.primary
+    val settledBlockCount = remember { blocks.size }
+    val caretAlpha = rememberStreamingCaretAlpha(active = isStreaming)
 
     SelectionContainer {
         Column(
             modifier = modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            blocks.forEach { block ->
-                when (block) {
-                    is MdBlock.TextBlock -> {
-                        val context = LocalContext.current
-                        val workspaceFileHandler = LocalWorkspaceFileHandler.current
-                        val annotated = remember(block.text, codeBg, primaryColor, workspaceFileHandler) {
-                            renderInlineMarkdown(
-                                text = block.text,
-                                codeBg = codeBg,
-                                primaryColor = primaryColor,
-                                onWorkspaceFile = workspaceFileHandler,
-                            ) { safeUrl ->
-                                runCatching {
-                                    val intent = android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(safeUrl),
-                                    )
-                                    context.startActivity(intent)
-                                }
-                            }
-                        }
-                        Text(
-                            text = annotated,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    is MdBlock.CodeBlock -> {
-                        CodeBlockCard(language = block.language, code = block.code)
-                    }
-                    is MdBlock.TableBlock -> {
-                        MarkdownTableCard(
-                            table = block,
-                            codeBg = codeBg,
-                            primaryColor = primaryColor,
-                        )
-                    }
-                    is MdBlock.ImageBlock -> {
-                        MarkdownImageCard(alt = block.alt, url = block.url)
-                    }
-                    is MdBlock.BlockquoteBlock -> {
-                        MarkdownBlockquoteCard(
-                            text = block.text,
-                            codeBg = codeBg,
-                            primaryColor = primaryColor,
-                        )
-                    }
-                    is MdBlock.TaskListBlock -> {
-                        MarkdownTaskList(
-                            items = block.items,
-                            codeBg = codeBg,
-                            primaryColor = primaryColor,
-                        )
-                    }
-                    MdBlock.HorizontalRule -> {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
-                    }
+            blocks.forEachIndexed { idx, block ->
+                val isTailStreamingBlock = isStreaming && idx == blocks.lastIndex
+                val shouldAnimateBlock = isStreaming && idx >= settledBlockCount
+                StreamingBlockReveal(animateEntrance = shouldAnimateBlock) {
+                    MarkdownBlockItem(
+                        block = block,
+                        codeBg = codeBg,
+                        primaryColor = primaryColor,
+                        caretAlpha = if (isTailStreamingBlock) caretAlpha else 0f,
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MarkdownBlockItem(
+    block: MdBlock,
+    codeBg: Color,
+    primaryColor: Color,
+    caretAlpha: Float,
+) {
+    when (block) {
+        is MdBlock.TextBlock -> {
+            val context = LocalContext.current
+            val workspaceFileHandler = LocalWorkspaceFileHandler.current
+            val baseAnnotated = remember(block.text, codeBg, primaryColor, workspaceFileHandler) {
+                renderInlineMarkdown(
+                    text = block.text,
+                    codeBg = codeBg,
+                    primaryColor = primaryColor,
+                    onWorkspaceFile = workspaceFileHandler,
+                ) { safeUrl ->
+                    runCatching {
+                        val intent = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(safeUrl),
+                        )
+                        context.startActivity(intent)
+                    }
+                }
+            }
+            val displayText = if (caretAlpha > 0f) {
+                baseAnnotated.withStreamingCaret(primaryColor, caretAlpha)
+            } else {
+                baseAnnotated
+            }
+            Text(
+                text = displayText,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        is MdBlock.CodeBlock -> CodeBlockCard(language = block.language, code = block.code)
+        is MdBlock.TableBlock -> MarkdownTableCard(
+            table = block,
+            codeBg = codeBg,
+            primaryColor = primaryColor,
+        )
+        is MdBlock.ImageBlock -> MarkdownImageCard(alt = block.alt, url = block.url)
+        is MdBlock.BlockquoteBlock -> MarkdownBlockquoteCard(
+            text = block.text,
+            codeBg = codeBg,
+            primaryColor = primaryColor,
+            caretAlpha = caretAlpha,
+        )
+        is MdBlock.TaskListBlock -> MarkdownTaskList(
+            items = block.items,
+            codeBg = codeBg,
+            primaryColor = primaryColor,
+        )
+        MdBlock.HorizontalRule -> HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+            modifier = Modifier.padding(vertical = 2.dp),
+        )
     }
 }
 
@@ -449,10 +465,16 @@ private fun MarkdownBlockquoteCard(
     text: String,
     codeBg: Color,
     primaryColor: Color,
+    caretAlpha: Float = 0f,
 ) {
     val workspaceFileHandler = LocalWorkspaceFileHandler.current
-    val annotated = remember(text, codeBg, primaryColor, workspaceFileHandler) {
+    val baseAnnotated = remember(text, codeBg, primaryColor, workspaceFileHandler) {
         renderInlineMarkdown(text, codeBg, primaryColor, onWorkspaceFile = workspaceFileHandler)
+    }
+    val annotated = if (caretAlpha > 0f) {
+        baseAnnotated.withStreamingCaret(primaryColor, caretAlpha)
+    } else {
+        baseAnnotated
     }
     Row(
         modifier = Modifier
