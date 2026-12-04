@@ -37,7 +37,6 @@
     <ID>CyclomaticComplexMethod:WorkspaceClient.kt$WorkspaceClient$fun fetchGitHistory(wsUrl: String, token: String?, cwd: String, path: String? = null): GitHistoryUi?</ID>
     <ID>CyclomaticComplexMethod:WorkspaceClient.kt$WorkspaceClient$fun fetchHostStats(wsUrl: String, token: String?, cwd: String): HostStatsUi?</ID>
     <ID>CyclomaticComplexMethod:WorkspaceClient.kt$WorkspaceClient$private fun postJsonResult(wsUrl: String, token: String?, endpoint: String, body: String): Result&lt;JSONObject&gt;</ID>
-    <ID>CyclomaticComplexMethod:WorkspaceInspectorSheet.kt$@Composable private fun HostStatsTab(hostStats: HostStatsUi?)</ID>
     <ID>CyclomaticComplexMethod:WorkspaceInspectorSheet.kt$@Composable private fun WorkspaceFilesTab( cwd: String, files: List&lt;String&gt;, gitStatus: GitStatusUi?, query: String, onSearchChange: (String) -&gt; Unit, onOpenFile: (String) -&gt; Unit, onAttachFile: (String) -&gt; Unit, )</ID>
     <ID>CyclomaticComplexMethod:WorkspaceInspectorSheet.kt$@OptIn(ExperimentalLayoutApi::class) @Composable private fun FilePreviewPane( preview: FilePreviewUi, onBack: () -&gt; Unit, onOpenHistory: (() -&gt; Unit)? = null, onOpenCommit: ((String) -&gt; Unit)? = null, onAttach: () -&gt; Unit, )</ID>
     <ID>LargeClass:RedstartViewModel.kt$RedstartViewModel : AndroidViewModel</ID>

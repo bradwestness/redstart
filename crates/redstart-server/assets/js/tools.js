@@ -114,8 +114,12 @@ function renderWellKnownOrDetail(title, detail, rawObj) {
       const rows = steps.map((s) => {
         const st = String(s.status || 'pending').toLowerCase();
         const mark = (st === 'done' || st === 'completed')
-          ? '<span style="color:#4ade80">✓</span>'
-          : (st === 'in_progress' ? '<span style="color:var(--rs-accent)">▸</span>' : (st === 'failed' ? '<span style="color:#f87171">✕</span>' : '<span class="rs-muted">○</span>'));
+          ? `<span style="color:#4ade80;display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('check', 13)}</span>`
+          : (st === 'in_progress'
+            ? `<span style="color:var(--rs-accent);display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('chevronRight', 13)}</span>`
+            : (st === 'failed'
+              ? `<span style="color:#f87171;display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('x', 13)}</span>`
+              : `<span class="rs-muted" style="display:inline-flex;align-items:center;margin-top:0.18rem;flex-shrink:0;">${lucideSvg('circle', 11)}</span>`));
         return `<div style="display:flex;gap:0.45rem;align-items:flex-start;padding:0.12rem 0;">${mark}<span>${escapeHtml(s.title || s.content || s.step || s.description)}</span></div>`;
       }).join('');
       return {

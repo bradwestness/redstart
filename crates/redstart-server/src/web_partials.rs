@@ -4,6 +4,7 @@ use chrono::{Local, TimeZone};
 use maud::{Markup, PreEscaped, html};
 
 use crate::git_graph::{GitGraphCommit, GitHistoryResponse};
+use crate::web::{ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_FOLDER, lucide};
 use crate::workspace::{DirectoryListResponse, GitStatusResponse, GpuStats, HostStatsResponse};
 
 const RAIL_COLORS: [&str; 8] = [
@@ -141,10 +142,20 @@ pub fn render_git_changes_panel(g: &GitStatusResponse) -> Markup {
         @if !g.is_repo {
             div class="rs-muted" { "Not a git repository." }
         } @else {
-            div class="rs-mono" {
+            div class="rs-mono" style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
                 strong { (branch_name) }
-                @if g.ahead > 0 { " ↑" (g.ahead) }
-                @if g.behind > 0 { " ↓" (g.behind) }
+                @if g.ahead > 0 {
+                    span class="rs-git-delta" title="Commits ahead" {
+                        (lucide(ICON_ARROW_UP, 12))
+                        (g.ahead)
+                    }
+                }
+                @if g.behind > 0 {
+                    span class="rs-git-delta" title="Commits behind" {
+                        (lucide(ICON_ARROW_DOWN, 12))
+                        (g.behind)
+                    }
+                }
             }
             @if g.files.is_empty() {
                 div class="rs-muted" { "Working tree clean." }
@@ -343,8 +354,9 @@ pub fn render_dirs_partial(
                     hx-get=(nav_url)
                     hx-target="#rs-dir-list"
                     hx-swap="innerHTML" {
-                    span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" {
-                        "📁 " (e.name)
+                    span style="display:inline-flex;align-items:center;gap:0.4rem;min-width:0;overflow:hidden;" {
+                        span class="rs-muted" style="flex-shrink:0;" { (lucide(ICON_FOLDER, 14)) }
+                        span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" { (e.name) }
                     }
                     @if e.is_git_repo {
                         span class="rs-git-badge" { "git" }

@@ -206,7 +206,7 @@ function renderPromptQueue() {
       <div class="rs-queue-actions">
         <button type="button" class="outline secondary rs-mini-btn rs-q-send" title="Interrupt current turn and send immediately">Send now</button>
         <button type="button" class="outline secondary rs-mini-btn rs-q-edit" title="Move back to composer">Edit</button>
-        <button type="button" class="outline secondary rs-mini-btn rs-q-del" aria-label="Remove queued prompt" title="Remove">×</button>
+        <button type="button" class="outline secondary rs-mini-btn rs-q-del" aria-label="Remove queued prompt" title="Remove">${lucideSvg('x', 13)}</button>
       </div>
     `;
     const sid = state.sessionId;

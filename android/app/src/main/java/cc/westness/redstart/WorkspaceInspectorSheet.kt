@@ -31,6 +31,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
@@ -41,7 +43,6 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UnfoldLess
@@ -738,18 +739,40 @@ private fun GitChangesTab(
                 style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
             )
             if (gitStatus.ahead > 0) {
-                Text(
-                    text = "↑${gitStatus.ahead}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = Color(0xFF4ADE80),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowUpward,
+                        contentDescription = "Commits ahead",
+                        tint = Color(0xFF4ADE80),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "${gitStatus.ahead}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFF4ADE80),
+                    )
+                }
             }
             if (gitStatus.behind > 0) {
-                Text(
-                    text = "↓${gitStatus.behind}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = Color(0xFFF59E0B),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowDownward,
+                        contentDescription = "Commits behind",
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "${gitStatus.behind}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFFF59E0B),
+                    )
+                }
             }
         }
         if (gitStatus.files.isEmpty()) {
@@ -1052,169 +1075,6 @@ private fun WorkspaceFilesTab(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun HostStatsTab(hostStats: HostStatsUi?) {
-    if (hostStats == null) {
-        Text(
-            text = "Loading workstation telemetry…",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(20.dp),
-        )
-        return
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Memory,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = hostStats.hostname,
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        text = "${hostStats.os}/${hostStats.arch}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                hostStats.uptimeSecs?.let { secs ->
-                    val hours = secs / 3600
-                    val mins = (secs % 3600) / 60
-                    Text(
-                        text = "Uptime: ${hours}h ${mins}m · ${hostStats.cpuCores} cores",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (hostStats.loadAvg.size >= 3) {
-                    Text(
-                        text = String.format(
-                            "Load avg: %.2f  %.2f  %.2f",
-                            hostStats.loadAvg[0],
-                            hostStats.loadAvg[1],
-                            hostStats.loadAvg[2],
-                        ),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    )
-                }
-            }
-        }
-
-        if (hostStats.memUsedMb != null && hostStats.memTotalMb != null && hostStats.memTotalMb > 0) {
-            val ratio = (hostStats.memUsedMb.toFloat() / hostStats.memTotalMb.toFloat()).coerceIn(0f, 1f)
-            StatBarCard(
-                label = "Memory",
-                valueText = String.format(
-                    "%.1f / %.1f GB",
-                    hostStats.memUsedMb / 1024.0,
-                    hostStats.memTotalMb / 1024.0,
-                ),
-                progress = ratio,
-            )
-        }
-
-        if (hostStats.diskUsedGb != null && hostStats.diskTotalGb != null && hostStats.diskTotalGb > 0.0) {
-            val ratio = (hostStats.diskUsedGb / hostStats.diskTotalGb).toFloat().coerceIn(0f, 1f)
-            StatBarCard(
-                label = "Disk",
-                valueText = String.format("%.0f / %.0f GB", hostStats.diskUsedGb, hostStats.diskTotalGb),
-                progress = ratio,
-            )
-        }
-
-        hostStats.gpus.forEach { gpu ->
-            val vramRatio = if (gpu.memUsedMb != null && gpu.memTotalMb != null && gpu.memTotalMb > 0) {
-                (gpu.memUsedMb.toFloat() / gpu.memTotalMb.toFloat()).coerceIn(0f, 1f)
-            } else {
-                (gpu.utilPct ?: 0) / 100f
-            }
-            val details = buildList {
-                gpu.tempC?.let { add("${it}°C") }
-                gpu.utilPct?.let { add("$it%") }
-                if (gpu.memUsedMb != null && gpu.memTotalMb != null) {
-                    add(String.format("%.1f/%.1f GB", gpu.memUsedMb / 1024.0, gpu.memTotalMb / 1024.0))
-                }
-            }.joinToString(" · ")
-            StatBarCard(
-                label = gpu.name,
-                valueText = details.ifBlank { "Active" },
-                progress = vramRatio.coerceIn(0f, 1f),
-            )
-        }
-
-        if (hostStats.runningAgents.isNotEmpty()) {
-            Text(
-                text = "Running agents: ${hostStats.runningAgents.joinToString(", ")}",
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatBarCard(
-    label: String,
-    valueText: String,
-    progress: Float,
-) {
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(label, style = MaterialTheme.typography.labelLarge)
-                Text(
-                    text = valueText,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp),
-                color = if (progress > 0.85f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            )
         }
     }
 }

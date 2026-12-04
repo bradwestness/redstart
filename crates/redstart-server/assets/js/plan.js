@@ -6,9 +6,10 @@ function updateJumpLatestBtn() {
     return;
   }
   btn.hidden = false;
-  btn.textContent = state.unseenUpdates > 0
-    ? `↓ View latest ${state.unseenUpdates === 1 ? 'update' : `${state.unseenUpdates} updates`}`
-    : '↓ Jump to latest';
+  const label = state.unseenUpdates > 0
+    ? `View latest ${state.unseenUpdates === 1 ? 'update' : `${state.unseenUpdates} updates`}`
+    : 'Jump to latest';
+  btn.innerHTML = `${lucideSvg('arrowDown', 14)}<span>${escapeHtml(label)}</span>`;
 }
 
 function noteUnseenUpdate() {
@@ -122,7 +123,9 @@ function renderPlanBar() {
   if (chip) {
     chip.hidden = false;
     chip.className = 'rs-plan-chip rs-mono' + (allDone ? ' done' : '') + (showBar ? ' active' : '');
-    chip.textContent = allDone ? `✓ Plan ${done}/${steps.length}` : `Plan ${done}/${steps.length}`;
+    chip.innerHTML = allDone
+      ? `${lucideSvg('check', 12)}<span>Plan ${done}/${steps.length}</span>`
+      : `<span>Plan ${done}/${steps.length}</span>`;
     chip.title = showBar ? 'Hide plan card' : 'Show plan card';
     chip.onclick = () => {
       state.planVisibleOverride = !showBar;
@@ -172,10 +175,11 @@ function renderPlanBar() {
         const isActive = st === 'in_progress' || st === 'in-progress' || st === 'active';
         const isFailed = st === 'failed';
         const mark = isDone
-          ? '<span style="color:#4ade80">✓</span>'
-          : (isActive ? '<span style="color:var(--rs-accent)">▸</span>'
-            : (isFailed || isCancelled ? '<span style="color:#f87171">✕</span>'
-              : (isSkipped ? '<span class="rs-muted">–</span>' : '<span class="rs-muted">○</span>')));
+          ? `<span style="color:#4ade80;display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('check', 13)}</span>`
+          : (isActive ? `<span style="color:var(--rs-accent);display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('chevronRight', 13)}</span>`
+            : (isFailed || isCancelled ? `<span style="color:#f87171;display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('x', 13)}</span>`
+              : (isSkipped ? `<span class="rs-muted" style="display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('minus', 13)}</span>`
+                : `<span class="rs-muted" style="display:inline-flex;align-items:center;margin-top:0.18rem;flex-shrink:0;">${lucideSvg('circle', 11)}</span>`)));
         const cls = (isDone || isSkipped || isCancelled) ? 'rs-plan-step done' : (isActive ? 'rs-plan-step active' : 'rs-plan-step');
         return `<div class="${cls}">${mark}<span>${escapeHtml(s.title)}</span></div>`;
       }).join('');

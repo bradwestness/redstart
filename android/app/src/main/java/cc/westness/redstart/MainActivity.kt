@@ -55,6 +55,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
@@ -1539,16 +1540,27 @@ fun RedstartApp(
                                     }
                                 },
                         ) {
-                            Text(
-                                text = if (unseenUpdates > 0) {
-                                    "↓ View latest ${if (unseenUpdates == 1) "update" else "$unseenUpdates updates"}"
-                                } else {
-                                    "↓ Jump to latest"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                            Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            )
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDownward,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (unseenUpdates > 0) {
+                                        "View latest ${if (unseenUpdates == 1) "update" else "$unseenUpdates updates"}"
+                                    } else {
+                                        "Jump to latest"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                     }
                 }
@@ -1799,7 +1811,7 @@ fun RedstartApp(
                 val showPlanCard = planSteps.isNotEmpty() &&
                     (planVisibleOverride ?: (state.isGenerating && !planAllResolved))
                 val planBadgeLabel = if (planSteps.isNotEmpty()) {
-                    if (planAllDone) "✓ Plan $planDoneCount/${planSteps.size}" else "Plan $planDoneCount/${planSteps.size}"
+                    "Plan $planDoneCount/${planSteps.size}"
                 } else {
                     null
                 }

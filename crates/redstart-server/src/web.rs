@@ -4,7 +4,7 @@ use crate::web_assets;
 use crate::web_schedules::render_schedules_dialog;
 
 /// Renders a crisp inline Lucide SVG icon (24x24 viewBox, stroke-width 2).
-fn lucide(path: &str, size: u8) -> Markup {
+pub(crate) fn lucide(path: &str, size: u8) -> Markup {
     html! {
         svg xmlns="http://www.w3.org/2000/svg"
             width=(size)
@@ -35,7 +35,9 @@ const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 const ICON_CLOCK: &str = r#"<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>"#;
 const ICON_INFO: &str =
     r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#;
-const ICON_FOLDER: &str = r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#;
+pub(crate) const ICON_FOLDER: &str = r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#;
+pub(crate) const ICON_ARROW_UP: &str = r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#;
+pub(crate) const ICON_ARROW_DOWN: &str = r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#;
 const ICON_VOLUME_X: &str = r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#;
 const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
 
@@ -141,7 +143,10 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
 
                         div class="rs-timeline-wrap" {
                             div class="rs-timeline" id="rs-timeline" {}
-                            button type="button" class="rs-jump-latest-btn" id="rs-jump-latest-btn" hidden { "↓ Jump to latest" }
+                            button type="button" class="rs-jump-latest-btn" id="rs-jump-latest-btn" hidden {
+                                (lucide(ICON_ARROW_DOWN, 14))
+                                span { "Jump to latest" }
+                            }
                         }
 
                         div class="rs-plan-bar" id="rs-plan-bar" hidden {}
@@ -234,7 +239,10 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
                         div class="rs-dir-bar" {
                             span id="rs-dir-current" class="rs-mono rs-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" { "/" }
                             div style="display:flex;gap:0.3rem;flex-shrink:0;" {
-                                button type="button" class="outline secondary rs-mini-btn" id="rs-dir-up-btn" title="Parent directory" { "↑ Up" }
+                                button type="button" class="outline secondary rs-mini-btn" id="rs-dir-up-btn" title="Parent directory" {
+                                    (lucide(ICON_ARROW_UP, 13))
+                                    span { "Up" }
+                                }
                                 button type="button" class="outline secondary rs-mini-btn" id="rs-dir-home-btn" title="Home directory" { "~" }
                             }
                         }

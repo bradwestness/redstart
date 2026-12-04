@@ -151,12 +151,13 @@ a:hover {
 }
 
 .theme-toggle:hover { border-color: var(--muted); }
+.theme-toggle .icon-sun { display: block; }
 .theme-toggle .icon-moon { display: none; }
 [data-theme="light"] .theme-toggle .icon-sun { display: none; }
-[data-theme="light"] .theme-toggle .icon-moon { display: inline; }
+[data-theme="light"] .theme-toggle .icon-moon { display: block; }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) .theme-toggle .icon-sun { display: none; }
-  :root:not([data-theme]) .theme-toggle .icon-moon { display: inline; }
+  :root:not([data-theme]) .theme-toggle .icon-moon { display: block; }
 }
 
 .hero {
@@ -235,7 +236,10 @@ code {
 }
 
 .btn {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 10px 18px;
   border-radius: 8px;
   font-weight: 600;
@@ -954,12 +958,14 @@ code {
   right: -14px;
   width: 34px;
   height: 34px;
+  padding: 0;
   border-radius: 50%;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 1.25rem;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
 }
 
