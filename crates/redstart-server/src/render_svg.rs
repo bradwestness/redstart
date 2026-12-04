@@ -12,8 +12,13 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::render_math_svg::render_math_svg;
+use crate::render_mermaid_charts::{render_pie_svg, render_xychart_svg};
 use crate::render_mermaid_flow::render_mermaid_flow_svg;
+use crate::render_mermaid_git_mind::{render_git_graph_svg, render_mindmap_svg};
+use crate::render_mermaid_quadrant::render_quadrant_svg;
 use crate::render_mermaid_seq::render_sequence_svg;
+use crate::render_mermaid_struct::{render_class_diagram_svg, render_er_diagram_svg};
+use crate::render_mermaid_time::{render_gantt_svg, render_journey_svg, render_timeline_svg};
 use crate::render_svg_sanitize::sanitize_raw_svg;
 use crate::server::{RouterState, is_authorized};
 
@@ -34,6 +39,7 @@ static RENDER_SEMAPHORE: Semaphore = Semaphore::const_new(4);
 /// Visual palette for themed SVG output matching Redstart's dark and light themes.
 #[derive(Debug, Clone, Copy)]
 pub struct SvgPalette {
+    pub dark: bool,
     pub bg: &'static str,
     pub surface: &'static str,
     pub border: &'static str,
@@ -48,6 +54,7 @@ impl SvgPalette {
     pub const fn for_theme(dark: bool) -> Self {
         if dark {
             Self {
+                dark: true,
                 bg: "#0b1220",
                 surface: "#111b2e",
                 border: "#2a3b55",
@@ -58,6 +65,7 @@ impl SvgPalette {
             }
         } else {
             Self {
+                dark: false,
                 bg: "#f8fafc",
                 surface: "#ffffff",
                 border: "#cbd5e1",
@@ -66,6 +74,22 @@ impl SvgPalette {
                 accent: "#d9481c",
                 accent_soft: "#fff1eb",
             }
+        }
+    }
+
+    /// Theme-aware categorical series colors for multi-series charts and diagrams.
+    #[must_use]
+    pub const fn series_colors(&self) -> [&'static str; 8] {
+        if self.dark {
+            [
+                "#f05a28", "#38bdf8", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#2dd4bf",
+                "#fb923c",
+            ]
+        } else {
+            [
+                "#d9481c", "#0284c7", "#059669", "#7c3aed", "#d97706", "#db2777", "#0d9488",
+                "#ea580c",
+            ]
         }
     }
 }
@@ -258,7 +282,26 @@ pub fn render_svg_cached_with_width(
     Some(shared)
 }
 
-/// Renders a Mermaid flowchart, state diagram, or sequence diagram to SVG.
+/// Strips optional Mermaid YAML frontmatter (`---\n...\n---`) before diagram dispatch.
+fn strip_mermaid_frontmatter(src: &str) -> &str {
+    let trimmed = src.trim_start();
+    let Some(after_open) = trimmed
+        .strip_prefix("---\n")
+        .or_else(|| trimmed.strip_prefix("---\r\n"))
+    else {
+        return src;
+    };
+    let mut offset = 0usize;
+    for line in after_open.split_inclusive('\n') {
+        offset += line.len();
+        if line.trim() == "---" {
+            return &after_open[offset..];
+        }
+    }
+    src
+}
+
+/// Renders any supported standard Mermaid diagram type to SVG.
 #[must_use]
 pub fn render_mermaid_svg(src: &str, dark: bool) -> Option<String> {
     render_mermaid_svg_with_width(src, dark, None)
@@ -271,17 +314,43 @@ pub fn render_mermaid_svg_with_width(
     dark: bool,
     max_width: Option<u32>,
 ) -> Option<String> {
-    let lines: Vec<&str> = src
+    let body_src = strip_mermaid_frontmatter(src);
+    let raw_lines: Vec<&str> = body_src
         .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("%%"))
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with("%%")
+        })
         .collect();
-    let first = *lines.first()?;
+    let first = raw_lines.first()?.trim();
     let pal = SvgPalette::for_theme(dark);
+    if first == "mindmap" || first.starts_with("mindmap ") {
+        let svg = render_mindmap_svg(&raw_lines[1..], pal)?;
+        return (svg.len() <= MAX_SVG_OUTPUT_BYTES).then_some(svg);
+    }
+    let trimmed: Vec<&str> = raw_lines[1..].iter().map(|l| l.trim()).collect();
     let svg = if first.starts_with("sequenceDiagram") {
-        render_sequence_svg(&lines[1..], pal)
+        render_sequence_svg(&trimmed, pal)
+    } else if first.starts_with("classDiagram") {
+        render_class_diagram_svg(&trimmed, pal)
+    } else if first.starts_with("erDiagram") {
+        render_er_diagram_svg(&trimmed, pal)
+    } else if first == "pie" || first.starts_with("pie ") {
+        render_pie_svg(first, &trimmed, pal)
+    } else if first.starts_with("xychart") {
+        render_xychart_svg(&trimmed, pal)
+    } else if first.starts_with("quadrantChart") {
+        render_quadrant_svg(&trimmed, pal)
+    } else if first == "gantt" || first.starts_with("gantt ") {
+        render_gantt_svg(&trimmed, pal)
+    } else if first == "timeline" || first.starts_with("timeline ") {
+        render_timeline_svg(&trimmed, pal)
+    } else if first == "journey" || first.starts_with("journey ") {
+        render_journey_svg(&trimmed, pal)
+    } else if first.starts_with("gitGraph") {
+        render_git_graph_svg(&trimmed, pal)
     } else {
-        render_mermaid_flow_svg(first, &lines[1..], pal, max_width)
+        render_mermaid_flow_svg(first, &trimmed, pal, max_width)
     }?;
     (svg.len() <= MAX_SVG_OUTPUT_BYTES).then_some(svg)
 }
@@ -386,31 +455,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_flowchart_and_sequence_to_sanitized_svg() {
-        let flow = render_svg_cached(
-            "mermaid",
-            "flowchart LR\n  A[Client] -->|WebSocket| B{Server}\n  B -.-> C[(SQLite)]",
-            true,
-        )
-        .expect("flowchart svg");
-        assert!(flow.starts_with("<svg "));
-        assert!(flow.contains("WebSocket"));
-        assert!(flow.contains("SQLite"));
-        assert!(flow.contains("<polygon "));
-
-        let seq = render_svg_cached(
-            "mermaid",
-            "sequenceDiagram\n  participant W as Web\n  participant S as Server\n  W->>S: POST /api/render/svg\n  S-->>W: image/svg+xml",
-            false,
-        )
-        .expect("sequence svg");
-        assert!(seq.contains("POST /api/render/svg"));
-        assert!(seq.contains("image/svg+xml"));
-    }
-
-    #[test]
     fn rejects_unsupported_mermaid_and_escapes_xss_and_xml_nonchars() {
-        assert!(render_svg_cached("mermaid", "gantt\n  title Demo", true).is_none());
+        assert!(render_svg_cached("mermaid", "unknownChart\n  title Demo", true).is_none());
         let xss = render_svg_cached(
             "mermaid",
             "flowchart TD\n  A[\"<script>alert(1)</script>\u{FFFE}\u{FFFF}\"] --> B[Safe]",

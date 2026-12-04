@@ -148,6 +148,86 @@ fn gen_adversarial_math(rng: &mut SimRng) -> String {
     out
 }
 
+fn append_extended_mermaid_body(header: &str, count: usize, rng: &mut SimRng, out: &mut String) {
+    match header {
+        "classDiagram" => {
+            let _ = writeln!(out, "  class C0 {{\n    +String <script>\n    +run()\n  }}");
+            for i in 0..count {
+                let (a, b) = (rng.gen_range(0, 8), rng.gen_range(0, 8));
+                let _ = writeln!(out, "  C{a} <|-- C{b} : rel & {i}");
+            }
+        }
+        "erDiagram" => {
+            let _ = writeln!(out, "  E0 {{\n    int id PK\n    string <tag>\n  }}");
+            for i in 0..count {
+                let (a, b) = (rng.gen_range(0, 8), rng.gen_range(0, 8));
+                let _ = writeln!(out, "  E{a} ||--o{{ E{b} : \"owns {i}\"");
+            }
+        }
+        "pie showData" => {
+            let _ = writeln!(out, "  title <script>Pie</script>");
+            for i in 0..count {
+                let _ = writeln!(out, "  \"Slice & {i}\" : {}", rng.gen_range(1, 100));
+            }
+        }
+        "xychart-beta" => {
+            let _ = writeln!(
+                out,
+                "  title <tag>XY\n  x-axis [A, B, C, D]\n  y-axis \"Val\" 0 --> 100\n  bar [10, 40, 80, 60]\n  line [15, 55, 70, 90]"
+            );
+        }
+        "quadrantChart" => {
+            let _ = writeln!(
+                out,
+                "  title <img onerror=alert(1)>\n  x-axis Low --> High\n  y-axis Cold --> Hot\n  quadrant-1 TopRight"
+            );
+            for i in 0..count.min(8) {
+                let px = f64::from(u32::try_from(rng.gen_range(0, 100)).unwrap_or(50)) / 100.0;
+                let py = f64::from(u32::try_from(rng.gen_range(0, 100)).unwrap_or(50)) / 100.0;
+                let _ = writeln!(out, "  Item {i}: [{px:.2}, {py:.2}]");
+            }
+        }
+        "gantt" => {
+            let _ = writeln!(
+                out,
+                "  title <script>Plan</script>\n  dateFormat YYYY-MM-DD\n  section S1"
+            );
+            for i in 0..count.min(10) {
+                let _ = writeln!(
+                    out,
+                    "  Task & {i} :t{i}, 2026-01-01, {}d",
+                    rng.gen_range(1, 14)
+                );
+            }
+        }
+        "timeline" => {
+            let _ = writeln!(out, "  title History");
+            for i in 0..count.min(8) {
+                let _ = writeln!(out, "  202{i} : <tag>Event A : Event B");
+            }
+        }
+        "journey" => {
+            let _ = writeln!(out, "  title UX\n  section Flow");
+            for i in 0..count.min(8) {
+                let _ = writeln!(out, "  Step {i}: {}: <user>", rng.gen_range(1, 6));
+            }
+        }
+        "gitGraph" => {
+            let _ = writeln!(out, "  commit id: \"c0\"\n  branch feat");
+            for i in 1..count.min(10) {
+                let _ = writeln!(out, "  commit id: \"c{i}\" tag: \"<t{i}>\"");
+            }
+            let _ = writeln!(out, "  checkout main\n  merge feat");
+        }
+        _ => {
+            let _ = writeln!(out, "  root((<script>Root))");
+            for i in 0..count.min(12) {
+                let _ = writeln!(out, "    Branch {i}\n      Leaf & {i}");
+            }
+        }
+    }
+}
+
 fn gen_adversarial_mermaid(rng: &mut SimRng) -> String {
     const HEADERS: &[&str] = &[
         "flowchart TD",
@@ -155,43 +235,52 @@ fn gen_adversarial_mermaid(rng: &mut SimRng) -> String {
         "graph TB",
         "stateDiagram-v2",
         "sequenceDiagram",
+        "classDiagram",
+        "erDiagram",
+        "pie showData",
+        "xychart-beta",
+        "quadrantChart",
         "gantt",
-        "pie",
+        "timeline",
+        "journey",
+        "gitGraph",
+        "mindmap",
     ];
     let header = HEADERS[rng.gen_range(0, HEADERS.len())];
-    let mut out = String::from(header);
-    out.push('\n');
-    let edges = rng.gen_range(1, 25);
-    if header == "sequenceDiagram" {
-        const ARROWS: &[&str] = &["->>", "-->>", "->", "-->"];
-        for i in 0..edges {
-            let a = rng.gen_range(0, 8);
-            let b = rng.gen_range(0, 8);
-            let arr = ARROWS[rng.gen_range(0, ARROWS.len())];
-            let lbl = if i % 3 == 0 {
-                "<script>alert(1)</script>\u{FFFF}"
-            } else {
-                "msg & payload"
-            };
-            let _ = writeln!(out, "  P{a}{arr}P{b}: {lbl}");
-        }
-    } else {
-        const ARROWS: &[&str] = &["-->", "-.->", "==>", "---"];
-        for i in 0..edges {
-            let a = rng.gen_range(0, 12);
-            let b = rng.gen_range(0, 12);
-            let arr = ARROWS[rng.gen_range(0, ARROWS.len())];
-            if i % 4 == 0 {
-                let _ = writeln!(
-                    out,
-                    "  N{a}[\"<img src=x onerror=alert(1)>\"] {arr}|<tag>&\"'| N{b}((End))"
-                );
-            } else if header == "stateDiagram-v2" && i == 0 {
-                let _ = writeln!(out, "  [*] --> S{b}: start");
-            } else {
-                let _ = writeln!(out, "  N{a}{{Check {i}}} {arr} N{b}([(DB {b})])");
+    let mut out = format!("{header}\n");
+    let count = rng.gen_range(1, 25);
+    match header {
+        "sequenceDiagram" => {
+            const ARROWS: &[&str] = &["->>", "-->>", "->", "-->"];
+            for i in 0..count {
+                let (a, b) = (rng.gen_range(0, 8), rng.gen_range(0, 8));
+                let arr = ARROWS[rng.gen_range(0, ARROWS.len())];
+                let lbl = if i % 3 == 0 {
+                    "<script>alert(1)</script>\u{FFFF}"
+                } else {
+                    "msg & payload"
+                };
+                let _ = writeln!(out, "  P{a}{arr}P{b}: {lbl}");
             }
         }
+        "flowchart TD" | "flowchart LR" | "graph TB" | "stateDiagram-v2" => {
+            const ARROWS: &[&str] = &["-->", "-.->", "==>", "---"];
+            for i in 0..count {
+                let (a, b) = (rng.gen_range(0, 12), rng.gen_range(0, 12));
+                let arr = ARROWS[rng.gen_range(0, ARROWS.len())];
+                if i % 4 == 0 {
+                    let _ = writeln!(
+                        out,
+                        "  N{a}[\"<img src=x onerror=alert(1)>\"] {arr}|<tag>&\"'| N{b}((End))"
+                    );
+                } else if header == "stateDiagram-v2" && i == 0 {
+                    let _ = writeln!(out, "  [*] --> S{b}: start");
+                } else {
+                    let _ = writeln!(out, "  N{a}{{Check {i}}} {arr} N{b}([(DB {b})])");
+                }
+            }
+        }
+        _ => append_extended_mermaid_body(header, count, rng, &mut out),
     }
     out
 }
