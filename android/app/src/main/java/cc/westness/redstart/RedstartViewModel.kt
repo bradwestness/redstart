@@ -2178,6 +2178,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val retryDelaysMs = longArrayOf(350L, 500L, 750L, 1000L, 1300L, 1600L, 2000L, 2500L)
             var lastError: Throwable? = null
             var attempt = 0
+            var reloadedMissingSession = false
             while (true) {
                 val res = runCatching {
                     activeClient.sendPromptFull(sessionId, trimmed, wireImages, wireAudio, resourcesToSend)
@@ -2192,6 +2193,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     break
                 }
                 val lowMsg = err?.message?.lowercase().orEmpty()
+                if (!reloadedMissingSession && "session not found" in lowMsg) {
+                    reloadedMissingSession = true
+                    beginReplayBuffer()
+                    val reloaded = runCatching {
+                        activeClient.loadSessionFull(sessionId, _state.value.cwd, parsedAdditionalDirs(), parsedMcpServers())
+                    }.isSuccess
+                    discardReplayBuffer()
+                    if (reloaded && myTurnGen == turnGeneration.get()) continue
+                }
                 val isBusy = "being cancelled" in lowMsg ||
                     "being canceled" in lowMsg ||
                     "wait for it to finish" in lowMsg ||

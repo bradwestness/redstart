@@ -155,6 +155,7 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
       Notification.requestPermission().catch(() => {});
     }
     let attempt = 0;
+    let reloadedMissingSession = false;
     let promptRes = null;
     while (true) {
       try {
@@ -162,6 +163,20 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
         break;
       } catch (err) {
         const msg = String((err && err.message) || '');
+        if (!reloadedMissingSession && msg.toLowerCase().includes('session not found') && state.ws && state.ws.readyState === WebSocket.OPEN) {
+          reloadedMissingSession = true;
+          const prevReplaying = state.isReplaying;
+          const prevBuf = state.replayBuffer;
+          state.isReplaying = true;
+          state.replayBuffer = [];
+          try {
+            await rpcCall('session/load', { sessionId: promptSessionId, cwd: state.cwd, mcpServers: DEFAULT_MCP });
+          } finally {
+            state.isReplaying = prevReplaying;
+            state.replayBuffer = prevBuf;
+          }
+          continue;
+        }
         if (isTransientPromptBusyError(msg) && attempt < retryDelaysMs.length && state.ws && state.ws.readyState === WebSocket.OPEN) {
           const waitMs = retryDelaysMs[attempt++];
           setSessionActiveTurn(promptSessionId, 'Waiting for previous turn…', state.activeAgentId);

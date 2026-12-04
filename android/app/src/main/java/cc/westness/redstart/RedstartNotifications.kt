@@ -133,6 +133,7 @@ object RedstartNotifications {
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "Notifies you when an agent finishes a turn, asks a question, or requests approval."
+            setShowBadge(true)
             enableVibration(true)
             vibrationPattern = longArrayOf(0L, 45L, 75L, 65L)
         }
@@ -199,6 +200,7 @@ object RedstartNotifications {
         replyPreview: String,
         sessionId: String? = null,
         isActiveSession: Boolean = true,
+        badgeCount: Int = 1,
     ) {
         if (TurnActionBridge.isAppInForeground && isActiveSession) {
             RedstartHaptics.vibrateSoftComplete(context)
@@ -239,6 +241,8 @@ object RedstartNotifications {
             .setContentText(cleanSnippet)
             .setStyle(NotificationCompat.BigTextStyle().bigText(cleanSnippet))
             .setAutoCancel(true)
+            .setNumber(badgeCount.coerceAtLeast(1))
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
             .setContentIntent(openPending)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -263,6 +267,7 @@ object RedstartNotifications {
         messagePreview: String,
         isQuestion: Boolean,
         isActiveSession: Boolean,
+        badgeCount: Int = 1,
     ) {
         RedstartHaptics.vibrateAttention(context)
         val shouldNotify = !TurnActionBridge.isAppInForeground || !isActiveSession
@@ -294,6 +299,8 @@ object RedstartNotifications {
             .setContentText(cleanPreview)
             .setStyle(NotificationCompat.BigTextStyle().bigText(cleanPreview))
             .setAutoCancel(true)
+            .setNumber(badgeCount.coerceAtLeast(1))
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
             .setContentIntent(openPending)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -316,6 +323,7 @@ object RedstartNotifications {
         sessionId: String? = null,
         sessionTitle: String? = null,
         isActiveSession: Boolean = true,
+        badgeCount: Int = 1,
     ) {
         RedstartHaptics.vibrateAttention(context)
         val shouldNotify = !TurnActionBridge.isAppInForeground || !isActiveSession
@@ -347,6 +355,8 @@ object RedstartNotifications {
             .setContentText(title)
             .setStyle(NotificationCompat.BigTextStyle().bigText(title))
             .setAutoCancel(true)
+            .setNumber(badgeCount.coerceAtLeast(1))
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
             .setContentIntent(openPending)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
