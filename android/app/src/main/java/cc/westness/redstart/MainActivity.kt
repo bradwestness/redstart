@@ -1742,13 +1742,6 @@ fun RedstartApp(
                     )
                 }
 
-                PromptQueueBar(
-                    queued = state.queuedPrompts,
-                    onSendNow = vm::sendQueuedPromptNow,
-                    onEdit = vm::editQueuedPrompt,
-                    onRemove = vm::removeQueuedPrompt,
-                )
-
                 ComposerAutocompletePopup(
                     promptInput = promptInput,
                     slashCommands = state.slashCommands,
@@ -1842,6 +1835,13 @@ fun RedstartApp(
                 if (showPlanCard) {
                     PlanTrackerBanner(planSteps)
                 }
+
+                PromptQueueBar(
+                    queued = state.queuedPrompts,
+                    onSendNow = vm::sendQueuedPromptNow,
+                    onEdit = vm::editQueuedPrompt,
+                    onRemove = vm::removeQueuedPrompt,
+                )
 
                 Surface(
                     shape = RoundedCornerShape(22.dp),
