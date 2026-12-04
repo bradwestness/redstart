@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **SVG Card Image Download & Icon-Only Header Controls (`redstart-server`, `android/`):**
+  - Added one-click image saving for rendered Mermaid, LaTeX math, and sanitized raw ` ```svg ` cards across both Web UI ([svg_cards.js](crates/redstart-server/assets/js/svg_cards.js), [state.js](crates/redstart-server/assets/js/state.js)) and Android ([MarkdownSvgCard.kt](android/app/src/main/java/cc/westness/redstart/MarkdownSvgCard.kt), [MarkdownExtras.kt](android/app/src/main/java/cc/westness/redstart/MarkdownExtras.kt)): exports a crisp, padded, theme-matched PNG (2× canvas on Web with `Shift+Click` for raw `.svg`; `Pictures/Redstart` via `MediaStore` on Android).
+  - Converted SVG card header controls across Web UI and Android to cohesive icon-only buttons: Lucide `image-down` / `code`↔`image` / `copy` on Web and Material `Download` / `Code`↔`Image` / `ContentCopy` on Android.
 - **TUI Composer Arrow-Key Navigation, Matching Queued-Message Icons & MadSim Deterministic Fuzzing (`redstart-server`, `android/`, CI):**
   - Added CLI-TUI arrow-key navigation in the composer across Web ([queue.js](crates/redstart-server/assets/js/queue.js), [composer.js](crates/redstart-server/assets/js/composer.js)) and Android hardware keyboards ([ComposerKeyboardNav.kt](android/app/src/main/java/cc/westness/redstart/ComposerKeyboardNav.kt), [MainActivity.kt](android/app/src/main/java/cc/westness/redstart/MainActivity.kt)): pressing `ArrowUp` on an empty composer pops the latest queued follow-up for editing, or cycles backward through sent prompt history (with `ArrowDown` / `Escape` restoring the saved draft).
   - Updated Web queued-message row actions in [queue.js](crates/redstart-server/assets/js/queue.js) to use matching Lucide SVG icons (`zap`, `pencil`, `x`) matching Android's `PromptQueueBar` (`FlashOn`, `Edit`, `Close`).

@@ -6,10 +6,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.LruCache
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +23,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +38,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +61,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -330,20 +335,11 @@ private fun HostSvgRenderedSurface(
     showSource: Boolean,
     onToggleSource: () -> Unit,
 ) {
-    val context = LocalContext.current
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
     val cardBg = if (isDark) Color(0xFF0D1117) else Color(0xFFFFFFFF)
     val headerBg = if (isDark) Color(0xFF161B22) else Color(0xFFEFF2F5)
     val borderColor = if (isDark) Color(0xFF30363D) else Color(0xFFD0D7DE)
     val mutedColor = if (isDark) Color(0xFF8B949E) else Color(0xFF57606A)
-    val accent = MaterialTheme.colorScheme.primary
 
     Surface(
         shape = RoundedCornerShape(8.dp),
@@ -352,48 +348,16 @@ private fun HostSvgRenderedSurface(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(headerBg)
-                    .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = kind,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = mutedColor,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = if (showSource) "Diagram" else "Source",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        modifier = Modifier
-                            .clickable(onClick = onToggleSource)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                    IconButton(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("code", source))
-                            copied = true
-                        },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
-                            contentDescription = "Copy source",
-                            tint = if (copied) accent else mutedColor,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
+            HostSvgHeaderRow(
+                kind = kind,
+                source = source,
+                bitmap = bitmap,
+                isDark = isDark,
+                showSource = showSource,
+                headerBg = headerBg,
+                mutedColor = mutedColor,
+                onToggleSource = onToggleSource,
+            )
             if (showSource) {
                 val highlighted = remember(source, kind, isDark) {
                     highlightCodeBlock(source, resolveHighlightLanguage(kind, source), isDark = isDark)
@@ -411,6 +375,11 @@ private fun HostSvgRenderedSurface(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             } else {
+                val desc = when (kind) {
+                    "math" -> "Rendered math equation"
+                    "svg" -> "Rendered SVG graphic"
+                    else -> "Rendered Mermaid diagram"
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -420,11 +389,97 @@ private fun HostSvgRenderedSurface(
                 ) {
                     Image(
                         bitmap = imageBitmap,
-                        contentDescription = if (kind == "math") "Rendered math equation" else "Rendered Mermaid diagram",
+                        contentDescription = desc,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.heightIn(max = 420.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostSvgHeaderRow(
+    kind: String,
+    source: String,
+    bitmap: Bitmap,
+    isDark: Boolean,
+    showSource: Boolean,
+    headerBg: Color,
+    mutedColor: Color,
+    onToggleSource: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val accent = MaterialTheme.colorScheme.primary
+    var copied by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+    LaunchedEffect(saved) { if (saved) { delay(1500); saved = false } }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(headerBg)
+            .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = kind,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = mutedColor,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            saveSvgBitmapAsPng(context, bitmap, kind, isDark)
+                        }
+                        if (ok) {
+                            saved = true
+                            Toast.makeText(context, "Saved to Pictures/Redstart", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Could not save image", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = if (saved) Icons.Default.Check else Icons.Default.Download,
+                    contentDescription = "Save image",
+                    tint = if (saved) accent else mutedColor,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            IconButton(onClick = onToggleSource, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = if (showSource) Icons.Default.Image else Icons.Default.Code,
+                    contentDescription = if (showSource) "View diagram" else "View source",
+                    tint = if (showSource) accent else mutedColor,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            IconButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("code", source))
+                    copied = true
+                },
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                    contentDescription = "Copy source",
+                    tint = if (copied) accent else mutedColor,
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
     }

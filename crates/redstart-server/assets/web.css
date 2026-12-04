@@ -477,7 +477,7 @@ html, body {
 [data-theme="light"] .rs-callout-important { --rs-callout-accent: #9333ea; --rs-callout-bg: rgba(147, 51, 234, 0.07); }
 [data-theme="light"] .rs-callout-warning { --rs-callout-accent: #d97706; --rs-callout-bg: rgba(217, 119, 6, 0.08); }
 [data-theme="light"] .rs-callout-caution { --rs-callout-accent: #dc2626; --rs-callout-bg: rgba(220, 38, 38, 0.07); }
-.rs-svg-actions { display: inline-flex; align-items: center; gap: 0.3rem; }
+.rs-svg-actions { display: inline-flex; align-items: center; gap: 0.15rem; }
 .rs-svg-stage { padding: 0.75rem; overflow-x: auto; display: flex; justify-content: center; background: var(--rs-bg); }
 [data-theme="light"] .rs-svg-stage { background: #ffffff; }
 .rs-agent-body img.rs-rendered-svg {

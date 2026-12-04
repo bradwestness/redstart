@@ -1,5 +1,12 @@
 package cc.westness.redstart
 
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -317,4 +324,55 @@ internal fun AnnotatedString.Builder.tryAppendInlineMath(line: String, start: In
         appendInlineLatex(expr)
     }
     return end + 1
+}
+
+internal fun saveSvgBitmapAsPng(
+    context: Context,
+    source: Bitmap,
+    kind: String,
+    isDark: Boolean,
+): Boolean {
+    val pad = 24
+    val out = Bitmap.createBitmap(source.width + pad * 2, source.height + pad * 2, Bitmap.Config.ARGB_8888)
+    return try {
+        val canvas = Canvas(out)
+        canvas.drawColor(if (isDark) android.graphics.Color.rgb(11, 18, 32) else android.graphics.Color.WHITE)
+        canvas.drawBitmap(source, pad.toFloat(), pad.toFloat(), null)
+        val cleanKind = kind.lowercase().filter { it in 'a'..'z' }.ifEmpty { "diagram" }
+        val fileName = "redstart-$cleanKind-${System.currentTimeMillis()}.png"
+        writePngToPictures(context, out, fileName)
+    } catch (_: Throwable) {
+        false
+    } finally {
+        out.recycle()
+    }
+}
+
+private fun writePngToPictures(context: Context, bitmap: Bitmap, fileName: String): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Redstart")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        val ok = resolver.openOutputStream(uri)?.use { stream ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        } == true
+        if (ok) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } else {
+            resolver.delete(uri, null, null)
+        }
+        return ok
+    }
+    @Suppress("DEPRECATION")
+    val dir = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Redstart")
+    dir.mkdirs()
+    val target = java.io.File(dir, fileName)
+    return target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
 }
