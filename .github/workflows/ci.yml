@@ -58,12 +58,12 @@ jobs:
           key: ${{ runner.os }}-gradle-robolectric-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-robolectric-
-      - name: Install cargo-ndk and Android platform 35
+      - name: Install cargo-ndk and Android platform 36
         run: |
           cargo install cargo-ndk --locked
           SDKMANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager | head -n 1)"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
       - name: Build Rust UniFFI library and Kotlin bindings
         run: |
           cargo build -p redstart-core --release

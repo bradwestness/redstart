@@ -19,13 +19,13 @@ detekt {
 
 android {
     namespace = "cc.westness.redstart"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "cc.westness.redstart"
         minSdk = 28
-        targetSdk = 35
-        versionCode = 1
+        targetSdk = 36
+        versionCode = 2
         versionName = "0.1.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
