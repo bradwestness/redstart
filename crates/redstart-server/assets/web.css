@@ -494,7 +494,23 @@ button.rs-icon-btn.active {
   border: 1px dashed var(--rs-border); background: var(--rs-bg);
 }
 button.rs-primary-btn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; }
-button.rs-stop-btn { background: #7f1d1d; border-color: #991b1b; color: #fecaca; }
+button.rs-stop-btn {
+  background: #7f1d1d; border-color: #991b1b; color: #fecaca;
+  width: 0; flex: 0 0 0; min-width: 0; border-width: 0; margin-left: -0.5rem;
+  opacity: 0; transform: scale(0.86); overflow: hidden; pointer-events: none;
+  transition:
+    width 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    flex-basis 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    margin-left 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 150ms ease,
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-width 150ms ease,
+    background-color 140ms ease;
+}
+button.rs-stop-btn.is-visible {
+  width: 54px; flex: 0 0 54px; border-width: 1px; margin-left: 0;
+  opacity: 1; transform: scale(1); pointer-events: auto;
+}
 .rs-user-msg {
   display: flex; align-items: flex-start; gap: 0.45rem;
 }

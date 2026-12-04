@@ -171,7 +171,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 }
                                 textarea id="rs-prompt-input" rows="2" enterkeyhint="send" placeholder="Message, /command, or @file…" {}
                                 button type="button" id="rs-send-btn" class="rs-primary-btn" data-mode="send" title="Send" aria-label="Send" { (lucide(ICON_SEND, 20)) }
-                                button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" title="Stop turn" aria-label="Stop turn" hidden { (lucide(ICON_SQUARE, 18)) }
+                                button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" title="Stop turn" aria-label="Stop turn" aria-hidden="true" tabindex="-1" disabled { (lucide(ICON_SQUARE, 18)) }
                             }
                         }
                     }

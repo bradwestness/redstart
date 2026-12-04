@@ -25,9 +25,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -50,7 +47,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
@@ -67,9 +63,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.text.KeyboardActions
@@ -81,7 +75,6 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -2095,111 +2088,37 @@ fun RedstartApp(
                                 }
                             }
 
-                            // Fixed 86dp rounded-square primary action button anchored to bottom-right so attachments/multiline don't stretch it.
-                            val actionShape = RoundedCornerShape(16.dp)
-                            when {
-                                promptInput.isNotBlank() || hasAttachments -> {
-                                    Surface(
-                                        shape = actionShape,
-                                        color = if (canSend) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                        modifier = Modifier
-                                            .size(86.dp)
-                                            .clickable(enabled = canSend) { sendCurrentDraft() },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = if (state.isGenerating) "Interrupt and steer" else "Send",
-                                                tint = if (canSend) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.size(30.dp),
-                                            )
-                                        }
+                            ComposerActionRail(
+                                hasDraftContent = promptInput.isNotBlank() || hasAttachments,
+                                isGenerating = state.isGenerating,
+                                isListening = state.isListening,
+                                canSend = canSend,
+                                busySendMode = state.busySendMode,
+                                pttScale = pttScale,
+                                sessionKey = state.sessionId,
+                                onSend = sendCurrentDraft,
+                                onStopTurn = { vm.cancelActiveTurn() },
+                                onPttPress = {
+                                    val hasMic = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!hasMic) {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        false
+                                    } else {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        vm.startPushToTalk(
+                                            draftPrefix = promptInput,
+                                            onSent = { vm.updateComposerDraft("") },
+                                        )
+                                        true
                                     }
-                                }
-                                state.isGenerating -> {
-                                    Surface(
-                                        shape = actionShape,
-                                        color = MaterialTheme.colorScheme.errorContainer,
-                                        modifier = Modifier
-                                            .size(86.dp)
-                                            .clickable { vm.cancelActiveTurn() },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Default.Stop,
-                                                contentDescription = "Stop turn",
-                                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                modifier = Modifier.size(32.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                else -> {
-                                    Surface(
-                                        shape = actionShape,
-                                        color = if (canSend) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                        border = if (state.isListening) {
-                                            BorderStroke(3.dp, MaterialTheme.colorScheme.primaryContainer)
-                                        } else {
-                                            null
-                                        },
-                                        modifier = Modifier
-                                            .size(86.dp)
-                                            .scale(pttScale)
-                                            .pointerInput(canSend, state.sessionId) {
-                                                awaitEachGesture {
-                                                    awaitFirstDown(requireUnconsumed = false)
-                                                    if (!canSend) return@awaitEachGesture
-                                                    val hasMic = ContextCompat.checkSelfPermission(
-                                                        context,
-                                                        Manifest.permission.RECORD_AUDIO,
-                                                    ) == PackageManager.PERMISSION_GRANTED
-                                                    if (!hasMic) {
-                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                        waitForUpOrCancellation()
-                                                        return@awaitEachGesture
-                                                    }
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    vm.startPushToTalk(
-                                                        draftPrefix = promptInput,
-                                                        onSent = { vm.updateComposerDraft("") },
-                                                    )
-                                                    val up = waitForUpOrCancellation()
-                                                    if (up != null) {
-                                                        vm.stopPushToTalk()
-                                                    } else {
-                                                        vm.cancelPushToTalk()
-                                                    }
-                                                }
-                                            },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Default.Mic,
-                                                contentDescription = "Hold to talk",
-                                                tint = if (canSend) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.size(32.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                                },
+                                onPttRelease = { completed ->
+                                    if (completed) vm.stopPushToTalk() else vm.cancelPushToTalk()
+                                },
+                            )
                         }
                     }
                     }

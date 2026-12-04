@@ -433,7 +433,12 @@ function setLiveActivity(label) {
   const stopBtn = $('rs-stop-btn');
   const pill = $('rs-activity-pill');
   const bar = $('rs-live-progress');
-  if (stopBtn) stopBtn.hidden = !nextGen;
+  if (stopBtn) {
+    stopBtn.classList.toggle('is-visible', nextGen);
+    stopBtn.disabled = !nextGen;
+    stopBtn.tabIndex = nextGen ? 0 : -1;
+    stopBtn.setAttribute('aria-hidden', nextGen ? 'false' : 'true');
+  }
   if (bar) bar.hidden = !nextGen;
   const promptInp = $('rs-prompt-input');
   if (promptInp) {
