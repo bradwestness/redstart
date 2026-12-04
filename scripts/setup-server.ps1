@@ -259,6 +259,15 @@ function Test-NeedsBuild {
 
 if (Test-NeedsBuild) {
     Ensure-Rust
+    # On Windows, a running redstart-server.exe holds an exclusive file lock that blocks `cargo install --force`.
+    # Stop the scheduled task / running process before replacing the binary (`setup` restarts it right after).
+    $runningProcs = Get-Process -Name "redstart-server" -ErrorAction SilentlyContinue
+    if ($runningProcs) {
+        Write-Host "Stopping running redstart-server.exe before upgrading..." -ForegroundColor Yellow
+        $null = Invoke-NativeCommand -FilePath "schtasks.exe" -Arguments @("/End", "/TN", "RedstartServer")
+        $runningProcs | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+    }
     if ($RootDir) {
         $cratePath = Join-Path $RootDir "crates\redstart-server"
         Write-Host "Building and installing redstart-server from local checkout ($RootDir) into $CargoBin..."
