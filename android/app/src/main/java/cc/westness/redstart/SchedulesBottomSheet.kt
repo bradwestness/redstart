@@ -48,14 +48,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val CRON_PRESETS = listOf(
-    "Every 30m" to "*/30 * * * *",
-    "Hourly" to "0 * * * *",
-    "Daily 8 AM" to "0 8 * * *",
-    "Weekdays 9 AM" to "0 9 * * 1-5",
-    "Weekly Mon" to "0 9 * * 1",
-)
-
 private fun formatScheduleEpoch(epochSecs: Long?): String {
     if (epochSecs == null || epochSecs <= 0L) return "—"
     return runCatching {
@@ -210,10 +202,17 @@ fun SchedulesBottomSheet(
                                                 )
                                             }
                                         }
+                                        val humanDesc = describeCronHuman(task.cronExpr)
                                         Text(
-                                            text = "${task.cronExpr} · ${task.agentId ?: "default"}",
+                                            text = if (humanDesc != null) {
+                                                "$humanDesc · ${task.agentId ?: "default"}"
+                                            } else {
+                                                "${task.cronExpr} · ${task.agentId ?: "default"}"
+                                            },
                                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                             color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Switch(
@@ -323,28 +322,10 @@ fun SchedulesBottomSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
-                value = cronInput,
-                onValueChange = { cronInput = it },
-                label = { Text("Cron schedule (local time)") },
-                placeholder = { Text("0 8 * * 1-5") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            ScheduleBuilderCard(
+                cronExpr = cronInput,
+                onCronChange = { cronInput = it },
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                CRON_PRESETS.forEach { (label, expr) ->
-                    FilterChip(
-                        selected = cronInput.trim() == expr,
-                        onClick = { cronInput = expr },
-                        label = { Text(label) },
-                    )
-                }
-            }
             if (availableAgents.isNotEmpty()) {
                 Row(
                     modifier = Modifier

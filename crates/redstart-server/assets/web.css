@@ -593,3 +593,56 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   border-radius: 0.3rem; background: rgba(var(--rs-accent-rgb), 0.18);
   border: 1px solid rgba(var(--rs-accent-rgb), 0.45); color: var(--rs-accent); flex-shrink: 0;
 }
+.rs-sched-builder {
+  border: 1px solid var(--rs-border); border-radius: 0.65rem; padding: 0.7rem 0.8rem;
+  background: var(--rs-bg); display: flex; flex-direction: column; gap: 0.65rem;
+}
+.rs-sched-modes {
+  display: flex; flex-wrap: wrap; gap: 0.35rem;
+}
+.rs-sched-pane[hidden] { display: none !important; }
+.rs-sched-time-row {
+  display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;
+}
+.rs-sched-time-label {
+  font-size: 0.78rem; color: var(--rs-muted); margin: 0; font-weight: 600;
+}
+.rs-sched-time-input {
+  width: auto !important; margin: 0 !important; padding: 0.3rem 0.55rem !important;
+  font-size: 0.86rem !important; border-radius: 0.5rem !important;
+}
+.rs-sched-week-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  flex-wrap: wrap; margin-bottom: 0.4rem;
+}
+.rs-dow-row {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.35rem;
+}
+.rs-dow-btn {
+  margin: 0; padding: 0.42rem 0; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
+  border: 1px solid var(--rs-border); background: transparent; color: var(--rs-muted); cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.rs-dow-btn:hover { border-color: rgba(var(--rs-accent-rgb), 0.6); color: inherit; }
+.rs-dow-btn.active {
+  background: var(--rs-accent); border-color: var(--rs-accent); color: #fff;
+}
+.rs-dom-grid {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.3rem;
+}
+.rs-dom-btn {
+  margin: 0; padding: 0.32rem 0; border-radius: 0.45rem; font-size: 0.78rem;
+  font-family: ui-monospace, monospace; border: 1px solid var(--rs-border);
+  background: transparent; color: inherit; cursor: pointer;
+}
+.rs-dom-btn:hover { border-color: rgba(var(--rs-accent-rgb), 0.6); }
+.rs-dom-btn.active {
+  background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; font-weight: 700;
+}
+.rs-sched-summary-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;
+  padding-top: 0.5rem; border-top: 1px solid var(--rs-border);
+}
+.rs-sched-summary-text {
+  font-size: 0.84rem; font-weight: 600; color: var(--rs-accent);
+}

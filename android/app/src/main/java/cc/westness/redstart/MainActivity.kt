@@ -2090,8 +2090,10 @@ fun RedstartApp(
                                                 if (state.isGenerating) {
                                                     "Steer or interrupt…"
                                                 } else {
-                                                    "Message, /command, or @file…"
+                                                    "Ask, /cmd, or @file…"
                                                 },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                             )
                                         },

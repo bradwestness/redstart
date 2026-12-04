@@ -1,6 +1,7 @@
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::web_assets;
+use crate::web_schedules::render_schedules_dialog;
 
 /// Renders a crisp inline Lucide SVG icon (24x24 viewBox, stroke-width 2).
 fn lucide(path: &str, size: u8) -> Markup {
@@ -392,57 +393,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
                 }
             }
         }
-        dialog id="rs-schedules-dialog" class="rs-viewer-dialog" {
-            article class="rs-viewer-article" style="max-width:760px;" {
-                header class="rs-viewer-hdr" {
-                    div class="rs-viewer-title-wrap" {
-                        strong { "Scheduled Tasks" }
-                        div class="rs-muted" style="font-size:0.76rem;" { "Cron prompts that run automatically on redstart-server and notify your devices" }
-                    }
-                    button type="button" class="outline secondary rs-icon-btn" id="rs-schedules-close" aria-label="Close" title="Close" { (lucide(ICON_X, 16)) }
-                }
-                div class="rs-viewer-body" style="display:flex;flex-direction:column;gap:0.9rem;" {
-                    div id="rs-schedules-list" style="display:flex;flex-direction:column;gap:0.55rem;" {
-                        div class="rs-muted" { "Loading schedules…" }
-                    }
-                    form id="rs-schedule-form"
-                        hx-post=(schedules_post_url)
-                        hx-target="#rs-schedules-list"
-                        hx-swap="innerHTML"
-                        style="border-top:1px solid var(--rs-border);padding-top:0.85rem;display:flex;flex-direction:column;gap:0.6rem;margin:0;" {
-                        strong id="rs-sched-form-title" { "New Scheduled Task" }
-                        input type="hidden" id="rs-sched-id" name="id" value="";
-                        div style="display:grid;grid-template-columns:1fr 1fr;gap:0.55rem;" {
-                            input type="text" id="rs-sched-name" name="name" placeholder="Name (e.g. Morning CI check)" required style="margin:0;";
-                            input type="text" id="rs-sched-cron" name="cron_expr" class="rs-mono" placeholder="Cron (e.g. 0 8 * * 1-5)" required style="margin:0;";
-                        }
-                        div class="rs-chips" id="rs-sched-presets" {
-                            button type="button" class="rs-chip rs-mono" data-cron="*/30 * * * *" { "Every 30m" }
-                            button type="button" class="rs-chip rs-mono" data-cron="0 * * * *" { "Hourly" }
-                            button type="button" class="rs-chip rs-mono" data-cron="0 8 * * *" { "Daily 8 AM" }
-                            button type="button" class="rs-chip rs-mono" data-cron="0 9 * * 1-5" { "Weekdays 9 AM" }
-                            button type="button" class="rs-chip rs-mono" data-cron="0 9 * * 1" { "Weekly Mon 9 AM" }
-                        }
-                        div style="display:grid;grid-template-columns:160px 1fr;gap:0.55rem;" {
-                            select id="rs-sched-agent" name="agent_id" style="margin:0;" {}
-                            input type="text" id="rs-sched-cwd" name="cwd" class="rs-mono" placeholder="Working directory" style="margin:0;";
-                        }
-                        textarea id="rs-sched-prompt" name="prompt" rows="3" placeholder="Prompt to run on schedule…" required style="margin:0;" {}
-                        div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;" {
-                            label style="display:flex;align-items:center;gap:0.4rem;margin:0;font-size:0.84rem;" {
-                                input type="checkbox" id="rs-sched-reuse" name="reuse_session" value="true" style="margin:0;";
-                                span { "Reuse previous session" }
-                            }
-                            div style="display:flex;gap:0.45rem;" {
-                                button type="button" class="outline secondary" id="rs-sched-reset-btn" style="padding:0.38rem 0.7rem;margin:0;" { "Clear" }
-                                button type="submit" id="rs-sched-save-btn" style="padding:0.38rem 0.85rem;margin:0;" { "Save Schedule" }
-                            }
-                        }
-                        div id="rs-sched-error" style="color:#f87171;font-size:0.8rem;" hidden {}
-                    }
-                }
-            }
-        }
+        (render_schedules_dialog(schedules_post_url))
         dialog id="rs-viewer-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article" {
                 header class="rs-viewer-hdr" {
