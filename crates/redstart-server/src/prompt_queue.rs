@@ -220,6 +220,7 @@ impl PromptQueueHandle {
             .unwrap_or_else(|| vec![json!({ "type": "text", "text": item.text })]);
 
         let mut notified_clients = false;
+        let mut reloaded_missing_session = false;
         for (attempt, delay_ms) in std::iter::once(0u64)
             .chain(BUSY_RETRY_DELAYS_MS)
             .enumerate()
@@ -249,6 +250,25 @@ impl PromptQueueHandle {
                 AttemptResult::Done => return false,
                 AttemptResult::Requeue => return true,
                 AttemptResult::RetryBusy => {}
+                AttemptResult::SessionNotFound => {
+                    if reloaded_missing_session {
+                        warn!(queue_id = %item.id, session_id = %item.session_id, "Queued prompt session still not found after reload");
+                        return false;
+                    }
+                    reloaded_missing_session = true;
+                    if !load_session_for_queued_prompt(
+                        agent,
+                        &mut rx,
+                        &mut gen_rx,
+                        item,
+                        seq,
+                        start_gen,
+                    )
+                    .await
+                    {
+                        return true;
+                    }
+                }
             }
         }
         warn!(queue_id = %item.id, session_id = %item.session_id, "Queued prompt busy retries exhausted; re-queueing");
@@ -287,6 +307,7 @@ impl PromptQueueHandle {
         match await_prompt_reply(rx, gen_rx, req_id, start_gen, Duration::from_secs(600)).await {
             PromptOutcome::Done => AttemptResult::Done,
             PromptOutcome::Busy => AttemptResult::RetryBusy,
+            PromptOutcome::SessionNotFound => AttemptResult::SessionNotFound,
             PromptOutcome::Failed(msg) => {
                 warn!(queue_id = %item.id, error = %msg, "Queued prompt failed");
                 AttemptResult::Done
@@ -298,6 +319,7 @@ impl PromptQueueHandle {
 enum AttemptResult {
     Done,
     RetryBusy,
+    SessionNotFound,
     Requeue,
 }
 
@@ -318,7 +340,15 @@ async fn prepare_agent_for_queued_prompt(
         })
         .to_string();
         let _ = agent.send_line(cancel_req).await;
-        tokio::time::sleep(Duration::from_millis(160)).await;
+        // Wait briefly for the cancelled turn to settle rather than immediately
+        // re-sending session/load (which triggers a jarring full history replay).
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
+        while agent.has_active_turn(&item.session_id)
+            && tokio::time::Instant::now() < deadline
+            && *gen_rx.borrow() == start_gen
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
     }
     let init_id = format!("qinit-{seq}");
     let init_req = json!({
@@ -343,6 +373,17 @@ async fn prepare_agent_for_queued_prompt(
             return false;
         }
     }
+    *gen_rx.borrow() == start_gen
+}
+
+async fn load_session_for_queued_prompt(
+    agent: &AgentHandle,
+    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
+    gen_rx: &mut tokio::sync::watch::Receiver<u64>,
+    item: &QueuedPromptRecord,
+    seq: u64,
+    start_gen: u64,
+) -> bool {
     let cwd = if item.cwd.trim().is_empty() {
         "."
     } else {
@@ -367,6 +408,7 @@ async fn prepare_agent_for_queued_prompt(
 enum PromptOutcome {
     Done,
     Busy,
+    SessionNotFound,
     Failed(String),
 }
 
@@ -409,6 +451,12 @@ async fn await_prompt_reply(
                         .and_then(Value::as_str)
                         .unwrap_or("prompt error")
                         .to_ascii_lowercase();
+                    if msg.contains("session not found")
+                        || msg.contains("unknown session")
+                        || msg.contains("not loaded")
+                    {
+                        return PromptOutcome::SessionNotFound;
+                    }
                     if msg.contains("cancel")
                         || msg.contains("busy")
                         || msg.contains("in progress")

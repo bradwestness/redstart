@@ -1,3 +1,14 @@
+function revokeViewerBlobUrls(container) {
+  if (!container) return;
+  container.querySelectorAll('img[data-blob-url]').forEach((img) => {
+    const u = img.dataset.blobUrl;
+    if (u) {
+      try { URL.revokeObjectURL(u); } catch {}
+      delete img.dataset.blobUrl;
+    }
+  });
+}
+
 function openViewerDialog({ title, subtitle = '', actionsHtml = '', bodyHtml = '' }) {
   const dlg = $('rs-viewer-dialog');
   $('rs-viewer-title').textContent = title || 'Preview';
@@ -7,6 +18,7 @@ function openViewerDialog({ title, subtitle = '', actionsHtml = '', bodyHtml = '
   subEl.hidden = !subtitle;
   $('rs-viewer-extra-actions').innerHTML = actionsHtml;
   const body = $('rs-viewer-body');
+  revokeViewerBlobUrls(body);
   body.innerHTML = bodyHtml;
   body.scrollTop = 0;
   body.querySelectorAll('.rs-copy-code').forEach((btn) => {
@@ -21,6 +33,7 @@ function openViewerDialog({ title, subtitle = '', actionsHtml = '', bodyHtml = '
 }
 
 function closeViewerDialog() {
+  revokeViewerBlobUrls($('rs-viewer-body'));
   const dlg = $('rs-viewer-dialog');
   if (dlg && dlg.open) dlg.close();
 }
@@ -266,6 +279,72 @@ function attachWorkspaceFileToPrompt(path) {
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
 }
 
+function buildWorkspaceDownloadUrl(filePath, cwdOverride) {
+  const cwd = cwdOverride || state.cwd || '.';
+  return `${basePrefix}/workspace/download?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(filePath)}`;
+}
+
+function triggerAnchorDownload(href, filename) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = filename || 'download';
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => a.remove(), 200);
+}
+
+async function downloadWorkspaceFile(filePath, cwdOverride) {
+  if (!filePath) return;
+  const url = buildWorkspaceDownloadUrl(filePath, cwdOverride);
+  const baseName = String(filePath).split(/[\\/]/).pop() || 'download';
+  if (!token) {
+    // Cookie / Tailscale auth: stream directly via native browser download without buffering in RAM.
+    triggerAnchorDownload(url, baseName);
+    return;
+  }
+  // Bearer-token mode: authenticate via Authorization header so the secret token never enters browser download history.
+  try {
+    const res = await fetch(url, { headers: authHeaders() });
+    if (!res.ok) {
+      const msg = (await res.text().catch(() => '')).trim() || `HTTP ${res.status}`;
+      if (typeof showToast === 'function') showToast(`Download failed: ${msg}`);
+      return;
+    }
+    const cd = res.headers.get('Content-Disposition') || '';
+    const match = /filename="?([^";\r\n]+)"?/i.exec(cd);
+    const filename = (match && match[1] ? match[1].trim() : '') || baseName;
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    triggerAnchorDownload(objUrl, filename);
+    setTimeout(() => {
+      try { URL.revokeObjectURL(objUrl); } catch {}
+    }, 60_000);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`Download failed: ${err.message || 'network error'}`);
+  }
+}
+
+function normalizeHomeAliasPath(p) {
+  return String(p || '').replace(/^\/var\/home\//, '/home/').replace(/\/+$/, '');
+}
+
+function resolveWorkspaceFileHref(fileHref, cwdOverride) {
+  const raw = String(fileHref || '').trim();
+  if (!/^file:\/\//i.test(raw)) return null;
+  let stripped = raw.replace(/^file:\/\//i, '').split('#')[0].split('?')[0];
+  try { stripped = decodeURIComponent(stripped); } catch {}
+  if (!stripped) return null;
+  const isArtifact = typeof isDownloadableArtifactPath === 'function' && isDownloadableArtifactPath(stripped);
+  const normCwd = normalizeHomeAliasPath(cwdOverride || state.cwd || '');
+  const normPath = normalizeHomeAliasPath(stripped);
+  if (normCwd && normPath.startsWith(`${normCwd}/`)) {
+    return { path: normPath.slice(normCwd.length + 1), isArtifact, isRelative: true };
+  }
+  return { path: stripped, isArtifact, isRelative: false };
+}
+
 async function previewFile(path) {
   openViewerDialog({
     title: path,
@@ -283,13 +362,20 @@ async function previewFile(path) {
     });
     return;
   }
-  const sizeLabel = data.size_bytes >= 1024 ? `${(data.size_bytes / 1024).toFixed(1)} KB` : `${data.size_bytes} B`;
+  const sizeLabel = data.size_bytes >= 1024 * 1024
+    ? `${(data.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+    : (data.size_bytes >= 1024 ? `${(data.size_bytes / 1024).toFixed(1)} KB` : `${data.size_bytes} B`);
   const metaSub = data.is_binary
     ? `${data.mime_type} · ${sizeLabel}`
     : `${data.line_count} lines · ${sizeLabel}${data.truncated ? ' · truncated' : ''}`;
+  const dlBtn = `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-dl-btn" title="Download file from host" style="display:inline-flex;align-items:center;gap:0.3rem;">${lucideSvg('download', 14)}<span>Download</span></button>`;
   const askBtn = '<button type="button" class="rs-sm-btn" id="rs-viewer-ask-btn" style="background:var(--rs-accent);border-color:var(--rs-accent);color:#fff;">Ask</button>';
   const wireCommon = () => {
     $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
+    const dlEl = $('rs-viewer-dl-btn');
+    if (dlEl) dlEl.onclick = () => downloadWorkspaceFile(path);
+    const bodyDlEl = $('rs-viewer-body-dl-btn');
+    if (bodyDlEl) bodyDlEl.onclick = () => downloadWorkspaceFile(path);
     $('rs-viewer-ask-btn').onclick = () => attachWorkspaceFileToPrompt(path);
   };
 
@@ -298,7 +384,7 @@ async function previewFile(path) {
     openViewerDialog({
       title: path,
       subtitle: metaSub,
-      actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
+      actionsHtml: `${dlBtn}<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
       bodyHtml: '<div style="display:flex;justify-content:center;"><img id="rs-viewer-raw-img" alt="Preview" style="max-width:100%;max-height:72vh;border-radius:0.5rem;"></div>',
     });
     const rawImg = $('rs-viewer-raw-img');
@@ -308,8 +394,8 @@ async function previewFile(path) {
     openViewerDialog({
       title: path,
       subtitle: metaSub,
-      actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
-      bodyHtml: `<div class="rs-muted">Binary file (${escapeHtml(data.mime_type)}, ${escapeHtml(sizeLabel)})</div>`,
+      actionsHtml: `${dlBtn}<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
+      bodyHtml: `<div style="display:flex;flex-direction:column;align-items:flex-start;gap:0.75rem;"><div class="rs-muted">Binary file (${escapeHtml(data.mime_type)}, ${escapeHtml(sizeLabel)})</div><button type="button" class="rs-sm-btn" id="rs-viewer-body-dl-btn" style="display:inline-flex;align-items:center;gap:0.4rem;background:var(--rs-accent);border-color:var(--rs-accent);color:#fff;">${lucideSvg('download', 14)}<span>Download ${escapeHtml(path.split('/').pop() || 'file')}</span></button></div>`,
     });
     wireCommon();
   } else if (/\.(md|markdown|mdx)$/i.test(path)) {
@@ -318,7 +404,7 @@ async function previewFile(path) {
       openViewerDialog({
         title: path,
         subtitle: metaSub,
-        actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button>${askBtn}`,
+        actionsHtml: `${dlBtn}<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button>${askBtn}`,
         bodyHtml: rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || ''),
       });
       wireCommon();
@@ -330,7 +416,7 @@ async function previewFile(path) {
     openViewerDialog({
       title: path,
       subtitle: metaSub,
-      actionsHtml: `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
+      actionsHtml: `${dlBtn}<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
       bodyHtml: renderCodeCard(ext, data.content || ''),
     });
     wireCommon();

@@ -186,6 +186,8 @@ async function refreshInspector() {
 
 function renderFilesPanel(body) {
   if (!body) return;
+  clearTimeout(state.wsFileSearchTimer);
+  state.wsFileSearchTimer = null;
   state.inspectorPanelSigs.files = filesPanelSignature();
   body.innerHTML = '';
 
@@ -336,7 +338,14 @@ function renderFilesPanel(body) {
         row.title = f.path;
         const st = gitMap.get(f.path);
         const badge = st ? `<span class="rs-tree-git-badge ${gitBadgeClass(st)}">${escapeHtml(st)}</span>` : '';
-        row.innerHTML = `${makeGuides(depth)}<span class="rs-tree-chev"></span><span class="rs-tree-icon">${lucideSvg('file', 13)}</span><span class="rs-tree-label">${escapeHtml(f.name)}</span>${badge}`;
+        row.innerHTML = `${makeGuides(depth)}<span class="rs-tree-chev"></span><span class="rs-tree-icon">${lucideSvg('file', 13)}</span><span class="rs-tree-label">${escapeHtml(f.name)}</span>${badge}<button type="button" class="rs-mini-icon-btn rs-tree-dl-btn" title="Download ${escapeHtml(f.name)}" aria-label="Download ${escapeHtml(f.name)}">${lucideSvg('download', 13)}</button>`;
+        const dlBtn = row.querySelector('.rs-tree-dl-btn');
+        if (dlBtn) {
+          dlBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            if (typeof downloadWorkspaceFile === 'function') downloadWorkspaceFile(f.path);
+          };
+        }
         row.onclick = () => previewFile(f.path);
         listWrap.appendChild(row);
       }
@@ -345,16 +354,16 @@ function renderFilesPanel(body) {
     appendNode(tree, 0);
   };
 
-  let fileSearchTimer = null;
   searchInp.oninput = (ev) => {
     state.wsFileQuery = ev.target.value;
     const q = state.wsFileQuery.trim().toLowerCase();
     renderTree(q ? state.wsFiles.filter((f) => f.toLowerCase().includes(q)) : state.wsFiles);
-    clearTimeout(fileSearchTimer);
-    fileSearchTimer = setTimeout(async () => {
+    clearTimeout(state.wsFileSearchTimer);
+    state.wsFileSearchTimer = setTimeout(async () => {
+      if (!listWrap.isConnected) return;
       try {
         const res = await apiGet(`/workspace/files?cwd=${encodeURIComponent(state.cwd)}${q ? `&q=${encodeURIComponent(state.wsFileQuery.trim())}` : ''}`);
-        if (res && Array.isArray(res.files)) renderTree(res.files);
+        if (listWrap.isConnected && res && Array.isArray(res.files)) renderTree(res.files);
       } catch {}
     }, 160);
   };

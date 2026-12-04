@@ -31,6 +31,7 @@ pub struct OutboundFrame {
     pub line: String,
     pub finished_session_id: Option<String>,
     pub is_loading: bool,
+    pub loading_session_id: Option<String>,
 }
 
 /// Snapshot of an in-flight ACP prompt turn tracked on the server so reconnecting Web/Mobile
@@ -188,7 +189,7 @@ impl ActiveTurnTracker {
         }
     }
 
-    fn observe_stdout_line(&self, line: &str) -> (Option<String>, bool) {
+    fn observe_stdout_line(&self, line: &str) -> (Option<String>, Option<String>) {
         let has_active = !self
             .inner
             .lock()
@@ -200,17 +201,23 @@ impl ActiveTurnTracker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty();
         if !has_active && !has_loading {
-            return (None, false);
+            return (None, None);
         }
         let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return (None, false);
+            return (None, None);
         };
-        let is_loading = has_loading
-            && value
+        let loading_session_id = if has_loading
+            && value.get("method").and_then(Value::as_str) == Some("session/update")
+        {
+            value
                 .get("params")
                 .and_then(|p| p.get("sessionId"))
                 .and_then(Value::as_str)
-                .is_some_and(|sid| self.is_loading_session(sid));
+                .filter(|sid| self.is_loading_session(sid))
+                .map(str::to_owned)
+        } else {
+            None
+        };
         if value.get("method").is_none()
             && let Some(resp_id) = value.get("id")
             && has_loading
@@ -225,11 +232,11 @@ impl ActiveTurnTracker {
             });
         }
         if !has_active {
-            return (None, is_loading);
+            return (None, loading_session_id);
         }
         if let Some(method) = value.get("method").and_then(Value::as_str) {
             self.observe_stdout_notification(method, &value);
-            return (None, is_loading);
+            return (None, loading_session_id);
         }
         // JSON-RPC response: only match prompt_ids on stopReason or JSON-RPC error responses.
         let id = value.get("id");
@@ -240,7 +247,7 @@ impl ActiveTurnTracker {
             .is_some();
         let has_error = value.get("error").is_some_and(|e| !e.is_null());
         if !has_stop_reason && !has_error {
-            return (None, is_loading);
+            return (None, loading_session_id);
         }
         let mut guard = self
             .inner
@@ -261,7 +268,7 @@ impl ActiveTurnTracker {
             finished_sid = guard.keys().next().cloned();
             guard.clear();
         }
-        (finished_sid, is_loading)
+        (finished_sid, loading_session_id)
     }
 
     fn snapshot(&self) -> Vec<ActiveTurnInfo> {
@@ -452,6 +459,12 @@ impl AgentHandle {
     #[must_use]
     pub fn is_loading_session(&self, session_id: &str) -> bool {
         self.active_turns.is_loading_session(session_id)
+    }
+
+    /// Returns whether `session_id` currently has an in-flight `session/prompt` turn.
+    #[must_use]
+    pub fn has_active_turn(&self, session_id: &str) -> bool {
+        self.active_turns.has_active_turn(session_id)
     }
 
     /// Short-circuits `session/load` requests for sessions that currently have an active
@@ -737,8 +750,14 @@ async fn run_once(
                 continue;
             }
             stdout_init_cache.observe_stdout_line(&line);
-            let (finished_session_id, is_loading) = stdout_active_turns.observe_stdout_line(&line);
-            let seq = stdout_replay_ring.record_if_session_update(&line);
+            let (finished_session_id, loading_session_id) =
+                stdout_active_turns.observe_stdout_line(&line);
+            let is_loading = loading_session_id.is_some();
+            let seq = if is_loading {
+                None
+            } else {
+                stdout_replay_ring.record_if_session_update(&line)
+            };
             emit_index(
                 &stdout_indexer_tx,
                 crate::indexer::IndexEvent::Outbound {
@@ -752,6 +771,7 @@ async fn run_once(
                 line,
                 finished_session_id,
                 is_loading,
+                loading_session_id,
             });
         }
     });

@@ -70,6 +70,9 @@ function handleWsMessage(raw) {
           const last = targetItems[targetItems.length - 1];
           if (!last || last.type !== 'user' || String(last.body || '').trim() !== body.trim()) {
             targetItems.push({ type: 'user', body });
+            if (!state.isReplaying && state.isPinnedToBottom) {
+              state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
+            }
             scheduleRenderTimeline();
           }
         }

@@ -1,0 +1,77 @@
+package cc.westness.redstart
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WorkspaceDownloaderTest {
+
+    @Test
+    fun resolvesWorkspaceFileHrefWithHomeVarHomeNormalizationAndLineFragments() {
+        val resolved = resolveWorkspaceFileHref(
+            fileHref = "file:///home/brad/source/repos/redstart/android/app/build/outputs/bundle/release/app-release.aab",
+            cwd = "/var/home/brad/source/repos/redstart",
+        )
+        assertNotNull(resolved)
+        assertEquals("android/app/build/outputs/bundle/release/app-release.aab", resolved?.path)
+        assertTrue(resolved?.isArtifact == true)
+        assertTrue(resolved?.isRelative == true)
+
+        val source = resolveWorkspaceFileHref(
+            fileHref = "file:///var/home/brad/source/repos/redstart/crates/redstart-server/src/server.rs#L10-L20",
+            cwd = "/var/home/brad/source/repos/redstart",
+        )
+        assertNotNull(source)
+        assertEquals("crates/redstart-server/src/server.rs", source?.path)
+        assertFalse(source?.isArtifact == true)
+        assertTrue(source?.isRelative == true)
+
+        assertNull(resolveWorkspaceFileHref("https://example.com/app.aab", "/var/home/brad/repo"))
+    }
+
+    @Test
+    fun resolvesMixedCaseFileSchemeAndPreservesPlusSigns() {
+        val mixed = resolveWorkspaceFileHref(
+            fileHref = "File:///var/home/brad/repo/c++/app-1.0+2.aab#L1",
+            cwd = "/home/brad/repo",
+        )
+        assertNotNull(mixed)
+        assertEquals("c++/app-1.0+2.aab", mixed?.path)
+        assertTrue(mixed?.isArtifact == true)
+        assertTrue(mixed?.isRelative == true)
+    }
+
+    @Test
+    fun extractsAndSanitizesContentDispositionFilenames() {
+        assertEquals(
+            "app-release.aab",
+            extractDispositionFilename("attachment; filename=\"app-release.aab\"", "build/app.aab"),
+        )
+        assertEquals(
+            "fallback.zip",
+            extractDispositionFilename(null, "dist/fallback.zip"),
+        )
+        assertEquals(
+            "download.bin",
+            sanitizeAndroidFileName("..."),
+        )
+        assertEquals(
+            "badname.apk",
+            sanitizeAndroidFileName("bad*?<>|name.apk"),
+        )
+        val longName = "${"a".repeat(200)}.aab"
+        val sanitizedLong = sanitizeAndroidFileName(longName)
+        assertTrue(sanitizedLong.length <= 160)
+        assertTrue(sanitizedLong.endsWith(".aab"))
+    }
+
+    @Test
+    fun formatsDownloadSizesCleanly() {
+        assertEquals("512 B", formatDownloadSize(512))
+        assertEquals("1.5 KB", formatDownloadSize(1536))
+        assertEquals("28.0 MB", formatDownloadSize(28L * 1024L * 1024L))
+    }
+}

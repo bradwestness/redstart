@@ -143,7 +143,17 @@ async function sendQueuedPromptNow(sid, id) {
   const q = getSessionQueue(sid);
   const idx = q.findIndex((item) => item.id === id);
   const item = idx >= 0 ? q.splice(idx, 1)[0] : null;
+  if (state.sessionId === sid) {
+    state.isPinnedToBottom = true;
+    state.autoScrollingUntil = Date.now() + 450;
+    state.unseenUpdates = 0;
+    updateJumpLatestBtn();
+  }
   renderPromptQueue();
+  if (state.sessionId === sid) {
+    const tl = $('rs-timeline');
+    if (tl) tl.scrollTop = tl.scrollHeight;
+  }
   if (!String(id).startsWith('pending-')) {
     try {
       await apiPost(`/api/queue/${encodeURIComponent(id)}/send-now`, {});

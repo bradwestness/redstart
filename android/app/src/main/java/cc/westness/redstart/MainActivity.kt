@@ -564,6 +564,28 @@ fun RedstartApp(
         }
     }
 
+    var pendingChatDownloadPath by remember { mutableStateOf<String?>(null) }
+    val latestCwd by rememberUpdatedState(state.cwd)
+    val triggerHostFileDownload: (String) -> Unit = remember(vm) {
+        { targetPath -> WorkspaceDownloadCoordinator.enqueue(vm, targetPath) }
+    }
+
+    val handleWorkspaceFileHref: (String) -> Unit = remember(vm) {
+        { href ->
+            val resolved = resolveWorkspaceFileHref(href, latestCwd)
+            if (resolved != null) {
+                if (resolved.isArtifact || !resolved.isRelative) {
+                    pendingChatDownloadPath = resolved.path
+                } else {
+                    workspaceInitialTab = 1
+                    vm.openWorkspaceFile(resolved.path)
+                    showWorkspaceSheet = true
+                }
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalWorkspaceFileHandler provides handleWorkspaceFileHref) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -990,6 +1012,35 @@ fun RedstartApp(
                 },
                 dismissButton = {
                     TextButton(onClick = vm::dismissPendingPairing) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
+
+        pendingChatDownloadPath?.let { targetPath ->
+            val fileName = targetPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { targetPath }
+            AlertDialog(
+                onDismissRequest = { pendingChatDownloadPath = null },
+                title = { Text("Download $fileName?") },
+                text = {
+                    Text(
+                        text = targetPath,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingChatDownloadPath = null
+                            triggerHostFileDownload(targetPath)
+                        },
+                    ) {
+                        Text("Download")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingChatDownloadPath = null }) {
                         Text("Cancel")
                     }
                 },
@@ -1608,6 +1659,7 @@ fun RedstartApp(
                         onOpenCommit = vm::openCommitDiff,
                         onClosePreview = vm::closeFilePreview,
                         onAttachFile = vm::attachWorkspaceFileToPrompt,
+                        onDownloadFile = triggerHostFileDownload,
                         onDismiss = { showWorkspaceSheet = false },
                     )
                 }
@@ -2144,5 +2196,6 @@ fun RedstartApp(
                 }
             }
         }
+    }
     }
 }

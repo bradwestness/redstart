@@ -32,3 +32,4 @@ pub mod web_routes;
 pub mod web_schedules;
 pub mod web_session;
 pub mod workspace;
+pub mod workspace_download;

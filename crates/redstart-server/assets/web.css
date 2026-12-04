@@ -598,6 +598,23 @@ button.rs-stop-btn.is-visible {
 .rs-tree-git-badge.add { color: #4ade80; background: rgba(74, 222, 128, 0.14); }
 .rs-tree-git-badge.del { color: #f87171; background: rgba(248, 113, 113, 0.14); }
 .rs-tree-git-badge.mod { color: #fbbf24; background: rgba(251, 191, 36, 0.15); }
+.rs-tree-dl-btn {
+  width: 22px; height: 22px; flex-shrink: 0; opacity: 0;
+  transition: opacity var(--rs-dur-fast) ease, color var(--rs-dur-fast) ease, background-color var(--rs-dur-fast) ease;
+}
+.rs-tree-row:hover .rs-tree-dl-btn, .rs-tree-dl-btn:focus-visible { opacity: 1; }
+.rs-file-link {
+  display: inline-flex; align-items: center; gap: 0.28rem;
+  padding: 0.05rem 0.42rem; border-radius: 0.38rem; text-decoration: none;
+  font-family: var(--rs-font-mono); font-size: 0.84em; font-weight: 500;
+  color: inherit; background: rgba(148, 163, 184, 0.12); border: 1px solid rgba(148, 163, 184, 0.24);
+  vertical-align: baseline; transition: border-color var(--rs-dur-fast) ease, background-color var(--rs-dur-fast) ease, color var(--rs-dur-fast) ease;
+}
+.rs-file-link:hover { border-color: var(--rs-accent); color: var(--rs-accent); background: rgba(var(--rs-accent-rgb), 0.12); text-decoration: none; }
+.rs-file-link.is-download {
+  color: var(--rs-accent); border-color: rgba(var(--rs-accent-rgb), 0.42); background: rgba(var(--rs-accent-rgb), 0.12);
+}
+.rs-file-link.is-download:hover { background: rgba(var(--rs-accent-rgb), 0.2); }
 .rs-session-more-btn {
   display: block; width: 100%; text-align: left; background: transparent; border: 0;
   color: var(--rs-accent); font-size: 0.78rem; font-weight: 500; padding: 0.4rem 0.6rem;

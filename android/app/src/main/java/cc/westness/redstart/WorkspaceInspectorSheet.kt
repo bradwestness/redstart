@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
@@ -107,6 +108,7 @@ fun WorkspaceInspectorBottomSheet(
     onOpenCommit: (String) -> Unit,
     onClosePreview: () -> Unit,
     onAttachFile: (String) -> Unit,
+    onDownloadFile: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -138,6 +140,11 @@ fun WorkspaceInspectorBottomSheet(
                         null
                     },
                     onOpenCommit = onOpenCommit,
+                    onDownload = if (activePreview.commitDetail == null) {
+                        { onDownloadFile(activePreview.path) }
+                    } else {
+                        null
+                    },
                     onAttach = {
                         onAttachFile(activePreview.path)
                         onDismiss()
@@ -226,6 +233,7 @@ fun WorkspaceInspectorBottomSheet(
                         query = fileQuery,
                         onSearchChange = onSearchFiles,
                         onOpenFile = onOpenFile,
+                        onDownloadFile = onDownloadFile,
                         onAttachFile = { path ->
                             onAttachFile(path)
                             onDismiss()
@@ -244,6 +252,176 @@ fun WorkspaceInspectorBottomSheet(
     }
 }
 
+@Composable
+private fun FilePreviewHeaderBar(
+    title: String,
+    showAsk: Boolean,
+    onBack: () -> Unit,
+    onDownload: (() -> Unit)?,
+    onOpenHistory: (() -> Unit)?,
+    onAttach: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (onDownload != null) {
+            IconButton(onClick = onDownload) {
+                Icon(Icons.Default.Download, contentDescription = "Download file from host")
+            }
+        }
+        if (onOpenHistory != null) {
+            IconButton(onClick = onOpenHistory) {
+                Icon(Icons.Default.History, contentDescription = "File git history")
+            }
+        }
+        if (showAsk) {
+            Button(onClick = onAttach, modifier = Modifier.padding(end = 8.dp)) {
+                Icon(
+                    imageVector = Icons.Default.AttachFile,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text("Ask", modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BinaryImagePreviewBody(
+    preview: FilePreviewUi,
+    onDownload: (() -> Unit)?,
+) {
+    val bmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        preview.path,
+        preview.rawBytes,
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                val bytes = preview.rawBytes ?: return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val sample = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    ImageAttachmentEncoder.computeInSampleSize(bounds.outWidth, bounds.outHeight, 1600)
+                } else {
+                    1
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            }.getOrNull()
+        }
+    }
+    val decodedBmp = bmp
+    if (decodedBmp != null) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Image(
+                bitmap = decodedBmp.asImageBitmap(),
+                contentDescription = preview.path,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .clip(MaterialTheme.shapes.medium)
+                    .padding(8.dp),
+            )
+        }
+        Text(
+            text = "${decodedBmp.width}×${decodedBmp.height} · ${preview.mimeType} · ${formatFileSize(preview.sizeBytes)}",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        BinaryFileCard(preview, onDownload = onDownload)
+    }
+}
+
+@Composable
+private fun CommitPreviewBody(
+    commit: CommitDetailUi,
+    content: String,
+    onCopyHash: () -> Unit,
+    onOpenCommit: ((String) -> Unit)?,
+) {
+    CommitDetailHeaderCard(
+        commit = commit,
+        onCopyHash = onCopyHash,
+        onOpenCommit = onOpenCommit,
+    )
+    val fileSections = remember(content) { splitUnifiedDiffByFile(content) }
+    if (fileSections.isEmpty()) {
+        Text(
+            text = "No diff hunks in this commit.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val statsMap = remember(commit.files) { commit.files.associateBy { it.path } }
+    fileSections.forEach { section ->
+        val st = statsMap[section.path]
+        val label = buildString {
+            append(section.path)
+            if (st != null && !st.binary) {
+                append("  +${st.added} -${st.removed}")
+            } else if (st?.binary == true) {
+                append("  binary")
+            }
+        }
+        CodeBlockCard(
+            language = label,
+            code = section.patch.ifBlank { "(no text changes)" },
+            syntaxHint = section.path,
+        )
+    }
+}
+
+@Composable
+private fun MarkdownPreviewModeBar(
+    renderMarkdown: Boolean,
+    onSelectRendered: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(
+            selected = renderMarkdown,
+            onClick = { onSelectRendered(true) },
+            label = { Text("Rendered") },
+        )
+        FilterChip(
+            selected = !renderMarkdown,
+            onClick = { onSelectRendered(false) },
+            label = { Text("Source") },
+        )
+    }
+}
+
+private fun isMarkdownPreviewable(preview: FilePreviewUi, ext: String): Boolean =
+    !preview.isDiff && !preview.isBinary && ext in setOf("md", "markdown", "mdx")
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FilePreviewPane(
@@ -251,73 +429,30 @@ private fun FilePreviewPane(
     onBack: () -> Unit,
     onOpenHistory: (() -> Unit)? = null,
     onOpenCommit: ((String) -> Unit)? = null,
+    onDownload: (() -> Unit)? = null,
     onAttach: () -> Unit,
 ) {
     val ext = preview.path.substringAfterLast('.', "").lowercase()
-    val isMarkdown = !preview.isDiff && !preview.isBinary && (ext == "md" || ext == "markdown" || ext == "mdx")
+    val isMarkdown = isMarkdownPreviewable(preview, ext)
     var renderMarkdown by remember(preview.path) { mutableStateOf(true) }
     val commit = preview.commitDetail
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-            Text(
-                text = commit?.shortHash ?: preview.path,
-                style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (onOpenHistory != null) {
-                IconButton(onClick = onOpenHistory) {
-                    Icon(
-                        imageVector = Icons.Default.History,
-                        contentDescription = "File git history",
-                    )
-                }
-            }
-            if (commit == null) {
-                Button(
-                    onClick = onAttach,
-                    modifier = Modifier.padding(end = 8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AttachFile,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text("Ask", modifier = Modifier.padding(start = 4.dp))
-                }
-            }
-        }
+        FilePreviewHeaderBar(
+            title = commit?.shortHash ?: preview.path,
+            showAsk = commit == null,
+            onBack = onBack,
+            onDownload = onDownload,
+            onOpenHistory = onOpenHistory,
+            onAttach = onAttach,
+        )
         if (isMarkdown) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = renderMarkdown,
-                    onClick = { renderMarkdown = true },
-                    label = { Text("Rendered") },
-                )
-                FilterChip(
-                    selected = !renderMarkdown,
-                    onClick = { renderMarkdown = false },
-                    label = { Text("Source") },
-                )
-            }
+            MarkdownPreviewModeBar(
+                renderMarkdown = renderMarkdown,
+                onSelectRendered = { renderMarkdown = it },
+            )
         }
         HorizontalDivider()
         Column(
@@ -329,57 +464,9 @@ private fun FilePreviewPane(
         ) {
             when {
                 preview.isBinary && preview.rawBytes != null && preview.mimeType.startsWith("image/") -> {
-                    val bmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
-                        initialValue = null,
-                        preview.path,
-                        preview.rawBytes,
-                    ) {
-                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            runCatching {
-                                val bytes = preview.rawBytes
-                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                                val sample = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                                    ImageAttachmentEncoder.computeInSampleSize(bounds.outWidth, bounds.outHeight, 1600)
-                                } else {
-                                    1
-                                }
-                                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                            }.getOrNull()
-                        }
-                    }
-                    val decodedBmp = bmp
-                    if (decodedBmp != null) {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Image(
-                                bitmap = decodedBmp.asImageBitmap(),
-                                contentDescription = preview.path,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 420.dp)
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .padding(8.dp),
-                            )
-                        }
-                        Text(
-                            text = "${decodedBmp.width}×${decodedBmp.height} · ${preview.mimeType} · ${formatFileSize(preview.sizeBytes)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        BinaryFileCard(preview)
-                    }
+                    BinaryImagePreviewBody(preview, onDownload = onDownload)
                 }
-                preview.isBinary -> {
-                    BinaryFileCard(preview)
-                }
+                preview.isBinary -> BinaryFileCard(preview, onDownload = onDownload)
                 isMarkdown && renderMarkdown -> {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -394,42 +481,16 @@ private fun FilePreviewPane(
                     }
                 }
                 commit != null -> {
-                    CommitDetailHeaderCard(
+                    CommitPreviewBody(
                         commit = commit,
+                        content = preview.content,
                         onCopyHash = { clipboard.setText(AnnotatedString(commit.hash)) },
                         onOpenCommit = onOpenCommit,
                     )
-                    val fileSections = remember(preview.content) { splitUnifiedDiffByFile(preview.content) }
-                    if (fileSections.isEmpty()) {
-                        Text(
-                            text = "No diff hunks in this commit.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        val statsMap = remember(commit.files) { commit.files.associateBy { it.path } }
-                        fileSections.forEach { section ->
-                            val st = statsMap[section.path]
-                            val label = buildString {
-                                append(section.path)
-                                if (st != null && !st.binary) {
-                                    append("  +${st.added} -${st.removed}")
-                                } else if (st?.binary == true) {
-                                    append("  binary")
-                                }
-                            }
-                            CodeBlockCard(
-                                language = label,
-                                code = section.patch.ifBlank { "(no text changes)" },
-                                syntaxHint = section.path,
-                            )
-                        }
-                    }
                 }
                 else -> {
-                    val langHint = if (preview.isDiff) "diff" else ext
                     CodeBlockCard(
-                        language = langHint,
+                        language = if (preview.isDiff) "diff" else ext,
                         code = preview.content.ifBlank { "(empty)" },
                         syntaxHint = preview.path,
                     )
@@ -447,7 +508,10 @@ private fun FilePreviewPane(
 }
 
 @Composable
-private fun BinaryFileCard(preview: FilePreviewUi) {
+private fun BinaryFileCard(
+    preview: FilePreviewUi,
+    onDownload: (() -> Unit)? = null,
+) {
     val icon = when {
         preview.mimeType.startsWith("image/") -> Icons.Default.Image
         preview.mimeType.startsWith("audio/") -> Icons.Default.AudioFile
@@ -459,32 +523,49 @@ private fun BinaryFileCard(preview: FilePreviewUi) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(32.dp),
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = preview.path.substringAfterLast('/'),
-                    style = MaterialTheme.typography.titleSmall,
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp),
                 )
-                Text(
-                    text = "${preview.mimeType} · ${formatFileSize(preview.sizeBytes)}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "Binary file preview is not shown as text. Tap Ask to reference it in your prompt.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = preview.path.substringAfterLast('/'),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = "${preview.mimeType} · ${formatFileSize(preview.sizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Binary file preview is not shown as text. Download it locally or tap Ask to reference it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (onDownload != null) {
+                Button(onClick = onDownload) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Download to device",
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
             }
         }
     }
@@ -842,6 +923,7 @@ private fun WorkspaceFilesTab(
     query: String,
     onSearchChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
+    onDownloadFile: (String) -> Unit,
     onAttachFile: (String) -> Unit,
 ) {
     var expandedDirs by remember(cwd) { mutableStateOf(emptySet<String>()) }
@@ -950,131 +1032,159 @@ private fun WorkspaceFilesTab(
         val folderTint = Color(0xFFE2A74E)
         LazyColumn(modifier = Modifier.fillMaxWidth()) {
             items(rows, key = { it.key }) { row ->
-                val indentDp = (row.depth * 14).dp
                 when (row) {
-                    is FlattenedTreeRow.DirectoryRow -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    expandedDirs = if (row.path in expandedDirs) {
-                                        expandedDirs - row.path
-                                    } else {
-                                        expandedDirs + row.path
-                                    }
-                                }
-                                .padding(start = 12.dp + indentDp, end = 14.dp, top = 7.dp, bottom = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (row.depth > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(1.dp)
-                                        .height(16.dp),
-                                ) {
-                                    Canvas(modifier = Modifier.fillMaxHeight().width(1.dp)) {
-                                        drawLine(
-                                            color = guideColor,
-                                            start = Offset(0f, 0f),
-                                            end = Offset(0f, size.height),
-                                            strokeWidth = 2f,
-                                        )
-                                    }
-                                }
+                    is FlattenedTreeRow.DirectoryRow -> WorkspaceTreeDirRow(
+                        row = row,
+                        guideColor = guideColor,
+                        folderTint = folderTint,
+                        onToggle = {
+                            expandedDirs = if (row.path in expandedDirs) {
+                                expandedDirs - row.path
+                            } else {
+                                expandedDirs + row.path
                             }
-                            Icon(
-                                imageVector = if (row.isExpanded) {
-                                    Icons.Default.KeyboardArrowDown
-                                } else {
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight
-                                },
-                                contentDescription = if (row.isExpanded) "Collapse folder" else "Expand folder",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Icon(
-                                imageVector = if (row.isExpanded) Icons.Default.FolderOpen else Icons.Default.Folder,
-                                contentDescription = null,
-                                tint = folderTint,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = row.name,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (row.hasGitChanges) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(6.dp),
-                                ) {}
-                            }
-                            Text(
-                                text = row.fileCount.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                            )
-                        }
-                    }
-                    is FlattenedTreeRow.FileRow -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenFile(row.path) }
-                                .padding(start = 34.dp + indentDp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Description,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = row.name,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!row.gitStatus.isNullOrBlank()) {
-                                val badgeColor = when {
-                                    row.gitStatus.contains('D') -> Color(0xFFF87171)
-                                    row.gitStatus.contains('A') || row.gitStatus.contains('?') -> Color(0xFF4ADE80)
-                                    else -> Color(0xFFFBBF24)
-                                }
-                                Text(
-                                    text = row.gitStatus,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = badgeColor,
-                                )
-                            }
-                            IconButton(
-                                onClick = { onAttachFile(row.path) },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AttachFile,
-                                    contentDescription = "Attach to prompt",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
+                        },
+                    )
+                    is FlattenedTreeRow.FileRow -> WorkspaceTreeFileRow(
+                        row = row,
+                        onOpenFile = { onOpenFile(row.path) },
+                        onDownloadFile = { onDownloadFile(row.path) },
+                        onAttachFile = { onAttachFile(row.path) },
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceTreeDirRow(
+    row: FlattenedTreeRow.DirectoryRow,
+    guideColor: Color,
+    folderTint: Color,
+    onToggle: () -> Unit,
+) {
+    val indentDp = (row.depth * 14).dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(start = 12.dp + indentDp, end = 14.dp, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (row.depth > 0) {
+            Box(modifier = Modifier.width(1.dp).height(16.dp)) {
+                Canvas(modifier = Modifier.fillMaxHeight().width(1.dp)) {
+                    drawLine(
+                        color = guideColor,
+                        start = Offset(0f, 0f),
+                        end = Offset(0f, size.height),
+                        strokeWidth = 2f,
+                    )
+                }
+            }
+        }
+        Icon(
+            imageVector = if (row.isExpanded) {
+                Icons.Default.KeyboardArrowDown
+            } else {
+                Icons.AutoMirrored.Filled.KeyboardArrowRight
+            },
+            contentDescription = if (row.isExpanded) "Collapse folder" else "Expand folder",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+        )
+        Icon(
+            imageVector = if (row.isExpanded) Icons.Default.FolderOpen else Icons.Default.Folder,
+            contentDescription = null,
+            tint = folderTint,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = row.name,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (row.hasGitChanges) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(6.dp),
+            ) {}
+        }
+        Text(
+            text = row.fileCount.toString(),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+        )
+    }
+}
+
+@Composable
+private fun WorkspaceTreeFileRow(
+    row: FlattenedTreeRow.FileRow,
+    onOpenFile: () -> Unit,
+    onDownloadFile: () -> Unit,
+    onAttachFile: () -> Unit,
+) {
+    val indentDp = (row.depth * 14).dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenFile)
+            .padding(start = 34.dp + indentDp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Default.Description,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = row.name,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!row.gitStatus.isNullOrBlank()) {
+            val badgeColor = when {
+                row.gitStatus.contains('D') -> Color(0xFFF87171)
+                row.gitStatus.contains('A') || row.gitStatus.contains('?') -> Color(0xFF4ADE80)
+                else -> Color(0xFFFBBF24)
+            }
+            Text(
+                text = row.gitStatus,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = badgeColor,
+            )
+        }
+        IconButton(onClick = onDownloadFile, modifier = Modifier.size(30.dp)) {
+            Icon(
+                imageVector = Icons.Default.Download,
+                contentDescription = "Download file",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        IconButton(onClick = onAttachFile, modifier = Modifier.size(30.dp)) {
+            Icon(
+                imageVector = Icons.Default.AttachFile,
+                contentDescription = "Attach to prompt",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }

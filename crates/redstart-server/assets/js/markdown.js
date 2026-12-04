@@ -1,8 +1,28 @@
 function safeUrl(raw) {
   const u = String(raw || '').trim();
   if (!u || /[\x00-\x1f\s]/.test(u)) return '';
-  if (/^(https?:|mailto:|data:image\/(png|jpeg|jpg|gif|webp);base64,|\/(?!\/))/i.test(u)) return u;
+  if (/^(https?:|mailto:|data:image\/(png|jpeg|jpg|gif|webp);base64,)/i.test(u)) return u;
   return '';
+}
+
+function safeFileUrl(raw) {
+  const u = String(raw || '').trim();
+  if (!u || /[\x00-\x1f\s]/.test(u)) return '';
+  if (/^file:\/\/\//i.test(u)) return u;
+  return '';
+}
+
+const DOWNLOADABLE_ARTIFACT_RE = /\.(?:aab|apk|zip|tar|gz|tgz|xz|bz2|7z|rar|pdf|dmg|pkg|deb|rpm|exe|msi|appimage|wasm|bin|so|dylib|dll|jar|whl|csv|xlsx|docx|pptx|mp3|mp4|mov|wav|ogg|flac)$/i;
+
+function isDownloadableArtifactPath(rawPath) {
+  const clean = String(rawPath || '').split('#')[0].split('?')[0].trim();
+  return DOWNLOADABLE_ARTIFACT_RE.test(clean);
+}
+
+function formatFileHrefDisplayPath(fileHref) {
+  let stripped = String(fileHref || '').replace(/^file:\/\//i, '').split('#')[0].split('?')[0];
+  try { stripped = decodeURIComponent(stripped); } catch {}
+  return stripped || String(fileHref || '');
 }
 
 function renderInlineMd(s) {
@@ -12,6 +32,8 @@ function renderInlineMd(s) {
     tokens.push(html);
     return `\u0000T${idx}\u0000`;
   };
+  const renderLabelHtml = (label) =>
+    escapeHtml(label).replace(/\u0000T(\d+)\u0000/g, (_, i) => tokens[Number(i)] || '');
   let raw = String(s || '').replace(/\u0000/g, '');
   // Extract code spans, images, and links into inert placeholders BEFORE emphasis formatting
   // so link/image/emphasis passes can never nest into or break HTML attributes.
@@ -23,10 +45,19 @@ function renderInlineMd(s) {
       : escapeHtml(alt);
   });
   raw = raw.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    const fileHref = safeFileUrl(url);
+    if (fileHref) {
+      const isArtifact = isDownloadableArtifactPath(fileHref);
+      const cls = isArtifact ? 'rs-file-link is-download' : 'rs-file-link';
+      const icon = typeof lucideSvg === 'function' ? lucideSvg(isArtifact ? 'download' : 'file', 13) : '';
+      const targetPath = formatFileHrefDisplayPath(fileHref);
+      const tip = isArtifact ? `Download from host: ${targetPath}` : `Open from host: ${targetPath}`;
+      return stash(`<a href="#" class="${cls}" data-file-href="${escapeHtml(fileHref)}" title="${escapeHtml(tip)}">${icon}<span>${renderLabelHtml(label)}</span></a>`);
+    }
     const safe = safeUrl(url);
     return safe
-      ? stash(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
-      : escapeHtml(label);
+      ? stash(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${renderLabelHtml(label)}</a>`)
+      : renderLabelHtml(label);
   });
   let out = escapeHtml(raw);
   out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');

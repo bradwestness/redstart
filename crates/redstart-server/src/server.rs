@@ -173,6 +173,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/acp/workspace/dirs", get(workspace_dirs_handler))
         .route("/acp/workspace/file", get(workspace_file_handler))
         .route("/acp/workspace/raw", get(workspace_raw_handler))
+        .route("/acp/workspace/download", get(workspace_download_handler))
         .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
         .route("/ui", get(web_ui_root_handler))
@@ -207,6 +208,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/workspace/dirs", get(workspace_dirs_handler))
         .route("/workspace/file", get(workspace_file_handler))
         .route("/workspace/raw", get(workspace_raw_handler))
+        .route("/workspace/download", get(workspace_download_handler))
         .route("/host/stats", get(host_stats_handler))
         .route("/healthz", get(health_handler))
         .route("/pair", get(pair_html_handler))
@@ -901,6 +903,30 @@ async fn workspace_raw_handler(
     }
 }
 
+async fn workspace_download_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let has_explicit_token =
+        headers.contains_key(header::AUTHORIZATION) || query.contains_key("token");
+    if !crate::workspace_download::is_download_fetch_allowed(&headers, !has_explicit_token) {
+        return (
+            StatusCode::FORBIDDEN,
+            "cross-origin or subresource download blocked",
+        )
+            .into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let Some(path) = query.get("path").map(String::as_str) else {
+        return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
+    };
+    crate::workspace_download::handle_workspace_download(&cwd, path).await
+}
+
 async fn host_stats_handler(
     State(state): State<RouterState>,
     headers: HeaderMap,
@@ -1205,6 +1231,65 @@ async fn replay_missed_events(
     Some(last_seq)
 }
 
+/// Tracks in-flight `session/load` requests initiated by a single WebSocket connection so
+/// historical `session/update` replay bursts triggered by background queue runners, schedulers,
+/// or other connected devices are never broadcast into unrelated live client timelines.
+#[derive(Default)]
+struct ClientLoadTracker {
+    loads: std::collections::HashMap<String, Vec<serde_json::Value>>,
+}
+
+impl ClientLoadTracker {
+    fn observe_inbound(&mut self, line: &str) {
+        if !line.contains("\"session/load\"") {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        if value.get("method").and_then(serde_json::Value::as_str) != Some("session/load") {
+            return;
+        }
+        let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
+            return;
+        };
+        let Some(sid) = value
+            .get("params")
+            .and_then(|p| p.get("sessionId"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let ids = self.loads.entry(sid.to_owned()).or_default();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+
+    fn should_forward(&mut self, frame: &crate::agent::OutboundFrame) -> bool {
+        if let Some(ref load_sid) = frame.loading_session_id {
+            return self.loads.contains_key(load_sid);
+        }
+        if !self.loads.is_empty()
+            && frame.line.contains("\"id\"")
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&frame.line)
+            && value.get("method").is_none()
+            && let Some(resp_id) = value.get("id")
+        {
+            self.loads.retain(|_, ids| {
+                ids.retain(|id| id != resp_id);
+                !ids.is_empty()
+            });
+        }
+        true
+    }
+
+    fn clear(&mut self) {
+        self.loads.clear();
+    }
+}
+
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 async fn handle_socket(
     socket: WebSocket,
@@ -1222,6 +1307,9 @@ async fn handle_socket(
 
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut agent_rx = agent.subscribe();
+    let mut gen_rx = agent.child_generation();
+    let _ = gen_rx.borrow_and_update();
+    let mut client_loads = ClientLoadTracker::default();
 
     let Some(replayed_up_to) = replay_missed_events(&mut ws_tx, &agent, replay_after).await else {
         return;
@@ -1268,6 +1356,7 @@ async fn handle_socket(
                             }
                             continue;
                         }
+                        client_loads.observe_inbound(&line);
                         if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
                             break;
@@ -1300,6 +1389,13 @@ async fn handle_socket(
             outbound = agent_rx.recv() => {
                 match outbound {
                     Ok(frame) => {
+                        if gen_rx.has_changed().unwrap_or(false) {
+                            let _ = gen_rx.borrow_and_update();
+                            client_loads.clear();
+                        }
+                        if !client_loads.should_forward(&frame) {
+                            continue;
+                        }
                         if let Some(seq) = frame.seq
                             && seq <= replayed_up_to
                         {
@@ -1451,7 +1547,8 @@ async fn upload_file_handler(
 
 #[cfg(test)]
 mod upload_tests {
-    use super::sanitize_upload_filename;
+    use super::{ClientLoadTracker, sanitize_upload_filename};
+    use crate::agent::OutboundFrame;
 
     #[test]
     fn sanitizes_macos_mov_and_traversal_filenames() {
@@ -1462,5 +1559,45 @@ mod upload_tests {
         assert_eq!(sanitize_upload_filename("../../etc/passwd"), "passwd");
         assert_eq!(sanitize_upload_filename(".."), "upload.bin");
         assert_eq!(sanitize_upload_filename(""), "upload.bin");
+    }
+
+    #[test]
+    fn client_load_tracker_isolates_foreign_session_load_replays() {
+        let mut viewer = ClientLoadTracker::default();
+        let mut loader = ClientLoadTracker::default();
+        loader.observe_inbound(
+            r#"{"jsonrpc":"2.0","id":7,"method":"session/load","params":{"sessionId":"s-1"}}"#,
+        );
+
+        let replay_frame = OutboundFrame {
+            seq: None,
+            line: r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk"}}}"#.to_owned(),
+            finished_session_id: None,
+            is_loading: true,
+            loading_session_id: Some("s-1".to_owned()),
+        };
+        assert!(!viewer.should_forward(&replay_frame));
+        assert!(loader.should_forward(&replay_frame));
+
+        let done_resp = OutboundFrame {
+            seq: None,
+            line: r#"{"jsonrpc":"2.0","id":7,"result":{}}"#.to_owned(),
+            finished_session_id: None,
+            is_loading: false,
+            loading_session_id: None,
+        };
+        assert!(loader.should_forward(&done_resp));
+        // Once the load response completes, subsequent foreign replays are dropped again.
+        assert!(!loader.should_forward(&replay_frame));
+
+        let live_frame = OutboundFrame {
+            seq: Some(42),
+            line: r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk"}}}"#.to_owned(),
+            finished_session_id: None,
+            is_loading: false,
+            loading_session_id: None,
+        };
+        assert!(viewer.should_forward(&live_frame));
+        assert!(loader.should_forward(&live_frame));
     }
 }

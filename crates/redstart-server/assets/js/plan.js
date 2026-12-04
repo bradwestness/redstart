@@ -342,6 +342,12 @@ function restoreDraft(sessionId) {
 }
 
 function finishTurnForSession(sid, stopReason) {
+  // When this tab owns an active local dispatchPrompt() for `sid`, its own RPC completion
+  // handler manages cleanup (prevents a cancelled previous turn's `turn_finished` from
+  // clearing UI state right after an interrupting prompt starts).
+  if (sid && state.localPromptSessions && state.localPromptSessions.has(sid)) {
+    return;
+  }
   const wasActive = Boolean(sid && (state.activeTurns.has(sid) || (sid === state.sessionId && state.isGenerating)));
   if (sid) clearSessionActiveTurn(sid);
   if (sid && sid === state.sessionId) {

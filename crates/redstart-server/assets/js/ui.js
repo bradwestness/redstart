@@ -227,4 +227,19 @@ if (jumpLatestBtn) {
   };
 }
 
+document.body.addEventListener('click', (ev) => {
+  const link = ev.target && ev.target.closest ? ev.target.closest('a.rs-file-link[data-file-href]') : null;
+  if (!link) return;
+  ev.preventDefault();
+  const href = link.dataset.fileHref || '';
+  if (typeof resolveWorkspaceFileHref !== 'function') return;
+  const resolved = resolveWorkspaceFileHref(href, state.cwd);
+  if (!resolved) return;
+  if (resolved.isArtifact || !resolved.isRelative) {
+    if (typeof downloadWorkspaceFile === 'function') downloadWorkspaceFile(resolved.path);
+  } else if (typeof previewFile === 'function') {
+    previewFile(resolved.path);
+  }
+});
+
 boot();
