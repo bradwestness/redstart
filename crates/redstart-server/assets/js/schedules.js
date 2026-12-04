@@ -227,6 +227,31 @@ function syncScheduleBuilderUI() {
   }
 }
 
+function renderSchedRecentCwds() {
+  const wrap = $('rs-sched-recent-cwds');
+  if (!wrap) return;
+  const seen = new Set();
+  const dirs = [state.cwd, shell.dataset.defaultCwd, ...(state.sessions || []).map((s) => s.cwd)]
+    .map((d) => (d || '').trim())
+    .filter((d) => d && !seen.has(d) && (seen.add(d), true))
+    .slice(0, 6);
+  const cur = ($('rs-sched-cwd') && $('rs-sched-cwd').value.trim()) || '';
+  wrap.innerHTML = '';
+  wrap.hidden = dirs.length <= 1;
+  for (const dir of dirs) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'rs-quiet-chip rs-mono' + (dir === cur ? ' active' : '');
+    b.textContent = dir.split('/').filter(Boolean).slice(-1)[0] || dir;
+    b.title = dir;
+    b.onclick = () => {
+      $('rs-sched-cwd').value = dir;
+      renderSchedRecentCwds();
+    };
+    wrap.appendChild(b);
+  }
+}
+
 function resetScheduleForm() {
   $('rs-sched-id').value = '';
   $('rs-sched-form-title').textContent = 'New Scheduled Task';
@@ -234,6 +259,7 @@ function resetScheduleForm() {
   parseCronIntoBuilder('0 8 * * 1-5');
   syncScheduleBuilderUI();
   $('rs-sched-cwd').value = state.cwd || shell.dataset.defaultCwd || '';
+  renderSchedRecentCwds();
   $('rs-sched-prompt').value = '';
   $('rs-sched-reuse').checked = false;
   const errEl = $('rs-sched-error');
@@ -367,6 +393,7 @@ $('rs-schedules-list').addEventListener('click', (ev) => {
       parseCronIntoBuilder(task.cron_expr || '0 8 * * 1-5');
       syncScheduleBuilderUI();
       $('rs-sched-cwd').value = task.cwd || '';
+      renderSchedRecentCwds();
       $('rs-sched-prompt').value = task.prompt || '';
       $('rs-sched-reuse').checked = Boolean(task.reuse_session);
       $('rs-sched-agent').value = task.agent_id || '';

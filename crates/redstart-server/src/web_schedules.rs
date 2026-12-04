@@ -5,15 +5,6 @@ use crate::db::ScheduledTask;
 use crate::web_partials::encode_query_component;
 
 const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
-const DOW_LABELS: [(&str, u8); 7] = [
-    ("S", 0),
-    ("M", 1),
-    ("T", 2),
-    ("W", 3),
-    ("T", 4),
-    ("F", 5),
-    ("S", 6),
-];
 const INTERVAL_PRESETS: [(&str, &str); 8] = [
     ("5m", "*/5 * * * *"),
     ("15m", "*/15 * * * *"),
@@ -205,99 +196,100 @@ pub fn render_schedules_dialog(schedules_post_url: &str) -> Markup {
                         input type="hidden" id="rs-sched-id" name="id" value="";
                         input type="hidden" id="rs-sched-cron" name="cron_expr" value="0 8 * * 1-5";
 
-                        input type="text" id="rs-sched-name" name="name" placeholder="Task name (e.g. Morning CI check)" required style="margin:0;";
-
-                        div class="rs-sched-builder" id="rs-sched-builder" {
-                            div class="rs-sched-modes" id="rs-sched-modes" role="tablist" aria-label="Schedule frequency" {
-                                button type="button" class="rs-chip" data-sched-mode="interval" { "Interval" }
-                                button type="button" class="rs-chip" data-sched-mode="daily" { "Daily" }
-                                button type="button" class="rs-chip active" data-sched-mode="weekly" { "Weekly" }
-                                button type="button" class="rs-chip" data-sched-mode="monthly" { "Monthly" }
-                                button type="button" class="rs-chip" data-sched-mode="custom" { "Custom Cron" }
-                            }
-
-                            // Interval mode controls
-                            div class="rs-sched-pane" id="rs-sched-pane-interval" hidden {
-                                div class="rs-section-label" style="margin:0 0 0.35rem;" { "Repeat every" }
-                                div class="rs-chips" id="rs-sched-interval-chips" {
-                                    @for (label, expr) in INTERVAL_PRESETS {
-                                        button type="button" class="rs-chip rs-mono" data-interval-cron=(expr) {
-                                            (label)
+                        div class="rs-sched-field" {
+                            label class="rs-sched-field-lbl" for="rs-sched-name" { "Task name" }
+                            input type="text" id="rs-sched-name" name="name" placeholder="e.g. Morning CI check" required style="margin:0;";
+                        }
+                        div class="rs-sched-field" {
+                            span class="rs-sched-field-lbl" { "Schedule" }
+                            div class="rs-sched-builder" id="rs-sched-builder" {
+                                div class="rs-sched-modes" id="rs-sched-modes" role="tablist" aria-label="Schedule frequency" {
+                                    button type="button" class="rs-seg-tab" data-sched-mode="interval" { "Interval" }
+                                    button type="button" class="rs-seg-tab" data-sched-mode="daily" { "Daily" }
+                                    button type="button" class="rs-seg-tab active" data-sched-mode="weekly" { "Weekly" }
+                                    button type="button" class="rs-seg-tab" data-sched-mode="monthly" { "Monthly" }
+                                    button type="button" class="rs-seg-tab" data-sched-mode="custom" { "Custom" }
+                                }
+                                div class="rs-sched-pane" id="rs-sched-pane-interval" hidden {
+                                    div class="rs-sched-subrow" {
+                                        span class="rs-sched-sub-lbl" { "Every" }
+                                        div class="rs-chips" id="rs-sched-interval-chips" {
+                                            @for (label, expr) in INTERVAL_PRESETS {
+                                                button type="button" class="rs-quiet-chip rs-mono" data-interval-cron=(expr) { (label) }
+                                            }
                                         }
                                     }
                                 }
-                            }
-
-                            // Shared time-of-day picker for Daily / Weekly / Monthly
-                            div class="rs-sched-pane" id="rs-sched-pane-time" {
-                                div class="rs-sched-time-row" {
-                                    label class="rs-sched-time-label" for="rs-sched-time" { "Time (local)" }
-                                    input type="time" id="rs-sched-time" value="08:00" class="rs-mono rs-sched-time-input";
-                                    div class="rs-chips" id="rs-sched-time-presets" {
-                                        button type="button" class="rs-chip" data-time="08:00" { "8:00 AM" }
-                                        button type="button" class="rs-chip" data-time="09:00" { "9:00 AM" }
-                                        button type="button" class="rs-chip" data-time="12:00" { "12:00 PM" }
-                                        button type="button" class="rs-chip" data-time="18:00" { "6:00 PM" }
-                                    }
-                                }
-                            }
-
-                            // Weekly day-of-week selector
-                            div class="rs-sched-pane" id="rs-sched-pane-weekly" {
-                                div class="rs-sched-week-hdr" {
-                                    span class="rs-section-label" style="margin:0;" { "On days" }
-                                    div class="rs-chips" id="rs-sched-dow-shortcuts" {
-                                        button type="button" class="rs-chip" data-dow-set="1,2,3,4,5" { "Weekdays" }
-                                        button type="button" class="rs-chip" data-dow-set="0,6" { "Weekends" }
-                                        button type="button" class="rs-chip" data-dow-set="0,1,2,3,4,5,6" { "Every day" }
-                                    }
-                                }
-                                div class="rs-dow-row" id="rs-sched-dow-row" {
-                                    @for (label, dow) in DOW_LABELS {
-                                        button type="button" class="rs-dow-btn" data-dow=(dow) aria-pressed="false" {
-                                            (label)
+                                div class="rs-sched-pane" id="rs-sched-pane-time" {
+                                    div class="rs-sched-time-row" {
+                                        label class="rs-sched-sub-lbl" for="rs-sched-time" { "Time" }
+                                        input type="time" id="rs-sched-time" value="08:00" class="rs-mono rs-sched-time-input";
+                                        div class="rs-chips" id="rs-sched-time-presets" {
+                                            button type="button" class="rs-quiet-chip" data-time="08:00" { "8 AM" }
+                                            button type="button" class="rs-quiet-chip" data-time="09:00" { "9 AM" }
+                                            button type="button" class="rs-quiet-chip" data-time="12:00" { "12 PM" }
+                                            button type="button" class="rs-quiet-chip" data-time="18:00" { "6 PM" }
                                         }
                                     }
                                 }
-                            }
-
-                            // Monthly day-of-month calendar grid (1..31)
-                            div class="rs-sched-pane" id="rs-sched-pane-monthly" hidden {
-                                div class="rs-section-label" style="margin:0 0 0.35rem;" { "Day of month" }
-                                div class="rs-dom-grid" id="rs-sched-dom-grid" {
-                                    @for day in 1u8..=31u8 {
-                                        button type="button" class="rs-dom-btn" data-dom=(day) { (day) }
+                                div class="rs-sched-pane" id="rs-sched-pane-weekly" {
+                                    div class="rs-sched-week-hdr" {
+                                        span class="rs-sched-sub-lbl" { "Days" }
+                                        div class="rs-chips" id="rs-sched-dow-shortcuts" {
+                                            button type="button" class="rs-quiet-chip" data-dow-set="1,2,3,4,5" { "Weekdays" }
+                                            button type="button" class="rs-quiet-chip" data-dow-set="0,6" { "Weekends" }
+                                            button type="button" class="rs-quiet-chip" data-dow-set="0,1,2,3,4,5,6" { "Every day" }
+                                        }
+                                    }
+                                    div class="rs-dow-seg" id="rs-sched-dow-row" {
+                                        @for (dow, label) in DAY_SHORT.iter().enumerate() {
+                                            button type="button" class="rs-dow-btn" data-dow=(dow) aria-pressed="false" { (label) }
+                                        }
                                     }
                                 }
-                            }
-
-                            // Custom raw cron mode
-                            div class="rs-sched-pane" id="rs-sched-pane-custom" hidden {
-                                input type="text" id="rs-sched-cron-custom" class="rs-mono" placeholder="min hour dom month dow (e.g. 0 8 * * 1-5)" style="margin:0;";
-                                div class="rs-muted" style="font-size:0.74rem;margin-top:0.25rem;" {
-                                    "Standard 5-field local-time cron or @hourly / @daily / @weekly / @monthly"
+                                div class="rs-sched-pane" id="rs-sched-pane-monthly" hidden {
+                                    div class="rs-sched-sub-lbl" style="margin-bottom:0.35rem;" { "Day of month" }
+                                    div class="rs-dom-grid" id="rs-sched-dom-grid" {
+                                        @for day in 1u8..=31u8 {
+                                            button type="button" class="rs-dom-btn" data-dom=(day) { (day) }
+                                        }
+                                    }
+                                }
+                                div class="rs-sched-pane" id="rs-sched-pane-custom" hidden {
+                                    input type="text" id="rs-sched-cron-custom" class="rs-mono" placeholder="min hour dom month dow (e.g. 0 8 * * 1-5)" style="margin:0;";
+                                    div class="rs-muted" style="font-size:0.74rem;margin-top:0.25rem;" {
+                                        "5-field local-time cron or @hourly / @daily / @weekly / @monthly"
+                                    }
+                                }
+                                div class="rs-sched-summary-bar" {
+                                    span id="rs-sched-summary" class="rs-sched-summary-text" { "Weekdays at 8:00 AM" }
+                                    span id="rs-sched-cron-preview" class="rs-sched-cron-code rs-mono" { "0 8 * * 1-5" }
                                 }
                             }
-
-                            div class="rs-sched-summary-bar" {
-                                span id="rs-sched-summary" class="rs-sched-summary-text" { "Weekdays at 8:00 AM" }
-                                span id="rs-sched-cron-preview" class="rs-branch-pill rs-mono" { "0 8 * * 1-5" }
+                        }
+                        div class="rs-sched-two-col" {
+                            div class="rs-sched-field" {
+                                label class="rs-sched-field-lbl" for="rs-sched-agent" { "Agent" }
+                                select id="rs-sched-agent" name="agent_id" style="margin:0;" {}
+                            }
+                            div class="rs-sched-field" {
+                                label class="rs-sched-field-lbl" for="rs-sched-cwd" { "Working directory" }
+                                input type="text" id="rs-sched-cwd" name="cwd" class="rs-mono" placeholder="/path/to/repo" style="margin:0;";
                             }
                         }
-
-                        div style="display:grid;grid-template-columns:160px 1fr;gap:0.55rem;" {
-                            select id="rs-sched-agent" name="agent_id" style="margin:0;" {}
-                            input type="text" id="rs-sched-cwd" name="cwd" class="rs-mono" placeholder="Working directory" style="margin:0;";
+                        div class="rs-chips" id="rs-sched-recent-cwds" hidden {}
+                        div class="rs-sched-field" {
+                            label class="rs-sched-field-lbl" for="rs-sched-prompt" { "Prompt" }
+                            textarea id="rs-sched-prompt" name="prompt" rows="3" placeholder="Check git status, run tests, and notify me if anything fails…" required style="margin:0;" {}
                         }
-                        textarea id="rs-sched-prompt" name="prompt" rows="3" placeholder="Prompt to run on schedule…" required style="margin:0;" {}
-                        div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;" {
-                            label style="display:flex;align-items:center;gap:0.4rem;margin:0;font-size:0.84rem;" {
+                        div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;padding-top:0.15rem;" {
+                            label style="display:flex;align-items:center;gap:0.45rem;margin:0;font-size:0.82rem;color:var(--rs-muted);cursor:pointer;" {
                                 input type="checkbox" id="rs-sched-reuse" name="reuse_session" value="true" style="margin:0;";
                                 span { "Reuse previous session" }
                             }
                             div style="display:flex;gap:0.45rem;" {
-                                button type="button" class="outline secondary" id="rs-sched-reset-btn" style="padding:0.38rem 0.7rem;margin:0;" { "Clear" }
-                                button type="submit" id="rs-sched-save-btn" style="padding:0.38rem 0.85rem;margin:0;" { "Save Schedule" }
+                                button type="button" class="outline secondary rs-sm-btn" id="rs-sched-reset-btn" { "Clear" }
+                                button type="submit" class="rs-sm-btn rs-sched-save-btn" id="rs-sched-save-btn" { "Save Schedule" }
                             }
                         }
                         div id="rs-sched-error" style="color:#f87171;font-size:0.8rem;" hidden {}
@@ -314,8 +306,8 @@ pub fn render_schedules_list(items: &[ScheduledTask], base_prefix: &str) -> Mark
     html! {
         (render_schedule_error(None))
         @if items.is_empty() {
-            div class="rs-muted" {
-                "No scheduled tasks yet. Create one below or ask an agent to schedule a task for you."
+            div class="rs-sched-empty rs-muted" {
+                "No scheduled tasks yet — configure one below, or ask any agent to schedule a task for you."
             }
         } @else {
             @for task in items {

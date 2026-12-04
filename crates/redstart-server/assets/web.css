@@ -593,56 +593,102 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   border-radius: 0.3rem; background: rgba(var(--rs-accent-rgb), 0.18);
   border: 1px solid rgba(var(--rs-accent-rgb), 0.45); color: var(--rs-accent); flex-shrink: 0;
 }
+.rs-sched-empty {
+  border: 1px dashed var(--rs-border); border-radius: 0.65rem; padding: 0.75rem 0.9rem;
+  font-size: 0.82rem; text-align: center;
+}
+.rs-sched-field { display: flex; flex-direction: column; gap: 0.28rem; min-width: 0; }
+.rs-sched-field-lbl {
+  font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--rs-muted); margin: 0;
+}
+.rs-sched-two-col { display: grid; grid-template-columns: 175px 1fr; gap: 0.6rem; }
+@media (max-width: 560px) { .rs-sched-two-col { grid-template-columns: 1fr; } }
 .rs-sched-builder {
-  border: 1px solid var(--rs-border); border-radius: 0.65rem; padding: 0.7rem 0.8rem;
-  background: var(--rs-bg); display: flex; flex-direction: column; gap: 0.65rem;
+  border: 1px solid var(--rs-border); border-radius: 0.75rem; padding: 0.75rem 0.85rem;
+  background: var(--rs-bg); display: flex; flex-direction: column; gap: 0.75rem;
 }
 .rs-sched-modes {
-  display: flex; flex-wrap: wrap; gap: 0.35rem;
+  display: inline-grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.2rem;
+  padding: 0.2rem; border-radius: 0.55rem; background: var(--rs-surface);
+  border: 1px solid var(--rs-border); width: 100%;
+}
+.rs-seg-tab {
+  margin: 0; padding: 0.34rem 0.4rem; border: 0; border-radius: 0.42rem;
+  background: transparent; color: var(--rs-muted); font-size: 0.78rem; font-weight: 500;
+  cursor: pointer; white-space: nowrap; transition: background 120ms ease, color 120ms ease;
+}
+.rs-seg-tab:hover { color: inherit; }
+.rs-seg-tab.active {
+  background: var(--rs-card, rgba(148, 163, 184, 0.16)); color: inherit; font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 .rs-sched-pane[hidden] { display: none !important; }
-.rs-sched-time-row {
-  display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;
+.rs-sched-subrow { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.rs-sched-sub-lbl {
+  font-size: 0.76rem; color: var(--rs-muted); margin: 0; font-weight: 600; min-width: 3rem;
 }
-.rs-sched-time-label {
-  font-size: 0.78rem; color: var(--rs-muted); margin: 0; font-weight: 600;
-}
+.rs-sched-time-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
 .rs-sched-time-input {
-  width: auto !important; margin: 0 !important; padding: 0.3rem 0.55rem !important;
-  font-size: 0.86rem !important; border-radius: 0.5rem !important;
+  width: auto !important; min-width: 138px; margin: 0 !important;
+  padding: 0.34rem 0.65rem !important; font-size: 0.86rem !important;
+  border-radius: 0.5rem !important; line-height: 1.3 !important; height: auto !important;
 }
-.rs-sched-week-hdr {
-  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-  flex-wrap: wrap; margin-bottom: 0.4rem;
-}
-.rs-dow-row {
-  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.35rem;
-}
-.rs-dow-btn {
-  margin: 0; padding: 0.42rem 0; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
+.rs-quiet-chip {
+  margin: 0; padding: 0.22rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 500;
   border: 1px solid var(--rs-border); background: transparent; color: var(--rs-muted); cursor: pointer;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
-.rs-dow-btn:hover { border-color: rgba(var(--rs-accent-rgb), 0.6); color: inherit; }
+.rs-quiet-chip:hover { color: inherit; border-color: rgba(148, 163, 184, 0.45); }
+.rs-quiet-chip.active {
+  background: rgba(148, 163, 184, 0.16); border-color: rgba(148, 163, 184, 0.45);
+  color: inherit; font-weight: 600;
+}
+.rs-sched-week-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  flex-wrap: wrap; margin-bottom: 0.45rem;
+}
+.rs-dow-seg {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+  border: 1px solid var(--rs-border); border-radius: 0.55rem; overflow: hidden;
+  background: var(--rs-surface);
+}
+.rs-dow-btn {
+  margin: 0; padding: 0.45rem 0; border: 0; border-right: 1px solid var(--rs-border);
+  border-radius: 0; font-size: 0.78rem; font-weight: 500;
+  background: transparent; color: var(--rs-muted); cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.rs-dow-btn:last-child { border-right: 0; }
+.rs-dow-btn:hover { background: rgba(148, 163, 184, 0.08); color: inherit; }
 .rs-dow-btn.active {
-  background: var(--rs-accent); border-color: var(--rs-accent); color: #fff;
+  background: rgba(var(--rs-accent-rgb), 0.22); color: var(--rs-accent); font-weight: 700;
+  box-shadow: inset 0 -2px 0 var(--rs-accent);
 }
 .rs-dom-grid {
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.3rem;
 }
 .rs-dom-btn {
-  margin: 0; padding: 0.32rem 0; border-radius: 0.45rem; font-size: 0.78rem;
+  margin: 0; padding: 0.34rem 0; border-radius: 0.45rem; font-size: 0.78rem;
   font-family: ui-monospace, monospace; border: 1px solid var(--rs-border);
-  background: transparent; color: inherit; cursor: pointer;
+  background: transparent; color: var(--rs-muted); cursor: pointer;
 }
-.rs-dom-btn:hover { border-color: rgba(var(--rs-accent-rgb), 0.6); }
+.rs-dom-btn:hover { border-color: rgba(var(--rs-accent-rgb), 0.5); color: inherit; }
 .rs-dom-btn.active {
-  background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; font-weight: 700;
+  background: rgba(var(--rs-accent-rgb), 0.22); border-color: var(--rs-accent);
+  color: var(--rs-accent); font-weight: 700;
 }
 .rs-sched-summary-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;
-  padding-top: 0.5rem; border-top: 1px solid var(--rs-border);
+  padding-top: 0.55rem; border-top: 1px solid var(--rs-border);
 }
-.rs-sched-summary-text {
-  font-size: 0.84rem; font-weight: 600; color: var(--rs-accent);
+.rs-sched-summary-text { font-size: 0.84rem; font-weight: 600; color: inherit; }
+.rs-sched-cron-code {
+  font-size: 0.74rem; color: var(--rs-muted); padding: 0.12rem 0.45rem;
+  border-radius: 0.38rem; border: 1px solid var(--rs-border); background: var(--rs-surface);
 }
+.rs-sched-save-btn {
+  background: var(--rs-accent) !important; border-color: var(--rs-accent) !important;
+  color: #fff !important; font-weight: 600; padding: 0.4rem 0.95rem !important;
+}
+.rs-sched-save-btn:hover { filter: brightness(1.08); }
