@@ -754,7 +754,8 @@ code {
   }
 }
 
-.browser-frame {
+.browser-frame,
+.tablet-frame {
   margin: 0;
   width: 100%;
   border-radius: 14px;
@@ -767,7 +768,18 @@ code {
   transition: border-color 220ms ease, box-shadow 220ms ease;
 }
 
+.tablet-frame {
+  border-radius: 20px;
+  padding: 8px;
+  background: var(--code-bg);
+}
+
+.tablet-frame img {
+  border-radius: 12px;
+}
+
 .carousel-slide.is-active .browser-frame,
+.carousel-slide.is-active .tablet-frame,
 .carousel-slide.is-active .mobile-spotlight {
   border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
   box-shadow:

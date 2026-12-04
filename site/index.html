@@ -139,7 +139,7 @@
             </p>
           </div>
           <div class="carousel-controls" aria-label="Carousel controls">
-            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 6</span>
+            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 8</span>
             <button type="button" id="carousel-prev" class="carousel-nav-btn" aria-label="Previous screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
             <button type="button" id="carousel-next" class="carousel-nav-btn" aria-label="Next screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
           </div>
@@ -152,6 +152,8 @@
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Android · Chat</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Drawer</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Tablet · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Tablet · Git Graph</button>
         </div>
 
         <div id="showcase-carousel" class="carousel coverflow" tabindex="0" aria-roledescription="carousel" aria-label="Redstart screenshots">
@@ -161,7 +163,7 @@
                        data-index="0"
                        data-title="Web UI · 3-Pane Workspace"
                        data-desc="Multi-agent session sidebar, grouped tool runs, syntax-highlighted Markdown &amp; code cards, plan &amp; model strip, and live Git changes."
-                       aria-label="1 of 6: Web UI Workspace">
+                       aria-label="1 of 8: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -179,7 +181,7 @@
                        data-index="1"
                        data-title="Web UI · SVG Git Commit Graph"
                        data-desc="Server-rendered parallel branch rails and merge nodes alongside the interactive plan progress tracker."
-                       aria-label="2 of 6: Web UI Git Commit Graph">
+                       aria-label="2 of 8: Web UI Git Commit Graph">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -197,7 +199,7 @@
                        data-index="2"
                        data-title="Web UI · Light Theme"
                        data-desc="Automatic System, Light, and Dark palettes across desktop and mobile browsers."
-                       aria-label="3 of 6: Web UI Light Theme">
+                       aria-label="3 of 8: Web UI Light Theme">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -215,7 +217,7 @@
                        data-index="3"
                        data-title="Android · Mobile TUI &amp; Push-to-Talk"
                        data-desc="Bottom-anchored Jetpack Compose chat with grouped tool runs, syntax-highlighted code cards, plan &amp; model chips, and one-thumb Push-to-Talk."
-                       aria-label="4 of 6: Android Chat and Push-to-Talk">
+                       aria-label="4 of 8: Android Chat and Push-to-Talk">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -241,7 +243,7 @@
                        data-index="4"
                        data-title="Android · Workstations, Agents &amp; Sessions"
                        data-desc="Jump across workstations and auto-discovered ACP agents with full-text SQLite FTS5 search and a compact bottom dock."
-                       aria-label="5 of 6: Android Multi-Agent Drawer">
+                       aria-label="5 of 8: Android Multi-Agent Drawer">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -267,7 +269,7 @@
                        data-index="5"
                        data-title="Android · Workspace Inspector &amp; Git Graph"
                        data-desc="Native multi-branch Git commit rail graph, working tree diffs, file browser, and live workstation CPU/RAM/GPU telemetry."
-                       aria-label="6 of 6: Android Workspace and Git Graph">
+                       aria-label="6 of 8: Android Workspace and Git Graph">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -288,6 +290,30 @@
                   </div>
                 </div>
               </article>
+
+              <article class="carousel-slide"
+                       data-index="6"
+                       data-title="Android Tablet · Widescreen Chat &amp; Diagrams"
+                       data-desc="Full-width landscape Jetpack Compose layout with horizontal Mermaid flowcharts, inline LaTeX math callouts, and an expanded status strip."
+                       aria-label="7 of 8: Android Tablet Chat and Mermaid Diagrams">
+                <figure class="tablet-frame">
+                  <img class="showcase-img zoomable"
+                       src="assets/screenshots/android-tablet-chat.png"
+                       alt="Redstart Android tablet landscape chat view showing a horizontal Mermaid flowchart, Tip callout with inline math, plan and usage chips, and Push-to-Talk button" />
+                </figure>
+              </article>
+
+              <article class="carousel-slide"
+                       data-index="7"
+                       data-title="Android Tablet · Workspace &amp; Git Graph"
+                       data-desc="Centered Material 3 workspace sheet on 10-inch tablets with multi-branch Git commit rails, file diffs, and host stats."
+                       aria-label="8 of 8: Android Tablet Workspace and Git Graph">
+                <figure class="tablet-frame">
+                  <img class="showcase-img zoomable"
+                       src="assets/screenshots/android-tablet-history.png"
+                       alt="Redstart Android tablet landscape view showing the centered Workspace Git commit rail graph sheet" />
+                </figure>
+              </article>
             </div>
             <div class="coverflow-floor" aria-hidden="true"></div>
           </div>
@@ -300,12 +326,14 @@
               <span class="coverflow-tick" data-slide="3"></span>
               <span class="coverflow-tick" data-slide="4"></span>
               <span class="coverflow-tick" data-slide="5"></span>
+              <span class="coverflow-tick" data-slide="6"></span>
+              <span class="coverflow-tick" data-slide="7"></span>
             </div>
             <input id="coverflow-scrubber"
                    class="coverflow-scrubber"
                    type="range"
                    min="0"
-                   max="5"
+                   max="7"
                    step="0.01"
                    value="0"
                    aria-label="Scrub through Redstart screenshots" />

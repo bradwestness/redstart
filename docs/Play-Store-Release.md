@@ -82,6 +82,9 @@ Bump `versionCode` (integer) and `versionName` in `android/app/build.gradle.kts`
   - `assets/screenshots/android-chat.png`
   - `assets/screenshots/android-drawer.png`
   - `assets/screenshots/android-history.png`
+- **7-inch & 10-inch Tablet Screenshots (2×, 1920×1200 landscape):**
+  - `assets/screenshots/android-tablet-chat.png`
+  - `assets/screenshots/android-tablet-history.png`
 - **Privacy Policy URL:** `https://redstart.westness.cc/privacy.html`
 
 ---
