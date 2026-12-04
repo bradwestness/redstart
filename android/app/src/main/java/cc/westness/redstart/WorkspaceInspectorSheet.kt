@@ -31,11 +31,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
@@ -48,12 +50,15 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -256,6 +261,8 @@ fun WorkspaceInspectorBottomSheet(
 private fun FilePreviewHeaderBar(
     title: String,
     showAsk: Boolean,
+    markdownRendered: Boolean? = null,
+    onToggleMarkdownMode: (() -> Unit)? = null,
     onBack: () -> Unit,
     onDownload: (() -> Unit)?,
     onOpenHistory: (() -> Unit)?,
@@ -266,7 +273,7 @@ private fun FilePreviewHeaderBar(
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -288,14 +295,35 @@ private fun FilePreviewHeaderBar(
                 Icon(Icons.Default.History, contentDescription = "File git history")
             }
         }
-        if (showAsk) {
-            Button(onClick = onAttach, modifier = Modifier.padding(end = 8.dp)) {
+        if (markdownRendered != null && onToggleMarkdownMode != null) {
+            IconButton(onClick = onToggleMarkdownMode) {
                 Icon(
-                    imageVector = Icons.Default.AttachFile,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    imageVector = if (markdownRendered) Icons.Default.Code else Icons.Default.Visibility,
+                    contentDescription = if (markdownRendered) "View source" else "View rendered Markdown",
+                    tint = if (markdownRendered) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
                 )
-                Text("Ask", modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+        if (showAsk) {
+            FilledIconButton(
+                onClick = onAttach,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AddComment,
+                    contentDescription = "Ask agent about this file",
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
@@ -395,30 +423,6 @@ private fun CommitPreviewBody(
     }
 }
 
-@Composable
-private fun MarkdownPreviewModeBar(
-    renderMarkdown: Boolean,
-    onSelectRendered: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        FilterChip(
-            selected = renderMarkdown,
-            onClick = { onSelectRendered(true) },
-            label = { Text("Rendered") },
-        )
-        FilterChip(
-            selected = !renderMarkdown,
-            onClick = { onSelectRendered(false) },
-            label = { Text("Source") },
-        )
-    }
-}
-
 private fun isMarkdownPreviewable(preview: FilePreviewUi, ext: String): Boolean =
     !preview.isDiff && !preview.isBinary && ext in setOf("md", "markdown", "mdx")
 
@@ -443,17 +447,13 @@ private fun FilePreviewPane(
         FilePreviewHeaderBar(
             title = commit?.shortHash ?: preview.path,
             showAsk = commit == null,
+            markdownRendered = if (isMarkdown) renderMarkdown else null,
+            onToggleMarkdownMode = if (isMarkdown) { { renderMarkdown = !renderMarkdown } } else null,
             onBack = onBack,
             onDownload = onDownload,
             onOpenHistory = onOpenHistory,
             onAttach = onAttach,
         )
-        if (isMarkdown) {
-            MarkdownPreviewModeBar(
-                renderMarkdown = renderMarkdown,
-                onSelectRendered = { renderMarkdown = it },
-            )
-        }
         HorizontalDivider()
         Column(
             modifier = Modifier

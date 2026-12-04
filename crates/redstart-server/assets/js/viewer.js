@@ -1,3 +1,7 @@
+function viewerIconBtn(id, icon, title, extraClass = 'outline secondary') {
+  return `<button type="button" class="${extraClass} rs-icon-btn" id="${id}" aria-label="${title}" title="${title}">${lucideSvg(icon, 16)}</button>`;
+}
+
 function revokeViewerBlobUrls(container) {
   if (!container) return;
   container.querySelectorAll('img[data-blob-url]').forEach((img) => {
@@ -191,9 +195,9 @@ async function previewCommit(hash) {
         return `<details open class="rs-diff-file" id="rs-diff-file-${idx}">
           <summary class="rs-diff-file-hdr">
             <span class="rs-diff-file-hdr-left"><span class="rs-diff-file-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>${badgeHtml}</span>
-            <span style="display:flex;align-items:center;gap:0.5rem;flex-shrink:0;">
+            <span style="display:flex;align-items:center;gap:0.4rem;flex-shrink:0;">
               <span>${countsHtml}</span>
-              <button type="button" class="outline secondary rs-mini-btn rs-diff-file-hist" data-path="${escapeHtml(f.path)}">History</button>
+              <button type="button" class="rs-mini-icon-btn rs-diff-file-hist" data-path="${escapeHtml(f.path)}" aria-label="File git history" title="File git history">${lucideSvg('history', 13)}</button>
             </span>
           </summary>
           ${renderStructuredDiffTable(f.lines)}
@@ -213,7 +217,7 @@ async function previewCommit(hash) {
     copyBtn.onclick = () => {
       navigator.clipboard.writeText(fullHash).catch(() => {});
       const orig = copyBtn.innerHTML;
-      copyBtn.textContent = 'Copied!';
+      copyBtn.innerHTML = `${escapeHtml(shortHash)} ${lucideSvg('check', 12)}`;
       setTimeout(() => { copyBtn.innerHTML = orig; }, 1200);
     };
   }
@@ -264,11 +268,16 @@ async function previewDiff(path) {
   openViewerDialog({
     title: path,
     subtitle: 'Working tree diff',
-    actionsHtml: '<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-open-file">View File</button><button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>',
+    actionsHtml: [
+      viewerIconBtn('rs-viewer-open-file', 'fileCode', 'View full file'),
+      viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history'),
+      viewerIconBtn('rs-viewer-ask-btn', 'messageSquarePlus', 'Ask agent about this file', 'rs-icon-btn-accent'),
+    ].join(''),
     bodyHtml: diffHtml + (data.truncated ? '<div class="rs-muted" style="font-size:0.76rem;">Diff output was truncated.</div>' : ''),
   });
   $('rs-viewer-open-file').onclick = () => previewFile(path);
   $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
+  $('rs-viewer-ask-btn').onclick = () => attachWorkspaceFileToPrompt(path);
 }
 
 function attachWorkspaceFileToPrompt(path) {
@@ -369,8 +378,9 @@ async function previewFile(path) {
   const metaSub = data.is_binary
     ? `${data.mime_type} · ${sizeLabel}`
     : `${data.line_count} lines · ${sizeLabel}${data.truncated ? ' · truncated' : ''}`;
-  const dlBtn = `<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-dl-btn" title="Download file from host" style="display:inline-flex;align-items:center;gap:0.3rem;">${lucideSvg('download', 14)}<span>Download</span></button>`;
-  const askBtn = '<button type="button" class="rs-sm-btn" id="rs-viewer-ask-btn" style="background:var(--rs-accent);border-color:var(--rs-accent);color:#fff;">Ask</button>';
+  const dlBtn = viewerIconBtn('rs-viewer-dl-btn', 'download', 'Download file from host');
+  const histBtn = viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history');
+  const askBtn = viewerIconBtn('rs-viewer-ask-btn', 'messageSquarePlus', 'Ask agent about this file', 'rs-icon-btn-accent');
   const wireCommon = () => {
     $('rs-viewer-hist-btn').onclick = () => { closeViewerDialog(); openFileHistory(path); };
     const dlEl = $('rs-viewer-dl-btn');
@@ -385,7 +395,7 @@ async function previewFile(path) {
     openViewerDialog({
       title: path,
       subtitle: metaSub,
-      actionsHtml: `${dlBtn}<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
+      actionsHtml: `${dlBtn}${histBtn}${askBtn}`,
       bodyHtml: '<div style="display:flex;justify-content:center;"><img id="rs-viewer-raw-img" alt="Preview" style="max-width:100%;max-height:72vh;border-radius:0.5rem;"></div>',
     });
     const rawImg = $('rs-viewer-raw-img');
@@ -395,17 +405,20 @@ async function previewFile(path) {
     openViewerDialog({
       title: path,
       subtitle: metaSub,
-      actionsHtml: `${dlBtn}<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
+      actionsHtml: `${dlBtn}${histBtn}${askBtn}`,
       bodyHtml: `<div style="display:flex;flex-direction:column;align-items:flex-start;gap:0.75rem;"><div class="rs-muted">Binary file (${escapeHtml(data.mime_type)}, ${escapeHtml(sizeLabel)})</div><button type="button" class="rs-sm-btn" id="rs-viewer-body-dl-btn" style="display:inline-flex;align-items:center;gap:0.4rem;background:var(--rs-accent);border-color:var(--rs-accent);color:#fff;">${lucideSvg('download', 14)}<span>Download ${escapeHtml(path.split('/').pop() || 'file')}</span></button></div>`,
     });
     wireCommon();
   } else if (/\.(md|markdown|mdx)$/i.test(path)) {
     let rendered = true;
     const drawMd = () => {
+      const mdModeBtn = rendered
+        ? viewerIconBtn('rs-md-mode-btn', 'code', 'View source')
+        : viewerIconBtn('rs-md-mode-btn', 'eye', 'View rendered Markdown', 'outline secondary active');
       openViewerDialog({
         title: path,
         subtitle: metaSub,
-        actionsHtml: `${dlBtn}<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button><button type="button" class="outline secondary rs-sm-btn" id="rs-md-mode-btn">${rendered ? 'Source' : 'Rendered'}</button>${askBtn}`,
+        actionsHtml: `${dlBtn}${histBtn}${mdModeBtn}${askBtn}`,
         bodyHtml: rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || ''),
       });
       wireCommon();
@@ -417,7 +430,7 @@ async function previewFile(path) {
     openViewerDialog({
       title: path,
       subtitle: metaSub,
-      actionsHtml: `${dlBtn}<button type="button" class="outline secondary rs-sm-btn" id="rs-viewer-hist-btn">History</button>${askBtn}`,
+      actionsHtml: `${dlBtn}${histBtn}${askBtn}`,
       bodyHtml: renderCodeCard(ext, data.content || ''),
     });
     wireCommon();

@@ -632,6 +632,12 @@ button.rs-icon-btn.active {
   border-color: var(--rs-accent); color: var(--rs-accent);
   background: rgba(var(--rs-accent-rgb), 0.14);
 }
+button.rs-icon-btn.rs-icon-btn-accent {
+  background: var(--rs-accent); border-color: var(--rs-accent); color: #fff;
+}
+button.rs-icon-btn.rs-icon-btn-accent:hover {
+  filter: brightness(1.08);
+}
 .rs-prefs-article { max-width: 480px; width: 92vw; }
 .rs-prefs-list { display: flex; flex-direction: column; gap: 0.65rem; }
 .rs-pref-row {
