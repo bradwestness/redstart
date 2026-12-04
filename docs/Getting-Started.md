@@ -6,8 +6,53 @@ This walkthrough takes you from a fresh workstation to a private, HTTPS-secured 
 
 1. **A workstation (Linux, macOS, or Windows)** where your coding repositories and ACP agent CLI live.
 2. **A free [Tailscale](https://tailscale.com/) account** (used to give your workstation a private `*.ts.net` HTTPS hostname reachable only by your own devices).
-3. **Rust & Cargo (1.85+)** to install `redstart-server`.
-4. **At least one ACP-capable coding agent CLI** (`agy`, `claude-code-acp`, `codex-acp`, `gemini`, `opencode`, `qwen`, or `goose`).
+3. **At least one ACP-capable coding agent CLI** (`agy`, `claude-code-acp`, `codex-acp`, `gemini`, `opencode`, `qwen`, or `goose`).
+
+*(No Rust toolchain or git clone required beforehand—the one-command setup script below installs Rust into user space automatically if missing and leaves no temporary repo checkout behind.)*
+
+---
+
+## Fast Path: One-Command Interactive Setup (Recommended)
+
+Run the standalone bootstrap script on your workstation—**100% user-level** (no `sudo` or Administrator elevation required):
+
+- **Linux / macOS:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.ps1 | iex
+  ```
+
+### What the setup script does automatically
+
+1. **Checks for a local repo clone:** If run standalone from GitHub, installs `redstart-server` directly into `~/.cargo/bin` (or `%USERPROFILE%\.cargo\bin`) via `cargo install --git ... --locked --force` and leaves **no repository clone behind** on disk. If run from inside an existing clone (`./scripts/setup-server.sh` or `.\scripts\setup-server.ps1`), builds from your local checkout instead.
+2. **Installs Rust if needed (user-level):** Offers to install Rust into `~/.cargo` / `%USERPROFILE%\.cargo` via `rustup` (no `sudo` or UAC prompt).
+3. **Runs `redstart-server setup`:**
+   - Discovers all installed ACP coding agents on your host.
+   - Generates a strong 256-bit `REDSTART_TOKEN` and saves it to an owner-only (`0600` / user-ACL) `server.env` file (`~/.config/redstart/server.env` on Linux/macOS, `%APPDATA%\redstart\server.env` on Windows).
+   - Optionally configures private **Tailscale HTTPS** (`:8444` or `:443/acp`) with automatic Let's Encrypt TLS certificates.
+   - Registers and starts a persistent user-level background service (`systemd --user` + linger on Linux, `launchd` LaunchAgent on macOS, or a least-privilege Task Scheduler logon task / Startup folder fallback on Windows).
+   - Verifies `/healthz` and prints both your **Android pairing QR code** and your **Web UI unlock link** (which exchanges your token for an `HttpOnly`, HMAC-signed session cookie).
+
+### Handy re-run & upgrade commands
+
+- **Re-configure Tailscale, port, token, or service anytime:**
+  ```bash
+  redstart-server setup
+  ```
+- **Upgrade to the latest version from GitHub:**
+  ```bash
+  # Linux / macOS
+  curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash -s -- --rebuild
+
+  # Windows (PowerShell)
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.ps1))) -Rebuild
+  ```
+- **Accept defaults non-interactively (e.g., scripted provisioning):** pass `--non-interactive` (all flags such as `--port`, `--https-port`, `--cwd`, `--tailscale-mode`, `--rotate-token`, `--no-tailscale`, and `--no-service` forward directly to `redstart-server setup`).
+
+> **First time using Tailscale Serve?** Make sure **MagicDNS** and **HTTPS Certificates** are enabled once in [Tailscale Admin → DNS](https://login.tailscale.com/admin/dns) (see Step 1 below). If you prefer manual step-by-step installation instead of the wizard, continue below.
 
 ---
 
@@ -50,19 +95,7 @@ That's a one-time tailnet toggle—Tailscale will now automatically provision an
 
 ---
 
-## Fast Path: Interactive Setup Wizard (Linux, macOS & Windows)
-
-From a clone of this repo, run the interactive bootstrap script—it will offer to install Rust (`rustup`) if missing, build `redstart-server`, discover your installed ACP agents, generate a strong 256-bit access token into a private `server.env`, optionally configure Tailscale HTTPS (`8444` or `/acp` on `443`), register a persistent background service (`systemd --user` + linger on Linux, `launchd` LaunchAgent on macOS, or Task Scheduler on Windows), and print your Android QR code + Web UI unlock link:
-
-- **Linux / macOS:** `./scripts/setup-server.sh`
-- **Windows (PowerShell):** `.\scripts\setup-server.ps1`
-- **Already installed:** `redstart-server setup`
-
-If you prefer manual step-by-step installation, continue below.
-
----
-
-## Step 2: Install Rust & `redstart-server`
+## Step 2: Manual Installation of Rust & `redstart-server`
 
 ### 2.1 Install Rust (if you don't have it yet)
 
@@ -107,10 +140,12 @@ redstart-server --help
 redstart-server discover
 ```
 
-You can also run an end-to-end handshake check against any discovered agent:
+You can also run an end-to-end handshake check (and optional live prompt test) against every discovered agent:
 
 ```bash
 redstart-server probe
+# Include a tiny live test prompt ("Reply with the single word OK."):
+redstart-server probe --prompt
 ```
 
 ---
