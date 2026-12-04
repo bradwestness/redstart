@@ -13,6 +13,9 @@ const state = {
   sessionId: null,
   configOptions: [],
   usage: null,
+  replayUsage: null,
+  usagePopoverOpen: false,
+  agentTier: null,
   items: [],
   replayBuffer: null,
   replayPlanSteps: null,
@@ -188,6 +191,7 @@ const LUCIDE = {
   arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
   circle: '<circle cx="12" cy="12" r="10"/>',
   minus: '<path d="M5 12h14"/>',
+  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
 };
 function lucideSvg(name, size = 15) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:middle;flex-shrink:0;">${LUCIDE[name] || ''}</svg>`;

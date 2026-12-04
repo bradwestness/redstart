@@ -2747,11 +2747,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             is RedstartEvent.UsageUpdated -> {
                 if (bgIndexSessionId != null) return
                 _state.update {
+                    val merged = (it.sessionUsage ?: SessionUsageUi()).merge(event)
                     it.copy(
-                        usedTokens = event.usedTokens,
-                        maxTokens = event.maxTokens.takeIf { m -> m > 0u },
-                        sessionCostAmount = event.costAmount ?: it.sessionCostAmount,
-                        sessionCostCurrency = event.costCurrency ?: it.sessionCostCurrency,
+                        usedTokens = merged.usedTokens,
+                        maxTokens = merged.maxTokens,
+                        sessionCostAmount = merged.costAmount,
+                        sessionCostCurrency = merged.costCurrency,
+                        sessionUsage = merged,
                     )
                 }
             }

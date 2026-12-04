@@ -31,6 +31,7 @@ data class RedstartUiState(
     val maxTokens: ULong? = null,
     val sessionCostAmount: Double? = null,
     val sessionCostCurrency: String? = null,
+    val sessionUsage: SessionUsageUi? = null,
     val sessionId: String? = null,
     val sessions: List<SessionInfo> = emptyList(),
     val pinnedSessionIds: Set<String> = emptySet(),
@@ -95,5 +96,6 @@ data class RedstartUiState(
         maxTokens = null,
         sessionCostAmount = null,
         sessionCostCurrency = null,
+        sessionUsage = null,
     )
 }

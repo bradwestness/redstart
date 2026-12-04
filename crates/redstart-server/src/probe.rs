@@ -233,7 +233,10 @@ pub async fn probe_agent_spec(
                     Ok(resp) if resp.get("error").is_none_or(Value::is_null) => {
                         collect_meta_keys(&resp, "session/prompt", &mut obs.meta_keys);
                         if let Some(u) = parse_context_usage(&resp) {
-                            obs.usage = Some(u);
+                            match &mut obs.usage {
+                                Some(existing) => existing.merge(&u),
+                                None => obs.usage = Some(u),
+                            }
                         }
                         let _ = parse_stop_reason(&resp);
                         report.prompt_ok = Some(true);
@@ -309,8 +312,13 @@ fn inspect_notification(val: &Value, obs: &mut ProbeObservations) {
         return;
     }
     if let Some(usage) = parse_context_usage(val) {
-        obs.usage = Some(usage);
-        return;
+        match &mut obs.usage {
+            Some(existing) => existing.merge(&usage),
+            None => obs.usage = Some(usage),
+        }
+        if parse_session_text_delta(val).is_none() {
+            return;
+        }
     }
     if parse_session_text_delta(val).is_some()
         || parse_user_text_delta(val).is_some()

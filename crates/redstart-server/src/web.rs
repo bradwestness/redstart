@@ -154,12 +154,13 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         footer class="rs-composer-dock" {
                             div class="rs-live-progress" id="rs-live-progress" hidden {}
                             div class="rs-slash-popup" id="rs-slash-popup" hidden {}
+                            div class="rs-usage-popover" id="rs-usage-popover" role="region" aria-label="Context and usage inspector" hidden {}
                             div class="rs-status-strip" id="rs-status-strip" {
                                 span class="rs-activity-pill" id="rs-activity-pill" hidden {}
                                 button type="button" class="rs-plan-chip rs-mono" id="rs-plan-chip" hidden {}
                                 span class="rs-branch-pill rs-mono" id="rs-branch-pill" hidden {}
                                 div class="rs-config-chips" id="rs-config-chips" {}
-                                span class="rs-usage-pill rs-mono" id="rs-usage-pill" hidden {}
+                                button type="button" class="rs-usage-pill rs-mono" id="rs-usage-pill" aria-expanded="false" hidden {}
                             }
                             div class="rs-queue-tray" id="rs-queue-tray" hidden {}
                             div class="rs-pending-row" id="rs-pending-row" hidden {}

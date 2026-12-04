@@ -246,8 +246,17 @@ pub enum RedstartEvent {
     UsageUpdated {
         used_tokens: u64,
         max_tokens: u64,
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        thought_tokens: Option<u64>,
+        cached_read_tokens: Option<u64>,
+        cached_write_tokens: Option<u64>,
         cost_amount: Option<f64>,
         cost_currency: Option<String>,
+        rate_limit_label: Option<String>,
+        rate_limit_status: Option<String>,
+        rate_limit_utilization: Option<f64>,
+        rate_limit_resets_at: Option<String>,
     },
     SessionInfoUpdated {
         session_id: String,
@@ -960,15 +969,7 @@ impl RedstartClient {
             )
             .await?;
         if let Some(usage) = parse_context_usage(&resp) {
-            self.emit(
-                Some(ep),
-                RedstartEvent::UsageUpdated {
-                    used_tokens: usage.used_tokens,
-                    max_tokens: usage.max_tokens,
-                    cost_amount: usage.cost_amount,
-                    cost_currency: usage.cost_currency,
-                },
-            );
+            self.emit(Some(ep), inbound::usage_to_event(usage));
         }
         self.emit(
             Some(ep),

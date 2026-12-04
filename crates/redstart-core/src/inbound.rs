@@ -52,6 +52,24 @@ pub(crate) fn handle_inbound_frame(
     handle_notification_frame(raw, &value, &emit);
 }
 
+pub(crate) fn usage_to_event(usage: redstart_protocol::ContextUsage) -> RedstartEvent {
+    RedstartEvent::UsageUpdated {
+        used_tokens: usage.used_tokens,
+        max_tokens: usage.max_tokens,
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        thought_tokens: usage.thought_tokens,
+        cached_read_tokens: usage.cached_read_tokens,
+        cached_write_tokens: usage.cached_write_tokens,
+        cost_amount: usage.cost_amount,
+        cost_currency: usage.cost_currency,
+        rate_limit_label: usage.rate_limit_label,
+        rate_limit_status: usage.rate_limit_status,
+        rate_limit_utilization: usage.rate_limit_utilization,
+        rate_limit_resets_at: usage.rate_limit_resets_at,
+    }
+}
+
 fn handle_response_frame(value: Value, pending: &PendingMap, emit: &impl Fn(RedstartEvent)) {
     if let Some(id) = value.get("id").and_then(Value::as_u64)
         && let Some(tx) = pending.lock().ok().and_then(|mut guard| guard.remove(&id))
@@ -60,12 +78,7 @@ fn handle_response_frame(value: Value, pending: &PendingMap, emit: &impl Fn(Reds
         return;
     }
     if let Some(usage) = parse_context_usage(&value) {
-        emit(RedstartEvent::UsageUpdated {
-            used_tokens: usage.used_tokens,
-            max_tokens: usage.max_tokens,
-            cost_amount: usage.cost_amount,
-            cost_currency: usage.cost_currency,
-        });
+        emit(usage_to_event(usage));
     }
     if let Some(stop_reason) = parse_stop_reason(&value) {
         let session_id = value
@@ -87,7 +100,12 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
     if let Some(prompt) = parse_permission_request(value) {
         emit(permission_prompt_to_event(prompt));
     } else if let Some((session_id, text)) = parse_session_text_delta(value) {
-        emit(RedstartEvent::TextDelta { session_id, text });
+        if !text.is_empty() {
+            emit(RedstartEvent::TextDelta { session_id, text });
+        }
+        if let Some(usage) = parse_context_usage(value) {
+            emit(usage_to_event(usage));
+        }
     } else if let Some((session_id, text)) = parse_user_text_delta(value) {
         emit(RedstartEvent::UserTextDelta { session_id, text });
     } else if let Some((session_id, text)) = parse_session_thought_delta(value) {
@@ -126,12 +144,7 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
     } else if let Some((session_id, title)) = parse_session_info_update(value) {
         emit(RedstartEvent::SessionInfoUpdated { session_id, title });
     } else if let Some(usage) = parse_context_usage(value) {
-        emit(RedstartEvent::UsageUpdated {
-            used_tokens: usage.used_tokens,
-            max_tokens: usage.max_tokens,
-            cost_amount: usage.cost_amount,
-            cost_currency: usage.cost_currency,
-        });
+        emit(usage_to_event(usage));
     } else {
         let opts = map_config_options(value);
         if opts.is_empty() {

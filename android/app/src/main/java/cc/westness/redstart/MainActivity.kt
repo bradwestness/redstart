@@ -1605,11 +1605,26 @@ fun RedstartApp(
                     }
                 }
 
+                var showUsageSheet by remember { mutableStateOf(false) }
+
                 activeConfigSheet?.let { opt ->
                     ConfigOptionBottomSheet(
                         option = opt,
                         onDismiss = { activeConfigSheet = null },
                         onChoose = { value -> vm.setConfigOption(opt.id, value) },
+                    )
+                }
+
+                if (showUsageSheet) {
+                    val usageSnapshot = state.sessionUsage ?: SessionUsageUi(
+                        usedTokens = state.usedTokens,
+                        maxTokens = state.maxTokens,
+                        costAmount = state.sessionCostAmount,
+                        costCurrency = state.sessionCostCurrency,
+                    )
+                    UsageInspectorBottomSheet(
+                        usage = usageSnapshot,
+                        onDismiss = { showUsageSheet = false },
                     )
                 }
 
@@ -2011,6 +2026,7 @@ fun RedstartApp(
                                         maxTokens = state.maxTokens,
                                         sessionCostAmount = state.sessionCostAmount,
                                         sessionCostCurrency = state.sessionCostCurrency,
+                                        onOpenUsage = { showUsageSheet = true },
                                         onSelectConfig = { activeConfigSheet = it },
                                         gitBranchLabel = gitBranchChip,
                                         onOpenWorkspace = {

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HeadsetMic
@@ -88,6 +89,7 @@ fun TuiStatusStrip(
     modifier: Modifier = Modifier,
     sessionCostAmount: Double? = null,
     sessionCostCurrency: String? = null,
+    onOpenUsage: (() -> Unit)? = null,
     gitBranchLabel: String? = null,
     onOpenWorkspace: (() -> Unit)? = null,
     planBadgeLabel: String? = null,
@@ -165,6 +167,7 @@ fun TuiStatusStrip(
                     maxTokens = maxTokens,
                     costAmount = sessionCostAmount,
                     costCurrency = sessionCostCurrency,
+                    onClick = onOpenUsage,
                 )
             }
         }
@@ -292,6 +295,7 @@ private fun UsageStatusChip(
     maxTokens: ULong?,
     costAmount: Double?,
     costCurrency: String?,
+    onClick: (() -> Unit)? = null,
 ) {
     val label = formatUsage(usedTokens, maxTokens, costAmount, costCurrency)
     val pct = if (maxTokens != null && maxTokens > 0u) {
@@ -310,14 +314,26 @@ private fun UsageStatusChip(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
         shape = MaterialTheme.shapes.small,
         border = BorderStroke(1.dp, usageBorder),
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-            color = usageTint,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.DataUsage,
+                contentDescription = "Inspect context usage",
+                tint = usageTint,
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = usageTint,
+                maxLines = 1,
+            )
+        }
     }
 }
 

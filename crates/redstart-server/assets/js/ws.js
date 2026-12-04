@@ -1,18 +1,3 @@
-function finishTurnForSession(sid, stopReason) {
-  if (sid) clearSessionActiveTurn(sid);
-  if (sid && sid === state.sessionId) {
-    ttsFlush();
-    if (state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
-      state.planSteps = finalizePlanSteps(state.planSteps, stopReason || 'end_turn');
-    }
-    setLiveActivity(null);
-    renderPlanBar();
-  }
-  syncActiveTurns();
-  refreshSessions();
-  refreshInspector();
-}
-
 function handleWsMessage(raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch { return; }
@@ -38,6 +23,11 @@ function handleWsMessage(raw) {
         }
       }
     }
+    return;
+  }
+  if (msg.method === 'account/rateLimits/updated' && msg.params && typeof applyUsageUpdate === 'function') {
+    const target = (msg.params.rateLimits && (msg.params.rateLimits.primary || msg.params.rateLimits)) || msg.params;
+    applyUsageUpdate({ _rateLimit: target });
     return;
   }
   if (msg.method === 'redstart/phone_action' && msg.params) {
@@ -227,16 +217,21 @@ function handleWsMessage(raw) {
         noteUnseenUpdate();
       }
       scheduleRenderTimeline();
-    } else if (kind === 'agent_message_chunk' && u.content && u.content.text) {
-      if (!state.isReplaying) {
-        setLiveActivity('Responding…');
-        if (state.sessionId) setSessionActiveTurn(state.sessionId, 'Responding…', state.activeAgentId);
-        ttsFeedDelta(u.content.text);
+    } else if (kind === 'agent_message_chunk') {
+      if (u._meta && u._meta.usage && typeof applyUsageUpdate === 'function') {
+        applyUsageUpdate({ ...u._meta.usage, _meta: u._meta });
       }
-      const last = targetItems[targetItems.length - 1];
-      if (last && last.type === 'agent') last.body += u.content.text;
-      else { targetItems.push({ type: 'agent', thought: '', body: u.content.text }); noteUnseenUpdate(); }
-      scheduleRenderTimeline();
+      if (u.content && u.content.text) {
+        if (!state.isReplaying) {
+          setLiveActivity('Responding…');
+          if (state.sessionId) setSessionActiveTurn(state.sessionId, 'Responding…', state.activeAgentId);
+          ttsFeedDelta(u.content.text);
+        }
+        const last = targetItems[targetItems.length - 1];
+        if (last && last.type === 'agent') last.body += u.content.text;
+        else { targetItems.push({ type: 'agent', thought: '', body: u.content.text }); noteUnseenUpdate(); }
+        scheduleRenderTimeline();
+      }
     } else if (kind === 'agent_thought_chunk' && u.content && u.content.text) {
       if (!state.isReplaying) {
         setLiveActivity('Thinking…');
@@ -330,6 +325,8 @@ async function connectAgent(agentId) {
   state.configOptions = [];
   state.usage = null;
   state.replayUsage = null;
+  state.agentTier = null;
+  state.usagePopoverOpen = false;
   state.isReplaying = false;
   setLiveActivity(null);
   renderConfigOptions();

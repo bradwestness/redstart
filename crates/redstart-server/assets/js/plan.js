@@ -336,80 +336,19 @@ function restoreDraft(sessionId) {
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
 }
 
-function extractWebUsage(obj) {
-  if (!obj || typeof obj !== 'object') return null;
-  const usedRaw = obj.used ?? obj.totalTokens ?? obj.inputTokens;
-  if (typeof usedRaw !== 'number' || !Number.isFinite(usedRaw) || usedRaw < 0) return null;
-  const maxRaw = obj.size ?? obj.contextWindow ?? 0;
-  const max = (typeof maxRaw === 'number' && Number.isFinite(maxRaw) && maxRaw > 0) ? Math.floor(maxRaw) : 0;
-  const costObj = obj.cost && typeof obj.cost === 'object' ? obj.cost : null;
-  const costAmount = costObj && typeof costObj.amount === 'number' && Number.isFinite(costObj.amount) && costObj.amount >= 0
-    ? costObj.amount
-    : null;
-  const costCurrency = costObj && typeof costObj.currency === 'string' && costObj.currency.trim()
-    ? costObj.currency.trim()
-    : null;
-  return { used: Math.floor(usedRaw), max, costAmount, costCurrency };
-}
-
-function formatShortTokens(n) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${Math.floor(n / 1_000)}k`;
-  return String(n);
-}
-
-function formatSessionCost(amount, currency) {
-  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) return '';
-  const cur = (currency || 'USD').toUpperCase();
-  const formatted = amount >= 1 ? amount.toFixed(2) : (amount >= 0.01 ? amount.toFixed(2) : amount.toFixed(4));
-  return cur === 'USD' ? `$${formatted}` : `${formatted} ${cur}`;
-}
-
-function renderUsagePill() {
-  const pill = $('rs-usage-pill');
-  if (!pill) return;
-  const u = state.usage;
-  if (!u || typeof u.used !== 'number') {
-    pill.hidden = true;
-    pill.textContent = '';
-    pill.title = '';
-    pill.className = 'rs-usage-pill rs-mono';
-    return;
+function finishTurnForSession(sid, stopReason) {
+  if (sid) clearSessionActiveTurn(sid);
+  if (sid && sid === state.sessionId) {
+    ttsFlush();
+    if (state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
+      state.planSteps = finalizePlanSteps(state.planSteps, stopReason || 'end_turn');
+    }
+    setLiveActivity(null);
+    renderPlanBar();
   }
-  const costStr = u.costAmount != null ? formatSessionCost(u.costAmount, u.costCurrency) : '';
-  const costSuffix = costStr ? ` · ${costStr}` : '';
-  let cls = 'rs-usage-pill rs-mono';
-  if (u.max > 0) {
-    const pct = Math.min(100, Math.max(0, Math.round((u.used / u.max) * 100)));
-    const remaining = Math.max(0, u.max - u.used);
-    if (pct >= 95) cls += ' usage-crit';
-    else if (pct >= 90) cls += ' usage-high';
-    else if (pct >= 75) cls += ' usage-warn';
-    pill.textContent = `${formatShortTokens(u.used)}/${formatShortTokens(u.max)} · ${formatShortTokens(remaining)} left${costSuffix}`;
-    pill.title = `Context: ${u.used.toLocaleString()} / ${u.max.toLocaleString()} tokens (${pct}% used · ${remaining.toLocaleString()} remaining)${costSuffix}`;
-  } else {
-    pill.textContent = `${formatShortTokens(u.used)} tok${costSuffix}`;
-    pill.title = `Context: ${u.used.toLocaleString()} tokens${costSuffix}`;
-  }
-  pill.className = cls;
-  pill.hidden = false;
-}
-
-function applyUsageUpdate(rawObj) {
-  const parsed = extractWebUsage(rawObj);
-  if (!parsed) return;
-  if (state.isReplaying) {
-    state.replayUsage = parsed;
-    return;
-  }
-  state.usage = parsed;
-  renderUsagePill();
-}
-
-function applyUsageFromResult(result) {
-  if (!result || !result.usage) return;
-  const payload = result.cost && !result.usage.cost ? { ...result.usage, cost: result.cost } : result.usage;
-  applyUsageUpdate(payload);
+  syncActiveTurns();
+  refreshSessions();
+  refreshInspector();
 }
 
 function saveSessionCache() {
