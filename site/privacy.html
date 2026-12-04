@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — Redstart</title>
+  <meta name="description" content="Privacy Policy for the Redstart Android app and Web UI: zero developer telemetry, zero cloud relays, self-hosted over your private network." />
+  <link rel="canonical" href="https://redstart.westness.cc/privacy.html" />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    .policy-wrap { max-width: 780px; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+    .policy-card {
+      background: var(--surface, #111b2e); border: 1px solid var(--border, #1e293b);
+      border-radius: 16px; padding: 2rem 2.2rem;
+    }
+    .policy-card h1 { margin: 0 0 0.4rem; font-size: 2rem; letter-spacing: -0.02em; }
+    .policy-meta { color: var(--muted, #94a3b8); font-size: 0.88rem; margin: 0 0 1.75rem; }
+    .policy-card h2 { margin: 1.75rem 0 0.55rem; font-size: 1.15rem; }
+    .policy-card p, .policy-card li { color: var(--text-soft, #cbd5e1); line-height: 1.65; }
+    .policy-card ul { padding-left: 1.25rem; margin: 0.4rem 0 0.85rem; }
+    .policy-card li { margin: 0.35rem 0; }
+    .policy-back {
+      display: inline-flex; align-items: center; gap: 0.4rem; margin-bottom: 1.25rem;
+      color: var(--accent, #f05a28); text-decoration: none; font-weight: 600; font-size: 0.9rem;
+    }
+    .policy-back:hover { text-decoration: underline; }
+    .policy-highlight {
+      border-left: 3px solid var(--accent, #f05a28);
+      background: rgba(240, 90, 40, 0.08);
+      padding: 0.85rem 1rem; border-radius: 0 10px 10px 0; margin: 1rem 0 1.4rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="policy-wrap">
+    <a class="policy-back" href="./">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+      Back to Redstart
+    </a>
+    <article class="policy-card">
+      <h1>Privacy Policy</h1>
+      <p class="policy-meta">Effective date: December 4, 2026 &middot; Package ID: <code>cc.westness.redstart</code></p>
+
+      <div class="policy-highlight">
+        <strong>Short version:</strong> Redstart does not collect, sell, share, or transmit your personal data to the developer or any third-party cloud relay. All prompts, transcripts, files, and voice clips go directly between your Android device and the self-hosted <code>redstart-server</code> you choose to connect to.
+      </div>
+
+      <h2>1. Data Collection &amp; Architecture</h2>
+      <p>
+        Redstart is an open-source, self-hosted client for the Agent Client Protocol (ACP). The developer does not operate relay servers, user accounts, analytics endpoints, advertising SDKs, or crash-reporting telemetry for Redstart.
+      </p>
+      <ul>
+        <li><strong>No developer-side data collection:</strong> Prompts, agent replies, workspace diffs, host statistics, and authentication tokens stay strictly between your Android device and your own server (typically over your private Tailscale tailnet or local network).</li>
+        <li><strong>Local device storage:</strong> Saved workstation URLs, preferences, authentication tokens, and local search indexes are stored solely on your Android device (with <code>android:allowBackup="false"</code> disabled so credentials are not uploaded to cloud backups).</li>
+      </ul>
+
+      <h2>2. Optional Permissions &amp; How They Are Used</h2>
+      <p>Every sensitive permission in Redstart is requested only when you explicitly invoke the corresponding feature:</p>
+      <ul>
+        <li><strong>Network &amp; Internet (<code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>):</strong> Connects via WebSocket (<code>wss://</code>) and HTTPS to your self-hosted <code>redstart-server</code> and checks Tailscale VPN reachability.</li>
+        <li><strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Used only when you press Push-to-Talk or launch the Quick Settings voice tile—either through Android's on-device/system speech recognizer or to attach a voice clip directly to your own server.</li>
+        <li><strong>Camera (<code>CAMERA</code>):</strong> Used only when you choose to scan a server pairing QR code, capture a photo, scan a whiteboard/document, or run on-device OCR text extraction via Google ML Kit.</li>
+        <li><strong>Approximate Location (<code>ACCESS_COARSE_LOCATION</code>):</strong> Optional and invoked only if you explicitly tap <em>Attach location</em> in the attachment sheet to include coarse coordinates in a prompt sent to your own server.</li>
+        <li><strong>NFC (<code>NFC</code>):</strong> Optional; allows tapping user-written <code>redstart://trigger</code> NFC tags (with an explicit confirmation prompt before dispatching any action).</li>
+        <li><strong>Notifications &amp; Foreground Service (<code>POST_NOTIFICATIONS</code>, <code>FOREGROUND_SERVICE_DATA_SYNC</code>):</strong> Keeps an active agent turn connected while the app is backgrounded and alerts you when an agent finishes a turn or requests tool permission.</li>
+      </ul>
+
+      <h2>3. Third-Party Services</h2>
+      <p>
+        Redstart itself does not bundle third-party advertising or analytics SDKs. When you connect Redstart to your own workstation, any coding agents you run on that workstation (such as Claude Code, Codex, Gemini CLI, Qwen Code, OpenCode, Goose, or Antigravity) operate under their respective providers' privacy policies and your own workstation configuration. Optional on-device speech recognition or document scanning uses Android system services / Google Play services on your device.
+      </p>
+
+      <h2>4. Data Deletion</h2>
+      <p>
+        Because no data is held by the developer, you remain in complete control of your data. Uninstalling the Redstart Android app or clearing app storage permanently removes all locally cached profiles, tokens, and session indexes from your device. Server-side SQLite history can be deleted at any time from your own workstation.
+      </p>
+
+      <h2>5. Contact &amp; Source Code</h2>
+      <p>
+        Redstart is MIT-licensed open-source software. You can inspect the full source code or open an issue at
+        <a href="https://github.com/bradwestness/redstart">github.com/bradwestness/redstart</a>, or contact the developer via
+        <a href="https://brad.westness.cc">brad.westness.cc</a>.
+      </p>
+    </article>
+  </main>
+</body>
+</html>

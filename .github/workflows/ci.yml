@@ -21,7 +21,7 @@ jobs:
       - run: ./scripts/check-file-sizes.sh
       - name: Check Web UI JS syntax
         run: |
-          ORDER="state markdown plan timeline tools sessions history viewer inspector schedules mentions queue ws voice prefs composer ui"
+          ORDER="state tab_status markdown plan usage tool_groups timeline tools sessions history viewer inspector schedules mentions commands queue ws voice prefs composer ui"
           for m in $ORDER; do node --check "crates/redstart-server/assets/js/${m}.js"; done
           (for m in $ORDER; do cat "crates/redstart-server/assets/js/${m}.js"; echo ""; done) | node --check
       - run: cargo fmt --check
@@ -65,7 +65,7 @@ jobs:
             --library target/release/libredstart_core.so \
             --language kotlin \
             --out-dir android/app/src/main/java
-          cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build -p redstart-core --release
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build -p redstart-core --release
       - name: Run Android Detekt, Unit & Compose UI Tests and Build Debug APK
         working-directory: android
         run: |

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp DEV pill tucked cleanly inside the bottom adaptive icon safe zone -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M37,71 L71,71 C74.31,71 77,73.69 77,77 C77,80.31 74.31,83 71,83 L37,83 C33.69,83 31,80.31 31,77 C31,73.69 33.69,71 37,71 Z" />
+    <!-- D -->
+    <path
+        android:fillColor="#042F2E"
+        android:pathData="M42.2,73.7 L45.3,73.7 C47.4,73.7 48.7,75.0 48.7,77.0 C48.7,79.0 47.4,80.3 45.3,80.3 L42.2,80.3 Z M43.8,75.0 L43.8,79.0 L45.2,79.0 C46.4,79.0 47.1,78.2 47.1,77.0 C47.1,75.8 46.4,75.0 45.2,75.0 Z" />
+    <!-- E -->
+    <path
+        android:fillColor="#042F2E"
+        android:pathData="M50.5,73.7 L56.0,73.7 L56.0,75.0 L52.1,75.0 L52.1,76.3 L55.4,76.3 L55.4,77.6 L52.1,77.6 L52.1,79.0 L56.1,79.0 L56.1,80.3 L50.5,80.3 Z" />
+    <!-- V -->
+    <path
+        android:fillColor="#042F2E"
+        android:pathData="M57.5,73.7 L59.2,73.7 L61.1,78.6 L63.0,73.7 L64.7,73.7 L61.9,80.3 L60.3,80.3 Z" />
+</vector>

@@ -145,6 +145,24 @@ internal fun DrawerHeaderBar(
                 )
             }
         }
+        if (BuildConfig.DEBUG) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
+                modifier = Modifier.padding(end = 4.dp),
+            ) {
+                Text(
+                    text = "DEV",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
         IconButton(onClick = onNewSession, modifier = Modifier.size(40.dp)) {
             Icon(Icons.Default.Add, contentDescription = "New session")
         }
