@@ -245,6 +245,7 @@ function applyThemePref(pref) {
       btn.classList.toggle('active', btn.dataset.themePref === mode);
     });
   }
+  if (typeof refreshAllSvgCardsForTheme === 'function') refreshAllSvgCardsForTheme();
 }
 const themeChipsEl = $('rs-theme-chips');
 if (themeChipsEl) {

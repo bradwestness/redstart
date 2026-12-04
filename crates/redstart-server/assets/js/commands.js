@@ -98,8 +98,7 @@ async function handleModelCommand(arg) {
     return;
   }
   if (!arg) {
-    const sel = document.querySelector(`#rs-config-chips select[data-config-id="${CSS.escape(String(modelOpt.id))}"]`);
-    if (sel) sel.focus();
+    if (typeof openConfigPopover === 'function') openConfigPopover(String(modelOpt.id));
     return;
   }
   const q = arg.toLowerCase();

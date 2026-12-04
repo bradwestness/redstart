@@ -35,9 +35,22 @@ function renderInlineMd(s) {
   const renderLabelHtml = (label) =>
     escapeHtml(label).replace(/\u0000T(\d+)\u0000/g, (_, i) => tokens[Number(i)] || '');
   let raw = String(s || '').replace(/\u0000/g, '');
-  // Extract code spans, images, and links into inert placeholders BEFORE emphasis formatting
+  // Extract code spans (multi-backtick first per CommonMark), inline LaTeX math,
+  // images, and links into inert placeholders BEFORE emphasis formatting
   // so link/image/emphasis passes can never nest into or break HTML attributes.
+  raw = raw.replace(/``([\s\S]+?)``/g, (_, code) => {
+    const inner = (code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0)
+      ? code.slice(1, -1)
+      : code;
+    return stash(`<code>${escapeHtml(inner)}</code>`);
+  });
   raw = raw.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+  if (typeof renderInlineLatexHtml === 'function') {
+    raw = raw.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (full, pre, expr) => {
+      if (/^\d[\d,.]*[kKmMbB]?$/.test(expr.trim())) return full;
+      return `${pre}${stash(renderInlineLatexHtml(expr))}`;
+    });
+  }
   raw = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
     const safe = safeUrl(url);
     return safe
@@ -161,13 +174,51 @@ function renderMarkdown(md) {
       const fence = trimmed.startsWith('```') ? '```' : '~~~';
       const lang = trimmed.slice(3).trim();
       const code = [];
+      let closed = false;
       i++;
       while (i < lines.length && !lines[i].trimStart().startsWith(fence)) {
         code.push(lines[i]);
         i++;
       }
-      if (i < lines.length) i++;
-      html += renderCodeCard(lang, code.join('\n'));
+      if (i < lines.length) {
+        closed = true;
+        i++;
+      }
+      if (lang.toLowerCase() === 'mermaid' && typeof renderSvgCardHtml === 'function') {
+        html += renderSvgCardHtml('mermaid', code.join('\n'), closed);
+      } else {
+        html += renderCodeCard(lang, code.join('\n'));
+      }
+      continue;
+    }
+    if (trimmed.startsWith('$$') && typeof renderSvgCardHtml === 'function') {
+      if (trimmed.length > 4 && trimmed.endsWith('$$')) {
+        html += renderSvgCardHtml('math', trimmed.slice(2, -2).trim(), true);
+        i++;
+        continue;
+      }
+      const mathLines = [];
+      const firstRest = trimmed.slice(2).trim();
+      if (firstRest) mathLines.push(firstRest);
+      let closed = false;
+      i++;
+      while (i < lines.length) {
+        const curTrim = lines[i].trim();
+        if (curTrim === '$$') {
+          closed = true;
+          i++;
+          break;
+        }
+        if (curTrim.endsWith('$$') && curTrim.length > 2) {
+          mathLines.push(curTrim.slice(0, -2).trim());
+          closed = true;
+          i++;
+          break;
+        }
+        mathLines.push(lines[i]);
+        i++;
+      }
+      html += renderSvgCardHtml('math', mathLines.join('\n').trim(), closed);
       continue;
     }
     if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
@@ -192,23 +243,19 @@ function renderMarkdown(md) {
       continue;
     }
     if (trimmed.startsWith('>')) {
-      const q = [];
+      const rawQ = [];
       while (i < lines.length && lines[i].trimStart().startsWith('>')) {
-        q.push(renderInlineMd(lines[i].trimStart().replace(/^>\s?/, '')));
+        rawQ.push(lines[i].trimStart().replace(/^>\s?/, ''));
         i++;
       }
-      html += `<blockquote>${q.join('<br>')}</blockquote>`;
-      continue;
-    }
-    if (/^\s*[-*+]\s+\[[ xX]\]\s+/.test(line)) {
-      const items = [];
-      while (i < lines.length && /^\s*[-*+]\s+\[[ xX]\]\s+/.test(lines[i])) {
-        const m = lines[i].match(/^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/);
-        const checked = m[1].toLowerCase() === 'x';
-        items.push(`<li><input type="checkbox" disabled ${checked ? 'checked' : ''}> ${checked ? `<del>${renderInlineMd(m[2])}</del>` : renderInlineMd(m[2])}</li>`);
-        i++;
+      const calloutM = rawQ.length > 0
+        ? rawQ[0].trim().match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i)
+        : null;
+      if (calloutM && typeof renderCalloutHtml === 'function') {
+        html += renderCalloutHtml(calloutM[1], rawQ.slice(1));
+      } else {
+        html += `<blockquote>${rawQ.map(renderInlineMd).join('<br>')}</blockquote>`;
       }
-      html += `<ul class="rs-tasks">${items.join('')}</ul>`;
       continue;
     }
     const hm = trimmed.match(/^(#{1,6})\s+(.*)$/);
@@ -218,23 +265,13 @@ function renderMarkdown(md) {
       i++;
       continue;
     }
-    if (/^\s*[-*+]\s+/.test(line)) {
-      const items = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*[-*+]\s+/, ''))}</li>`);
-        i++;
+    if (typeof collectAndRenderList === 'function') {
+      const listRes = collectAndRenderList(lines, i);
+      if (listRes) {
+        html += listRes.html;
+        i = listRes.nextIdx;
+        continue;
       }
-      html += `<ul>${items.join('')}</ul>`;
-      continue;
-    }
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
-        i++;
-      }
-      html += `<ol>${items.join('')}</ol>`;
-      continue;
     }
     if (!trimmed) {
       i++;
@@ -246,6 +283,7 @@ function renderMarkdown(md) {
       lines[i].trim() &&
       !lines[i].trim().startsWith('```') &&
       !lines[i].trim().startsWith('~~~') &&
+      !lines[i].trim().startsWith('$$') &&
       !lines[i].trim().startsWith('>') &&
       !/^#{1,6}\s+/.test(lines[i].trim()) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
@@ -271,6 +309,7 @@ function wireCopyCodeButtons(root) {
       setTimeout(() => { btn.innerHTML = lucideSvg('copy', 13); }, 1200);
     };
   });
+  if (typeof hydrateSvgCards === 'function') hydrateSvgCards(root);
 }
 
 function markStreamBlockIn(el) {
@@ -328,6 +367,9 @@ function patchStreamingInlineElement(cur, nextEl, isStreaming) {
 }
 
 function patchListInPlace(cur, nextEl, isStreaming, animateNew) {
+  if (cur.className !== nextEl.className) cur.className = nextEl.className;
+  if (nextEl.hasAttribute('start')) cur.setAttribute('start', nextEl.getAttribute('start'));
+  else cur.removeAttribute('start');
   const nextItems = Array.from(nextEl.children);
   const prevCount = cur.children.length;
   nextItems.forEach((nextLi, idx) => {
@@ -419,6 +461,9 @@ function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlock
     }
     if (cur && cur.classList.contains('rs-table-wrap') && nextEl.classList.contains('rs-table-wrap')) {
       if (patchTableInPlace(cur, nextEl, shouldAnimate)) return;
+    }
+    if (cur && cur.classList.contains('rs-svg-card') && nextEl.classList.contains('rs-svg-card') && typeof patchSvgCardInPlace === 'function') {
+      if (patchSvgCardInPlace(cur, nextEl)) return;
     }
     if (cur && cur.classList.contains('rs-code-card') && nextEl.classList.contains('rs-code-card')) {
       if (patchCodeCardInPlace(cur, nextEl)) return;

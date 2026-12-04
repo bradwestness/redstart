@@ -176,6 +176,7 @@ val generateOssLicenses by tasks.registering {
             val license = when {
                 id.group.startsWith("androidx.") || id.group.startsWith("com.google.android") -> "Apache-2.0"
                 id.group.startsWith("org.jetbrains.kotlin") -> "Apache-2.0"
+                id.group == "com.caverock" -> "Apache-2.0"
                 id.group == "net.java.dev.jna" -> "LGPL-2.1 OR Apache-2.0"
                 else -> "Open Source"
             }
@@ -213,6 +214,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.caverock:androidsvg-aar:1.4")
     implementation("net.java.dev.jna:jna:5.17.0@aar")
 
     testImplementation(composeBom)

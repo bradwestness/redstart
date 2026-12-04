@@ -155,6 +155,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             div class="rs-live-progress" id="rs-live-progress" hidden {}
                             div class="rs-slash-popup" id="rs-slash-popup" hidden {}
                             div class="rs-usage-popover" id="rs-usage-popover" role="region" aria-label="Context and usage inspector" hidden {}
+                            div class="rs-config-popover" id="rs-config-popover" role="listbox" aria-label="Session configuration options" hidden {}
                             div class="rs-status-strip" id="rs-status-strip" {
                                 span class="rs-activity-pill" id="rs-activity-pill" hidden {}
                                 button type="button" class="rs-plan-chip rs-mono" id="rs-plan-chip" hidden {}

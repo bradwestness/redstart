@@ -566,8 +566,15 @@ fun RedstartApp(
 
     var pendingChatDownloadPath by remember { mutableStateOf<String?>(null) }
     val latestCwd by rememberUpdatedState(state.cwd)
+    val latestUrl by rememberUpdatedState(state.url)
+    val latestToken by rememberUpdatedState(state.token)
     val triggerHostFileDownload: (String) -> Unit = remember(vm) {
         { targetPath -> WorkspaceDownloadCoordinator.enqueue(vm, targetPath) }
+    }
+    val hostSvgFetcher: suspend (String, String, Boolean) -> String? = remember {
+        { kind, source, isDark ->
+            HostSvgClient.fetchRenderedSvg(latestUrl, latestToken, kind, source, isDark)
+        }
     }
 
     val handleWorkspaceFileHref: (String) -> Unit = remember(vm) {
@@ -585,7 +592,10 @@ fun RedstartApp(
         }
     }
 
-    CompositionLocalProvider(LocalWorkspaceFileHandler provides handleWorkspaceFileHref) {
+    CompositionLocalProvider(
+        LocalWorkspaceFileHandler provides handleWorkspaceFileHref,
+        LocalHostSvgFetcher provides hostSvgFetcher,
+    ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {

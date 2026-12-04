@@ -28,6 +28,7 @@ function openViewerDialog({ title, subtitle = '', actionsHtml = '', bodyHtml = '
       setTimeout(() => { btn.innerHTML = lucideSvg('copy', 13); }, 1200);
     };
   });
+  if (typeof hydrateSvgCards === 'function') hydrateSvgCards(body);
   if (!dlg.open) dlg.showModal();
   return body;
 }

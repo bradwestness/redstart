@@ -220,7 +220,14 @@ private fun MarkdownBlockItem(
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        is MdBlock.CodeBlock -> CodeBlockCard(language = block.language, code = block.code)
+        is MdBlock.CodeBlock -> {
+            if (block.language.equals("mermaid", ignoreCase = true)) {
+                HostSvgCard(kind = "mermaid", source = block.code, isComplete = block.closed)
+            } else {
+                CodeBlockCard(language = block.language, code = block.code)
+            }
+        }
+        is MdBlock.MathBlock -> HostSvgCard(kind = "math", source = block.latex, isComplete = block.closed)
         is MdBlock.TableBlock -> MarkdownTableCard(
             table = block,
             codeBg = codeBg,
@@ -228,6 +235,13 @@ private fun MarkdownBlockItem(
         )
         is MdBlock.ImageBlock -> MarkdownImageCard(alt = block.alt, url = block.url)
         is MdBlock.BlockquoteBlock -> MarkdownBlockquoteCard(
+            text = block.text,
+            codeBg = codeBg,
+            primaryColor = primaryColor,
+            caretAlpha = caretAlpha,
+        )
+        is MdBlock.CalloutBlock -> MarkdownCalloutCard(
+            kind = block.kind,
             text = block.text,
             codeBg = codeBg,
             primaryColor = primaryColor,
@@ -788,8 +802,9 @@ fun CodeBlockCard(
 }
 
 private val HEADING_REGEX = Regex("""^(#{1,6})\s+(.*)$""")
+private val ORDERED_LIST_REGEX = Regex("""^(\d+)\.\s+(.*)$""")
 
-private fun renderInlineMarkdown(
+internal fun renderInlineMarkdown(
     text: String,
     codeBg: Color,
     primaryColor: Color,
@@ -801,6 +816,7 @@ private fun renderInlineMarkdown(
         val trimmed = rawLine.trimStart()
         val indent = rawLine.length - trimmed.length
         val headingMatch = HEADING_REGEX.matchEntire(trimmed)
+        val orderedMatch = if (headingMatch == null) ORDERED_LIST_REGEX.matchEntire(trimmed) else null
         if (headingMatch != null) {
             val level = headingMatch.groupValues[1].length
             val content = headingMatch.groupValues[2]
@@ -818,6 +834,12 @@ private fun renderInlineMarkdown(
             val prefixSpaces = " ".repeat((indent / 2).coerceAtMost(4) * 2)
             append("$prefixSpaces• ")
             appendFormattedRuns(trimmed.drop(2), codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+        } else if (orderedMatch != null) {
+            val prefixSpaces = " ".repeat((indent / 2).coerceAtMost(4) * 2)
+            withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
+                append("$prefixSpaces${orderedMatch.groupValues[1]}. ")
+            }
+            appendFormattedRuns(orderedMatch.groupValues[2], codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
         } else {
             appendFormattedRuns(rawLine, codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
         }
@@ -863,6 +885,21 @@ private fun AnnotatedString.Builder.tryAppendInlineCode(
     start: Int,
     codeBg: Color,
 ): Int {
+    if (line.startsWith("``", start)) {
+        val end = line.indexOf("``", start + 2)
+        if (end > start + 2) {
+            val raw = line.substring(start + 2, end)
+            val inner = if (raw.length >= 2 && raw.startsWith(' ') && raw.endsWith(' ') && raw.isNotBlank()) {
+                raw.substring(1, raw.length - 1)
+            } else {
+                raw
+            }
+            withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, fontSize = 13.5.sp)) {
+                append(" $inner ")
+            }
+            return end + 2
+        }
+    }
     val end = line.indexOf('`', start + 1)
     if (end <= start + 1) {
         append('`')
@@ -957,6 +994,7 @@ private fun AnnotatedString.Builder.appendFormattedRuns(
                 recursive = true, ctx,
             )
             line[i] == '`' -> tryAppendInlineCode(line, i, codeBg)
+            line[i] == '$' && (i == 0 || line[i - 1] != '\\') -> tryAppendInlineMath(line, i)
             line[i] == '*' -> tryAppendDelimitedSpan(
                 line, i, "*", SpanStyle(fontStyle = FontStyle.Italic),
                 recursive = false, ctx,

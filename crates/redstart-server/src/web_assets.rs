@@ -8,6 +8,10 @@ const WEB_CSS: &str = include_str!("../assets/web.css");
 const JS_MODULES: &[(&str, &str)] = &[
     ("state", include_str!("../assets/js/state.js")),
     ("tab_status", include_str!("../assets/js/tab_status.js")),
+    (
+        "markdown_extras",
+        include_str!("../assets/js/markdown_extras.js"),
+    ),
     ("markdown", include_str!("../assets/js/markdown.js")),
     ("plan", include_str!("../assets/js/plan.js")),
     ("usage", include_str!("../assets/js/usage.js")),

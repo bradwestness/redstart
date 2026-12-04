@@ -174,6 +174,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/acp/workspace/file", get(workspace_file_handler))
         .route("/acp/workspace/raw", get(workspace_raw_handler))
         .route("/acp/workspace/download", get(workspace_download_handler))
+        .route(
+            "/acp/api/render/svg",
+            post(crate::render_svg::render_svg_handler),
+        )
         .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
         .route("/ui", get(web_ui_root_handler))
@@ -209,6 +213,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/workspace/file", get(workspace_file_handler))
         .route("/workspace/raw", get(workspace_raw_handler))
         .route("/workspace/download", get(workspace_download_handler))
+        .route(
+            "/api/render/svg",
+            post(crate::render_svg::render_svg_handler),
+        )
         .route("/host/stats", get(host_stats_handler))
         .route("/healthz", get(health_handler))
         .route("/pair", get(pair_html_handler))

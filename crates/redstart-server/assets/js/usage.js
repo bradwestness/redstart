@@ -300,7 +300,9 @@ function applyUsageFromResult(result) {
   if (pill) {
     pill.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      state.usagePopoverOpen = !state.usagePopoverOpen;
+      const nextOpen = !state.usagePopoverOpen;
+      if (nextOpen && typeof closeConfigPopover === 'function') closeConfigPopover();
+      state.usagePopoverOpen = nextOpen;
       renderUsagePill();
       renderUsagePopover();
     });

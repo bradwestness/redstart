@@ -264,58 +264,130 @@ async function updateMeta(sessionId, patch) {
   renderSessions();
 }
 
+const AMBIGUOUS_CONFIG_VALUES = new Set([
+  'auto', 'off', 'on', 'default', 'low', 'medium', 'high', 'none', 'ask', 'allow', 'deny', 'enabled', 'disabled',
+]);
+
+function formatConfigChipLabel(optionName, currentValue) {
+  const val = String(currentValue || '').trim();
+  if (!AMBIGUOUS_CONFIG_VALUES.has(val.toLowerCase())) return val || String(optionName || '');
+  const shortName = String(optionName || '')
+    .replace(/reasoning\s+/i, '')
+    .replace(/thinking\s+/i, '')
+    .replace(/approval\s+/i, '')
+    .trim() || String(optionName || '').trim();
+  return shortName && shortName.toLowerCase() !== val.toLowerCase() ? `${shortName}: ${val}` : val;
+}
+
+function closeConfigPopover() {
+  if (state.openConfigId == null) return;
+  state.openConfigId = null;
+  renderConfigPopover();
+  renderConfigOptions();
+}
+
+function openConfigPopover(configId) {
+  if (state.usagePopoverOpen) {
+    state.usagePopoverOpen = false;
+    if (typeof renderUsagePopover === 'function') renderUsagePopover();
+    if (typeof renderUsagePill === 'function') renderUsagePill();
+  }
+  state.openConfigId = state.openConfigId === configId ? null : configId;
+  renderConfigOptions();
+  renderConfigPopover();
+}
+
+function renderConfigPopover() {
+  const pop = $('rs-config-popover');
+  if (!pop) return;
+  const opt = state.openConfigId != null
+    ? (state.configOptions || []).find((o) => o && String(o.id) === String(state.openConfigId))
+    : null;
+  if (!opt || !Array.isArray(opt.options) || opt.options.length <= 1) {
+    pop.hidden = true;
+    pop.innerHTML = '';
+    state.openConfigId = null;
+    return;
+  }
+  const curVal = opt.currentValue !== undefined ? String(opt.currentValue) : '';
+  const rowsHtml = opt.options.map((ch) => {
+    const val = String(ch.value);
+    const active = val === curVal;
+    const desc = ch.description ? `<span class="rs-config-opt-desc">${escapeHtml(ch.description)}</span>` : '';
+    const check = active ? `<span class="rs-config-opt-check">${lucideSvg('check', 14)}</span>` : '';
+    return `<button type="button" class="rs-config-opt-row${active ? ' active' : ''}" role="option" aria-selected="${active}" data-config-val="${escapeHtml(val)}">`
+      + `<span class="rs-config-opt-copy"><span class="rs-config-opt-name">${escapeHtml(ch.name || val)}</span>${desc}</span>${check}</button>`;
+  }).join('');
+  pop.innerHTML = `<div class="rs-config-pop-hdr"><strong>${escapeHtml(opt.name || String(opt.id))}</strong>`
+    + `<button type="button" class="rs-mini-icon-btn" id="rs-config-pop-close" aria-label="Close options">${lucideSvg('x', 14)}</button></div>`
+    + `<div class="rs-config-pop-list">${rowsHtml}</div>`;
+  pop.hidden = false;
+  const closeBtn = pop.querySelector('#rs-config-pop-close');
+  if (closeBtn) closeBtn.onclick = () => closeConfigPopover();
+  const id = String(opt.id);
+  pop.querySelectorAll('.rs-config-opt-row').forEach((btn) => {
+    btn.onclick = async () => {
+      const nextVal = btn.dataset.configVal || '';
+      closeConfigPopover();
+      const sid = state.sessionId;
+      if (!sid || nextVal === curVal) return;
+      try {
+        const r = await rpcCall('session/set_config_option', { sessionId: sid, configId: id, value: nextVal });
+        if (state.sessionId === sid && r && r.configOptions) { state.configOptions = r.configOptions; renderConfigOptions(); }
+      } catch {}
+    };
+  });
+}
+
 function renderConfigOptions() {
   const wrap = $('rs-config-chips');
+  if (!wrap) return;
   const valid = (state.configOptions || []).filter((o) => o && o.options && o.options.length);
-  const existing = new Map();
-  wrap.querySelectorAll(':scope > select[data-config-id]').forEach((el) => {
-    existing.set(el.dataset.configId, el);
-  });
   const desiredIds = new Set(valid.map((o) => String(o.id)));
-  existing.forEach((el, id) => {
-    if (!desiredIds.has(id)) {
-      el.remove();
-      existing.delete(id);
-    }
-  });
-  let cursor = wrap.firstElementChild;
+  if (state.openConfigId != null && !desiredIds.has(String(state.openConfigId))) {
+    state.openConfigId = null;
+  }
+  wrap.innerHTML = '';
   for (const opt of valid) {
     const id = String(opt.id);
-    let sel = existing.get(id);
-    if (!sel) {
-      sel = document.createElement('select');
-      sel.dataset.configId = id;
-      sel.onchange = async () => {
-        const sid = state.sessionId;
-        if (!sid) return;
-        try {
-          const r = await rpcCall('session/set_config_option', { sessionId: sid, configId: id, value: sel.value });
-          if (state.sessionId === sid && r && r.configOptions) { state.configOptions = r.configOptions; renderConfigOptions(); }
-        } catch {}
+    const curChoice = opt.options.find((ch) => String(ch.value) === String(opt.currentValue));
+    const currentLabel = (curChoice && curChoice.name) || String(opt.currentValue || '');
+    const chipLabel = formatConfigChipLabel(opt.name, currentLabel);
+    const multi = opt.options.length > 1;
+    const isOpen = state.openConfigId === id;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `rs-config-chip rs-mono${isOpen ? ' active' : ''}${multi ? '' : ' is-static'}`;
+    btn.dataset.configId = id;
+    btn.title = `${opt.name}: ${currentLabel}`;
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', String(isOpen));
+    btn.disabled = !multi;
+    btn.innerHTML = `<span class="rs-config-chip-lbl">${escapeHtml(chipLabel)}</span>${multi ? `<span class="rs-config-chip-chev">${lucideSvg('chevronDown', 12)}</span>` : ''}`;
+    if (multi) {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        openConfigPopover(id);
       };
     }
-    sel.title = opt.name;
-    const optSig = opt.options.map((ch) => `${ch.value}:${opt.name}:${ch.name}`).join('|');
-    if (sel.dataset.optSig !== optSig && document.activeElement !== sel) {
-      sel.dataset.optSig = optSig;
-      sel.innerHTML = '';
-      for (const ch of opt.options) {
-        const o = document.createElement('option');
-        o.value = ch.value;
-        o.textContent = `${opt.name}: ${ch.name}`;
-        sel.appendChild(o);
-      }
-    }
-    if (document.activeElement !== sel && opt.currentValue !== undefined && sel.value !== String(opt.currentValue)) {
-      sel.value = String(opt.currentValue);
-    }
-    if (sel !== cursor) {
-      wrap.insertBefore(sel, cursor);
-    } else {
-      cursor = cursor.nextElementSibling;
-    }
+    wrap.appendChild(btn);
   }
+  if (state.openConfigId != null) renderConfigPopover();
 }
+
+(function bindConfigPopoverDismiss() {
+  document.addEventListener('click', (ev) => {
+    if (state.openConfigId == null) return;
+    const pop = $('rs-config-popover');
+    const chips = $('rs-config-chips');
+    if (pop && !pop.contains(ev.target) && (!chips || !chips.contains(ev.target))) {
+      closeConfigPopover();
+    }
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && state.openConfigId != null) closeConfigPopover();
+  });
+})();
 
 
 let dirBrowserDelegated = false;
