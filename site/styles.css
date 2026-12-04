@@ -1,5 +1,6 @@
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0f172a;
   --bg-alt: #131c31;
   --surface: #1e293b;
@@ -19,6 +20,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #f8fafc;
   --bg-alt: #f1f5f9;
   --surface: #ffffff;
@@ -39,6 +41,7 @@
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
+    color-scheme: light;
     --bg: #f8fafc;
     --bg-alt: #f1f5f9;
     --surface: #ffffff;
@@ -167,7 +170,7 @@ a:hover {
 }
 
 .hero-inner {
-  max-width: 900px;
+  max-width: 960px;
 }
 
 .hero-logo {
@@ -201,11 +204,12 @@ a:hover {
 .subtitle {
   font-size: 1.1rem;
   color: var(--muted);
+  max-width: 740px;
   margin: 0 auto 28px;
 }
 
 .install-card {
-  max-width: 880px;
+  max-width: 920px;
   margin: 0 auto 24px;
   background: var(--code-bg);
   border: 1px solid var(--border);
@@ -256,12 +260,46 @@ a:hover {
   flex: 1;
   min-width: 0;
   background: transparent;
-  padding: 0;
-  font-size: 0.76rem;
+  padding: 2px 0 6px;
+  font-size: 0.78rem;
   color: var(--text);
   overflow-x: auto;
   white-space: nowrap;
-  scrollbar-width: thin;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .install-cmd-row code,
+  .code-block,
+  .showcase-tabs {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--muted) 42%, transparent) transparent;
+  }
+}
+
+.install-cmd-row code::-webkit-scrollbar,
+.code-block::-webkit-scrollbar,
+.showcase-tabs::-webkit-scrollbar {
+  height: 5px;
+  width: 5px;
+}
+
+.install-cmd-row code::-webkit-scrollbar-track,
+.code-block::-webkit-scrollbar-track,
+.showcase-tabs::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.install-cmd-row code::-webkit-scrollbar-thumb,
+.code-block::-webkit-scrollbar-thumb,
+.showcase-tabs::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 38%, transparent);
+  border-radius: 999px;
+}
+
+.install-cmd-row code::-webkit-scrollbar-thumb:hover,
+.code-block::-webkit-scrollbar-thumb:hover,
+.showcase-tabs::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 65%, transparent);
 }
 
 .install-copy-btn {
