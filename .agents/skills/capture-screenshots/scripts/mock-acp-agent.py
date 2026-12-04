@@ -123,6 +123,12 @@ def replay_demo_session(sid):
         },
     })
     emit_update(sid, {
+        "sessionUpdate": "usage_update",
+        "size": 1000000,
+        "used": 184200,
+        "cost": {"amount": 0.42, "currency": "USD"},
+    })
+    emit_update(sid, {
         "sessionUpdate": "agent_message_chunk",
         "content": {
             "type": "text",
@@ -168,6 +174,12 @@ def replay_demo_session(sid):
     emit_update(sid, {
         "sessionUpdate": "plan",
         "entries": [{"content": s["title"], "status": s["status"]} for s in PLAN_STEPS],
+    })
+    emit_update(sid, {
+        "sessionUpdate": "usage_update",
+        "size": 1000000,
+        "used": 184200,
+        "cost": {"amount": 0.42, "currency": "USD"},
     })
     emit_update(sid, {
         "sessionUpdate": "agent_message_chunk",

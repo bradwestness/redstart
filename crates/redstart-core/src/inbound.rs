@@ -21,7 +21,7 @@ pub(crate) fn handle_inbound_frame(
     event_tx: &mpsc::UnboundedSender<EventEnvelope>,
 ) {
     let emit = |ev: RedstartEvent| {
-        let _ = event_tx.send((Some(my_epoch), ev));
+        let _ = event_tx.send(EventEnvelope::Event(Some(my_epoch), Box::new(ev)));
     };
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
         warn!("Received non-JSON frame from Redstart server");
@@ -243,10 +243,12 @@ mod tests {
             &pending,
             &tx,
         );
-        let (ep, ev) = rx.try_recv().expect("turn finished event");
+        let EventEnvelope::Event(ep, ev) = rx.try_recv().expect("turn finished event") else {
+            panic!("expected event envelope");
+        };
         assert_eq!(ep, Some(1));
         assert!(matches!(
-            ev,
+            *ev,
             RedstartEvent::TurnFinished { session_id, stop_reason }
                 if session_id == "s-1" && stop_reason.as_deref() == Some("end_turn")
         ));

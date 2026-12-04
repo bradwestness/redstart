@@ -382,7 +382,10 @@ fn ensure_rustls_provider() {
     });
 }
 
-pub(crate) type EventEnvelope = (Option<u64>, RedstartEvent);
+pub(crate) enum EventEnvelope {
+    Event(Option<u64>, Box<RedstartEvent>),
+    Barrier(oneshot::Sender<()>),
+}
 
 /// Stateful ACP WebSocket client exposed to Android via `UniFFI`.
 #[derive(uniffi::Object)]
@@ -573,18 +576,18 @@ impl RedstartClient {
                 }
                 drop(guard);
                 if let Some(message) = ws_error {
-                    let _ = event_tx.send((
+                    let _ = event_tx.send(EventEnvelope::Event(
                         Some(my_epoch),
-                        RedstartEvent::ConnectionChanged {
+                        Box::new(RedstartEvent::ConnectionChanged {
                             state: ConnectionState::Error { message },
-                        },
+                        }),
                     ));
                 }
-                let _ = event_tx.send((
+                let _ = event_tx.send(EventEnvelope::Event(
                     Some(my_epoch),
-                    RedstartEvent::ConnectionChanged {
+                    Box::new(RedstartEvent::ConnectionChanged {
                         state: ConnectionState::Disconnected,
-                    },
+                    }),
                 ));
             }
         });
@@ -666,6 +669,7 @@ impl RedstartClient {
                 },
             },
         );
+        self.flush_events().await;
         Ok(resp.to_string())
     }
 
@@ -804,6 +808,7 @@ impl RedstartClient {
                 RedstartEvent::ConfigOptionsUpdated { options: opts },
             );
         }
+        self.flush_events().await;
         Ok(resp.to_string())
     }
 
@@ -830,6 +835,7 @@ impl RedstartClient {
                 RedstartEvent::ConfigOptionsUpdated { options: opts },
             );
         }
+        self.flush_events().await;
         Ok(resp.to_string())
     }
 
@@ -978,6 +984,7 @@ impl RedstartClient {
                 stop_reason: parse_stop_reason(&resp),
             },
         );
+        self.flush_events().await;
         Ok(resp.to_string())
     }
 
@@ -1021,17 +1028,33 @@ impl RedstartClient {
         let listener = Arc::clone(&self.listener);
         let epoch_ref = Arc::clone(&self.epoch);
         tokio::spawn(async move {
-            while let Some((ev_epoch, event)) = rx.recv().await {
-                if ev_epoch.is_some_and(|ep| epoch_ref.load(Ordering::SeqCst) != ep) {
-                    continue;
+            while let Some(item) = rx.recv().await {
+                match item {
+                    EventEnvelope::Event(ev_epoch, event) => {
+                        if ev_epoch.is_some_and(|ep| epoch_ref.load(Ordering::SeqCst) != ep) {
+                            continue;
+                        }
+                        listener.on_event(*event);
+                    }
+                    EventEnvelope::Barrier(tx) => {
+                        let _ = tx.send(());
+                    }
                 }
-                listener.on_event(event);
             }
         });
     }
 
     fn emit(&self, ev_epoch: Option<u64>, event: RedstartEvent) {
-        let _ = self.event_tx.send((ev_epoch, event));
+        let _ = self
+            .event_tx
+            .send(EventEnvelope::Event(ev_epoch, Box::new(event)));
+    }
+
+    async fn flush_events(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.event_tx.send(EventEnvelope::Barrier(tx)).is_ok() {
+            let _ = rx.await;
+        }
     }
 
     fn emit_conn_error(&self, ep: u64, msg: &str) {

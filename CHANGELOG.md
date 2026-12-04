@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Guaranteed FIFO Event Delivery Before RPC Return (`redstart-core`):**
+  - Added an internal `EventEnvelope::Barrier` + `flush_events()` synchronization barrier in [lib.rs](crates/redstart-core/src/lib.rs) so `load_session`, `resume_session`, `send_prompt`, and `initialize` never return before the FIFO event dispatcher has delivered all preceding replayed `session/update` notifications to Android, preventing truncated replay histories on fast connections.
 - **Streaming Pane Stability & Scroll Anchoring Across Web UI & Android (`redstart-server`, `android/`):**
   - Anchored activity group keys solely to their first item (`grp:<firstId>` instead of `grp:<firstId>:<lastId>`) in [tool_groups.js](crates/redstart-server/assets/js/tool_groups.js) and [ToolGroup.kt](android/app/src/main/java/cc/westness/redstart/ToolGroup.kt) so newly completing tools no longer slam open activity groups shut.
   - Prevented expanded top-level thought, file, and tool panes from being swallowed into newly formed collapsed groups while streaming (`expandedTopLevelDetails` on Web, hoisted `TimelineExpansionState` + `LocalTimelineExpansionState` on Android), patched `<details class="rs-tool-card">` and `<details class="rs-tool-group">` DOM nodes in place on Web ([timeline.js](crates/redstart-server/assets/js/timeline.js), [tools.js](crates/redstart-server/assets/js/tools.js)) without destroying open subtrees, and keyed grouped Android children with `key(entry.item.id)`.
