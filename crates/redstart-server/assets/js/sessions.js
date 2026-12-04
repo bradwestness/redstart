@@ -53,6 +53,12 @@ function respondPermission(item, opt, answers) {
   item.resolved = answers && Object.keys(answers).length
     ? Object.values(answers).join(' · ')
     : (opt ? opt.name : 'Denied');
+  const permSid = item.sessionId || state.sessionId;
+  if (permSid && state.pendingPermissions.has(permSid)) {
+    const rem = state.pendingPermissions.get(permSid).filter((p) => p.requestId !== item.requestId);
+    if (rem.length) state.pendingPermissions.set(permSid, rem);
+    else state.pendingPermissions.delete(permSid);
+  }
   if (opt || (answers && Object.keys(answers).length)) setLiveActivity('Working…');
   renderTimeline();
 }
@@ -273,9 +279,12 @@ function renderConfigOptions() {
       sel = document.createElement('select');
       sel.dataset.configId = id;
       sel.onchange = async () => {
-        if (!state.sessionId) return;
-        const r = await rpcCall('session/set_config_option', { sessionId: state.sessionId, configId: id, value: sel.value });
-        if (r && r.configOptions) { state.configOptions = r.configOptions; renderConfigOptions(); }
+        const sid = state.sessionId;
+        if (!sid) return;
+        try {
+          const r = await rpcCall('session/set_config_option', { sessionId: sid, configId: id, value: sel.value });
+          if (state.sessionId === sid && r && r.configOptions) { state.configOptions = r.configOptions; renderConfigOptions(); }
+        } catch {}
       };
     }
     sel.title = opt.name;
@@ -380,10 +389,14 @@ function openNewSessionDialog() {
 }
 
 async function refreshSessions() {
+  const ws = state.ws;
+  const agentId = state.activeAgentId;
+  const reqSeq = ++state.refreshSessionsSeq;
   const [listRes, metaRes] = await Promise.all([
     rpcCall('session/list', {}).catch(() => ({ sessions: [] })),
     apiGet('/api/meta').catch(() => []),
   ]);
+  if (reqSeq !== state.refreshSessionsSeq || state.ws !== ws || state.activeAgentId !== agentId) return;
   const prevById = new Map(state.sessions.map((s) => [s.sessionId, s]));
   const nextList = ((listRes && listRes.sessions) || []).map(normalizeSession).filter(Boolean);
   state.meta = {};

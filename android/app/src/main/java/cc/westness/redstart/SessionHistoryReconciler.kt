@@ -91,6 +91,26 @@ object SessionHistoryReconciler {
         else -> ""
     }
 
+    private fun sameOrExtendedChat(baseItem: TimelineItem, extraItem: TimelineItem): Boolean {
+        if (baseItem !is TimelineItem.Chat || extraItem !is TimelineItem.Chat) return false
+        if (baseItem.sender != extraItem.sender) return false
+        if (baseItem.id == extraItem.id) return true
+        val bb = baseItem.body.trim()
+        val eb = extraItem.body.trim()
+        val bt = baseItem.thought.trim()
+        val et = extraItem.thought.trim()
+        return (bb.isNotEmpty() && eb.isNotEmpty() && (eb.startsWith(bb) || bb.startsWith(eb))) ||
+            (bb.isEmpty() && bt.isNotEmpty() && et.isNotEmpty() && (et.startsWith(bt) || bt.startsWith(et)))
+    }
+
+    private fun mergeChatInPlace(base: TimelineItem.Chat, incoming: TimelineItem.Chat): TimelineItem.Chat =
+        base.copy(
+            body = if (incoming.body.length > base.body.length) incoming.body else base.body,
+            thought = if (incoming.thought.length > base.thought.length) incoming.thought else base.thought,
+            stats = base.stats ?: incoming.stats,
+            thoughtDurationMs = base.thoughtDurationMs ?: incoming.thoughtDurationMs,
+        )
+
     private fun mergeTailItems(
         base: List<TimelineItem>,
         extra: List<TimelineItem>,
@@ -98,49 +118,82 @@ object SessionHistoryReconciler {
         if (extra.isEmpty()) return base.toMutableList()
         if (base.isEmpty()) return extra.toMutableList()
         val out = base.toMutableList()
-        val extraTools = extra
-            .filterIsInstance<TimelineItem.Tool>()
-            .associateBy { it.toolCallId }
+        val existingToolIds = HashSet<String>()
+        val extraTools = extra.filterIsInstance<TimelineItem.Tool>().associateBy { it.toolCallId }
+        val extraChatsById = extra.filterIsInstance<TimelineItem.Chat>().associateBy { it.id }
         for (i in out.indices) {
-            val cur = out[i]
-            if (cur is TimelineItem.Tool) {
-                val p = extraTools[cur.toolCallId] ?: continue
-                val nextStatus = if (!isTerminalToolStatus(cur.status) && isTerminalToolStatus(p.status)) {
-                    p.status
-                } else {
-                    cur.status
+            when (val cur = out[i]) {
+                is TimelineItem.Tool -> {
+                    existingToolIds.add(cur.toolCallId)
+                    val p = extraTools[cur.toolCallId] ?: continue
+                    val nextStatus = if (!isTerminalToolStatus(cur.status) && isTerminalToolStatus(p.status)) p.status else cur.status
+                    val nextDetail = if (cur.detail.isNullOrBlank() || (p.detail != null && p.detail.length > cur.detail.length)) {
+                        p.detail ?: cur.detail
+                    } else {
+                        cur.detail
+                    }
+                    if (nextStatus != cur.status || nextDetail != cur.detail) {
+                        out[i] = cur.copy(status = nextStatus, detail = nextDetail)
+                    }
                 }
-                val nextDetail = if (cur.detail.isNullOrBlank() || (p.detail != null && p.detail.length > cur.detail.length)) {
-                    p.detail ?: cur.detail
-                } else {
-                    cur.detail
+                is TimelineItem.Chat -> {
+                    val sameId = extraChatsById[cur.id]
+                    if (sameId != null && sameId.sender == cur.sender) {
+                        out[i] = mergeChatInPlace(cur, sameId)
+                    }
                 }
-                if (nextStatus != cur.status || nextDetail != cur.detail) {
-                    out[i] = cur.copy(status = nextStatus, detail = nextDetail)
-                }
+                else -> Unit
             }
         }
-        val mergedKeys = out.map(::itemMatchKey).filter { it.isNotEmpty() }.toHashSet()
-        var anchorIdx = -1
-        for (i in extra.indices.reversed()) {
-            val k = itemMatchKey(extra[i])
-            if (k.isNotEmpty() && k in mergedKeys) {
-                anchorIdx = i
-                break
+        val tailStart = (out.size - 6).coerceAtLeast(0)
+        var anchorBaseIdx = -1
+        var anchorExtraIdx = -1
+        for (b in out.lastIndex downTo tailStart) {
+            val bk = itemMatchKey(out[b])
+            for (e in extra.lastIndex downTo 0) {
+                val ek = itemMatchKey(extra[e])
+                if ((bk.isNotEmpty() && bk == ek) || sameOrExtendedChat(out[b], extra[e])) {
+                    anchorBaseIdx = b
+                    anchorExtraIdx = e
+                    break
+                }
             }
+            if (anchorExtraIdx >= 0) break
+        }
+        if (anchorBaseIdx >= 0 && out[anchorBaseIdx] is TimelineItem.Chat && extra[anchorExtraIdx] is TimelineItem.Chat) {
+            out[anchorBaseIdx] = mergeChatInPlace(out[anchorBaseIdx] as TimelineItem.Chat, extra[anchorExtraIdx] as TimelineItem.Chat)
         }
         val toAppend = when {
-            anchorIdx >= 0 && anchorIdx < extra.lastIndex -> extra.subList(anchorIdx + 1, extra.size)
-            anchorIdx == -1 && extra.size > out.size -> extra.drop(out.size)
+            anchorExtraIdx >= 0 && anchorExtraIdx < extra.lastIndex -> extra.subList(anchorExtraIdx + 1, extra.size)
+            anchorExtraIdx == -1 && extra.size > out.size -> extra.drop(out.size)
             else -> emptyList()
         }
+        val existingIds = out.mapTo(HashSet()) { it.id }
         for (p in toAppend) {
-            val k = itemMatchKey(p)
-            if (k.isNotEmpty() && k in mergedKeys) continue
+            if (p is TimelineItem.Tool && p.toolCallId in existingToolIds) continue
+            if (p.id in existingIds) continue
             out.add(p)
-            if (k.isNotEmpty()) mergedKeys.add(k)
+            existingIds.add(p.id)
+            if (p is TimelineItem.Tool) existingToolIds.add(p.toolCallId)
         }
         return out
+    }
+
+    private fun ensureUniqueIds(items: MutableList<TimelineItem>): List<TimelineItem> {
+        val seen = HashSet<String>(items.size)
+        return items.mapIndexed { idx, item ->
+            if (seen.add(item.id)) {
+                item
+            } else {
+                val uniqueId = "${item.id}#dup$idx"
+                seen.add(uniqueId)
+                when (item) {
+                    is TimelineItem.Chat -> item.copy(id = uniqueId)
+                    is TimelineItem.Tool -> item.copy(id = uniqueId)
+                    is TimelineItem.Permission -> item.copy(id = uniqueId)
+                }
+            }
+        }
     }
 
     fun isTerminalPlanStatus(status: String?): Boolean {
@@ -226,6 +279,179 @@ object SessionHistoryReconciler {
         )
     }
 
+    private fun JSONObject.optCleanString(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
+    private fun parsePersistedEvent(item: JSONObject, index: Int): PersistedEventUi? {
+        val kind = item.optCleanString("kind") ?: return null
+        return PersistedEventUi(
+            itemKey = item.optCleanString("item_key") ?: "$kind-$index",
+            kind = kind,
+            toolCallId = item.optCleanString("tool_call_id"),
+            title = item.optCleanString("title"),
+            toolKind = item.optCleanString("tool_kind"),
+            status = item.optCleanString("status"),
+            thought = if (item.isNull("thought")) "" else item.optString("thought", ""),
+            body = if (item.isNull("body")) "" else item.optString("body", ""),
+            rawJson = item.optCleanString("raw_json"),
+        )
+    }
+
+    fun parseSessionHistoryJson(obj: JSONObject, sessionId: String): SessionHistoryUi {
+        val arr = obj.optJSONArray("items")
+        val items = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { parsePersistedEvent(it, i) }?.let(::add)
+                }
+            }
+        }
+        val activeTurn = obj.optJSONObject("active_turn")?.let {
+            ActiveTurnUi(
+                agentId = "",
+                sessionId = it.optCleanString("session_id") ?: sessionId,
+                label = it.optCleanString("label") ?: "Working…",
+                startedAt = it.optLong("started_at", 0L),
+            )
+        }
+        return SessionHistoryUi(
+            sessionId = obj.optCleanString("session_id") ?: sessionId,
+            items = items,
+            planJson = obj.optCleanString("plan_json"),
+            activeTurn = activeTurn,
+        )
+    }
+
+    fun buildPromptDisplayBody(
+        trimmed: String,
+        audioClip: RecordedAudioClip?,
+        images: List<PendingImageAttachment>,
+        resources: List<uniffi.redstart_core.PromptResourceAttachment>,
+    ): String = trimmed.ifEmpty {
+        when {
+            audioClip != null -> "[Voice clip · ${(audioClip.durationMs / 1000L).coerceAtLeast(1)}s]"
+            images.isNotEmpty() -> if (images.size == 1) "[Image attached]" else "[${images.size} images attached]"
+            else -> resources.joinToString("\n") { it.uri }
+        }
+    }
+
+    fun buildTurnStats(
+        elapsedMs: Long,
+        startTok: ULong?,
+        endTok: ULong?,
+        thoughtChars: Int,
+        outputChars: Int,
+        toolCalls: Int,
+    ): TurnStats {
+        val exactDelta = if (startTok != null && endTok != null && endTok >= startTok) {
+            (endTok - startTok).toInt().takeIf { it > 0 }
+        } else {
+            null
+        }
+        return TurnStats(
+            durationMs = elapsedMs.coerceAtLeast(1L),
+            thoughtTokens = if (thoughtChars > 0) (thoughtChars / 4).coerceAtLeast(1) else 0,
+            outputTokens = if (outputChars > 0) (outputChars / 4).coerceAtLeast(1) else 0,
+            toolCalls = toolCalls,
+            exactDeltaTokens = exactDelta,
+        )
+    }
+
+    fun applyCompletedStats(
+        current: RedstartUiState,
+        completedStats: TurnStats,
+        computedThoughtMs: Long?,
+    ): RedstartUiState {
+        val list = current.items.toMutableList()
+        val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
+        if (lastAgentIdx >= 0) {
+            val agentItem = list[lastAgentIdx] as TimelineItem.Chat
+            list[lastAgentIdx] = agentItem.copy(
+                stats = completedStats,
+                thoughtDurationMs = agentItem.thoughtDurationMs ?: computedThoughtMs,
+            )
+        }
+        return current.copy(items = list, isGenerating = false, activityLabel = null)
+    }
+
+    fun rollbackSessionSelection(
+        current: RedstartUiState,
+        previousState: RedstartUiState,
+        errorMessage: String,
+    ): RedstartUiState = current.copy(
+        sessionId = previousState.sessionId,
+        cwd = previousState.cwd,
+        items = previousState.items,
+        isLoadingSession = false,
+        planSteps = previousState.planSteps,
+        usedTokens = previousState.usedTokens,
+        maxTokens = previousState.maxTokens,
+        isGenerating = previousState.isGenerating,
+        activityLabel = previousState.activityLabel,
+        composerDraft = previousState.composerDraft,
+        pendingImages = previousState.pendingImages,
+        pendingResources = previousState.pendingResources,
+        queuedPrompts = previousState.queuedPrompts,
+        bannerMessage = "Failed to load session: $errorMessage",
+        bannerSessionId = null,
+    )
+
+    fun isTransientBusyError(rawMessage: String?): Boolean {
+        val low = rawMessage?.lowercase().orEmpty()
+        return "being cancelled" in low ||
+            "being canceled" in low ||
+            "wait for it to finish" in low ||
+            "already running" in low ||
+            "prompt in progress" in low ||
+            "session is busy" in low
+    }
+
+    fun resetForFreshSession(
+        current: RedstartUiState,
+        sessionId: String,
+        cwd: String,
+        sessions: List<uniffi.redstart_core.SessionInfo>,
+        bannerMessage: String? = null,
+    ): RedstartUiState = current.copy(
+        cwd = cwd,
+        sessionId = sessionId,
+        sessions = sessions,
+        items = emptyList(),
+        isLoadingSession = false,
+        isGenerating = false,
+        activityLabel = null,
+        composerDraft = "",
+        pendingImages = emptyList(),
+        pendingResources = emptyList(),
+        queuedPrompts = emptyList(),
+        planSteps = emptyList(),
+        usedTokens = null,
+        maxTokens = null,
+        bannerMessage = bannerMessage ?: current.bannerMessage,
+        bannerSessionId = if (bannerMessage != null) null else current.bannerSessionId,
+        sessionRenderRevision = current.sessionRenderRevision + 1,
+    )
+
+    fun applyTurnFinished(current: RedstartUiState, stopReason: String?): RedstartUiState {
+        val reason = stopReason?.takeIf { it.isNotBlank() && it != "end_turn" }
+        val list = current.items.toMutableList()
+        if (reason != null) {
+            val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
+            if (lastAgentIdx >= 0) {
+                val agentItem = list[lastAgentIdx] as TimelineItem.Chat
+                val nextStats = (agentItem.stats ?: TurnStats()).copy(stopReason = reason)
+                list[lastAgentIdx] = agentItem.copy(stats = nextStats)
+            }
+        }
+        return current.copy(
+            items = list,
+            planSteps = finalizePlanSteps(current.planSteps, stopReason),
+            isGenerating = false,
+            activityLabel = null,
+            hapticEventSeq = current.hapticEventSeq + 1,
+        )
+    }
+
     fun reconcile(
         replayed: List<TimelineItem>,
         persisted: SessionHistoryUi?,
@@ -239,8 +465,8 @@ object SessionHistoryReconciler {
                 val withPersisted = mergeTailItems(replayed, persistedItems)
                 mergeTailItems(withPersisted, cached)
             }
-            cached.isNotEmpty() -> mergeTailItems(cached, persistedItems)
-            else -> persistedItems.toMutableList()
+            persistedItems.isNotEmpty() -> mergeTailItems(persistedItems, cached)
+            else -> cached.toMutableList()
         }
 
         if (!hasActiveTurn) {
@@ -251,6 +477,6 @@ object SessionHistoryReconciler {
                 }
             }
         }
-        return merged
+        return ensureUniqueIds(merged)
     }
 }

@@ -248,10 +248,15 @@ function setSessionActiveTurn(sid, label, agentId) {
   scheduleActiveTurnsPoll();
 }
 
-function clearSessionActiveTurn(sid) {
+function clearSessionActiveTurn(sid, token = null) {
   if (!sid) return;
+  if (token != null && state.localPromptSessions.has(sid) && state.localPromptSessions.get(sid) !== token) {
+    return;
+  }
   const removed = state.activeTurns.delete(sid);
-  state.localPromptSessions.delete(sid);
+  if (token == null || state.localPromptSessions.get(sid) === token) {
+    state.localPromptSessions.delete(sid);
+  }
   if (removed) {
     updateAgentChipActivity();
     if (!state.isReplaying) renderSessions();
@@ -267,7 +272,7 @@ async function syncActiveTurns() {
     for (const t of turns) {
       if (t && t.session_id) nextMap.set(t.session_id, t);
     }
-    for (const sid of state.localPromptSessions) {
+    for (const sid of state.localPromptSessions.keys()) {
       if (!nextMap.has(sid)) {
         const prev = state.activeTurns.get(sid);
         nextMap.set(sid, prev || {

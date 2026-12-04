@@ -44,7 +44,12 @@ const state = {
   dirListing: null,
   recentOrder: new Map(),
   activeTurns: new Map(),
-  localPromptSessions: new Set(),
+  localPromptSessions: new Map(),
+  promptDispatchSeq: 0,
+  loadingSessions: new Map(),
+  pendingPermissions: new Map(),
+  queueFetchSeq: new Map(),
+  refreshSessionsSeq: 0,
   activeTurnsTimer: null,
   lastActiveTurnsSig: '',
   ws: null,
@@ -102,7 +107,8 @@ async function apiPost(path, body) {
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`${res.status}`);
-  return res.json();
+  const txt = await res.text();
+  return txt ? JSON.parse(txt) : null;
 }
 async function loadAuthImageInto(imgEl, path) {
   try {

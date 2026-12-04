@@ -1,10 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+
+static EVENT_KEY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub use crate::db_types::{
     AgentMemory, ClientState, PersistedSessionEvent, QueuedPromptRecord, ScheduledTask, SearchHit,
@@ -226,24 +229,45 @@ impl ServerDb {
         busy_send_mode: Option<&str>,
     ) -> Result<ClientState> {
         let now = now_epoch_secs();
-        let mut tx = self.pool.begin().await?;
-        if let Some(agent) = active_agent_id
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let norm_agent = active_agent_id
             .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 128)
-        {
+            .filter(|s| !s.is_empty() && s.len() <= 128);
+        let norm_sid = active_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256);
+        if let Some(agent) = norm_agent {
             set_state_kv_tx(&mut tx, "active_agent_id", agent, now).await?;
-            if let Some(sid) = active_session_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= 256)
-            {
+            if let Some(sid) = norm_sid {
+                set_state_kv_tx(&mut tx, &format!("last_session:{agent}"), sid, now).await?;
+                set_state_kv_tx(&mut tx, "active_session_id", sid, now).await?;
+            } else {
+                // Keep `active_session_id` aligned with the newly selected agent so clients
+                // never preview or load a previous agent's session under the new agent.
+                let last_for_agent: Option<String> =
+                    sqlx::query_scalar("SELECT value FROM client_state WHERE key = ?")
+                        .bind(format!("last_session:{agent}"))
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        .filter(|s: &String| !s.is_empty());
+                if let Some(saved_sid) = last_for_agent {
+                    set_state_kv_tx(&mut tx, "active_session_id", &saved_sid, now).await?;
+                } else {
+                    sqlx::query("DELETE FROM client_state WHERE key = 'active_session_id'")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+        } else if let Some(sid) = norm_sid {
+            set_state_kv_tx(&mut tx, "active_session_id", sid, now).await?;
+            let current_agent: Option<String> =
+                sqlx::query_scalar("SELECT value FROM client_state WHERE key = 'active_agent_id'")
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .filter(|s: &String| !s.is_empty());
+            if let Some(agent) = current_agent {
                 set_state_kv_tx(&mut tx, &format!("last_session:{agent}"), sid, now).await?;
             }
-        }
-        if let Some(sid) = active_session_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 256)
-        {
-            set_state_kv_tx(&mut tx, "active_session_id", sid, now).await?;
         }
         if let Some(cwd) = active_cwd
             .map(str::trim)
@@ -298,7 +322,7 @@ impl ServerDb {
         let clipped_title = title.map(|t| truncate_utf8_bytes(t, 512));
         let clipped_cwd = cwd.map(|c| truncate_utf8_bytes(c, 4096));
 
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let existing = sqlx::query(
             "SELECT pinned, archived, title, cwd FROM session_meta WHERE session_id = ?",
         )
@@ -434,7 +458,7 @@ impl ServerDb {
             return Ok(());
         }
         let now = now_epoch_secs();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let latest = sqlx::query(
             "SELECT id, kind, thought, body FROM session_events
              WHERE session_id = ? AND kind != 'plan'
@@ -482,7 +506,8 @@ impl ServerDb {
         let seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) + 1 FROM session_events")
             .fetch_one(&mut *tx)
             .await?;
-        let item_key = format!("{kind}:{seq}");
+        let nonce = EVENT_KEY_SEQ.fetch_add(1, Ordering::Relaxed);
+        let item_key = format!("{kind}:{seq}:{nonce}");
         sqlx::query(
             "INSERT INTO session_events
                 (session_id, item_key, kind, thought, body, created_at, updated_at)
@@ -520,7 +545,7 @@ impl ServerDb {
         }
         let item_key = format!("tool:{tcid}");
         let now = now_epoch_secs();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let existing = sqlx::query(
             "SELECT title, tool_kind, status, body, raw_json
              FROM session_events WHERE session_id = ? AND item_key = ?",
@@ -590,27 +615,31 @@ impl ServerDb {
         Ok(())
     }
 
-    /// Upserts the latest persistent plan JSON for `session_id`.
+    /// Upserts the latest persistent plan JSON for `session_id` with a fresh monotonic row ID
+    /// so same-second turns deterministically distinguish pre-turn and post-turn plans.
     pub async fn upsert_plan_event(&self, session_id: &str, raw_json: &str) -> Result<()> {
         let sid = session_id.trim();
         if sid.is_empty() || raw_json.trim().is_empty() {
             return Ok(());
         }
         let now = now_epoch_secs();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("DELETE FROM session_events WHERE session_id = ? AND kind = 'plan'")
+            .bind(sid)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "INSERT INTO session_events
                 (session_id, item_key, kind, thought, body, raw_json, created_at, updated_at)
-             VALUES (?, 'plan:latest', 'plan', '', '', ?, ?, ?)
-             ON CONFLICT(session_id, item_key) DO UPDATE SET
-                raw_json = excluded.raw_json,
-                updated_at = excluded.updated_at",
+             VALUES (?, 'plan:latest', 'plan', '', '', ?, ?, ?)",
         )
         .bind(sid)
         .bind(truncate_utf8_bytes(raw_json, 64 * 1024))
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 

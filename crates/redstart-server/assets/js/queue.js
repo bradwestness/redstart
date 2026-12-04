@@ -35,8 +35,11 @@ function buildQueueBlocks(entry) {
 
 async function fetchSessionQueue(sid) {
   if (!sid) return;
+  const seq = (state.queueFetchSeq.get(sid) || 0) + 1;
+  state.queueFetchSeq.set(sid, seq);
   try {
     const rows = await apiGet(`/api/queue?session_id=${encodeURIComponent(sid)}`);
+    if (state.queueFetchSeq.get(sid) !== seq) return;
     if (Array.isArray(rows)) {
       state.promptQueues.set(sid, rows.map((r) => ({
         id: r.id,
@@ -112,6 +115,15 @@ async function editQueuedPrompt(sid, id) {
       });
     } catch {}
   }
+  if (state.sessionId !== sid) {
+    const prevDraft = state.drafts.get(sid) || { text: '', images: [], files: [] };
+    state.drafts.set(sid, {
+      text: prevDraft.text.trim() ? `${item.text}\n${prevDraft.text}` : item.text,
+      images: prevDraft.images.concat(item.images || []),
+      files: prevDraft.files.concat(item.files || []),
+    });
+    return;
+  }
   const inp = $('rs-prompt-input');
   if (inp) {
     inp.value = inp.value.trim() ? `${item.text}\n${inp.value}` : item.text;
@@ -136,9 +148,17 @@ async function sendQueuedPromptNow(sid, id) {
     try {
       await apiPost(`/api/queue/${encodeURIComponent(id)}/send-now`, {});
       return;
-    } catch {}
+    } catch (err) {
+      // Only fall back to local dispatch if item is no longer queued (404) or network failed on active session.
+      const status = String((err && err.message) || '');
+      if (status !== '404' && state.sessionId !== sid) {
+        fetchSessionQueue(sid);
+        return;
+      }
+      if (state.sessionId !== sid) return;
+    }
   }
-  if (item) {
+  if (item && state.sessionId === sid) {
     dispatchPrompt({
       text: item.text,
       images: item.images || [],

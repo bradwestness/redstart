@@ -72,67 +72,152 @@ function itemMatchKey(item) {
   return '';
 }
 
+function sameOrExtendedAgent(baseItem, extraItem) {
+  if (!baseItem || !extraItem || baseItem.type !== 'agent' || extraItem.type !== 'agent') return false;
+  const bb = String(baseItem.body || '').trim();
+  const eb = String(extraItem.body || '').trim();
+  const bt = String(baseItem.thought || '').trim();
+  const et = String(extraItem.thought || '').trim();
+  if (bb && eb && (eb.startsWith(bb) || bb.startsWith(eb))) return true;
+  if (!bb && bt && et && (et.startsWith(bt) || bt.startsWith(et))) return true;
+  return false;
+}
+
+function mergeAgentInPlace(target, incoming) {
+  const tb = String(target.body || '');
+  const ib = String(incoming.body || '');
+  const tt = String(target.thought || '');
+  const it = String(incoming.thought || '');
+  if (ib.length > tb.length) target.body = ib;
+  if (it.length > tt.length) target.thought = it;
+}
+
 function mergeTailItems(base, extra) {
   if (!Array.isArray(extra) || !extra.length) return base;
   if (!base.length) return extra.map((it) => ({ ...it }));
-  const merged = base.slice();
+  const merged = base.map((it) => ({ ...it }));
+  const existingToolIds = new Set();
   const extraToolsById = new Map();
   for (const p of extra) {
     if (p.type === 'tool' && p.toolCallId) extraToolsById.set(p.toolCallId, p);
   }
   for (const item of merged) {
-    if (item.type === 'tool' && item.toolCallId && extraToolsById.has(item.toolCallId)) {
-      const p = extraToolsById.get(item.toolCallId);
-      if (!isTerminalToolStatus(item.status) && isTerminalToolStatus(p.status)) {
-        item.status = p.status;
+    if (item.type === 'tool' && item.toolCallId) {
+      existingToolIds.add(item.toolCallId);
+      if (extraToolsById.has(item.toolCallId)) {
+        const p = extraToolsById.get(item.toolCallId);
+        if (!isTerminalToolStatus(item.status) && isTerminalToolStatus(p.status)) {
+          item.status = p.status;
+        }
+        if ((!item.detail || (p.detail && p.detail.length > item.detail.length)) && p.detail) item.detail = p.detail;
+        if (!item.rawObj && p.rawObj) item.rawObj = p.rawObj;
       }
-      if ((!item.detail || (p.detail && p.detail.length > item.detail.length)) && p.detail) item.detail = p.detail;
-      if (!item.rawObj && p.rawObj) item.rawObj = p.rawObj;
     }
   }
-  const mergedKeys = new Set(merged.map(itemMatchKey).filter(Boolean));
-  let anchorIdx = -1;
-  for (let i = extra.length - 1; i >= 0; i -= 1) {
-    const k = itemMatchKey(extra[i]);
-    if (k && mergedKeys.has(k)) {
-      anchorIdx = i;
-      break;
+  // Suffix alignment against the trailing window of `merged` avoids false matches on
+  // earlier repeated short messages like "ok" / "yes" / "continue".
+  const tailStart = Math.max(0, merged.length - 6);
+  let anchorExtraIdx = -1;
+  let anchorBaseIdx = -1;
+  for (let b = merged.length - 1; b >= tailStart; b -= 1) {
+    const bk = itemMatchKey(merged[b]);
+    for (let e = extra.length - 1; e >= 0; e -= 1) {
+      const ek = itemMatchKey(extra[e]);
+      if ((bk && bk === ek) || sameOrExtendedAgent(merged[b], extra[e])) {
+        anchorBaseIdx = b;
+        anchorExtraIdx = e;
+        break;
+      }
     }
+    if (anchorExtraIdx >= 0) break;
   }
-  if (anchorIdx >= 0 && anchorIdx < extra.length - 1) {
-    const tail = extra.slice(anchorIdx + 1);
-    for (const p of tail) {
-      const k = itemMatchKey(p);
-      if (k && mergedKeys.has(k)) continue;
-      merged.push({ ...p });
-      if (k) mergedKeys.add(k);
+  if (anchorExtraIdx >= 0) {
+    if (merged[anchorBaseIdx].type === 'agent' && extra[anchorExtraIdx].type === 'agent') {
+      mergeAgentInPlace(merged[anchorBaseIdx], extra[anchorExtraIdx]);
     }
-  } else if (anchorIdx === -1 && extra.length > merged.length) {
+    if (anchorExtraIdx < extra.length - 1) {
+      for (const p of extra.slice(anchorExtraIdx + 1)) {
+        if (p.type === 'tool' && p.toolCallId && existingToolIds.has(p.toolCallId)) continue;
+        merged.push({ ...p });
+        if (p.type === 'tool' && p.toolCallId) existingToolIds.add(p.toolCallId);
+      }
+    }
+  } else if (extra.length > merged.length) {
     for (const p of extra.slice(merged.length)) {
-      const k = itemMatchKey(p);
-      if (k && mergedKeys.has(k)) continue;
+      if (p.type === 'tool' && p.toolCallId && existingToolIds.has(p.toolCallId)) continue;
       merged.push({ ...p });
-      if (k) mergedKeys.add(k);
+      if (p.type === 'tool' && p.toolCallId) existingToolIds.add(p.toolCallId);
     }
   }
   return merged;
 }
 
-function reconcileSessionHistory(replayedItems, persistedHistory, cachedItems = []) {
+function appendLiveDeltaItems(base, deltas) {
+  if (!Array.isArray(deltas) || !deltas.length) return base;
+  const out = base.map((it) => ({ ...it }));
+  for (const d of deltas) {
+    if (!d) continue;
+    if (d.type === 'tool' && d.toolCallId) {
+      const existing = out.find((i) => i.type === 'tool' && i.toolCallId === d.toolCallId);
+      if (existing) {
+        if (d.title) existing.title = d.title;
+        if (d.kind) existing.kind = d.kind;
+        if (d.status) existing.status = d.status;
+        if (d.detail) existing.detail = d.detail;
+        if (d.rawObj) existing.rawObj = d.rawObj;
+      } else {
+        out.push({ ...d });
+      }
+    } else if (d.type === 'user') {
+      const last = out[out.length - 1];
+      if (!last || last.type !== 'user' || String(last.body || '').trim() !== String(d.body || '').trim()) {
+        out.push({ ...d });
+      }
+    } else if (d.type === 'agent') {
+      const last = out[out.length - 1];
+      if (last && last.type === 'agent') {
+        if (d.thought && !String(last.thought || '').endsWith(d.thought)) last.thought = (last.thought || '') + d.thought;
+        if (d.body && !String(last.body || '').endsWith(d.body)) last.body = (last.body || '') + d.body;
+      } else {
+        out.push({ ...d });
+      }
+    } else if (d.type === 'permission') {
+      if (!out.some((i) => i.type === 'permission' && i.requestId === d.requestId)) out.push({ ...d });
+    } else {
+      out.push({ ...d });
+    }
+  }
+  return out;
+}
+
+function reconcileSessionHistory(replayedItems, persistedHistory, cachedItems = [], shortCircuited = false, forceHasActiveTurn = false, sessionId = null) {
   const persistedRaw = (persistedHistory && Array.isArray(persistedHistory.items)) ? persistedHistory.items : [];
   const persistedItems = persistedRaw.map(persistedEventToTimelineItem).filter(Boolean);
-  const hasActiveTurn = Boolean(persistedHistory && persistedHistory.active_turn);
+  const hasActiveTurn = Boolean(forceHasActiveTurn || (persistedHistory && persistedHistory.active_turn));
 
   let merged;
-  if (replayedItems.length) {
+  if (shortCircuited) {
+    const base = persistedItems.length
+      ? mergeTailItems(persistedItems, cachedItems)
+      : cachedItems.map((it) => ({ ...it }));
+    merged = appendLiveDeltaItems(base, replayedItems);
+  } else if (replayedItems.length) {
     merged = replayedItems.slice();
     merged = mergeTailItems(merged, persistedItems);
     merged = mergeTailItems(merged, cachedItems);
-  } else if (cachedItems.length) {
-    merged = cachedItems.map((it) => ({ ...it }));
-    merged = mergeTailItems(merged, persistedItems);
+  } else if (persistedItems.length) {
+    merged = mergeTailItems(persistedItems, cachedItems);
   } else {
-    merged = persistedItems;
+    merged = cachedItems.map((it) => ({ ...it }));
+  }
+
+  const pendingPerms = sessionId && state.pendingPermissions.get(sessionId);
+  if (Array.isArray(pendingPerms) && pendingPerms.length) {
+    for (const p of pendingPerms) {
+      if (!p.resolved && !merged.some((i) => i.type === 'permission' && i.requestId === p.requestId)) {
+        merged.push(p);
+      }
+    }
   }
 
   if (!hasActiveTurn) {
@@ -180,6 +265,7 @@ async function selectSession(rawSession, persist = true) {
   ttsStop();
   if (pttState.active) stopPtt(true);
   const seq = ++state.loadSeq;
+  const ws = state.ws;
   state.sessionId = s.sessionId;
   if (typeof clearSessionBrowserNotification === 'function') clearSessionBrowserNotification(s.sessionId);
   if (s.cwd) state.cwd = s.cwd;
@@ -214,14 +300,16 @@ async function selectSession(rawSession, persist = true) {
       renderConfigOptions();
     }
     renderPlanBar();
-    renderTimeline(false);
+    renderTimeline(true);
     if (tl) {
       tl.classList.remove('is-loading');
       if (!cached.isPinnedToBottom) tl.scrollTop = cached.scrollTop;
     }
   } else {
     state.items = [];
+    state.planSteps = [];
     state.isPinnedToBottom = true;
+    renderPlanBar();
     if (tl) {
       tl.classList.remove('is-loading');
       tl.innerHTML = renderTimelineLoadingShimmer();
@@ -234,17 +322,22 @@ async function selectSession(rawSession, persist = true) {
   const historyPromise = apiGet(`/api/sessions/${encodeURIComponent(s.sessionId)}/history`).catch(() => null);
   let loadRes = null;
   if (!knownActiveTurn) {
+    state.loadingSessions.set(s.sessionId, (state.loadingSessions.get(s.sessionId) || 0) + 1);
     try {
       loadRes = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: DEFAULT_MCP });
     } catch (_) {
       // If the ACP agent cannot replay this session, fall back cleanly to persisted SQLite history.
+    } finally {
+      const rem = (state.loadingSessions.get(s.sessionId) || 1) - 1;
+      if (rem > 0) state.loadingSessions.set(s.sessionId, rem);
+      else state.loadingSessions.delete(s.sessionId);
     }
   } else {
     loadRes = { _redstartActiveTurn: true };
   }
-  if (seq !== state.loadSeq) return;
+  if (seq !== state.loadSeq || state.ws !== ws) return;
   const persisted = await historyPromise;
-  if (seq !== state.loadSeq) return;
+  if (seq !== state.loadSeq || state.ws !== ws) return;
 
   const replayed = state.replayBuffer || [];
   const replayedPlan = state.replayPlanSteps;
@@ -266,10 +359,7 @@ async function selectSession(rawSession, persist = true) {
     renderConfigOptions();
   }
   const activeTurn = (persisted && persisted.active_turn) || state.activeTurns.get(s.sessionId) || null;
-  const reconciledPersisted = activeTurn && persisted && !persisted.active_turn
-    ? { ...persisted, active_turn: activeTurn }
-    : persisted;
-  state.items = reconcileSessionHistory(replayed, reconciledPersisted, cachedItemsSnapshot);
+  state.items = reconcileSessionHistory(replayed, persisted, cachedItemsSnapshot, shortCircuited, Boolean(activeTurn), s.sessionId);
   let persistedPlan = null;
   if (persisted && persisted.plan_json) {
     try {
@@ -289,18 +379,26 @@ async function selectSession(rawSession, persist = true) {
     syncActiveTurns();
   }
   renderPlanBar();
-  renderTimeline(false);
+  renderTimeline(true);
   saveSessionCache();
   refreshInspector();
 }
 
 async function startNewSession(targetCwd) {
   saveCurrentDraft();
+  saveSessionCache();
+  const seq = ++state.loadSeq;
+  const ws = state.ws;
+  state.isReplaying = false;
+  state.replayBuffer = null;
+  state.replayPlanSteps = null;
+  state.replayConfigOptions = null;
   const nextCwd = (typeof targetCwd === 'string' && targetCwd.trim()) ? targetCwd.trim() : state.cwd;
   state.cwd = nextCwd;
   updateTopbarCwd();
   setLiveActivity(null);
   const res = await rpcCall('session/new', { cwd: state.cwd, mcpServers: DEFAULT_MCP });
+  if (seq !== state.loadSeq || state.ws !== ws) return;
   const newId = res.sessionId || res.id;
   state.sessionId = newId;
   state.items = [];
@@ -318,6 +416,6 @@ async function startNewSession(targetCwd) {
   upsertLocalSession(newId, { cwd: state.cwd, title: null }, true);
   persistClientState({ active_agent_id: state.activeAgentId, active_session_id: newId, active_cwd: state.cwd });
   await refreshSessions();
-  renderTimeline();
+  renderTimeline(true);
   refreshInspector();
 }

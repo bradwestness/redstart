@@ -12,11 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{delete, get, post};
 use futures_util::{SinkExt, StreamExt};
-use redstart_protocol::{
-    PairingUri, normalize_inbound_message, parse_session_info_update, parse_session_text_delta,
-    parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
-    try_handle_ping,
-};
+use redstart_protocol::{PairingUri, normalize_inbound_message, try_handle_ping};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -70,7 +66,6 @@ pub(crate) struct RouterState {
     db: Arc<OnceCell<ServerDb>>,
     pub(crate) scheduler: SchedulerHandle,
     pub(crate) prompt_queue: PromptQueueHandle,
-    last_indexed_seq: Arc<AtomicU64>,
 }
 
 impl RouterState {
@@ -115,22 +110,27 @@ struct UpsertScheduleRequest {
     enabled: Option<bool>,
 }
 
-/// Builds the Axum router serving WebSocket ACP upgrades, REST/MCP APIs, MASH Web UI, and `/pair`.
-pub fn build_router(state: AppState) -> Router {
+fn init_router_state(state: AppState) -> RouterState {
     let (phone_action_tx, _) = broadcast::channel::<String>(32);
     let db = Arc::new(OnceCell::new());
+    let indexer_tx = crate::indexer::spawn_indexer(Arc::clone(&db), phone_action_tx.clone());
+    state.registry.attach_indexer(&indexer_tx);
     let scheduler =
         SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
     let prompt_queue =
         PromptQueueHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
-    let router_state = RouterState {
+    RouterState {
         app: state,
         phone_action_tx,
         db,
         scheduler,
         prompt_queue,
-        last_indexed_seq: Arc::new(AtomicU64::new(0)),
-    };
+    }
+}
+
+/// Builds the Axum router serving WebSocket ACP upgrades, REST/MCP APIs, MASH Web UI, and `/pair`.
+pub fn build_router(state: AppState) -> Router {
+    let router_state = init_router_state(state);
     Router::new()
         .route("/", get(root_or_ws_handler))
         .route("/ws", get(ws_default_handler))
@@ -1058,8 +1058,6 @@ fn upgrade_for_agent(
 
     let phone_action_rx = state.phone_action_tx.subscribe();
     let connected_clients = state.app.connected_clients;
-    let db_cell = Arc::clone(&state.db);
-    let last_indexed_seq = Arc::clone(&state.last_indexed_seq);
 
     ws.on_upgrade(move |socket| {
         handle_socket(
@@ -1068,8 +1066,6 @@ fn upgrade_for_agent(
             connected_clients,
             replay_after,
             phone_action_rx,
-            db_cell,
-            last_indexed_seq,
         )
     })
     .into_response()
@@ -1187,6 +1183,10 @@ async fn replay_missed_events(
     let Some(after_seq) = replay_after else {
         return Some(0);
     };
+    let current_latest = agent.latest_seq();
+    if after_seq > current_latest {
+        return Some(0);
+    }
     let missed = agent.replay_since(after_seq);
     if missed.is_empty() {
         return Some(after_seq);
@@ -1212,8 +1212,6 @@ async fn handle_socket(
     connected_clients: Arc<AtomicUsize>,
     replay_after: Option<u64>,
     mut phone_action_rx: broadcast::Receiver<String>,
-    db_cell: Arc<OnceCell<ServerDb>>,
-    last_indexed_seq: Arc<AtomicU64>,
 ) {
     let (_counter_guard, active) = ClientCounterGuard::new(connected_clients);
     info!(
@@ -1270,11 +1268,6 @@ async fn handle_socket(
                             }
                             continue;
                         }
-                        let inbound_line_bg = line.clone();
-                        let db_cell_in = Arc::clone(&db_cell);
-                        tokio::spawn(async move {
-                            index_inbound_frame(&db_cell_in, &inbound_line_bg).await;
-                        });
                         if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
                             break;
@@ -1307,29 +1300,10 @@ async fn handle_socket(
             outbound = agent_rx.recv() => {
                 match outbound {
                     Ok(frame) => {
-                        if let Some(seq) = frame.seq {
-                            if seq <= replayed_up_to {
-                                continue;
-                            }
-                            // Deduplicate SQLite transcript & FTS5 indexing across connected clients
-                            // and run off the WebSocket send critical path.
-                            let prev = last_indexed_seq.fetch_max(seq, Ordering::Relaxed);
-                            if seq > prev {
-                                let db_cell_bg = Arc::clone(&db_cell);
-                                let line_bg = frame.line.clone();
-                                let agent_bg = agent.clone();
-                                tokio::spawn(async move {
-                                    index_outbound_frame(&db_cell_bg, &agent_bg, &line_bg, None).await;
-                                });
-                            }
-                        } else if frame.line.contains("\"stopReason\"") {
-                            let db_cell_bg = Arc::clone(&db_cell);
-                            let line_bg = frame.line.clone();
-                            let agent_bg = agent.clone();
-                            let finished_bg = frame.finished_session_id.clone();
-                            tokio::spawn(async move {
-                                index_outbound_frame(&db_cell_bg, &agent_bg, &line_bg, finished_bg.as_deref()).await;
-                            });
+                        if let Some(seq) = frame.seq
+                            && seq <= replayed_up_to
+                        {
+                            continue;
                         }
                         if ws_tx.send(Message::Text(frame.line.into())).await.is_err() {
                             break;
@@ -1369,188 +1343,6 @@ async fn handle_socket(
                 awaiting_pong = true;
             }
         }
-    }
-}
-
-async fn index_inbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, raw: &str) {
-    if !raw.contains("\"session/prompt\"") && !raw.contains("\"session/cancel\"") {
-        return;
-    }
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return;
-    };
-    let Some(method) = val.get("method").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(params) = val.get("params") else {
-        return;
-    };
-    let Some(sid) = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    else {
-        return;
-    };
-    let Some(db) = get_or_init_db(db_cell).await else {
-        return;
-    };
-    match method {
-        "session/prompt" => {
-            let mut text_parts = Vec::new();
-            let mut image_count = 0usize;
-            if let Some(blocks) = params.get("prompt").and_then(Value::as_array) {
-                for block in blocks {
-                    match block.get("type").and_then(Value::as_str) {
-                        Some("text") => {
-                            if let Some(t) = block.get("text").and_then(Value::as_str)
-                                && !t.trim().is_empty()
-                            {
-                                text_parts.push(t.to_owned());
-                            }
-                        }
-                        Some("image") => image_count += 1,
-                        Some("resource") => {
-                            if let Some(uri) = block
-                                .get("resource")
-                                .and_then(|r| r.get("uri"))
-                                .and_then(Value::as_str)
-                            {
-                                text_parts.push(format!("[Attached {uri}]"));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let body = if !text_parts.is_empty() {
-                text_parts.join("\n")
-            } else if image_count == 1 {
-                "[Image attached]".to_owned()
-            } else if image_count > 1 {
-                format!("[{image_count} images attached]")
-            } else {
-                String::new()
-            };
-            let _ = db.clear_plan_event(sid).await;
-            if !body.is_empty() {
-                let _ = db
-                    .append_session_message(sid, "user", "", &body, true)
-                    .await;
-                if body.trim().len() >= 4 {
-                    let _ = db.index_turn(sid, "You", &body).await;
-                }
-            }
-        }
-        "session/cancel" => {
-            let _ = db.finalize_in_progress_tools(sid, "cancelled").await;
-            let _ = db.finalize_plan_event(sid, "cancelled").await;
-        }
-        _ => {}
-    }
-}
-
-async fn index_outbound_frame(
-    db_cell: &Arc<OnceCell<ServerDb>>,
-    agent: &AgentHandle,
-    raw: &str,
-    finished_sid: Option<&str>,
-) {
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return;
-    };
-    let Some(db) = get_or_init_db(db_cell).await else {
-        return;
-    };
-    if let Some((sid, title)) = parse_session_info_update(&val) {
-        let _ = db.upsert_meta(&sid, None, None, Some(&title), None).await;
-        return;
-    }
-    if let Some(stop_reason) = parse_stop_reason(&val) {
-        let final_status = if stop_reason.eq_ignore_ascii_case("cancelled")
-            || stop_reason.eq_ignore_ascii_case("canceled")
-        {
-            "cancelled"
-        } else {
-            "completed"
-        };
-        let resolved_sid = val
-            .get("result")
-            .and_then(|r| r.get("sessionId"))
-            .and_then(Value::as_str)
-            .or(finished_sid);
-        if let Some(sid) = resolved_sid {
-            let _ = db.finalize_in_progress_tools(sid, final_status).await;
-            let _ = db.finalize_plan_event(sid, &stop_reason).await;
-        }
-        return;
-    }
-    let session_id = val
-        .get("params")
-        .and_then(|p| p.get("sessionId"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    // Skip re-persisting `session/load` replay frames so reloading a session never duplicates rows.
-    if !session_id.is_empty() && agent.is_loading_session(session_id) {
-        return;
-    }
-    if let Some((sid, text)) = parse_user_text_delta(&val) {
-        let _ = db
-            .append_session_message(&sid, "user", "", &text, true)
-            .await;
-        if text.trim().len() >= 4 {
-            let _ = db.index_turn(&sid, "You", &text).await;
-        }
-        return;
-    }
-    if let Some((sid, thought)) = parse_session_thought_delta(&val) {
-        let _ = db
-            .append_session_message(&sid, "agent", &thought, "", false)
-            .await;
-        return;
-    }
-    if let Some((sid, text)) = parse_session_text_delta(&val) {
-        let _ = db
-            .append_session_message(&sid, "agent", "", &text, false)
-            .await;
-        if text.trim().len() >= 4 {
-            let _ = db.index_turn(&sid, "Agent", &text).await;
-        }
-        return;
-    }
-    if let Some(tc) = parse_tool_call_update(&val) {
-        let update = val.get("params").and_then(|p| p.get("update"));
-        let raw_obj = update
-            .and_then(|u| u.get("rawInput").filter(|v| v.is_object()))
-            .or_else(|| update.and_then(|u| u.get("rawOutput").filter(|v| v.is_object())));
-        let raw_json = raw_obj.and_then(|v| serde_json::to_string(v).ok());
-        if let Some(obj) = raw_obj.and_then(Value::as_object)
-            && crate::plan_store::is_plan_payload(obj)
-            && let Some(ref raw_str) = raw_json
-        {
-            let _ = db.upsert_plan_event(&tc.session_id, raw_str).await;
-        }
-        let _ = db
-            .upsert_tool_event(
-                &tc.session_id,
-                &tc.tool_call_id,
-                Some(tc.title.as_str()),
-                tc.kind.as_deref(),
-                Some(tc.status.as_str()),
-                tc.detail.as_deref(),
-                raw_json.as_deref(),
-            )
-            .await;
-        return;
-    }
-    if val.get("method").and_then(Value::as_str) == Some("session/update")
-        && let Some(params) = val.get("params")
-        && let Some(sid) = params.get("sessionId").and_then(Value::as_str)
-        && let Some(update) = params.get("update")
-        && update.get("sessionUpdate").and_then(Value::as_str) == Some("plan")
-        && let Ok(raw_plan) = serde_json::to_string(update)
-    {
-        let _ = db.upsert_plan_event(sid, &raw_plan).await;
     }
 }
 

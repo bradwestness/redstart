@@ -20,7 +20,7 @@ fn now_millis() -> i64 {
 
 fn next_queue_id() -> String {
     let seq = QUEUE_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("q-{}-{seq}", now_millis())
+    format!("q-{}-{seq:010}", now_millis())
 }
 
 /// Creates the `queued_prompts` table and index if they do not exist yet.
@@ -164,7 +164,7 @@ pub async fn pop_next_queued_prompt(
     pool: &SqlitePool,
     session_id: &str,
 ) -> Result<Option<QueuedPromptRecord>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let row = sqlx::query(
         "SELECT id, session_id, agent_id, cwd, text, blocks_json, display_label, attachment_count, created_at
          FROM queued_prompts
@@ -188,7 +188,7 @@ pub async fn pop_next_queued_prompt(
 }
 
 pub async fn take_queued_prompt(pool: &SqlitePool, id: &str) -> Result<Option<QueuedPromptRecord>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let row = sqlx::query(
         "SELECT id, session_id, agent_id, cwd, text, blocks_json, display_label, attachment_count, created_at
          FROM queued_prompts WHERE id = ?1",
@@ -206,6 +206,28 @@ pub async fn take_queued_prompt(pool: &SqlitePool, id: &str) -> Result<Option<Qu
         .await?;
     tx.commit().await?;
     Ok(Some(rec))
+}
+
+/// Re-inserts a previously popped prompt preserving its original `id` and `created_at`
+/// so transient setup/busy failures never drop queued user prompts.
+pub async fn requeue_prompt(pool: &SqlitePool, rec: &QueuedPromptRecord) -> Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO queued_prompts
+            (id, session_id, agent_id, cwd, text, blocks_json, display_label, attachment_count, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .bind(&rec.id)
+    .bind(&rec.session_id)
+    .bind(&rec.agent_id)
+    .bind(&rec.cwd)
+    .bind(&rec.text)
+    .bind(&rec.blocks_json)
+    .bind(&rec.display_label)
+    .bind(rec.attachment_count)
+    .bind(rec.created_at)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -287,5 +309,13 @@ mod tests {
             list_queued_session_ids(db.pool()).await.expect("sids"),
             vec!["s2".to_owned()]
         );
+
+        // Requeue preserves original id and FIFO position ahead of newer items.
+        requeue_prompt(db.pool(), &popped).await.expect("requeue");
+        let after_requeue = list_queued_prompts(db.pool(), Some("s1"))
+            .await
+            .expect("list after requeue");
+        assert_eq!(after_requeue.len(), 1);
+        assert_eq!(after_requeue[0].id, popped.id);
     }
 }

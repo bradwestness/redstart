@@ -1,0 +1,246 @@
+use redstart_protocol::{
+    McpServerSpec, format_rpc_error, parse_available_commands, parse_config_options,
+    parse_context_usage, parse_permission_request, parse_plan_update, parse_session_info_update,
+    parse_session_text_delta, parse_session_thought_delta, parse_stop_reason,
+    parse_tool_call_update, parse_user_text_delta,
+};
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tracing::{debug, warn};
+
+use crate::{
+    ConfigOptionChoice, ConfigOptionInfo, EventEnvelope, MAX_FFI_ERROR_CHARS,
+    MAX_FFI_RAW_NOTIFICATION_CHARS, McpServerConfig, PendingMap, PermissionOption, PlanStep,
+    RedstartEvent, SlashCommandInfo, UserQuestionInfo, UserQuestionOptionInfo, truncate_chars,
+};
+
+pub(crate) fn handle_inbound_frame(
+    raw: &str,
+    my_epoch: u64,
+    pending: &PendingMap,
+    event_tx: &mpsc::UnboundedSender<EventEnvelope>,
+) {
+    let emit = |ev: RedstartEvent| {
+        let _ = event_tx.send((Some(my_epoch), ev));
+    };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        warn!("Received non-JSON frame from Redstart server");
+        emit(RedstartEvent::ProtocolError {
+            message: format!(
+                "invalid JSON frame: {}",
+                truncate_chars(raw, MAX_FFI_ERROR_CHARS)
+            ),
+        });
+        return;
+    };
+
+    if value.get("method").is_none() && value.get("id").is_some_and(|v| !v.is_null()) {
+        handle_response_frame(value, pending, &emit);
+        return;
+    }
+
+    // Top-level JSON-RPC error with null/missing `id` (e.g., parse errors).
+    if value.get("method").is_none()
+        && let Some(err) = value.get("error").filter(|e| !e.is_null())
+    {
+        emit(RedstartEvent::ProtocolError {
+            message: format_rpc_error(err),
+        });
+        return;
+    }
+
+    handle_notification_frame(raw, &value, &emit);
+}
+
+fn handle_response_frame(value: Value, pending: &PendingMap, emit: &impl Fn(RedstartEvent)) {
+    if let Some(id) = value.get("id").and_then(Value::as_u64)
+        && let Some(tx) = pending.lock().ok().and_then(|mut guard| guard.remove(&id))
+    {
+        let _ = tx.send(Ok(value));
+        return;
+    }
+    if let Some(usage) = parse_context_usage(&value) {
+        emit(RedstartEvent::UsageUpdated {
+            used_tokens: usage.used_tokens,
+            max_tokens: usage.max_tokens,
+        });
+    }
+    if let Some(stop_reason) = parse_stop_reason(&value) {
+        let session_id = value
+            .get("result")
+            .and_then(|r| r.get("sessionId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        emit(RedstartEvent::TurnFinished {
+            session_id,
+            stop_reason: Some(stop_reason),
+        });
+    } else {
+        debug!(id = ?value.get("id"), "Received response for unmatched request id");
+    }
+}
+
+fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEvent)) {
+    if let Some(prompt) = parse_permission_request(value) {
+        emit(permission_prompt_to_event(prompt));
+    } else if let Some((session_id, text)) = parse_session_text_delta(value) {
+        emit(RedstartEvent::TextDelta { session_id, text });
+    } else if let Some((session_id, text)) = parse_user_text_delta(value) {
+        emit(RedstartEvent::UserTextDelta { session_id, text });
+    } else if let Some((session_id, text)) = parse_session_thought_delta(value) {
+        emit(RedstartEvent::ThoughtDelta { session_id, text });
+    } else if let Some(tool) = parse_tool_call_update(value) {
+        emit(RedstartEvent::ToolCall {
+            session_id: tool.session_id,
+            tool_call_id: tool.tool_call_id,
+            title: tool.title,
+            kind: tool.kind,
+            status: tool.status,
+            detail: tool.detail,
+        });
+    } else if let Some((session_id, entries)) = parse_plan_update(value) {
+        emit(RedstartEvent::PlanUpdate {
+            session_id,
+            steps: entries
+                .into_iter()
+                .map(|e| PlanStep {
+                    content: e.content,
+                    status: e.status,
+                })
+                .collect(),
+        });
+    } else if let Some((session_id, commands)) = parse_available_commands(value) {
+        emit(RedstartEvent::AvailableCommands {
+            session_id,
+            commands: commands
+                .into_iter()
+                .map(|c| SlashCommandInfo {
+                    name: c.name,
+                    description: c.description,
+                })
+                .collect(),
+        });
+    } else if let Some((session_id, title)) = parse_session_info_update(value) {
+        emit(RedstartEvent::SessionInfoUpdated { session_id, title });
+    } else if let Some(usage) = parse_context_usage(value) {
+        emit(RedstartEvent::UsageUpdated {
+            used_tokens: usage.used_tokens,
+            max_tokens: usage.max_tokens,
+        });
+    } else {
+        let opts = map_config_options(value);
+        if opts.is_empty() {
+            emit(RedstartEvent::RawNotification {
+                json: truncate_chars(raw, MAX_FFI_RAW_NOTIFICATION_CHARS),
+            });
+        } else {
+            emit(RedstartEvent::ConfigOptionsUpdated { options: opts });
+        }
+    }
+}
+
+pub(crate) fn map_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerSpec> {
+    servers
+        .iter()
+        .map(|s| McpServerSpec {
+            name: s.name.clone(),
+            url: s.url.clone(),
+        })
+        .collect()
+}
+
+pub(crate) fn map_config_options(payload: &Value) -> Vec<ConfigOptionInfo> {
+    parse_config_options(payload)
+        .into_iter()
+        .map(|o| ConfigOptionInfo {
+            id: o.id,
+            name: o.name,
+            category: o.category,
+            current_value: o.current_value,
+            options: o
+                .options
+                .into_iter()
+                .map(|c| ConfigOptionChoice {
+                    value: c.value,
+                    name: c.name,
+                    description: c.description,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn permission_prompt_to_event(prompt: redstart_protocol::PermissionPrompt) -> RedstartEvent {
+    RedstartEvent::PermissionRequest {
+        request_id: prompt.request_id,
+        session_id: prompt.session_id,
+        title: prompt.title,
+        options: prompt
+            .options
+            .into_iter()
+            .map(|o| PermissionOption {
+                option_id: o.option_id,
+                name: o.name,
+                kind: o.kind,
+            })
+            .collect(),
+        questions: prompt
+            .questions
+            .into_iter()
+            .map(|q| UserQuestionInfo {
+                question: q.question,
+                header: q.header,
+                options: q
+                    .options
+                    .into_iter()
+                    .map(|o| UserQuestionOptionInfo {
+                        label: o.label,
+                        description: o.description,
+                    })
+                    .collect(),
+                multi_select: q.multi_select,
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn unmatched_string_id_responses_emit_turn_finished_and_no_protocol_error() {
+        let pending: PendingMap = Arc::new(StdMutex::new(HashMap::new()));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        // Host-queued prompt completion with string id emits TurnFinished cleanly.
+        handle_inbound_frame(
+            r#"{"jsonrpc":"2.0","id":"qprompt-1-0","result":{"stopReason":"end_turn","sessionId":"s-1"}}"#,
+            1,
+            &pending,
+            &tx,
+        );
+        let (ep, ev) = rx.try_recv().expect("turn finished event");
+        assert_eq!(ep, Some(1));
+        assert!(matches!(
+            ev,
+            RedstartEvent::TurnFinished { session_id, stop_reason }
+                if session_id == "s-1" && stop_reason.as_deref() == Some("end_turn")
+        ));
+
+        // Host-queued or background string-id JSON-RPC error MUST NOT emit spurious ProtocolError.
+        handle_inbound_frame(
+            r#"{"jsonrpc":"2.0","id":"qprompt-1-1","error":{"code":-32000,"message":"busy"}}"#,
+            1,
+            &pending,
+            &tx,
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}

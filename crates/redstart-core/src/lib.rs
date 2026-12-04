@@ -1,3 +1,5 @@
+mod inbound;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Once};
@@ -5,15 +7,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
-    McpServerSpec, PairingUri, PromptAudio, PromptImage, PromptResource, build_cancel_notification,
+    PairingUri, PromptAudio, PromptImage, PromptResource, build_cancel_notification,
     build_close_session_request, build_fork_session_request, build_initialize_request,
     build_list_sessions_request, build_permission_response, build_permission_response_with_answers,
     build_ping_request, build_prompt_request_full, build_resume_session_request,
     build_session_lifecycle_request, build_set_config_option_request, format_rpc_error,
-    parse_agent_capabilities, parse_agent_info, parse_available_commands, parse_config_options,
-    parse_context_usage, parse_permission_request, parse_plan_update, parse_session_info_update,
-    parse_session_list, parse_session_text_delta, parse_session_thought_delta, parse_stop_reason,
-    parse_tool_call_update, parse_user_text_delta,
+    parse_agent_capabilities, parse_agent_info, parse_context_usage, parse_session_list,
+    parse_stop_reason,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -23,13 +23,14 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tracing::{debug, warn};
+
+use crate::inbound::{handle_inbound_frame, map_config_options, map_mcp_servers};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024;
-const MAX_FFI_ERROR_CHARS: usize = 4096;
-const MAX_FFI_RAW_NOTIFICATION_CHARS: usize = 65_536;
+pub(crate) const MAX_FFI_ERROR_CHARS: usize = 4096;
+pub(crate) const MAX_FFI_RAW_NOTIFICATION_CHARS: usize = 65_536;
 
 uniffi::setup_scaffolding!();
 
@@ -275,7 +276,8 @@ pub trait RedstartEventListener: Send + Sync {
     fn on_event(&self, event: RedstartEvent);
 }
 
-type PendingMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, RedstartError>>>>>;
+pub(crate) type PendingMap =
+    Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, RedstartError>>>>>;
 
 struct ActiveConnection {
     epoch: u64,
@@ -351,7 +353,7 @@ fn is_loopback_ws_url(url: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_owned()
     } else {
@@ -369,6 +371,8 @@ fn ensure_rustls_provider() {
     });
 }
 
+pub(crate) type EventEnvelope = (Option<u64>, RedstartEvent);
+
 /// Stateful ACP WebSocket client exposed to Android via `UniFFI`.
 #[derive(uniffi::Object)]
 pub struct RedstartClient {
@@ -378,6 +382,8 @@ pub struct RedstartClient {
     next_id: AtomicU64,
     epoch: Arc<AtomicU64>,
     conn: Arc<Mutex<Option<ActiveConnection>>>,
+    event_tx: mpsc::UnboundedSender<EventEnvelope>,
+    event_rx: StdMutex<Option<mpsc::UnboundedReceiver<EventEnvelope>>>,
 }
 
 impl Drop for RedstartClient {
@@ -402,6 +408,7 @@ impl RedstartClient {
         token: Option<String>,
         listener: Box<dyn RedstartEventListener>,
     ) -> Arc<Self> {
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             url,
             token,
@@ -409,6 +416,8 @@ impl RedstartClient {
             next_id: AtomicU64::new(random_initial_rpc_id()),
             epoch: Arc::new(AtomicU64::new(0)),
             conn: Arc::new(Mutex::new(None)),
+            event_tx,
+            event_rx: StdMutex::new(Some(event_rx)),
         })
     }
 
@@ -416,20 +425,22 @@ impl RedstartClient {
     #[allow(clippy::too_many_lines)]
     pub async fn connect(&self) -> Result<(), RedstartError> {
         ensure_rustls_provider();
+        self.ensure_dispatcher();
         let my_epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        self.listener.on_event(RedstartEvent::ConnectionChanged {
-            state: ConnectionState::Connecting,
-        });
+        if let Some(prev) = self.conn.lock().await.take() {
+            drain_pending(&prev.pending);
+            prev.task.abort();
+        }
+        self.emit(
+            Some(my_epoch),
+            RedstartEvent::ConnectionChanged {
+                state: ConnectionState::Connecting,
+            },
+        );
 
         let mut request = self.url.as_str().into_client_request().map_err(|err| {
             let reason = err.to_string();
-            if self.epoch.load(Ordering::SeqCst) == my_epoch {
-                self.listener.on_event(RedstartEvent::ConnectionChanged {
-                    state: ConnectionState::Error {
-                        message: reason.clone(),
-                    },
-                });
-            }
+            self.emit_conn_error(my_epoch, &reason);
             RedstartError::InvalidUrl { reason }
         })?;
 
@@ -441,24 +452,12 @@ impl RedstartClient {
                 let reason =
                     "refusing to send bearer token over unencrypted ws:// to a non-loopback host; use wss://"
                         .to_owned();
-                if self.epoch.load(Ordering::SeqCst) == my_epoch {
-                    self.listener.on_event(RedstartEvent::ConnectionChanged {
-                        state: ConnectionState::Error {
-                            message: reason.clone(),
-                        },
-                    });
-                }
+                self.emit_conn_error(my_epoch, &reason);
                 return Err(RedstartError::InvalidUrl { reason });
             }
             let header_val = HeaderValue::from_str(&format!("Bearer {tok}")).map_err(|err| {
                 let reason = format!("invalid token header: {err}");
-                if self.epoch.load(Ordering::SeqCst) == my_epoch {
-                    self.listener.on_event(RedstartEvent::ConnectionChanged {
-                        state: ConnectionState::Error {
-                            message: reason.clone(),
-                        },
-                    });
-                }
+                self.emit_conn_error(my_epoch, &reason);
                 RedstartError::InvalidUrl { reason }
             })?;
             request.headers_mut().insert("Authorization", header_val);
@@ -478,13 +477,7 @@ impl RedstartClient {
             Ok(Ok(pair)) => pair,
             Ok(Err(err)) => {
                 let msg = err.to_string();
-                if self.epoch.load(Ordering::SeqCst) == my_epoch {
-                    self.listener.on_event(RedstartEvent::ConnectionChanged {
-                        state: ConnectionState::Error {
-                            message: msg.clone(),
-                        },
-                    });
-                }
+                self.emit_conn_error(my_epoch, &msg);
                 return Err(RedstartError::ConnectionFailed { reason: msg });
             }
             Err(_) => {
@@ -492,13 +485,7 @@ impl RedstartClient {
                     "connection timed out after {} seconds",
                     CONNECT_TIMEOUT.as_secs()
                 );
-                if self.epoch.load(Ordering::SeqCst) == my_epoch {
-                    self.listener.on_event(RedstartEvent::ConnectionChanged {
-                        state: ConnectionState::Error {
-                            message: msg.clone(),
-                        },
-                    });
-                }
+                self.emit_conn_error(my_epoch, &msg);
                 return Err(RedstartError::ConnectionFailed { reason: msg });
             }
         };
@@ -514,16 +501,7 @@ impl RedstartClient {
         let pending: PendingMap = Arc::new(StdMutex::new(HashMap::new()));
         let (start_tx, start_rx) = oneshot::channel::<()>();
 
-        // Dedicated FIFO event dispatcher decouples FFI callbacks from the WebSocket pump so a
-        // slow or re-entrant listener can never deadlock `ws_rx`/`outbound_rx`.
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<RedstartEvent>();
-        let dispatch_listener = Arc::clone(&self.listener);
-        tokio::spawn(async move {
-            while let Some(event) = event_rx.recv().await {
-                dispatch_listener.on_event(event);
-            }
-        });
-
+        let event_tx = self.event_tx.clone();
         let pending_reader = Arc::clone(&pending);
         let conn_ref = Arc::clone(&self.conn);
         let epoch_ref = Arc::clone(&self.epoch);
@@ -553,7 +531,7 @@ impl RedstartClient {
                     maybe_in = ws_rx.next() => {
                         match maybe_in {
                             Some(Ok(Message::Text(text))) => {
-                                handle_inbound_frame(text.as_str(), &pending_reader, &event_tx);
+                                handle_inbound_frame(text.as_str(), my_epoch, &pending_reader, &event_tx);
                             }
                             Some(Ok(Message::Ping(payload))) => {
                                 if let Err(err) = ws_tx.send(Message::Pong(payload)).await {
@@ -584,13 +562,19 @@ impl RedstartClient {
                 }
                 drop(guard);
                 if let Some(message) = ws_error {
-                    let _ = event_tx.send(RedstartEvent::ConnectionChanged {
-                        state: ConnectionState::Error { message },
-                    });
+                    let _ = event_tx.send((
+                        Some(my_epoch),
+                        RedstartEvent::ConnectionChanged {
+                            state: ConnectionState::Error { message },
+                        },
+                    ));
                 }
-                let _ = event_tx.send(RedstartEvent::ConnectionChanged {
-                    state: ConnectionState::Disconnected,
-                });
+                let _ = event_tx.send((
+                    Some(my_epoch),
+                    RedstartEvent::ConnectionChanged {
+                        state: ConnectionState::Disconnected,
+                    },
+                ));
             }
         });
 
@@ -613,9 +597,12 @@ impl RedstartClient {
             prev.task.abort();
         }
 
-        self.listener.on_event(RedstartEvent::ConnectionChanged {
-            state: ConnectionState::Connected,
-        });
+        self.emit(
+            Some(my_epoch),
+            RedstartEvent::ConnectionChanged {
+                state: ConnectionState::Connected,
+            },
+        );
         let _ = start_tx.send(());
 
         Ok(())
@@ -623,31 +610,39 @@ impl RedstartClient {
 
     /// Disconnects the active WebSocket connection (leaving the remote ACP agent running).
     pub async fn disconnect(&self) {
-        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.ensure_dispatcher();
+        let my_epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         let prev = self.conn.lock().await.take();
         if let Some(active) = prev {
             drain_pending(&active.pending);
             active.task.abort();
         }
-        self.listener.on_event(RedstartEvent::ConnectionChanged {
-            state: ConnectionState::Disconnected,
-        });
+        self.emit(
+            Some(my_epoch),
+            RedstartEvent::ConnectionChanged {
+                state: ConnectionState::Disconnected,
+            },
+        );
     }
 
     /// Performs the ACP `initialize` handshake and returns the raw JSON response.
     pub async fn initialize(&self) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = build_initialize_request(id, "redstart-android", env!("CARGO_PKG_VERSION"));
-        let resp = self.call_rpc(id, req).await?;
+        let (resp, ep) = self.call_rpc(id, req).await?;
         if let Some(info) = parse_agent_info(&resp) {
-            self.listener.on_event(RedstartEvent::AgentInitialized {
-                name: info.name,
-                version: info.version,
-            });
+            self.emit(
+                Some(ep),
+                RedstartEvent::AgentInitialized {
+                    name: info.name,
+                    version: info.version,
+                },
+            );
         }
         let caps = parse_agent_capabilities(&resp);
-        self.listener
-            .on_event(RedstartEvent::AgentCapabilitiesUpdated {
+        self.emit(
+            Some(ep),
+            RedstartEvent::AgentCapabilitiesUpdated {
                 capabilities: AgentCapabilitiesInfo {
                     load_session: caps.load_session,
                     list_sessions: caps.list_sessions,
@@ -658,7 +653,8 @@ impl RedstartClient {
                     audio_prompt: caps.audio_prompt,
                     embedded_context: caps.embedded_context,
                 },
-            });
+            },
+        );
         Ok(resp.to_string())
     }
 
@@ -672,14 +668,14 @@ impl RedstartClient {
     /// Lists available sessions from the ACP server as raw JSON.
     pub async fn list_sessions(&self) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let resp = self.call_rpc(id, build_list_sessions_request(id)).await?;
+        let (resp, _) = self.call_rpc(id, build_list_sessions_request(id)).await?;
         Ok(resp.to_string())
     }
 
     /// Lists available sessions parsed into typed `SessionInfo` records.
     pub async fn list_sessions_parsed(&self) -> Result<Vec<SessionInfo>, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let resp = self.call_rpc(id, build_list_sessions_request(id)).await?;
+        let (resp, _) = self.call_rpc(id, build_list_sessions_request(id)).await?;
         Ok(parse_session_list(&resp)
             .into_iter()
             .map(|s| SessionInfo {
@@ -714,7 +710,7 @@ impl RedstartClient {
     ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
-        let resp = self
+        let (resp, ep) = self
             .call_rpc(
                 id,
                 build_session_lifecycle_request(
@@ -729,8 +725,10 @@ impl RedstartClient {
             .await?;
         let opts = map_config_options(&resp);
         if !opts.is_empty() {
-            self.listener
-                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+            self.emit(
+                Some(ep),
+                RedstartEvent::ConfigOptionsUpdated { options: opts },
+            );
         }
         resp.get("result")
             .and_then(|r| r.get("sessionId"))
@@ -775,7 +773,7 @@ impl RedstartClient {
     ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
-        let resp = self
+        let (resp, ep) = self
             .call_rpc(
                 id,
                 build_session_lifecycle_request(
@@ -790,8 +788,10 @@ impl RedstartClient {
             .await?;
         let opts = map_config_options(&resp);
         if !opts.is_empty() {
-            self.listener
-                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+            self.emit(
+                Some(ep),
+                RedstartEvent::ConfigOptionsUpdated { options: opts },
+            );
         }
         Ok(resp.to_string())
     }
@@ -806,7 +806,7 @@ impl RedstartClient {
     ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
-        let resp = self
+        let (resp, ep) = self
             .call_rpc(
                 id,
                 build_resume_session_request(id, &session_id, &cwd, &additional_dirs, &mapped_mcp),
@@ -814,8 +814,10 @@ impl RedstartClient {
             .await?;
         let opts = map_config_options(&resp);
         if !opts.is_empty() {
-            self.listener
-                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+            self.emit(
+                Some(ep),
+                RedstartEvent::ConfigOptionsUpdated { options: opts },
+            );
         }
         Ok(resp.to_string())
     }
@@ -830,7 +832,7 @@ impl RedstartClient {
     ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
-        let resp = self
+        let (resp, ep) = self
             .call_rpc(
                 id,
                 build_fork_session_request(id, &session_id, &cwd, &additional_dirs, &mapped_mcp),
@@ -838,8 +840,10 @@ impl RedstartClient {
             .await?;
         let opts = map_config_options(&resp);
         if !opts.is_empty() {
-            self.listener
-                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+            self.emit(
+                Some(ep),
+                RedstartEvent::ConfigOptionsUpdated { options: opts },
+            );
         }
         resp.get("result")
             .and_then(|r| r.get("sessionId"))
@@ -870,7 +874,7 @@ impl RedstartClient {
         value: String,
     ) -> Result<(), RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let resp = self
+        let (resp, ep) = self
             .call_rpc(
                 id,
                 build_set_config_option_request(id, &session_id, &config_id, &value),
@@ -878,8 +882,10 @@ impl RedstartClient {
             .await?;
         let opts = map_config_options(&resp);
         if !opts.is_empty() {
-            self.listener
-                .on_event(RedstartEvent::ConfigOptionsUpdated { options: opts });
+            self.emit(
+                Some(ep),
+                RedstartEvent::ConfigOptionsUpdated { options: opts },
+            );
         }
         Ok(())
     }
@@ -938,7 +944,7 @@ impl RedstartClient {
                 text: r.text,
             })
             .collect();
-        let resp = self
+        let (resp, ep) = self
             .call_rpc(
                 id,
                 build_prompt_request_full(
@@ -952,15 +958,21 @@ impl RedstartClient {
             )
             .await?;
         if let Some(usage) = parse_context_usage(&resp) {
-            self.listener.on_event(RedstartEvent::UsageUpdated {
-                used_tokens: usage.used_tokens,
-                max_tokens: usage.max_tokens,
-            });
+            self.emit(
+                Some(ep),
+                RedstartEvent::UsageUpdated {
+                    used_tokens: usage.used_tokens,
+                    max_tokens: usage.max_tokens,
+                },
+            );
         }
-        self.listener.on_event(RedstartEvent::TurnFinished {
-            session_id,
-            stop_reason: parse_stop_reason(&resp),
-        });
+        self.emit(
+            Some(ep),
+            RedstartEvent::TurnFinished {
+                session_id,
+                stop_reason: parse_stop_reason(&resp),
+            },
+        );
         Ok(resp.to_string())
     }
 
@@ -996,6 +1008,38 @@ impl RedstartClient {
 }
 
 impl RedstartClient {
+    fn ensure_dispatcher(&self) {
+        let rx = self.event_rx.lock().ok().and_then(|mut g| g.take());
+        let Some(mut rx) = rx else {
+            return;
+        };
+        let listener = Arc::clone(&self.listener);
+        let epoch_ref = Arc::clone(&self.epoch);
+        tokio::spawn(async move {
+            while let Some((ev_epoch, event)) = rx.recv().await {
+                if ev_epoch.is_some_and(|ep| epoch_ref.load(Ordering::SeqCst) != ep) {
+                    continue;
+                }
+                listener.on_event(event);
+            }
+        });
+    }
+
+    fn emit(&self, ev_epoch: Option<u64>, event: RedstartEvent) {
+        let _ = self.event_tx.send((ev_epoch, event));
+    }
+
+    fn emit_conn_error(&self, ep: u64, msg: &str) {
+        self.emit(
+            Some(ep),
+            RedstartEvent::ConnectionChanged {
+                state: ConnectionState::Error {
+                    message: msg.to_owned(),
+                },
+            },
+        );
+    }
+
     async fn send_raw(&self, payload: String) -> Result<(), RedstartError> {
         let outbound_tx = {
             let guard = self.conn.lock().await;
@@ -1011,11 +1055,15 @@ impl RedstartClient {
             .map_err(|_| RedstartError::NotConnected)
     }
 
-    async fn call_rpc(&self, id: u64, payload: String) -> Result<Value, RedstartError> {
-        let (outbound_tx, pending) = {
+    async fn call_rpc(&self, id: u64, payload: String) -> Result<(Value, u64), RedstartError> {
+        let (outbound_tx, pending, ep) = {
             let guard = self.conn.lock().await;
             let active = guard.as_ref().ok_or(RedstartError::NotConnected)?;
-            (active.outbound_tx.clone(), Arc::clone(&active.pending))
+            (
+                active.outbound_tx.clone(),
+                Arc::clone(&active.pending),
+                active.epoch,
+            )
         };
 
         let (resp_tx, resp_rx) = oneshot::channel();
@@ -1040,172 +1088,6 @@ impl RedstartClient {
                 reason: format_rpc_error(err),
             });
         }
-        Ok(value)
-    }
-}
-
-fn handle_inbound_frame(
-    raw: &str,
-    pending: &PendingMap,
-    event_tx: &mpsc::UnboundedSender<RedstartEvent>,
-) {
-    let Ok(value) = serde_json::from_str::<Value>(raw) else {
-        warn!("Received non-JSON frame from Redstart server");
-        let _ = event_tx.send(RedstartEvent::ProtocolError {
-            message: format!(
-                "invalid JSON frame: {}",
-                truncate_chars(raw, MAX_FFI_ERROR_CHARS)
-            ),
-        });
-        return;
-    };
-
-    // JSON-RPC response (has numeric `id` and no `method`).
-    if value.get("method").is_none()
-        && let Some(id) = value.get("id").and_then(Value::as_u64)
-    {
-        let tx = pending.lock().ok().and_then(|mut guard| guard.remove(&id));
-        if let Some(tx) = tx {
-            let _ = tx.send(Ok(value));
-        } else {
-            debug!(id, "Received response for unknown request id");
-        }
-        return;
-    }
-
-    // Top-level JSON-RPC error without a matched numeric `id` (e.g., `"id": null` parse errors).
-    if value.get("method").is_none()
-        && let Some(err) = value.get("error").filter(|e| !e.is_null())
-    {
-        let _ = event_tx.send(RedstartEvent::ProtocolError {
-            message: format_rpc_error(err),
-        });
-        return;
-    }
-
-    // Inbound agent-to-client permission request.
-    if let Some(prompt) = parse_permission_request(&value) {
-        let _ = event_tx.send(permission_prompt_to_event(prompt));
-        return;
-    }
-
-    if let Some((session_id, text)) = parse_session_text_delta(&value) {
-        let _ = event_tx.send(RedstartEvent::TextDelta { session_id, text });
-    } else if let Some((session_id, text)) = parse_user_text_delta(&value) {
-        let _ = event_tx.send(RedstartEvent::UserTextDelta { session_id, text });
-    } else if let Some((session_id, text)) = parse_session_thought_delta(&value) {
-        let _ = event_tx.send(RedstartEvent::ThoughtDelta { session_id, text });
-    } else if let Some(tool) = parse_tool_call_update(&value) {
-        let _ = event_tx.send(RedstartEvent::ToolCall {
-            session_id: tool.session_id,
-            tool_call_id: tool.tool_call_id,
-            title: tool.title,
-            kind: tool.kind,
-            status: tool.status,
-            detail: tool.detail,
-        });
-    } else if let Some((session_id, entries)) = parse_plan_update(&value) {
-        let _ = event_tx.send(RedstartEvent::PlanUpdate {
-            session_id,
-            steps: entries
-                .into_iter()
-                .map(|e| PlanStep {
-                    content: e.content,
-                    status: e.status,
-                })
-                .collect(),
-        });
-    } else if let Some((session_id, commands)) = parse_available_commands(&value) {
-        let _ = event_tx.send(RedstartEvent::AvailableCommands {
-            session_id,
-            commands: commands
-                .into_iter()
-                .map(|c| SlashCommandInfo {
-                    name: c.name,
-                    description: c.description,
-                })
-                .collect(),
-        });
-    } else if let Some((session_id, title)) = parse_session_info_update(&value) {
-        let _ = event_tx.send(RedstartEvent::SessionInfoUpdated { session_id, title });
-    } else if let Some(usage) = parse_context_usage(&value) {
-        let _ = event_tx.send(RedstartEvent::UsageUpdated {
-            used_tokens: usage.used_tokens,
-            max_tokens: usage.max_tokens,
-        });
-    } else {
-        let opts = map_config_options(&value);
-        if opts.is_empty() {
-            let _ = event_tx.send(RedstartEvent::RawNotification {
-                json: truncate_chars(raw, MAX_FFI_RAW_NOTIFICATION_CHARS),
-            });
-        } else {
-            let _ = event_tx.send(RedstartEvent::ConfigOptionsUpdated { options: opts });
-        }
-    }
-}
-
-fn map_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerSpec> {
-    servers
-        .iter()
-        .map(|s| McpServerSpec {
-            name: s.name.clone(),
-            url: s.url.clone(),
-        })
-        .collect()
-}
-
-fn map_config_options(payload: &Value) -> Vec<ConfigOptionInfo> {
-    parse_config_options(payload)
-        .into_iter()
-        .map(|o| ConfigOptionInfo {
-            id: o.id,
-            name: o.name,
-            category: o.category,
-            current_value: o.current_value,
-            options: o
-                .options
-                .into_iter()
-                .map(|c| ConfigOptionChoice {
-                    value: c.value,
-                    name: c.name,
-                    description: c.description,
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-fn permission_prompt_to_event(prompt: redstart_protocol::PermissionPrompt) -> RedstartEvent {
-    RedstartEvent::PermissionRequest {
-        request_id: prompt.request_id,
-        session_id: prompt.session_id,
-        title: prompt.title,
-        options: prompt
-            .options
-            .into_iter()
-            .map(|o| PermissionOption {
-                option_id: o.option_id,
-                name: o.name,
-                kind: o.kind,
-            })
-            .collect(),
-        questions: prompt
-            .questions
-            .into_iter()
-            .map(|q| UserQuestionInfo {
-                question: q.question,
-                header: q.header,
-                options: q
-                    .options
-                    .into_iter()
-                    .map(|o| UserQuestionOptionInfo {
-                        label: o.label,
-                        description: o.description,
-                    })
-                    .collect(),
-                multi_select: q.multi_select,
-            })
-            .collect(),
+        Ok((value, ep))
     }
 }

@@ -1375,13 +1375,20 @@ fun RedstartApp(
                         if (totalRowCount <= 0 || !listState.canScrollForward) {
                             true
                         } else {
-                            val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                            lastVisibleIdx < 0 || lastVisibleIdx >= totalRowCount - 2
+                            val info = listState.layoutInfo
+                            val lastVisible = info.visibleItemsInfo.lastOrNull()
+                            if (lastVisible == null) {
+                                true
+                            } else if (lastVisible.index < totalRowCount - 1) {
+                                false
+                            } else {
+                                (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 96
+                            }
                         }
                     }
                 }
                 var unseenUpdates by remember(state.sessionRenderRevision) { mutableIntStateOf(0) }
-                var prevItemCount by remember(state.sessionRenderRevision) { mutableIntStateOf(visibleItems.size) }
+                var prevItemCount by remember(state.sessionRenderRevision) { mutableIntStateOf(state.items.size) }
 
                 LaunchedEffect(isNearBottom) {
                     if (isNearBottom) unseenUpdates = 0
@@ -1390,22 +1397,26 @@ fun RedstartApp(
                 // Instant jump to bottom whenever a session finishes loading/restoring (no fast-scroll blur).
                 LaunchedEffect(state.sessionRenderRevision) {
                     unseenUpdates = 0
-                    prevItemCount = visibleItems.size
+                    prevItemCount = state.items.size
                     if (totalRowCount > 0) {
-                        listState.scrollToItem(totalRowCount - 1)
+                        listState.scrollToItem(totalRowCount - 1, Int.MAX_VALUE)
                     }
                 }
 
                 // During live streaming, follow the bottom ONLY when the user is already near the bottom;
                 // when scrolled up, preserve scroll position and count incoming updates for the jump chip.
-                val lastItemTail = (visibleItems.lastOrNull() as? TimelineItem.Chat)?.body?.length ?: 0
-                LaunchedEffect(displayEntries.size, visibleItems.size, lastItemTail, state.isGenerating) {
-                    if (visibleItems.size > prevItemCount && !isNearBottom) {
-                        unseenUpdates += (visibleItems.size - prevItemCount)
+                val lastItemTail = when (val last = visibleItems.lastOrNull()) {
+                    is TimelineItem.Chat -> last.body.length + last.thought.length
+                    is TimelineItem.Tool -> (last.detail?.length ?: 0) + last.status.length
+                    else -> 0
+                }
+                LaunchedEffect(displayEntries.size, state.items.size, lastItemTail, state.isGenerating) {
+                    if (state.items.size > prevItemCount && !isNearBottom) {
+                        unseenUpdates += (state.items.size - prevItemCount)
                     }
-                    prevItemCount = visibleItems.size
+                    prevItemCount = state.items.size
                     if (totalRowCount > 0 && isNearBottom) {
-                        listState.scrollToItem(totalRowCount - 1)
+                        listState.scrollToItem(totalRowCount - 1, Int.MAX_VALUE)
                     }
                 }
 
@@ -1523,7 +1534,7 @@ fun RedstartApp(
                                     unseenUpdates = 0
                                     scope.launch {
                                         if (totalRowCount > 0) {
-                                            listState.animateScrollToItem(totalRowCount - 1)
+                                            listState.animateScrollToItem(totalRowCount - 1, Int.MAX_VALUE)
                                         }
                                     }
                                 },

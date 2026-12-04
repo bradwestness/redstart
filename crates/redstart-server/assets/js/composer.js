@@ -1,69 +1,12 @@
-async function ensureSessionConnectedForSend() {
-  $('rs-continue-banner').hidden = true;
-  if (state.ws && state.ws.readyState === WebSocket.OPEN && state.sessionId) {
-    persistClientState({ active_agent_id: state.activeAgentId, active_session_id: state.sessionId, active_cwd: state.cwd });
-    return true;
-  }
-  const targetAgent = state.activeAgentId;
-  const targetSessionId = state.sessionId;
-  const targetCwd = state.cwd;
-  const savedText = ($('rs-prompt-input') && $('rs-prompt-input').value) || '';
-  const savedImages = state.pendingImages.slice();
-  const savedFiles = state.pendingFiles.slice();
-  return new Promise((resolve) => {
-    rejectPendingRpcs('Reconnecting');
-    if (state.ws) { try { state.ws.close(); } catch {} }
-    const ws = new WebSocket(wsUrlForAgent(targetAgent));
-    state.ws = ws;
-    ws.onmessage = (ev) => {
-      if (state.ws !== ws) return;
-      handleWsMessage(ev.data);
-    };
-    ws.onclose = () => {
-      if (state.ws !== ws) return;
-      rejectPendingRpcs('Disconnected');
-      setLiveActivity(null);
-      $('rs-conn-status').textContent = 'Paused';
-      $('rs-continue-msg').textContent = 'Redstart is paused or active on another device.';
-      $('rs-continue-banner').hidden = false;
-    };
-    ws.onerror = () => resolve(false);
-    ws.onopen = async () => {
-      if (state.ws !== ws) { resolve(false); return; }
-      $('rs-continue-banner').hidden = true;
-      try {
-        const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' } });
-        if (state.ws !== ws) { resolve(false); return; }
-        const info = init.agentInfo || {};
-        $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
-        await refreshSessions();
-        if (state.ws !== ws) { resolve(false); return; }
-        const preferred = (targetSessionId && state.sessions.find((s) => s.sessionId === targetSessionId))
-          || state.sessions.find((s) => !(state.meta[s.sessionId] || {}).archived);
-        if (preferred) {
-          await selectSession(preferred, true);
-        } else {
-          await startNewSession(targetCwd);
-        }
-        if ($('rs-prompt-input')) $('rs-prompt-input').value = savedText;
-        state.pendingImages = savedImages;
-        state.pendingFiles = savedFiles;
-        renderPendingAttachments();
-        resolve(Boolean(state.sessionId));
-      } catch {
-        resolve(false);
-      }
-    };
-  });
-}
-
 $('rs-composer-form').onsubmit = async (e) => {
   e.preventDefault();
   const input = $('rs-prompt-input');
   const text = input.value.trim();
-  if (!text && !state.pendingImages.length && !state.pendingFiles.length) return;
+  if (state.pendingFiles.some((f) => f.uploading)) return;
+  const readyFiles = state.pendingFiles.filter((f) => !f.error);
+  if (!text && !state.pendingImages.length && !readyFiles.length) return;
   const images = state.pendingImages.slice();
-  const files = state.pendingFiles.slice();
+  const files = readyFiles.slice();
   const activeTurn = state.sessionId && (state.isGenerating || state.activeTurns.has(state.sessionId));
   const blurOnMobile = () => {
     if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) input.blur();
@@ -88,10 +31,20 @@ $('rs-composer-form').onsubmit = async (e) => {
   await dispatchPrompt({ text, images, files, interrupt: Boolean(activeTurn) });
 };
 
-async function dispatchPrompt({ text, images = [], files = [], interrupt = false }) {
+function restoreFailedComposerDraft(rawText, images, files) {
   const input = $('rs-prompt-input');
+  if (input && !input.value.trim() && rawText) input.value = rawText;
+  if (!state.pendingImages.length && images.length) state.pendingImages = images.slice();
+  if (!state.pendingFiles.length && files.length) state.pendingFiles = files.slice();
+  renderPendingAttachments();
+}
+
+async function dispatchPrompt({ text, images = [], files = [], interrupt = false }) {
   const ready = await ensureSessionConnectedForSend();
-  if (!ready || !state.sessionId) return;
+  if (!ready || !state.sessionId) {
+    restoreFailedComposerDraft(text, images, files);
+    return;
+  }
   if (interrupt && (state.isGenerating || state.activeTurns.has(state.sessionId)) && state.ws) {
     state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: state.sessionId } }));
   }
@@ -118,6 +71,10 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   }
   const combinedText = [text, ...uploadedNotes].filter(Boolean).join('\n');
   if (combinedText) blocks.push({ type: 'text', text: combinedText });
+  if (!blocks.length) {
+    restoreFailedComposerDraft(text, images, files);
+    return;
+  }
   const displayFallback = fileLabels.length
     ? `[Attached ${fileLabels.join(', ')}]`
     : (images.length === 1 ? '[Image attached]' : `[${images.length} images attached]`);
@@ -144,11 +101,14 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
       || low.includes('session is busy');
   };
   const promptSessionId = state.sessionId;
+  const promptCwd = state.cwd;
+  const ws = state.ws;
+  const dispatchToken = ++state.promptDispatchSeq;
   const rawUserText = text;
   const savedPendingImages = pendingImagesSnapshot;
   const savedPendingFiles = pendingFilesSnapshot;
-  upsertLocalSession(promptSessionId, { cwd: state.cwd }, true);
-  state.localPromptSessions.add(promptSessionId);
+  upsertLocalSession(promptSessionId, { cwd: promptCwd }, true);
+  state.localPromptSessions.set(promptSessionId, dispatchToken);
   setSessionActiveTurn(promptSessionId, 'Thinking…', state.activeAgentId);
   setLiveActivity('Thinking…');
   renderTimeline();
@@ -168,26 +128,24 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
         break;
       } catch (err) {
         const msg = String((err && err.message) || '');
-        if (!reloadedMissingSession && msg.toLowerCase().includes('session not found') && state.ws && state.ws.readyState === WebSocket.OPEN) {
+        if (!reloadedMissingSession && msg.toLowerCase().includes('session not found') && state.ws === ws && ws && ws.readyState === WebSocket.OPEN) {
           reloadedMissingSession = true;
-          const prevReplaying = state.isReplaying;
-          const prevBuf = state.replayBuffer;
-          state.isReplaying = true;
-          state.replayBuffer = [];
+          state.loadingSessions.set(promptSessionId, (state.loadingSessions.get(promptSessionId) || 0) + 1);
           try {
-            await rpcCall('session/load', { sessionId: promptSessionId, cwd: state.cwd, mcpServers: DEFAULT_MCP });
+            await rpcCall('session/load', { sessionId: promptSessionId, cwd: promptCwd, mcpServers: DEFAULT_MCP });
           } finally {
-            state.isReplaying = prevReplaying;
-            state.replayBuffer = prevBuf;
+            const rem = (state.loadingSessions.get(promptSessionId) || 1) - 1;
+            if (rem > 0) state.loadingSessions.set(promptSessionId, rem);
+            else state.loadingSessions.delete(promptSessionId);
           }
           continue;
         }
-        if (isTransientPromptBusyError(msg) && attempt < retryDelaysMs.length && state.ws && state.ws.readyState === WebSocket.OPEN) {
+        if (isTransientPromptBusyError(msg) && attempt < retryDelaysMs.length && state.ws === ws && ws && ws.readyState === WebSocket.OPEN) {
           const waitMs = retryDelaysMs[attempt++];
           setSessionActiveTurn(promptSessionId, 'Waiting for previous turn…', state.activeAgentId);
           if (state.sessionId === promptSessionId) setLiveActivity('Waiting for previous turn…');
           await new Promise((resolve) => setTimeout(resolve, waitMs));
-          if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+          if (state.ws !== ws || !ws || ws.readyState !== WebSocket.OPEN) {
             throw new Error('Connection switched');
           }
           setSessionActiveTurn(promptSessionId, 'Thinking…', state.activeAgentId);
@@ -197,25 +155,25 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
         throw err;
       }
     }
-    if (state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
+    const isLatestDispatch = state.localPromptSessions.get(promptSessionId) === dispatchToken;
+    if (isLatestDispatch && state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
       state.planSteps = finalizePlanSteps(state.planSteps, promptRes && promptRes.stopReason);
     }
-    notifyBrowserAttention('Redstart · Waiting for response', 'Agent finished its turn.', promptSessionId);
+    if (isLatestDispatch) {
+      notifyBrowserAttention('Redstart · Waiting for response', 'Agent finished its turn.', promptSessionId);
+    }
   } catch (err) {
     const msg = String((err && err.message) || '');
     if (msg === 'Connection switched' || msg === 'Disconnected') {
       switchedAway = true;
     } else if (isTransientPromptBusyError(msg)) {
-      if (state.sessionId === promptSessionId) {
+      if (state.sessionId === promptSessionId && state.localPromptSessions.get(promptSessionId) === dispatchToken) {
         const optIdx = state.items.lastIndexOf(optimisticUserItem);
         if (optIdx >= 0) {
           state.items.splice(optIdx, 1);
           renderTimeline();
         }
-        if (!input.value.trim() && rawUserText) input.value = rawUserText;
-        if (!state.pendingImages.length && savedPendingImages.length) state.pendingImages = savedPendingImages;
-        if (!state.pendingFiles.length && savedPendingFiles.length) state.pendingFiles = savedPendingFiles;
-        renderPendingAttachments();
+        restoreFailedComposerDraft(rawUserText, savedPendingImages, savedPendingFiles);
         const pill = $('rs-activity-pill');
         if (pill) {
           pill.textContent = 'Previous turn is still wrapping up — try sending again in a moment.';
@@ -223,22 +181,25 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
           setTimeout(() => { if (!state.isGenerating) pill.hidden = true; }, 4500);
         }
       }
-    } else if (state.sessionId === promptSessionId) {
+    } else if (state.sessionId === promptSessionId && state.localPromptSessions.get(promptSessionId) === dispatchToken) {
       state.items.push({ type: 'agent', thought: '', body: `Error: ${msg}` });
       renderTimeline();
     }
   } finally {
-    state.localPromptSessions.delete(promptSessionId);
-    if (!switchedAway) {
-      clearSessionActiveTurn(promptSessionId);
-    } else {
-      syncActiveTurns();
-    }
-    if (state.sessionId === promptSessionId) {
-      ttsFlush();
+    const isLatestDispatch = state.localPromptSessions.get(promptSessionId) === dispatchToken;
+    if (isLatestDispatch) {
       if (!switchedAway) {
-        setLiveActivity(null);
-        drainPromptQueue(promptSessionId);
+        clearSessionActiveTurn(promptSessionId, dispatchToken);
+      } else {
+        state.localPromptSessions.delete(promptSessionId);
+        syncActiveTurns();
+      }
+      if (state.sessionId === promptSessionId) {
+        ttsFlush();
+        if (!switchedAway) {
+          setLiveActivity(null);
+          drainPromptQueue(promptSessionId);
+        }
       }
     }
     refreshSessions();
@@ -405,6 +366,27 @@ async function uploadBinaryAttachment(file, entry) {
 
 function attachBrowserFiles(fileList) {
   if (!fileList || !fileList.length) return;
+  const targetSid = state.sessionId;
+  const pushImage = (img) => {
+    if (state.sessionId === targetSid) {
+      state.pendingImages.push(img);
+      renderPendingAttachments();
+    } else if (targetSid) {
+      const d = state.drafts.get(targetSid) || { text: '', images: [], files: [] };
+      d.images.push(img);
+      state.drafts.set(targetSid, d);
+    }
+  };
+  const pushFile = (entry) => {
+    if (state.sessionId === targetSid) {
+      state.pendingFiles.push(entry);
+      renderPendingAttachments();
+    } else if (targetSid) {
+      const d = state.drafts.get(targetSid) || { text: '', images: [], files: [] };
+      d.files.push(entry);
+      state.drafts.set(targetSid, d);
+    }
+  };
   const files = Array.from(fileList);
   for (const file of files) {
     const mime = (file.type || '').toLowerCase();
@@ -413,38 +395,28 @@ function attachBrowserFiles(fileList) {
       const reader = new FileReader();
       reader.onload = () => {
         const b64 = String(reader.result || '').split(',')[1] || '';
-        if (b64) {
-          state.pendingImages.push({ mimeType: mime || 'image/png', data: b64, name });
-          renderPendingAttachments();
-        }
+        if (b64) pushImage({ mimeType: mime || 'image/png', data: b64, name });
       };
       reader.readAsDataURL(file);
     } else if (mime.startsWith('audio/') && file.size <= 8 * 1024 * 1024) {
       const reader = new FileReader();
       reader.onload = () => {
         const b64 = String(reader.result || '').split(',')[1] || '';
-        if (b64) {
-          state.pendingFiles.push({ kind: 'audio', mimeType: mime, data: b64, name, size: file.size });
-          renderPendingAttachments();
-        }
+        if (b64) pushFile({ kind: 'audio', mimeType: mime, data: b64, name, size: file.size });
       };
       reader.readAsDataURL(file);
     } else if (isLikelyTextFile(file) && file.size <= 256 * 1024) {
       const reader = new FileReader();
       reader.onload = () => {
-        const text = String(reader.result || '');
-        state.pendingFiles.push({ kind: 'text', mimeType: mime || 'text/plain', text, name, size: file.size });
-        renderPendingAttachments();
+        pushFile({ kind: 'text', mimeType: mime || 'text/plain', text: String(reader.result || ''), name, size: file.size });
       };
       reader.readAsText(file);
     } else if (file.size <= 50 * 1024 * 1024) {
       const entry = { kind: 'uploaded', mimeType: mime || 'application/octet-stream', name, size: file.size, uploading: true, serverPath: '' };
-      state.pendingFiles.push(entry);
-      renderPendingAttachments();
+      pushFile(entry);
       uploadBinaryAttachment(file, entry);
     } else {
-      state.pendingFiles.push({ kind: 'error', name, size: file.size, error: 'Too large (>50 MB)' });
-      renderPendingAttachments();
+      pushFile({ kind: 'error', name, size: file.size, error: 'Too large (>50 MB)' });
     }
   }
 }

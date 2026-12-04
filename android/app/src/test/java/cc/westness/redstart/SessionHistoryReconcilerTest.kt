@@ -151,4 +151,69 @@ class SessionHistoryReconcilerTest {
         assertEquals(null, cleared.bannerSessionId)
         assertTrue(cleared.sessionsAwaitingAttention.isEmpty())
     }
+
+    @Test
+    fun updatesStreamingChatInPlaceWithoutDuplicateKeysOrDroppingRepeatedShortTurns() {
+        val current = listOf(
+            TimelineItem.Chat("db-u1", "You", "continue"),
+            TimelineItem.Chat("db-a1", "Agent", "Done."),
+            TimelineItem.Chat("db-u2", "You", "continue"),
+            TimelineItem.Chat("db-a2", "Agent", "Working on step 1"),
+        )
+        val persisted = SessionHistoryUi(
+            sessionId = "s-stream",
+            items = listOf(
+                PersistedEventUi("u1", "user", null, null, null, null, "", "continue", null),
+                PersistedEventUi("a1", "agent", null, null, null, null, "", "Done.", null),
+                PersistedEventUi("u2", "user", null, null, null, null, "", "continue", null),
+                PersistedEventUi("a2", "agent", null, null, null, null, "", "Working on step 1 and finished step 2.", null),
+                PersistedEventUi("u3", "user", null, null, null, null, "", "continue", null),
+                PersistedEventUi("a3", "agent", null, null, null, null, "", "Done.", null),
+            ),
+            planJson = null,
+            activeTurn = null,
+        )
+        val merged = SessionHistoryReconciler.reconcile(current, persisted)
+        assertEquals(6, merged.size)
+        assertEquals("Working on step 1 and finished step 2.", (merged[3] as TimelineItem.Chat).body)
+        assertEquals("continue", (merged[4] as TimelineItem.Chat).body)
+        assertEquals("Done.", (merged[5] as TimelineItem.Chat).body)
+        // Every timeline item ID must remain unique so Compose LazyColumn never crashes on duplicate keys.
+        assertEquals(merged.size, merged.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun parseSessionHistoryJsonIgnoresLiteralJsonNullFields() {
+        val json = org.json.JSONObject(
+            """
+            {
+              "session_id": "s-null",
+              "plan_json": null,
+              "active_turn": null,
+              "items": [
+                {
+                  "item_key": "tool:1",
+                  "kind": "tool",
+                  "tool_call_id": null,
+                  "title": null,
+                  "tool_kind": null,
+                  "status": null,
+                  "thought": null,
+                  "body": null,
+                  "raw_json": null
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val parsed = SessionHistoryReconciler.parseSessionHistoryJson(json, "s-null")
+        assertEquals(null, parsed.planJson)
+        assertEquals(1, parsed.items.size)
+        val ev = parsed.items[0]
+        assertEquals(null, ev.toolCallId)
+        assertEquals(null, ev.title)
+        assertEquals(null, ev.status)
+        assertEquals("", ev.body)
+        assertEquals(null, ev.rawJson)
+    }
 }

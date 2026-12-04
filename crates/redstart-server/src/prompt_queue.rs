@@ -4,12 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Json};
-use axum::routing::{delete, get, post};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, OnceCell, broadcast};
 use tracing::{info, warn};
@@ -17,16 +11,17 @@ use tracing::{info, warn};
 use crate::agent::AgentHandle;
 use crate::db::{QueuedPromptRecord, ServerDb};
 use crate::mcp::broadcast_client_refresh;
-use crate::prompt_queue_store::{
-    EnqueuePromptInput, build_queue_label, enqueue_prompt, list_queued_prompts,
-    list_queued_session_ids, pop_next_queued_prompt, take_queued_prompt,
-};
+use crate::prompt_queue_store::{list_queued_session_ids, pop_next_queued_prompt, requeue_prompt};
 use crate::registry::AgentRegistry;
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 
 const QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(1200);
-const MAX_QUEUE_BODY_BYTES: usize = 32 * 1024 * 1024;
 const BUSY_RETRY_DELAYS_MS: [u64; 6] = [300, 500, 800, 1200, 1600, 2200];
+
+/// Builds the Axum sub-router for host-side `SQLite` prompt queue APIs.
+pub(crate) fn routes() -> Router<RouterState> {
+    crate::prompt_queue_routes::routes()
+}
 
 /// Persistent SQLite-backed prompt queue drainer running on `redstart-server`.
 ///
@@ -38,7 +33,7 @@ pub struct PromptQueueHandle {
     phone_action_tx: broadcast::Sender<String>,
     db_cell: Arc<OnceCell<ServerDb>>,
     wake: Arc<Notify>,
-    dispatching_sessions: Arc<Mutex<HashSet<String>>>,
+    session_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     req_counter: Arc<AtomicU64>,
 }
 
@@ -55,7 +50,7 @@ impl PromptQueueHandle {
             phone_action_tx,
             db_cell,
             wake: Arc::new(Notify::new()),
-            dispatching_sessions: Arc::new(Mutex::new(HashSet::new())),
+            session_locks: Arc::new(Mutex::new(HashMap::new())),
             req_counter: Arc::new(AtomicU64::new(1)),
         };
         let bg = handle.clone();
@@ -113,43 +108,49 @@ impl PromptQueueHandle {
                 .collect();
 
             for sid in session_ids {
-                if active_sids.contains(&sid) || !self.try_mark_dispatching(&sid) {
+                if active_sids.contains(&sid) {
                     continue;
                 }
-                match pop_next_queued_prompt(db.pool(), &sid).await {
-                    Ok(Some(item)) => {
-                        self.broadcast_queue_update(&sid);
-                        let runner = self.clone();
-                        let db_clone = db.clone();
-                        tokio::spawn(async move {
-                            runner.dispatch_item(&db_clone, item, false).await;
-                        });
-                    }
-                    Ok(None) | Err(_) => self.unmark_dispatching(&sid),
+                let Ok(guard) = self.session_lock(&sid).try_lock_owned() else {
+                    continue;
+                };
+                if let Ok(Some(item)) = pop_next_queued_prompt(db.pool(), &sid).await {
+                    self.broadcast_queue_update(&sid);
+                    let runner = self.clone();
+                    let db_clone = db.clone();
+                    tokio::spawn(async move {
+                        let _guard = guard;
+                        runner.dispatch_item(&db_clone, item, false).await;
+                    });
                 }
             }
         }
     }
 
-    fn try_mark_dispatching(&self, session_id: &str) -> bool {
+    fn session_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut guard = self
-            .dispatching_sessions
+            .session_locks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(session_id.to_owned())
+        Arc::clone(
+            guard
+                .entry(session_id.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
-    fn unmark_dispatching(&self, session_id: &str) {
-        let mut guard = self
-            .dispatching_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.remove(session_id);
-    }
-
-    fn broadcast_queue_update(&self, session_id: &str) {
+    pub(crate) fn broadcast_queue_update(&self, session_id: &str) {
         let frame = json!({"jsonrpc": "2.0", "method": "redstart/phone_action", "params": { "action": "refresh_queue", "sessionId": session_id }});
         let _ = self.phone_action_tx.send(frame.to_string());
+    }
+
+    pub(crate) fn spawn_send_now(&self, db: ServerDb, item: QueuedPromptRecord) {
+        let runner = self.clone();
+        let lock = runner.session_lock(&item.session_id);
+        tokio::spawn(async move {
+            let _guard = lock.lock_owned().await;
+            runner.dispatch_item(&db, item, true).await;
+        });
     }
 
     fn broadcast_dispatched_user_turn(&self, item: &QueuedPromptRecord) {
@@ -171,34 +172,54 @@ impl PromptQueueHandle {
                 .or_else(|| Some(self.registry.default_agent()))
         };
 
+        let mut requeue = false;
         if let Some(agent_handle) = agent {
-            self.run_prompt_on_agent(db, &agent_handle, &item, cancel_first)
+            requeue = self
+                .run_prompt_on_agent(&agent_handle, &item, cancel_first)
                 .await;
         }
-        self.unmark_dispatching(&sid);
+        if requeue {
+            let _ = requeue_prompt(db.pool(), &item).await;
+        }
         self.broadcast_queue_update(&sid);
         broadcast_client_refresh(&self.phone_action_tx, "refresh_sessions");
-        self.notify_change();
+        if !requeue {
+            self.notify_change();
+        }
     }
 
+    /// Returns `true` if the prompt could not be accepted transiently and should be re-queued.
     async fn run_prompt_on_agent(
         &self,
-        db: &ServerDb,
         agent: &AgentHandle,
         item: &QueuedPromptRecord,
         cancel_first: bool,
-    ) {
+    ) -> bool {
         let seq = self.req_counter.fetch_add(1, Ordering::Relaxed);
-        prepare_agent_for_queued_prompt(agent, &item.session_id, seq, cancel_first).await;
-        record_dispatched_user_message(db, item).await;
-        self.broadcast_dispatched_user_turn(item);
+        let mut rx = agent.subscribe();
+        let mut gen_rx = agent.child_generation();
+        let start_gen = *gen_rx.borrow_and_update();
+        if !prepare_agent_for_queued_prompt(
+            agent,
+            &mut rx,
+            &mut gen_rx,
+            item,
+            seq,
+            cancel_first,
+            start_gen,
+        )
+        .await
+        {
+            warn!(queue_id = %item.id, session_id = %item.session_id, "Queued prompt setup failed; re-queueing");
+            return true;
+        }
 
         let blocks: Vec<Value> = serde_json::from_str(&item.blocks_json)
             .ok()
             .filter(|v: &Vec<Value>| !v.is_empty())
             .unwrap_or_else(|| vec![json!({ "type": "text", "text": item.text })]);
 
-        let mut rx = agent.subscribe();
+        let mut notified_clients = false;
         for (attempt, delay_ms) in std::iter::once(0u64)
             .chain(BUSY_RETRY_DELAYS_MS)
             .enumerate()
@@ -206,50 +227,103 @@ impl PromptQueueHandle {
             if delay_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
-            let req_id = format!("qprompt-{seq}-{attempt}");
-            let prompt_req = json!({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "method": "session/prompt",
-                "params": { "sessionId": item.session_id, "prompt": blocks }
-            })
-            .to_string();
-            info!(queue_id = %item.id, session_id = %item.session_id, attempt, "Dispatching host-queued prompt");
-            if let Err(err) = agent.send_line(prompt_req).await {
-                warn!(queue_id = %item.id, error = %err, "Failed sending queued prompt to agent");
-                return;
+            if *gen_rx.borrow() != start_gen {
+                warn!(queue_id = %item.id, "Agent restarted before queued prompt dispatch; re-queueing");
+                return true;
             }
-            match await_prompt_reply(&mut rx, &req_id, Duration::from_secs(600)).await {
-                PromptOutcome::Done => return,
-                PromptOutcome::Busy => {}
-                PromptOutcome::Failed(msg) => {
-                    warn!(queue_id = %item.id, error = %msg, "Queued prompt failed");
-                    return;
-                }
+            let req_id = format!("qprompt-{seq}-{attempt}");
+            match self
+                .dispatch_attempt(
+                    agent,
+                    &mut rx,
+                    &mut gen_rx,
+                    item,
+                    &blocks,
+                    &req_id,
+                    attempt,
+                    start_gen,
+                    &mut notified_clients,
+                )
+                .await
+            {
+                AttemptResult::Done => return false,
+                AttemptResult::Requeue => return true,
+                AttemptResult::RetryBusy => {}
+            }
+        }
+        warn!(queue_id = %item.id, session_id = %item.session_id, "Queued prompt busy retries exhausted; re-queueing");
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_attempt(
+        &self,
+        agent: &AgentHandle,
+        rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
+        gen_rx: &mut tokio::sync::watch::Receiver<u64>,
+        item: &QueuedPromptRecord,
+        blocks: &[Value],
+        req_id: &str,
+        attempt: usize,
+        start_gen: u64,
+        notified_clients: &mut bool,
+    ) -> AttemptResult {
+        let prompt_req = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": "session/prompt",
+            "params": { "sessionId": item.session_id, "prompt": blocks }
+        })
+        .to_string();
+        info!(queue_id = %item.id, session_id = %item.session_id, attempt, "Dispatching host-queued prompt");
+        if let Err(err) = agent.send_line(prompt_req).await {
+            warn!(queue_id = %item.id, error = %err, "Failed sending queued prompt; re-queueing");
+            return AttemptResult::Requeue;
+        }
+        if !*notified_clients {
+            self.broadcast_dispatched_user_turn(item);
+            *notified_clients = true;
+        }
+        match await_prompt_reply(rx, gen_rx, req_id, start_gen, Duration::from_secs(600)).await {
+            PromptOutcome::Done => AttemptResult::Done,
+            PromptOutcome::Busy => AttemptResult::RetryBusy,
+            PromptOutcome::Failed(msg) => {
+                warn!(queue_id = %item.id, error = %msg, "Queued prompt failed");
+                AttemptResult::Done
             }
         }
     }
 }
 
+enum AttemptResult {
+    Done,
+    RetryBusy,
+    Requeue,
+}
+
 async fn prepare_agent_for_queued_prompt(
     agent: &AgentHandle,
-    session_id: &str,
+    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
+    gen_rx: &mut tokio::sync::watch::Receiver<u64>,
+    item: &QueuedPromptRecord,
     seq: u64,
     cancel_first: bool,
-) {
+    start_gen: u64,
+) -> bool {
     if cancel_first {
         let cancel_req = json!({
             "jsonrpc": "2.0",
             "method": "session/cancel",
-            "params": { "sessionId": session_id }
+            "params": { "sessionId": item.session_id }
         })
         .to_string();
         let _ = agent.send_line(cancel_req).await;
         tokio::time::sleep(Duration::from_millis(160)).await;
     }
+    let init_id = format!("qinit-{seq}");
     let init_req = json!({
         "jsonrpc": "2.0",
-        "id": format!("qinit-{seq}"),
+        "id": init_id,
         "method": "initialize",
         "params": {
             "protocolVersion": 1,
@@ -259,26 +333,35 @@ async fn prepare_agent_for_queued_prompt(
     })
     .to_string();
     if agent.try_handle_initialize(&init_req).is_none() {
-        let _ = agent.send_line(init_req).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-}
-
-async fn record_dispatched_user_message(db: &ServerDb, item: &QueuedPromptRecord) {
-    let _ = db.clear_plan_event(&item.session_id).await;
-    let display_body = if item.text.trim().is_empty() {
-        item.display_label.as_str()
-    } else {
-        item.text.as_str()
-    };
-    if !display_body.is_empty() {
-        let _ = db
-            .append_session_message(&item.session_id, "user", "", display_body, true)
-            .await;
-        if display_body.trim().len() >= 4 {
-            let _ = db.index_turn(&item.session_id, "You", display_body).await;
+        if agent.send_line(init_req).await.is_err() {
+            return false;
+        }
+        if !matches!(
+            await_prompt_reply(rx, gen_rx, &init_id, start_gen, Duration::from_secs(15)).await,
+            PromptOutcome::Done
+        ) {
+            return false;
         }
     }
+    let cwd = if item.cwd.trim().is_empty() {
+        "."
+    } else {
+        item.cwd.trim()
+    };
+    let load_id = format!("qload-{seq}");
+    let load_req = json!({
+        "jsonrpc": "2.0",
+        "id": load_id,
+        "method": "session/load",
+        "params": { "sessionId": item.session_id, "cwd": cwd, "mcpServers": [] }
+    })
+    .to_string();
+    if agent.try_handle_active_session_load(&load_req).is_none()
+        && agent.send_line(load_req).await.is_ok()
+    {
+        let _ = await_prompt_reply(rx, gen_rx, &load_id, start_gen, Duration::from_secs(20)).await;
+    }
+    *gen_rx.borrow() == start_gen
 }
 
 enum PromptOutcome {
@@ -289,16 +372,30 @@ enum PromptOutcome {
 
 async fn await_prompt_reply(
     rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
+    gen_rx: &mut tokio::sync::watch::Receiver<u64>,
     req_id: &str,
+    start_gen: u64,
     timeout: Duration,
 ) -> PromptOutcome {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
+        if *gen_rx.borrow() != start_gen {
+            return PromptOutcome::Failed("agent child process restarted".to_owned());
+        }
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
         if rem.is_zero() {
             return PromptOutcome::Failed("timed out waiting for queued prompt".to_owned());
         }
-        match tokio::time::timeout(rem, rx.recv()).await {
+        let frame_res = tokio::select! {
+            res = tokio::time::timeout(rem, rx.recv()) => res,
+            changed = gen_rx.changed() => {
+                if changed.is_err() || *gen_rx.borrow() != start_gen {
+                    return PromptOutcome::Failed("agent child process restarted".to_owned());
+                }
+                continue;
+            }
+        };
+        match frame_res {
             Ok(Ok(frame)) => {
                 let Ok(val) = serde_json::from_str::<Value>(&frame.line) else {
                     continue;
@@ -331,169 +428,6 @@ async fn await_prompt_reply(
             Err(_) => {
                 return PromptOutcome::Failed("timed out waiting for queued prompt".to_owned());
             }
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct EnqueueRequest {
-    session_id: String,
-    #[serde(default)]
-    agent_id: String,
-    #[serde(default)]
-    cwd: String,
-    #[serde(default)]
-    text: String,
-    #[serde(default)]
-    blocks: Vec<Value>,
-    #[serde(default)]
-    display_label: String,
-    #[serde(default)]
-    attachment_count: i64,
-}
-
-/// Builds the Axum sub-router for host-side SQLite prompt queue APIs.
-pub(crate) fn routes() -> Router<RouterState> {
-    Router::new()
-        .route(
-            "/api/queue",
-            get(list_queue_handler)
-                .post(enqueue_handler)
-                .layer(DefaultBodyLimit::max(MAX_QUEUE_BODY_BYTES)),
-        )
-        .route(
-            "/acp/api/queue",
-            get(list_queue_handler)
-                .post(enqueue_handler)
-                .layer(DefaultBodyLimit::max(MAX_QUEUE_BODY_BYTES)),
-        )
-        .route("/api/queue/{id}", delete(delete_queue_handler))
-        .route("/acp/api/queue/{id}", delete(delete_queue_handler))
-        .route("/api/queue/{id}/send-now", post(send_now_handler))
-        .route("/acp/api/queue/{id}/send-now", post(send_now_handler))
-}
-
-async fn list_queue_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(db) = state.db().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let sid = query.get("session_id").map(String::as_str);
-    match list_queued_prompts(db.pool(), sid).await {
-        Ok(items) => Json(items).into_response(),
-        Err(err) => {
-            warn!(error = %err, "Failed listing queued prompts");
-            (StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response()
-        }
-    }
-}
-
-async fn enqueue_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Ok(req) = serde_json::from_slice::<EnqueueRequest>(&body) else {
-        return (StatusCode::BAD_REQUEST, "invalid JSON payload").into_response();
-    };
-    let sid = req.session_id.trim();
-    if sid.is_empty() || (req.text.trim().is_empty() && req.blocks.is_empty()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            "session_id and text/blocks required",
-        )
-            .into_response();
-    }
-    let Some(db) = state.db().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let blocks_json = serde_json::to_string(&req.blocks).unwrap_or_else(|_| "[]".to_owned());
-    let label = build_queue_label(&req.display_label, &req.text, req.attachment_count);
-    let input = EnqueuePromptInput {
-        session_id: sid,
-        agent_id: &req.agent_id,
-        cwd: &req.cwd,
-        text: &req.text,
-        blocks_json: &blocks_json,
-        display_label: &label,
-        attachment_count: req.attachment_count,
-    };
-    match enqueue_prompt(db.pool(), &input).await {
-        Ok(rec) => {
-            state.prompt_queue.broadcast_queue_update(sid);
-            state.prompt_queue.notify_change();
-            Json(rec).into_response()
-        }
-        Err(err) => {
-            warn!(error = %err, "Failed enqueueing prompt");
-            (StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response()
-        }
-    }
-}
-
-async fn delete_queue_handler(
-    State(state): State<RouterState>,
-    AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(db) = state.db().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    match take_queued_prompt(db.pool(), &id).await {
-        Ok(Some(rec)) => {
-            state.prompt_queue.broadcast_queue_update(&rec.session_id);
-            Json(rec).into_response()
-        }
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            warn!(error = %err, "Failed deleting queued prompt");
-            (StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response()
-        }
-    }
-}
-
-async fn send_now_handler(
-    State(state): State<RouterState>,
-    AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(db) = state.db().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    match take_queued_prompt(db.pool(), &id).await {
-        Ok(Some(rec)) => {
-            let sid = rec.session_id.clone();
-            state.prompt_queue.broadcast_queue_update(&sid);
-            let runner = state.prompt_queue.clone();
-            let db_clone = db.clone();
-            runner.try_mark_dispatching(&sid);
-            tokio::spawn(async move {
-                runner.dispatch_item(&db_clone, rec, true).await;
-            });
-            StatusCode::ACCEPTED.into_response()
-        }
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            warn!(error = %err, "Failed dispatching queued prompt immediately");
-            (StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response()
         }
     }
 }

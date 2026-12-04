@@ -885,25 +885,18 @@ async fn handle_delegate_prompt(
     let (session_id, mut rx) =
         prepare_agent_session(&agent_handle, existing_sid, &cwd_str, &prefix).await?;
 
-    if let Some(db) = ctx.db {
-        if existing_sid.is_none() || title.is_some() {
-            let _ = db
-                .upsert_meta(&session_id, None, None, title.as_deref(), Some(&cwd_str))
-                .await;
-        }
+    if let Some(db) = ctx.db
+        && (existing_sid.is_none() || title.is_some())
+    {
         let _ = db
-            .append_session_message(&session_id, "user", "", &prompt, true)
+            .upsert_meta(&session_id, None, None, title.as_deref(), Some(&cwd_str))
             .await;
-        if prompt.len() >= 4 {
-            let _ = db.index_turn(&session_id, "You", &prompt).await;
-        }
     }
     broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
 
     if !wait {
         let bg_sid = session_id.clone();
         let bg_agent_id = agent_id.clone();
-        let bg_db = ctx.db.cloned();
         let bg_tx = ctx.phone_action_tx.clone();
         tokio::spawn(async move {
             match send_and_collect_prompt(
@@ -916,15 +909,7 @@ async fn handle_delegate_prompt(
             )
             .await
             {
-                Ok(reply) => {
-                    if let Some(db) = bg_db.as_ref()
-                        && !reply.trim().is_empty()
-                    {
-                        let _ = db
-                            .append_session_message(&bg_sid, "agent", "", &reply, false)
-                            .await;
-                        let _ = db.index_turn(&bg_sid, "Agent", &reply).await;
-                    }
+                Ok(_) => {
                     broadcast_client_refresh(&bg_tx, "refresh_sessions");
                 }
                 Err(err) => {
@@ -950,14 +935,6 @@ async fn handle_delegate_prompt(
         Duration::from_secs(timeout_secs),
     )
     .await?;
-    if let Some(db) = ctx.db
-        && !reply.trim().is_empty()
-    {
-        let _ = db
-            .append_session_message(&session_id, "agent", "", &reply, false)
-            .await;
-        let _ = db.index_turn(&session_id, "Agent", &reply).await;
-    }
     broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
     serde_json::to_string_pretty(&json!({
         "status": "completed",

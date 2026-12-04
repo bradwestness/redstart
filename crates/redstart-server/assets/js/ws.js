@@ -1,3 +1,18 @@
+function finishTurnForSession(sid, stopReason) {
+  if (sid) clearSessionActiveTurn(sid);
+  if (sid && sid === state.sessionId) {
+    ttsFlush();
+    if (state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
+      state.planSteps = finalizePlanSteps(state.planSteps, stopReason || 'end_turn');
+    }
+    setLiveActivity(null);
+    renderPlanBar();
+  }
+  syncActiveTurns();
+  refreshSessions();
+  refreshInspector();
+}
+
 function handleWsMessage(raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch { return; }
@@ -8,33 +23,31 @@ function handleWsMessage(raw) {
       if (msg.error) pending.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
       else pending.resolve(msg.result);
     } else if (msg.result && msg.result.stopReason) {
-      const stoppedSid = msg.result.sessionId || state.sessionId;
-      if (stoppedSid) clearSessionActiveTurn(stoppedSid);
-      if (!stoppedSid || stoppedSid === state.sessionId) {
-        ttsFlush();
-        if (state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
-          state.planSteps = finalizePlanSteps(state.planSteps, msg.result.stopReason);
-        }
-        setLiveActivity(null);
-        renderPlanBar();
+      const explicitSid = msg.result.sessionId || null;
+      if (explicitSid) {
+        finishTurnForSession(explicitSid, msg.result.stopReason);
+      } else if (state.sessionId && !state.localPromptSessions.has(state.sessionId) && state.activeTurns.size <= 1) {
+        finishTurnForSession(state.sessionId, msg.result.stopReason);
+      } else {
+        syncActiveTurns();
+        refreshSessions();
+        refreshInspector();
       }
-      syncActiveTurns();
-      refreshSessions();
-      refreshInspector();
     }
     return;
   }
   if (msg.method === 'redstart/phone_action' && msg.params) {
     const action = msg.params.action;
     if (action === 'notify') {
-      const title = msg.params.title || 'Redstart';
-      const body = msg.params.body || '';
-      notifyBrowserAttention(title, body, msg.params.sessionId || null);
+      notifyBrowserAttention(msg.params.title || 'Redstart', msg.params.body || '', msg.params.sessionId || null);
       refreshSessions();
       const dlg = $('rs-schedules-dialog');
       if (dlg && dlg.open) refreshSchedules();
+    } else if (action === 'turn_finished') {
+      finishTurnForSession(msg.params.sessionId || null, msg.params.stopReason);
     } else if (action === 'refresh_sessions') {
       refreshSessions();
+      syncActiveTurns();
     } else if (action === 'refresh_schedules') {
       const dlg = $('rs-schedules-dialog');
       if (dlg && dlg.open) refreshSchedules();
@@ -42,20 +55,43 @@ function handleWsMessage(raw) {
       const targetSid = msg.params.sessionId || state.sessionId;
       if (targetSid && targetSid === state.sessionId && typeof fetchSessionQueue === 'function') {
         fetchSessionQueue(targetSid);
+      } else if (targetSid) {
+        state.promptQueues.delete(targetSid);
       }
     } else if (action === 'queued_dispatched') {
       const targetSid = msg.params.sessionId;
+      const body = msg.params.text || msg.params.displayLabel || '';
+      if (targetSid) setSessionActiveTurn(targetSid, 'Thinking…', state.activeAgentId);
       if (targetSid && targetSid === state.sessionId) {
-        const body = msg.params.text || msg.params.displayLabel || '';
-        state.planSteps = [];
-        state.planVisibleOverride = null;
-        renderPlanBar();
-        if (body) {
-          state.items.push({ type: 'user', body });
-          renderTimeline();
+        const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
+        if (state.isReplaying) {
+          state.replayPlanSteps = null;
+        } else {
+          state.planSteps = [];
+          state.planVisibleOverride = null;
+          renderPlanBar();
+          setLiveActivity('Thinking…');
         }
-        setLiveActivity('Thinking…');
+        if (body) {
+          const last = targetItems[targetItems.length - 1];
+          if (!last || last.type !== 'user' || String(last.body || '').trim() !== body.trim()) {
+            targetItems.push({ type: 'user', body });
+            scheduleRenderTimeline();
+          }
+        }
         if (typeof fetchSessionQueue === 'function') fetchSessionQueue(targetSid);
+      } else if (targetSid) {
+        state.promptQueues.delete(targetSid);
+        const bgCache = state.sessionCache.get(targetSid);
+        if (bgCache) {
+          bgCache.planSteps = [];
+          if (body) {
+            const last = bgCache.items[bgCache.items.length - 1];
+            if (!last || last.type !== 'user' || String(last.body || '').trim() !== body.trim()) {
+              bgCache.items.push({ type: 'user', body });
+            }
+          }
+        }
       }
     } else if (action === 'refresh_state') {
       apiGet('/api/state')
@@ -74,10 +110,23 @@ function handleWsMessage(raw) {
       || (tc && tc.rawInput && Array.isArray(tc.rawInput.questions) && tc.rawInput.questions)
       || [];
     const permTitle = (tc && tc.title) || 'Approve tool?';
-    notifyBrowserAttention('Redstart · Needs your input', permTitle, (msg.params && msg.params.sessionId) || state.sessionId);
-    setLiveActivity('Waiting for input…');
-    state.items.push({ type: 'permission', requestId: msg.id, title: permTitle, options: (msg.params && msg.params.options) || [], questions });
-    renderTimeline();
+    const permSid = (msg.params && msg.params.sessionId) || state.sessionId;
+    const permItem = { type: 'permission', sessionId: permSid, requestId: msg.id, title: permTitle, options: (msg.params && msg.params.options) || [], questions };
+    notifyBrowserAttention('Redstart · Needs your input', permTitle, permSid);
+    if (permSid) {
+      const list = state.pendingPermissions.get(permSid) || [];
+      if (!list.some((p) => p.requestId === permItem.requestId)) {
+        list.push(permItem);
+        state.pendingPermissions.set(permSid, list);
+      }
+      setSessionActiveTurn(permSid, 'Waiting for input…', state.activeAgentId);
+    }
+    if (!permSid || permSid === state.sessionId) {
+      const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
+      targetItems.push(permItem);
+      if (!state.isReplaying) setLiveActivity('Waiting for input…');
+      scheduleRenderTimeline();
+    }
     return;
   }
   if (msg.method === 'session/update' && msg.params) {
@@ -100,10 +149,23 @@ function handleWsMessage(raw) {
       }
       return;
     }
-    const isBackground = Boolean(state.sessionId && sid && sid !== state.sessionId);
+    const isBackground = Boolean(sid && sid !== state.sessionId);
+    if (sid && (state.loadingSessions.get(sid) || 0) > 0 && (isBackground || !state.isReplaying)) {
+      return;
+    }
     if (isBackground) {
       const bgCache = state.sessionCache.get(sid) || null;
-      if (kind === 'agent_message_chunk' && u.content && u.content.text) {
+      if (kind === 'user_message_chunk' && u.content && u.content.text) {
+        if (bgCache) {
+          bgCache.planSteps = [];
+          const last = bgCache.items[bgCache.items.length - 1];
+          if (last && last.type === 'user') {
+            if (String(last.body || '').trim() !== u.content.text.trim()) last.body += u.content.text;
+          } else {
+            bgCache.items.push({ type: 'user', body: u.content.text });
+          }
+        }
+      } else if (kind === 'agent_message_chunk' && u.content && u.content.text) {
         setSessionActiveTurn(sid, 'Responding…', state.activeAgentId);
         if (bgCache) {
           const last = bgCache.items[bgCache.items.length - 1];
@@ -151,9 +213,12 @@ function handleWsMessage(raw) {
     const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
     if (kind === 'user_message_chunk' && u.content && u.content.text) {
       const last = targetItems[targetItems.length - 1];
-      if (last && last.type === 'user') last.body += u.content.text;
-      else {
+      if (last && last.type === 'user') {
+        if (!state.isReplaying && String(last.body || '').trim() === u.content.text.trim()) return;
+        last.body += u.content.text;
+      } else {
         if (state.isReplaying) state.replayPlanSteps = null;
+        else { state.planSteps = []; state.planVisibleOverride = null; renderPlanBar(); }
         targetItems.push({ type: 'user', body: u.content.text });
         noteUnseenUpdate();
       }
@@ -241,14 +306,7 @@ function rejectPendingRpcs(reason) {
 
 function canonicalAgentBrand(agentId) {
   const raw = String(agentId || '').trim().toLowerCase();
-  if (!raw) return 'agy';
-  if (raw.includes('qwen')) return 'qwen';
-  if (raw.includes('claude')) return 'claude';
-  if (raw.includes('codex')) return 'codex';
-  if (raw.includes('gemini')) return 'gemini';
-  if (raw.includes('opencode')) return 'opencode';
-  if (raw.includes('goose')) return 'goose';
-  return 'agy';
+  return ['qwen', 'claude', 'codex', 'gemini', 'opencode', 'goose'].find((b) => raw.includes(b)) || 'agy';
 }
 
 function applyAgentAccentTheme(agentId) {
@@ -258,6 +316,11 @@ function applyAgentAccentTheme(agentId) {
 async function connectAgent(agentId) {
   saveCurrentDraft();
   saveSessionCache();
+  ++state.loadSeq;
+  state.loadingSessions.clear();
+  state.replayBuffer = null;
+  state.replayPlanSteps = null;
+  state.replayConfigOptions = null;
   rejectPendingRpcs('Connection switched');
   if (state.ws) { try { state.ws.close(); } catch {} }
   state.activeAgentId = agentId;
@@ -278,15 +341,15 @@ async function connectAgent(agentId) {
   setLiveActivity(null);
   renderConfigOptions();
   renderSessions();
-  renderTimeline();
+  renderTimeline(true);
   const expectedSid = (state.savedState && state.savedState.last_sessions_by_agent && agentId && state.savedState.last_sessions_by_agent[agentId])
-    || (state.savedState && state.savedState.active_session_id)
+    || (state.savedState && state.savedState.active_agent_id === agentId ? state.savedState.active_session_id : null)
     || null;
   const expectedCached = expectedSid ? state.sessionCache.get(expectedSid) : null;
   const tlEl = $('rs-timeline');
   if (expectedCached && tlEl) {
     state.items = expectedCached.items.map((it) => ({ ...it }));
-    renderTimeline(false);
+    renderTimeline(true);
   } else if (tlEl && typeof renderTimelineLoadingShimmer === 'function') {
     tlEl.innerHTML = renderTimelineLoadingShimmer();
     tlEl.scrollTop = tlEl.scrollHeight;
@@ -303,6 +366,7 @@ async function connectAgent(agentId) {
   };
   ws.onclose = () => {
     if (state.ws !== ws) return;
+    state.loadingSessions.clear();
     rejectPendingRpcs('Disconnected');
     setLiveActivity(null);
     $('rs-conn-status').textContent = 'Paused';
@@ -332,6 +396,62 @@ async function connectAgent(agentId) {
       $('rs-conn-status').textContent = `Error: ${e.message}`;
     }
   };
+}
+
+async function ensureSessionConnectedForSend() {
+  $('rs-continue-banner').hidden = true;
+  if (state.ws && state.ws.readyState === WebSocket.OPEN && state.sessionId) {
+    persistClientState({ active_agent_id: state.activeAgentId, active_session_id: state.sessionId, active_cwd: state.cwd });
+    return true;
+  }
+  const targetAgent = state.activeAgentId;
+  const targetSessionId = state.sessionId;
+  const targetCwd = state.cwd;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+    rejectPendingRpcs('Reconnecting');
+    state.loadingSessions.clear();
+    if (state.ws) { try { state.ws.close(); } catch {} }
+    const ws = new WebSocket(wsUrlForAgent(targetAgent));
+    state.ws = ws;
+    ws.onmessage = (ev) => { if (state.ws === ws) handleWsMessage(ev.data); };
+    ws.onclose = () => {
+      finish(false);
+      if (state.ws !== ws) return;
+      state.loadingSessions.clear();
+      rejectPendingRpcs('Disconnected');
+      setLiveActivity(null);
+      $('rs-conn-status').textContent = 'Paused';
+      $('rs-continue-msg').textContent = 'Redstart is paused or active on another device.';
+      $('rs-continue-banner').hidden = false;
+    };
+    ws.onerror = () => finish(false);
+    ws.onopen = async () => {
+      if (state.ws !== ws) { finish(false); return; }
+      $('rs-continue-banner').hidden = true;
+      try {
+        const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' } });
+        if (state.ws !== ws) { finish(false); return; }
+        const info = init.agentInfo || {};
+        $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
+        await refreshSessions();
+        if (state.ws !== ws) { finish(false); return; }
+        if (targetSessionId) {
+          const match = state.sessions.find((s) => s.sessionId === targetSessionId);
+          if (!match) { finish(false); return; }
+          await selectSession(match, true);
+        } else {
+          const preferred = state.sessions.find((s) => !(state.meta[s.sessionId] || {}).archived);
+          if (preferred) await selectSession(preferred, true);
+          else await startNewSession(targetCwd);
+        }
+        finish(Boolean(state.sessionId && (!targetSessionId || state.sessionId === targetSessionId)));
+      } catch {
+        finish(false);
+      }
+    };
+  });
 }
 
 async function boot() {

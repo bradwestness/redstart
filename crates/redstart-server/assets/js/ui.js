@@ -192,12 +192,14 @@ $('rs-search-input').oninput = (e) => {
     return;
   }
   searchTimer = setTimeout(async () => {
+    const q = state.searchQuery;
     try {
-      const hits = await apiGet(`/api/search?q=${encodeURIComponent(state.searchQuery)}`);
+      const hits = await apiGet(`/api/search?q=${encodeURIComponent(q)}`);
+      if (state.searchQuery !== q) return;
       state.searchSnippets = {};
       for (const h of hits) state.searchSnippets[h.session_id] = h.snippet;
     } catch {}
-    renderSessions();
+    if (state.searchQuery === q) renderSessions();
   }, 150);
 };
 

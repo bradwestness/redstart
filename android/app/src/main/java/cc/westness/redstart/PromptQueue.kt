@@ -131,6 +131,8 @@ internal data class SessionDraft(
 internal data class QueuedPrompt(
     val text: String,
     val audioClip: RecordedAudioClip?,
+    val targetUrl: String = "",
+    val targetSessionId: String? = null,
 )
 
 data class QueuedFollowUp(
@@ -166,19 +168,20 @@ internal class PromptQueueStore {
         images: List<PendingImageAttachment>,
         resources: List<PromptResourceAttachment>,
         audioClip: RecordedAudioClip?,
-    ): List<QueuedFollowUp> = synchronized(lock) {
+    ): Pair<QueuedFollowUp, List<QueuedFollowUp>> = synchronized(lock) {
         val list = bySession.getOrPut(sessionId) { mutableListOf() }
-        list.add(
-            QueuedFollowUp(
-                id = "q-${seq.getAndIncrement()}",
-                text = text,
-                images = images,
-                resources = resources,
-                audioClip = audioClip,
-            ),
+        val entry = QueuedFollowUp(
+            id = "pending-${seq.getAndIncrement()}",
+            text = text,
+            images = images,
+            resources = resources,
+            audioClip = audioClip,
         )
-        list.toList()
+        list.add(entry)
+        entry to list.toList()
     }
+
+    fun clear() = synchronized(lock) { bySession.clear() }
 
     fun forSession(sessionId: String?): List<QueuedFollowUp> = synchronized(lock) {
         if (sessionId.isNullOrBlank()) emptyList() else bySession[sessionId]?.toList().orEmpty()

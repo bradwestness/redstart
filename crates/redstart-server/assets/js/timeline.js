@@ -39,6 +39,9 @@ function patchAgentNode(div, item, idx) {
     if (contentDiv && contentDiv.textContent !== item.thought) {
       contentDiv.textContent = item.thought;
     }
+  } else {
+    const staleThought = div.querySelector(':scope > details.rs-thought');
+    if (staleThought) staleThought.remove();
   }
   if (item.body) {
     let body = div.querySelector(':scope > .rs-agent-body');
@@ -76,6 +79,11 @@ function patchAgentNode(div, item, idx) {
         setTimeout(() => { copyBtn.innerHTML = lucideSvg('copy', 14); }, 1200);
       };
     }
+  } else {
+    const staleBody = div.querySelector(':scope > .rs-agent-body');
+    if (staleBody) staleBody.remove();
+    const staleFooter = div.querySelector(':scope > .rs-agent-footer');
+    if (staleFooter) staleFooter.remove();
   }
 }
 

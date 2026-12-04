@@ -6,15 +6,17 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cc.westness.redstart.ui.theme.ThemePreference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -35,87 +37,6 @@ import uniffi.redstart_core.RedstartException
 import uniffi.redstart_core.SessionInfo
 import uniffi.redstart_core.SlashCommandInfo
 import uniffi.redstart_core.parsePairingUri
-
-data class RedstartUiState(
-    val hostName: String = "Redstart",
-    val url: String = "",
-    val cwd: String = ".",
-    val additionalDirs: String = "",
-    val mcpServersRaw: String = "",
-    val token: String? = null,
-    val savedHosts: List<HostProfile> = emptyList(),
-    val recentCwds: List<String> = emptyList(),
-    val discoveredHosts: List<DiscoveredLanHost> = emptyList(),
-    val connectionState: String = "Not connected",
-    val isConnected: Boolean = false,
-    val isLoadingSession: Boolean = false,
-    val isGenerating: Boolean = false,
-    val activityLabel: String? = null,
-    val availableAgents: List<ServerAgentInfo> = emptyList(),
-    val activeAgentId: String? = null,
-    val agentCapabilities: AgentCapabilitiesInfo? = null,
-    val configOptions: List<ConfigOptionInfo> = emptyList(),
-    val usedTokens: ULong? = null,
-    val maxTokens: ULong? = null,
-    val sessionId: String? = null,
-    val sessions: List<SessionInfo> = emptyList(),
-    val pinnedSessionIds: Set<String> = emptySet(),
-    val archivedSessionIds: Set<String> = emptySet(),
-    val sessionsAwaitingAttention: Set<String> = emptySet(),
-    val activeTurns: Map<String, ActiveTurnUi> = emptyMap(),
-    val sessionFilter: SessionFilter = SessionFilter.RECENT,
-    val sessionSearchQuery: String = "",
-    val searchSnippets: Map<String, String> = emptyMap(),
-    val planSteps: List<PlanStep> = emptyList(),
-    val slashCommands: List<SlashCommandInfo> = emptyList(),
-    val items: List<TimelineItem> = emptyList(),
-    val composerDraft: String = "",
-    val pendingImages: List<PendingImageAttachment> = emptyList(),
-    val pendingResources: List<PromptResourceAttachment> = emptyList(),
-    val queuedPrompts: List<QueuedFollowUp> = emptyList(),
-    val sharedDraftText: String? = null,
-    val pendingQuickVoice: Boolean = false,
-    val pendingPhoneUrl: String? = null,
-    val pendingTriggerConfirmation: RedstartTriggerPayload? = null,
-    val pendingPairingConfirmation: PairingConfirmationRequest? = null,
-    val isVpnActive: Boolean = false,
-    val needsTailscaleReminder: Boolean = false,
-    val hapticEventSeq: Int = 0,
-    val sessionRenderRevision: Int = 0,
-    val showConnectionEditor: Boolean = false,
-    val bannerMessage: String? = null,
-    val bannerSessionId: String? = null,
-    val errorDialogMessage: String? = null,
-    val themePreference: ThemePreference = ThemePreference.SYSTEM,
-    val voiceRepliesEnabled: Boolean = false,
-    val handsFreeEnabled: Boolean = false,
-    val rawAudioPromptsEnabled: Boolean = false,
-    val volumeKeyPttEnabled: Boolean = false,
-    val mediaButtonEnabled: Boolean = false,
-    val pttAutoSendEnabled: Boolean = true,
-    val enterToSendEnabled: Boolean = true,
-    val busySendMode: BusySendMode = BusySendMode.QUEUE,
-    val isListening: Boolean = false,
-    val isRecordingAudioClip: Boolean = false,
-    val partialTranscript: String = "",
-    val voiceRmsDb: Float = 0f,
-    val isSpeaking: Boolean = false,
-    val speakingItemId: String? = null,
-    val availableVoices: List<TtsVoiceOption> = emptyList(),
-    val selectedVoiceName: String? = null,
-    val speechRate: Float = 1.05f,
-    val speechPitch: Float = 1.0f,
-    val gitStatus: GitStatusUi? = null,
-    val gitHistory: GitHistoryUi? = null,
-    val gitHistoryPath: String? = null,
-    val workspaceFiles: List<String> = emptyList(),
-    val workspaceFileQuery: String = "",
-    val hostStats: HostStatsUi? = null,
-    val activeFilePreview: FilePreviewUi? = null,
-    val schedules: List<ScheduledTaskUi> = emptyList(),
-    val scheduleError: String? = null,
-    val workspaceLoading: Boolean = false,
-)
 
 class RedstartViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("redstart_prefs", Context.MODE_PRIVATE)
@@ -153,14 +74,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var suppressErrorDialog = false
     private val replayLock = Any()
     private var isBufferingReplay = false
+    private var replaySessionId: String? = null
     @Volatile
     private var pendingPromptAfterConnect: QueuedPrompt? = null
 
     private val promptQueueStore = PromptQueueStore()
-    @Volatile
-    private var nextPromptInterrupt = false
-    @Volatile
-    private var nextPromptAttachments: Pair<List<PendingImageAttachment>, List<PromptResourceAttachment>>? = null
+    private val queueFetchSeq = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val draftsBySession = java.util.concurrent.ConcurrentHashMap<String, SessionDraft>()
     private var replayItems = mutableListOf<TimelineItem>()
     private var replayPlanSteps: List<PlanStep> = emptyList()
@@ -176,6 +95,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val turnOutputChars = java.util.concurrent.atomic.AtomicInteger(0)
     private val thoughtStartedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
     private var activePromptJob: Job? = null
+    @Volatile
+    private var activePromptSessionId: String? = null
     private val turnGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     init {
@@ -652,12 +573,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun attachImageUri(uri: Uri) {
+        val targetSid = _state.value.sessionId
         viewModelScope.launch(Dispatchers.IO) {
             val encoded = ImageAttachmentEncoder.encodeFromUri(getApplication(), uri)
             if (encoded == null) {
-                _state.update { it.copy(bannerMessage = "Could not load selected image") }
-            } else {
+                _state.update { it.copy(bannerMessage = "Could not load selected image", bannerSessionId = null) }
+            } else if (_state.value.sessionId == targetSid) {
                 _state.update { it.copy(pendingImages = it.pendingImages + encoded) }
+            } else if (targetSid != null) {
+                val prev = draftFor(targetSid)
+                draftsBySession[targetSid] = prev.copy(images = prev.images + encoded)
             }
         }
     }
@@ -700,7 +625,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun showTransientBanner(message: String) {
-        _state.update { it.copy(bannerMessage = message) }
+        _state.update { it.copy(bannerMessage = message, bannerSessionId = null) }
     }
 
     fun handleTriggerUri(rawUri: String) {
@@ -725,7 +650,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             selectAgent(targetAgent)
             // After switching agents the new session connects asynchronously; stage prompt in composer.
             payload.prompt?.let { appendDraftText(it) }
-            _state.update { it.copy(bannerMessage = "Switched to ${targetAgent.label}; prompt staged") }
+            _state.update { it.copy(bannerMessage = "Switched to ${targetAgent.label}; prompt staged", bannerSessionId = null) }
             return
         }
 
@@ -733,21 +658,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (targetCwd != null) {
             val activeClient = client
             if (activeClient != null) {
+                selectSessionJob?.cancel()
+                val myGen = selectSessionGen.incrementAndGet()
+                val myEpoch = connectionEpoch.get()
+                discardReplayBuffer()
                 viewModelScope.launch(Dispatchers.IO) {
                     val newId = runCatching {
                         activeClient.newSessionFull(targetCwd, parsedAdditionalDirs(), parsedMcpServers())
                     }.getOrNull()
+                    if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
                     if (newId != null) {
                         val sessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
-                        _state.update {
-                            it.copy(
-                                sessionId = newId,
-                                cwd = targetCwd,
-                                sessions = sessions,
-                                items = emptyList(),
-                                planSteps = emptyList(),
-                            )
-                        }
+                        _state.update { SessionHistoryReconciler.resetForFreshSession(it, newId, targetCwd, sessions) }
                         payload.prompt?.let { text ->
                             withContext(Dispatchers.Main) {
                                 if (payload.autoSend) sendPrompt(text) else appendDraftText(text)
@@ -880,26 +802,28 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun syncActiveTurns() {
         val s = _state.value
-        if (s.url.isBlank()) return
+        val reqUrl = s.url.trim()
+        if (reqUrl.isEmpty()) return
+        val myEpoch = connectionEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
-            val turns = WorkspaceClient.fetchActiveTurns(s.url, s.token) ?: return@launch
+            val turns = WorkspaceClient.fetchActiveTurns(reqUrl, s.token) ?: return@launch
+            if (myEpoch != connectionEpoch.get() || _state.value.url.trim() != reqUrl) return@launch
             val turnMap = turns.associateBy { it.sessionId }
             _state.update { cur ->
                 val match = cur.sessionId?.let { turnMap[it] }
-                if (match != null) {
-                    cur.copy(
+                val hasLocalPrompt = activePromptJob?.isActive == true && activePromptSessionId == cur.sessionId
+                when {
+                    match != null -> cur.copy(
                         activeTurns = turnMap,
                         isGenerating = true,
-                        activityLabel = match.label.ifBlank { "Working…" },
+                        activityLabel = if (cur.isLoadingSession) cur.activityLabel else match.label.ifBlank { "Working…" },
                     )
-                } else if (activePromptJob?.isActive != true) {
-                    cur.copy(
+                    !hasLocalPrompt && !cur.isLoadingSession -> cur.copy(
                         activeTurns = turnMap,
                         isGenerating = false,
                         activityLabel = null,
                     )
-                } else {
-                    cur.copy(activeTurns = turnMap)
+                    else -> cur.copy(activeTurns = turnMap)
                 }
             }
         }
@@ -1059,6 +983,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(120)
+            if (!isActive || _state.value.sessionSearchQuery != query) return@launch
             val localHits = searchIndex.search(query)
             val s = _state.value
             val serverHits = if (s.url.isNotBlank()) {
@@ -1066,6 +991,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             } else {
                 emptyMap()
             }
+            if (!isActive || _state.value.sessionSearchQuery != query) return@launch
             _state.update { it.copy(searchSnippets = serverHits + localHits) }
         }
     }
@@ -1149,8 +1075,21 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val trimmedUrl = url.trim()
         if (trimmedUrl.isEmpty()) return
 
+        val prevUrl = _state.value.url.trim()
+        val switchingTarget = !isAutoReconnect && prevUrl.isNotEmpty() && prevUrl != trimmedUrl
         reconnectJob?.cancel()
         connectJob?.cancel()
+        selectSessionJob?.cancel()
+        selectSessionGen.incrementAndGet()
+        discardReplayBuffer()
+        activePromptJob?.cancel()
+        activePromptSessionId = null
+        turnGeneration.incrementAndGet()
+        if (switchingTarget) {
+            pendingPromptAfterConnect = null
+            promptQueueStore.clear()
+            draftsBySession.clear()
+        }
         val epoch = connectionEpoch.incrementAndGet()
         suppressErrorDialog = isAutoReconnect
 
@@ -1161,11 +1100,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 token = token?.takeIf { t -> t.isNotBlank() },
                 hostName = hostName,
                 connectionState = if (isAutoReconnect) "Reconnecting…" else "Connecting…",
-                isLoadingSession = !isAutoReconnect && it.items.isEmpty(),
+                isLoadingSession = !isAutoReconnect && (it.items.isEmpty() || switchingTarget),
                 showConnectionEditor = if (isAutoReconnect) it.showConnectionEditor else false,
                 agentCapabilities = if (isAutoReconnect) it.agentCapabilities else null,
                 bannerMessage = null,
+                bannerSessionId = null,
                 errorDialogMessage = if (isAutoReconnect) null else it.errorDialogMessage,
+                isGenerating = if (switchingTarget) false else it.isGenerating,
+                activityLabel = if (switchingTarget) null else it.activityLabel,
+                queuedPrompts = if (switchingTarget) emptyList() else it.queuedPrompts,
+                activeTurns = if (switchingTarget) emptyMap() else it.activeTurns,
+                sessionsAwaitingAttention = if (switchingTarget) emptySet() else it.sessionsAwaitingAttention,
             )
         }
 
@@ -1173,6 +1118,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val previousClient = client
             client = null
             runCatching { previousClient?.disconnect() }
+            if (epoch != connectionEpoch.get()) return@launch
 
             val listener = object : RedstartEventListener {
                 override fun onEvent(event: RedstartEvent) {
@@ -1187,17 +1133,21 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             client = nextClient
             runCatching {
                 nextClient.connect()
+                if (epoch != connectionEpoch.get()) throw CancellationException()
                 nextClient.initialize()
+                if (epoch != connectionEpoch.get()) throw CancellationException()
                 val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
                 val remoteState = if (!isAutoReconnect) {
                     runCatching { WorkspaceClient.fetchClientState(trimmedUrl, _state.value.token) }.getOrNull()
                 } else {
                     null
                 }
+                if (epoch != connectionEpoch.get()) throw CancellationException()
                 applyRemoteBusySendMode(remoteState?.busySendMode)
                 val currentAgentId = _state.value.activeAgentId ?: ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl)
                 val remotePreferred = remoteState?.let { rs ->
-                    (currentAgentId?.let { rs.lastSessionsByAgent[it] } ?: rs.activeSessionId)
+                    (currentAgentId?.let { rs.lastSessionsByAgent[it] }
+                        ?: rs.activeSessionId.takeIf { rs.activeAgentId == null || rs.activeAgentId == currentAgentId })
                         ?.takeIf { sid -> sessions.any { it.id == sid } }
                 }
                 val targetSessionId = remotePreferred ?: preferredSessionId
@@ -1222,9 +1172,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     } else {
                         false
                     }
+                    if (epoch != connectionEpoch.get()) throw CancellationException()
                     if (!resumedOk) {
-                        // Buffer replayed history off-UI while loadSession is in flight, then commit in one shot.
-                        beginReplayBuffer()
+                        beginReplayBuffer(tid)
                         _state.update {
                             it.copy(
                                 sessionId = tid,
@@ -1238,7 +1188,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         val loadResult = runCatching {
                             nextClient.loadSessionFull(tid, effectiveCwd, extraDirs, mcpServers)
                         }
+                        if (epoch != connectionEpoch.get()) {
+                            discardReplayBuffer()
+                            throw CancellationException()
+                        }
                         val persistedHistory = WorkspaceClient.fetchSessionHistory(trimmedUrl, _state.value.token, tid)
+                        if (epoch != connectionEpoch.get()) {
+                            discardReplayBuffer()
+                            throw CancellationException()
+                        }
                         if (loadResult.isSuccess || (persistedHistory != null && persistedHistory.items.isNotEmpty())) {
                             val (replayed, replayedPlan) = if (loadResult.isSuccess) finishReplayBuffer() else {
                                 discardReplayBuffer(); emptyList<TimelineItem>() to emptyList()
@@ -1260,23 +1218,27 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         } else {
                             discardReplayBuffer()
                             val freshId = nextClient.newSessionFull(effectiveCwd, extraDirs, mcpServers)
+                            if (epoch != connectionEpoch.get()) throw CancellationException()
                             _state.update {
                                 it.copy(
                                     sessionId = freshId, items = emptyList(), isLoadingSession = false,
                                     sessionRenderRevision = it.sessionRenderRevision + 1,
-                                    bannerMessage = "Started a fresh session here",
+                                    bannerMessage = "Started a fresh session here", bannerSessionId = null,
                                 )
                             }
                             freshId
                         }
                     } else {
                         WorkspaceClient.fetchSessionHistory(trimmedUrl, _state.value.token, tid)?.let { persisted ->
-                            _state.update { SessionHistoryReconciler.applyResumedHistory(it, persisted) }
+                            if (epoch == connectionEpoch.get()) {
+                                _state.update { SessionHistoryReconciler.applyResumedHistory(it, persisted) }
+                            }
                         }
                         tid
                     }
                 } else {
                     val freshId = nextClient.newSessionFull(effectiveCwd, extraDirs, mcpServers)
+                    if (epoch != connectionEpoch.get()) throw CancellationException()
                     _state.update {
                         it.copy(
                             sessionId = freshId,
@@ -1289,12 +1251,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }
                     freshId
                 }
+                if (epoch != connectionEpoch.get()) throw CancellationException()
                 val updatedSessions = mergeSessionsPreservingActive(
                     remote = runCatching { nextClient.listSessionsParsed() }.getOrDefault(sessions),
                     existing = _state.value.sessions,
                     activeSessionId = activeSession,
                     activeCwd = _state.value.cwd,
                 )
+                if (epoch != connectionEpoch.get()) throw CancellationException()
 
                 RedstartNotifications.clearSessionNotification(getApplication(), activeSession)
                 _state.update { SessionHistoryReconciler.clearSessionAttention(it, activeSession) }
@@ -1316,12 +1280,21 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 refreshQueueForSession(activeSession)
                 scheduleIdleBackgroundIndexing()
                 val queued = pendingPromptAfterConnect
-                if (queued != null) {
+                if (queued != null && queued.targetUrl == trimmedUrl &&
+                    (queued.targetSessionId == null || queued.targetSessionId == activeSession)
+                ) {
                     pendingPromptAfterConnect = null
                     sendPrompt(queued.text, queued.audioClip)
                 }
             }.onFailure { err ->
-                if (epoch != connectionEpoch.get()) return@onFailure
+                if (err is CancellationException) {
+                    runCatching { nextClient.disconnect() }
+                    throw err
+                }
+                if (epoch != connectionEpoch.get()) {
+                    runCatching { nextClient.disconnect() }
+                    return@onFailure
+                }
                 val errText = err.message ?: err.toString()
                 val vpnNow = vpnMonitor.isVpnCurrentlyActive()
                 val missingTailscale = !vpnNow &&
@@ -1406,27 +1379,28 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshWorkspace() {
         val s = _state.value
-        if (s.url.isBlank()) return
+        val reqUrl = s.url.trim()
+        val reqCwd = s.cwd
+        if (reqUrl.isEmpty()) return
+        val myEpoch = connectionEpoch.get()
         workspaceRefreshJob?.cancel()
         _state.update { it.copy(workspaceLoading = true) }
         workspaceRefreshJob = viewModelScope.launch(Dispatchers.IO) {
-            val git = WorkspaceClient.fetchGitStatus(s.url, s.token, s.cwd)
-            val files = WorkspaceClient.fetchFiles(s.url, s.token, s.cwd, _state.value.workspaceFileQuery)
-            val history = WorkspaceClient.fetchGitHistory(s.url, s.token, s.cwd, _state.value.gitHistoryPath)
-            val host = WorkspaceClient.fetchHostStats(s.url, s.token, s.cwd)
-            val remoteMeta = WorkspaceClient.fetchSessionMeta(s.url, s.token)
+            val git = WorkspaceClient.fetchGitStatus(reqUrl, s.token, reqCwd)
+            val files = WorkspaceClient.fetchFiles(reqUrl, s.token, reqCwd, _state.value.workspaceFileQuery)
+            val history = WorkspaceClient.fetchGitHistory(reqUrl, s.token, reqCwd, _state.value.gitHistoryPath)
+            val host = WorkspaceClient.fetchHostStats(reqUrl, s.token, reqCwd)
+            val remoteMeta = WorkspaceClient.fetchSessionMeta(reqUrl, s.token)
+            if (!isActive || myEpoch != connectionEpoch.get() || _state.value.url.trim() != reqUrl || _state.value.cwd != reqCwd) {
+                return@launch
+            }
             if (remoteMeta != null) {
                 val (remotePinned, remoteArchived) = remoteMeta
                 prefs.edit()
                     .putStringSet("pinned_session_ids", remotePinned)
                     .putStringSet("archived_session_ids", remoteArchived)
                     .apply()
-                _state.update {
-                    it.copy(
-                        pinnedSessionIds = remotePinned,
-                        archivedSessionIds = remoteArchived,
-                    )
-                }
+                _state.update { it.copy(pinnedSessionIds = remotePinned, archivedSessionIds = remoteArchived) }
             }
             _state.update {
                 it.copy(
@@ -1443,12 +1417,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun searchWorkspaceFiles(query: String) {
         _state.update { it.copy(workspaceFileQuery = query) }
         val s = _state.value
-        if (s.url.isBlank()) return
+        val reqUrl = s.url.trim()
+        val reqCwd = s.cwd
+        if (reqUrl.isEmpty()) return
         workspaceFileSearchJob?.cancel()
         workspaceFileSearchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(150)
-            val files = WorkspaceClient.fetchFiles(s.url, s.token, s.cwd, query)
-            if (files != null) {
+            val files = WorkspaceClient.fetchFiles(reqUrl, s.token, reqCwd, query)
+            if (files != null && isActive && _state.value.workspaceFileQuery == query && _state.value.cwd == reqCwd) {
                 _state.update { it.copy(workspaceFiles = files) }
             }
         }
@@ -1642,9 +1618,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun refreshSessions() {
         refreshAvailableAgents()
         val activeClient = client ?: return
+        val myEpoch = connectionEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { activeClient.listSessionsParsed() }
                 .onSuccess { list ->
+                    if (myEpoch != connectionEpoch.get()) return@onSuccess
                     _state.update { cur ->
                         cur.copy(
                             sessions = mergeSessionsPreservingActive(
@@ -1660,11 +1638,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshAvailableAgents() {
-        val currentUrl = _state.value.url
+        val currentUrl = _state.value.url.trim()
         val token = _state.value.token
-        if (currentUrl.isBlank()) return
+        if (currentUrl.isEmpty()) return
+        val myEpoch = connectionEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
             val discovered = fetchServerAgents(currentUrl, token) ?: return@launch
+            if (myEpoch != connectionEpoch.get() || _state.value.url.trim() != currentUrl) return@launch
             val inferredId = inferAgentIdFromUrl(currentUrl) ?: discovered.first
             _state.update {
                 it.copy(
@@ -1815,18 +1795,22 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun selectSession(session: SessionInfo) {
         val activeClient = client ?: return
         val previousState = _state.value
+        if (previousState.sessionId == session.id && (previousState.isLoadingSession || previousState.items.isNotEmpty())) {
+            RedstartNotifications.clearSessionNotification(getApplication(), session.id)
+            _state.update { SessionHistoryReconciler.clearSessionAttention(it, session.id) }
+            return
+        }
         saveCurrentDraft(previousState)
         val nextDraft = draftFor(session.id)
         val targetCwd = session.cwd ?: previousState.cwd
         val myGen = selectSessionGen.incrementAndGet()
+        val myEpoch = connectionEpoch.get()
         selectSessionJob?.cancel()
 
-        // Buffer replayed history off-UI while loadSession is in flight so long conversations
-        // commit in a single frame instead of scrolling hundreds of chunks past the viewport.
         cancelIdleBackgroundIndexing()
         voice.stopSpeaking()
         RedstartNotifications.clearSessionNotification(getApplication(), session.id)
-        beginReplayBuffer()
+        beginReplayBuffer(session.id)
         _state.update {
             SessionHistoryReconciler.clearSessionAttention(it, session.id).copy(
                 sessionId = session.id,
@@ -1849,46 +1833,48 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val loadResult = runCatching {
                 activeClient.loadSessionFull(session.id, targetCwd, parsedAdditionalDirs(), parsedMcpServers())
             }
-            if (myGen != selectSessionGen.get()) return@launch
+            if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
             val persistedHistory = _state.value.url.takeIf { it.isNotBlank() }?.let { u ->
                 WorkspaceClient.fetchSessionHistory(u, _state.value.token, session.id)
             }
-            if (myGen != selectSessionGen.get()) return@launch
-            if (loadResult.isSuccess || (persistedHistory != null && persistedHistory.items.isNotEmpty())) {
-                val (replayed, replayedPlan) = if (loadResult.isSuccess) finishReplayBuffer() else {
-                    discardReplayBuffer(); emptyList<TimelineItem>() to emptyList()
-                }
-                val reconciled = SessionHistoryReconciler.reconcile(replayed, persistedHistory)
-                val finalPlan = SessionHistoryReconciler.reconcilePlanSteps(
-                    replayedPlan, persistedHistory?.planJson, persistedHistory?.activeTurn != null,
-                )
-                searchIndex.indexSession(session.id, reconciled)
-                persistConnection(_state.value.url, _state.value.hostName, targetCwd, _state.value.token, session.id)
-                _state.value.activeAgentId?.let { agentId -> prefs.edit().putString("session_id_$agentId", session.id).apply() }
-                _state.update {
-                    it.copy(
-                        items = reconciled, isLoadingSession = false, planSteps = finalPlan,
-                        isGenerating = persistedHistory?.activeTurn != null,
-                        activityLabel = persistedHistory?.activeTurn?.label,
-                        sessionRenderRevision = it.sessionRenderRevision + 1,
-                    )
-                }
-                refreshWorkspace()
-                refreshQueueForSession(session.id)
-                if (persistedHistory?.activeTurn == null) syncActiveTurns()
-            } else {
-                val err = loadResult.exceptionOrNull()
-                discardReplayBuffer()
-                _state.update {
-                    it.copy(
-                        sessionId = previousState.sessionId, cwd = previousState.cwd, items = previousState.items,
-                        isLoadingSession = false, planSteps = previousState.planSteps,
-                        usedTokens = previousState.usedTokens, maxTokens = previousState.maxTokens,
-                        activityLabel = null,
-                        bannerMessage = "Failed to load session: ${err?.let(::formatError) ?: "unknown error"}",
-                    )
-                }
+            if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
+            completeSessionSelection(session.id, targetCwd, previousState, loadResult, persistedHistory)
+        }
+    }
+
+    private fun completeSessionSelection(
+        sessionId: String,
+        targetCwd: String,
+        previousState: RedstartUiState,
+        loadResult: Result<String>,
+        persistedHistory: SessionHistoryUi?,
+    ) {
+        if (loadResult.isSuccess || !persistedHistory?.items.isNullOrEmpty()) {
+            val (replayed, replayedPlan) = if (loadResult.isSuccess) finishReplayBuffer() else {
+                discardReplayBuffer(); emptyList<TimelineItem>() to emptyList()
             }
+            val reconciled = SessionHistoryReconciler.reconcile(replayed, persistedHistory)
+            val finalPlan = SessionHistoryReconciler.reconcilePlanSteps(
+                replayedPlan, persistedHistory?.planJson, persistedHistory?.activeTurn != null,
+            )
+            searchIndex.indexSession(sessionId, reconciled)
+            persistConnection(_state.value.url, _state.value.hostName, targetCwd, _state.value.token, sessionId)
+            _state.value.activeAgentId?.let { agentId -> prefs.edit().putString("session_id_$agentId", sessionId).apply() }
+            _state.update {
+                it.copy(
+                    items = reconciled, isLoadingSession = false, planSteps = finalPlan,
+                    isGenerating = persistedHistory?.activeTurn != null,
+                    activityLabel = persistedHistory?.activeTurn?.label,
+                    sessionRenderRevision = it.sessionRenderRevision + 1,
+                )
+            }
+            refreshWorkspace()
+            refreshQueueForSession(sessionId)
+            if (persistedHistory?.activeTurn == null) syncActiveTurns()
+        } else {
+            val errMsg = loadResult.exceptionOrNull()?.let(::formatError) ?: "unknown error"
+            discardReplayBuffer()
+            _state.update { SessionHistoryReconciler.rollbackSessionSelection(it, previousState, errMsg) }
         }
     }
 
@@ -1900,71 +1886,57 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val activeClient = client ?: return
         saveCurrentDraft(_state.value)
         val cleanCwd = targetCwd.trim().ifEmpty { _state.value.cwd }
+        selectSessionJob?.cancel()
+        val myGen = selectSessionGen.incrementAndGet()
+        val myEpoch = connectionEpoch.get()
+        discardReplayBuffer()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val id = activeClient.newSessionFull(cleanCwd, parsedAdditionalDirs(), parsedMcpServers())
+                if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
                 val remoteSessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
-                val sessions = mergeSessionsPreservingActive(
-                    remote = remoteSessions,
-                    existing = _state.value.sessions,
-                    activeSessionId = id,
-                    activeCwd = cleanCwd,
-                )
-                persistConnection(
-                    url = _state.value.url,
-                    hostName = _state.value.hostName,
-                    cwd = cleanCwd,
-                    token = _state.value.token,
-                    sessionId = id,
-                )
-                _state.update {
-                    it.copy(
-                        cwd = cleanCwd, sessionId = id, sessions = sessions, items = emptyList(),
-                        isLoadingSession = false, composerDraft = "", pendingImages = emptyList(),
-                        pendingResources = emptyList(), planSteps = emptyList(),
-                        sessionRenderRevision = it.sessionRenderRevision + 1,
-                    )
-                }
+                val sessions = mergeSessionsPreservingActive(remoteSessions, _state.value.sessions, id, cleanCwd)
+                persistConnection(_state.value.url, _state.value.hostName, cleanCwd, _state.value.token, id)
+                _state.update { SessionHistoryReconciler.resetForFreshSession(it, id, cleanCwd, sessions) }
             }.onFailure { err ->
-                _state.update { it.copy(bannerMessage = "Failed to create session: ${formatError(err)}") }
+                if (myEpoch == connectionEpoch.get()) {
+                    _state.update { it.copy(bannerMessage = "Failed to create session: ${formatError(err)}", bannerSessionId = null) }
+                }
             }
         }
     }
 
     fun forkSession(session: SessionInfo) {
         val activeClient = client ?: return
+        val prevSid = _state.value.sessionId
         val targetCwd = session.cwd ?: _state.value.cwd
+        selectSessionJob?.cancel()
+        val myGen = selectSessionGen.incrementAndGet()
+        val myEpoch = connectionEpoch.get()
+        discardReplayBuffer()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val forkedId = activeClient.forkSession(
-                    session.id,
-                    targetCwd,
-                    parsedAdditionalDirs(),
-                    parsedMcpServers(),
-                )
+                val forkedId = activeClient.forkSession(session.id, targetCwd, parsedAdditionalDirs(), parsedMcpServers())
+                if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
                 val remoteSessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
-                val sessions = mergeSessionsPreservingActive(
-                    remote = remoteSessions,
-                    existing = _state.value.sessions,
-                    activeSessionId = forkedId,
-                    activeCwd = targetCwd,
-                )
-                persistConnection(
-                    url = _state.value.url,
-                    hostName = _state.value.hostName,
-                    cwd = targetCwd,
-                    token = _state.value.token,
-                    sessionId = forkedId,
-                )
-                _state.update {
-                    it.copy(
-                        sessionId = forkedId,
-                        sessions = sessions,
-                        bannerMessage = "Forked session",
-                    )
+                val sessions = mergeSessionsPreservingActive(remoteSessions, _state.value.sessions, forkedId, targetCwd)
+                persistConnection(_state.value.url, _state.value.hostName, targetCwd, _state.value.token, forkedId)
+                if (session.id == prevSid) {
+                    _state.update {
+                        it.copy(
+                            sessionId = forkedId, cwd = targetCwd, sessions = sessions,
+                            isGenerating = false, activityLabel = null, queuedPrompts = emptyList(),
+                            bannerMessage = "Forked session", bannerSessionId = null,
+                        )
+                    }
+                } else {
+                    _state.update { SessionHistoryReconciler.resetForFreshSession(it, forkedId, targetCwd, sessions, "Forked session") }
+                    selectSession(SessionInfo(id = forkedId, title = session.title, cwd = targetCwd))
                 }
             }.onFailure { err ->
-                _state.update { it.copy(bannerMessage = "Couldn't fork session: ${formatError(err)}") }
+                if (myEpoch == connectionEpoch.get()) {
+                    _state.update { it.copy(bannerMessage = "Couldn't fork session: ${formatError(err)}", bannerSessionId = null) }
+                }
             }
         }
     }
@@ -1995,17 +1967,24 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun closeSession(session: SessionInfo) {
         val activeClient = client ?: return
-        val wasActive = _state.value.sessionId == session.id
+        val myEpoch = connectionEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 activeClient.closeSession(session.id)
             }.onFailure { err ->
-                _state.update { it.copy(bannerMessage = "Couldn't close session: ${formatError(err)}") }
+                if (myEpoch == connectionEpoch.get()) {
+                    _state.update { it.copy(bannerMessage = "Couldn't close session: ${formatError(err)}", bannerSessionId = null) }
+                }
                 return@launch
             }
-            val remaining = _state.value.sessions.filterNot { it.id == session.id }
-            _state.update { it.copy(sessions = remaining) }
-            if (wasActive) {
+            if (myEpoch != connectionEpoch.get()) return@launch
+            draftsBySession.remove(session.id)
+            val isStillActive = _state.value.sessionId == session.id
+            _state.update { cur ->
+                SessionHistoryReconciler.clearSessionAttention(cur, session.id)
+                    .copy(sessions = cur.sessions.filterNot { it.id == session.id })
+            }
+            if (isStillActive) {
                 startNewSession()
             }
         }
@@ -2015,8 +1994,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val sid = sessionId?.takeIf { it.isNotBlank() } ?: return
         val url = _state.value.url.trim().takeIf { it.isNotEmpty() } ?: return
         val tok = _state.value.token
+        val mySeq = queueFetchSeq.merge(sid, 1L, Long::plus) ?: 1L
+        val myEpoch = connectionEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
             val remote = PromptQueueApi.fetchQueue(url, tok, sid) ?: return@launch
+            if (queueFetchSeq[sid] != mySeq || myEpoch != connectionEpoch.get()) return@launch
             val synced = promptQueueStore.replaceSession(sid, remote)
             if (_state.value.sessionId == sid) _state.update { it.copy(queuedPrompts = synced) }
         }
@@ -2027,7 +2009,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val sid = s.sessionId ?: return
         val (_, remaining) = promptQueueStore.takeById(sid, id)
         _state.update { it.copy(queuedPrompts = remaining) }
-        if (s.url.isNotBlank()) {
+        if (s.url.isNotBlank() && !id.startsWith("pending-")) {
             viewModelScope.launch(Dispatchers.IO) { PromptQueueApi.deleteQueuedPrompt(s.url, s.token, id) }
         }
     }
@@ -2044,7 +2026,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 pendingResources = cur.pendingResources + item.resources, queuedPrompts = remaining,
             )
         }
-        if (s.url.isNotBlank()) {
+        if (s.url.isNotBlank() && !id.startsWith("pending-")) {
             viewModelScope.launch(Dispatchers.IO) { PromptQueueApi.deleteQueuedPrompt(s.url, s.token, id) }
         }
     }
@@ -2054,12 +2036,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val sid = s.sessionId ?: return
         val (item, remaining) = promptQueueStore.takeById(sid, id)
         _state.update { it.copy(queuedPrompts = remaining) }
+        if (id.startsWith("pending-")) {
+            if (item != null && _state.value.sessionId == sid) {
+                dispatchPromptInternal(item.text, item.audioClip, true, item.images, item.resources)
+            }
+            return
+        }
         if (s.url.isNotBlank()) {
             viewModelScope.launch(Dispatchers.IO) {
-                if (!PromptQueueApi.sendQueuedPromptNow(s.url, s.token, id) && item != null) {
-                    nextPromptAttachments = item.images to item.resources
-                    nextPromptInterrupt = true
-                    sendPrompt(item.text, item.audioClip)
+                if (!PromptQueueApi.sendQueuedPromptNow(s.url, s.token, id) && item != null && _state.value.sessionId == sid) {
+                    dispatchPromptInternal(item.text, item.audioClip, true, item.images, item.resources)
                 }
             }
         }
@@ -2075,7 +2061,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val s = _state.value
         if (interrupt || !s.isGenerating || !s.isConnected || s.sessionId == null) return false
         val sid = s.sessionId
-        val nextQueue = promptQueueStore.enqueue(sid, trimmed, imagesToSend, resourcesToSend, audioClip)
+        val (entry, nextQueue) = promptQueueStore.enqueue(sid, trimmed, imagesToSend, resourcesToSend, audioClip)
         draftsBySession.remove(sid)
         _state.update {
             it.copy(composerDraft = "", pendingImages = emptyList(), pendingResources = emptyList(), queuedPrompts = nextQueue)
@@ -2083,51 +2069,107 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (s.url.isNotBlank()) {
             val req = EnqueuePromptPayload(sid, s.activeAgentId, s.cwd, trimmed, imagesToSend, resourcesToSend, audioClip)
             viewModelScope.launch(Dispatchers.IO) {
-                PromptQueueApi.enqueuePrompt(s.url, s.token, req)
-                refreshQueueForSession(sid)
+                val ok = PromptQueueApi.enqueuePrompt(s.url, s.token, req)
+                if (ok) {
+                    refreshQueueForSession(sid)
+                } else {
+                    val (_, rem) = promptQueueStore.takeById(sid, entry.id)
+                    if (_state.value.sessionId == sid) {
+                        _state.update { cur ->
+                            cur.copy(
+                                queuedPrompts = rem,
+                                composerDraft = cur.composerDraft.ifBlank { trimmed },
+                                pendingImages = cur.pendingImages.ifEmpty { imagesToSend },
+                                pendingResources = cur.pendingResources.ifEmpty { resourcesToSend },
+                                bannerMessage = "Couldn't queue follow-up — check connection and retry",
+                                bannerSessionId = null,
+                            )
+                        }
+                    }
+                }
             }
         }
         return true
     }
 
     fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null) {
-        val interrupt = nextPromptInterrupt.also { nextPromptInterrupt = false } ||
-            _state.value.busySendMode == BusySendMode.INTERRUPT
-        val overrideAttachments = nextPromptAttachments.also { nextPromptAttachments = null }
+        dispatchPromptInternal(text, audioClip, interruptOverride = false, overrideImages = null, overrideResources = null)
+    }
+
+    private fun isStaleTurn(myTurnGen: Long, myEpoch: Long): Boolean =
+        myTurnGen != turnGeneration.get() || myEpoch != connectionEpoch.get()
+
+    private fun hasPromptContent(
+        trimmed: String,
+        images: List<PendingImageAttachment>,
+        resources: List<PromptResourceAttachment>,
+        audioClip: RecordedAudioClip?,
+    ): Boolean = trimmed.isNotEmpty() || images.isNotEmpty() || resources.isNotEmpty() || audioClip != null
+
+    private fun dispatchPromptInternal(
+        text: String,
+        audioClip: RecordedAudioClip?,
+        interruptOverride: Boolean,
+        overrideImages: List<PendingImageAttachment>?,
+        overrideResources: List<PromptResourceAttachment>?,
+    ) {
+        val currentState = _state.value
+        val interrupt = interruptOverride || currentState.busySendMode == BusySendMode.INTERRUPT
         val trimmed = text.trim()
-        val imagesToSend = overrideAttachments?.first ?: _state.value.pendingImages
-        val resourcesToSend = overrideAttachments?.second ?: _state.value.pendingResources
-        if (trimmed.isEmpty() && imagesToSend.isEmpty() && resourcesToSend.isEmpty() && audioClip == null) return
+        val imagesToSend = overrideImages ?: currentState.pendingImages
+        val resourcesToSend = overrideResources ?: currentState.pendingResources
+        if (!hasPromptContent(trimmed, imagesToSend, resourcesToSend, audioClip)) return
         if (tryEnqueueActivePrompt(trimmed, imagesToSend, resourcesToSend, audioClip, interrupt)) return
 
-        val currentState = _state.value
         val activeClient = client
-        if (activeClient == null || !currentState.isConnected || currentState.sessionId == null) {
-            if (currentState.url.isNotBlank()) {
-                pendingPromptAfterConnect = QueuedPrompt(text = text, audioClip = audioClip)
-                _state.update { it.copy(composerDraft = "", bannerMessage = "Resuming session…") }
-                if (connectJob?.isActive != true) {
-                    reconnectJob?.cancel()
-                    reconnectAttempt = 0
-                    connect(
-                        url = currentState.url,
-                        cwd = currentState.cwd,
-                        token = currentState.token,
-                        hostName = currentState.hostName,
-                        preferredSessionId = currentState.sessionId,
-                        isAutoReconnect = false,
-                    )
-                }
-            }
+        val sessionId = currentState.sessionId
+        if (activeClient == null || !currentState.isConnected || sessionId == null) {
+            stagePromptForReconnect(currentState, text, audioClip)
             return
         }
-        val sessionId = currentState.sessionId
-
-        val wasGenerating = interrupt && _state.value.isGenerating
+        val sessionCwd = currentState.cwd
+        val myEpoch = connectionEpoch.get()
+        val wasGenerating = interrupt && currentState.isGenerating
         val prevPromptJob = activePromptJob
         val myTurnGen = turnGeneration.incrementAndGet()
-
+        activePromptSessionId = sessionId
         val msgId = "u-${nextLocalId.getAndIncrement()}"
+        prepareOptimisticPromptTurn(sessionId, msgId, trimmed, audioClip, imagesToSend, resourcesToSend, wasGenerating)
+        activePromptJob = viewModelScope.launch(Dispatchers.IO) {
+            if (wasGenerating) {
+                runCatching { activeClient.cancelTurn(sessionId) }
+                prevPromptJob?.cancel()
+                delay(120)
+            }
+            val lastError = executePromptWithRetries(
+                activeClient, sessionId, sessionCwd, trimmed, imagesToSend, audioClip, resourcesToSend, myTurnGen, myEpoch,
+            )
+            if (isStaleTurn(myTurnGen, myEpoch)) return@launch
+            val succeeded = handlePromptErrorIfAny(lastError, sessionId, msgId, trimmed, imagesToSend, resourcesToSend)
+            finalizePromptTurn(activeClient, sessionId, succeeded, myEpoch)
+        }
+    }
+
+    private fun stagePromptForReconnect(currentState: RedstartUiState, text: String, audioClip: RecordedAudioClip?) {
+        if (currentState.url.isBlank()) return
+        pendingPromptAfterConnect = QueuedPrompt(text, audioClip, currentState.url.trim(), currentState.sessionId)
+        _state.update { it.copy(composerDraft = "", bannerMessage = "Resuming session…", bannerSessionId = null) }
+        if (connectJob?.isActive != true) {
+            reconnectJob?.cancel()
+            reconnectAttempt = 0
+            connect(currentState.url, currentState.cwd, currentState.token, currentState.hostName, currentState.sessionId, false)
+        }
+    }
+
+    private fun prepareOptimisticPromptTurn(
+        sessionId: String,
+        msgId: String,
+        trimmed: String,
+        audioClip: RecordedAudioClip?,
+        imagesToSend: List<PendingImageAttachment>,
+        resourcesToSend: List<PromptResourceAttachment>,
+        wasGenerating: Boolean,
+    ) {
         cancelIdleBackgroundIndexing()
         voice.stopSpeaking()
         lastServiceStatus = null
@@ -2137,215 +2179,152 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         turnThoughtChars.set(0)
         turnOutputChars.set(0)
         thoughtStartedAtMs.set(0L)
-        updateTurnServiceStatus(if (wasGenerating) "Steering…" else "Thinking…")
-        val displayBody = trimmed.ifEmpty {
-            when {
-                audioClip != null -> "[Voice clip · ${(audioClip.durationMs / 1000L).coerceAtLeast(1)}s]"
-                imagesToSend.isNotEmpty() -> if (imagesToSend.size == 1) "[Image attached]" else "[${imagesToSend.size} images attached]"
-                else -> resourcesToSend.joinToString("\n") { it.uri }
-            }
-        }
+        val label = if (wasGenerating) "Steering…" else "Thinking…"
+        updateTurnServiceStatus(label)
+        val displayBody = SessionHistoryReconciler.buildPromptDisplayBody(trimmed, audioClip, imagesToSend, resourcesToSend)
         draftsBySession.remove(sessionId)
         _state.update {
             it.copy(
-                isGenerating = true,
-                activityLabel = if (wasGenerating) "Steering…" else "Thinking…",
-                planSteps = emptyList(),
-                speakingItemId = null,
-                composerDraft = "",
-                pendingImages = emptyList(),
-                pendingResources = emptyList(),
-                items = it.items + TimelineItem.Chat(
-                    id = msgId,
-                    sender = "You",
-                    body = displayBody,
-                    imageCount = imagesToSend.size,
-                ),
+                isGenerating = true, activityLabel = label, planSteps = emptyList(), speakingItemId = null,
+                composerDraft = "", pendingImages = emptyList(), pendingResources = emptyList(),
+                items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = displayBody, imageCount = imagesToSend.size),
             )
         }
-        val wireImages = imagesToSend.map {
-            PromptImageAttachment(mimeType = it.mimeType, dataBase64 = it.dataBase64)
-        }
+    }
+
+    private suspend fun reloadMissingSessionSilently(
+        activeClient: RedstartClient,
+        sessionId: String,
+        sessionCwd: String,
+    ): Boolean {
+        beginReplayBuffer(sessionId)
+        val reloaded = runCatching {
+            activeClient.loadSessionFull(sessionId, sessionCwd, parsedAdditionalDirs(), parsedMcpServers())
+        }.isSuccess
+        discardReplayBuffer(sessionId)
+        return reloaded
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun executePromptWithRetries(
+        activeClient: RedstartClient,
+        sessionId: String,
+        sessionCwd: String,
+        trimmed: String,
+        imagesToSend: List<PendingImageAttachment>,
+        audioClip: RecordedAudioClip?,
+        resourcesToSend: List<PromptResourceAttachment>,
+        myTurnGen: Long,
+        myEpoch: Long,
+    ): Throwable? {
+        val wireImages = imagesToSend.map { PromptImageAttachment(it.mimeType, it.dataBase64) }
         val wireAudio = listOfNotNull(audioClip?.attachment)
-        activePromptJob = viewModelScope.launch(Dispatchers.IO) {
-            if (wasGenerating) {
-                // Interrupt the in-flight turn before sending the steering prompt.
-                runCatching { activeClient.cancelTurn(sessionId) }
-                prevPromptJob?.cancel()
-                delay(120)
-            }
-            var succeeded = true
-            val retryDelaysMs = longArrayOf(350L, 500L, 750L, 1000L, 1300L, 1600L, 2000L, 2500L)
-            var lastError: Throwable? = null
-            var attempt = 0
-            var reloadedMissingSession = false
-            while (true) {
-                val res = runCatching {
-                    activeClient.sendPromptFull(sessionId, trimmed, wireImages, wireAudio, resourcesToSend)
-                }
-                if (res.isSuccess) {
-                    lastError = null
-                    break
-                }
-                val err = res.exceptionOrNull()
-                if (myTurnGen != turnGeneration.get()) {
-                    lastError = null
-                    break
-                }
-                val lowMsg = err?.message?.lowercase().orEmpty()
-                if (!reloadedMissingSession && "session not found" in lowMsg) {
-                    reloadedMissingSession = true
-                    beginReplayBuffer()
-                    val reloaded = runCatching {
-                        activeClient.loadSessionFull(sessionId, _state.value.cwd, parsedAdditionalDirs(), parsedMcpServers())
-                    }.isSuccess
-                    discardReplayBuffer()
-                    if (reloaded && myTurnGen == turnGeneration.get()) continue
-                }
-                val isBusy = "being cancelled" in lowMsg ||
-                    "being canceled" in lowMsg ||
-                    "wait for it to finish" in lowMsg ||
-                    "already running" in lowMsg ||
-                    "prompt in progress" in lowMsg ||
-                    "session is busy" in lowMsg
-                if (isBusy && attempt < retryDelaysMs.size) {
-                    val waitMs = retryDelaysMs[attempt++]
-                    _state.update { it.copy(activityLabel = "Waiting for previous turn…") }
-                    updateTurnServiceStatus("Waiting for previous turn…")
-                    delay(waitMs)
-                    if (myTurnGen != turnGeneration.get()) {
-                        lastError = null
-                        break
-                    }
-                    _state.update { it.copy(activityLabel = "Thinking…") }
-                    updateTurnServiceStatus("Thinking…")
+        val retryDelaysMs = longArrayOf(350L, 500L, 750L, 1000L, 1300L, 1600L, 2000L, 2500L)
+        var attempt = 0
+        var reloadedMissingSession = false
+        while (true) {
+            val res = runCatching { activeClient.sendPromptFull(sessionId, trimmed, wireImages, wireAudio, resourcesToSend) }
+            if (res.isSuccess || isStaleTurn(myTurnGen, myEpoch)) return null
+            val err = res.exceptionOrNull()
+            val lowMsg = err?.message?.lowercase().orEmpty()
+            if (!reloadedMissingSession && "session not found" in lowMsg) {
+                reloadedMissingSession = true
+                if (reloadMissingSessionSilently(activeClient, sessionId, sessionCwd) && !isStaleTurn(myTurnGen, myEpoch)) {
                     continue
                 }
-                lastError = err
-                break
             }
-            if (lastError != null && myTurnGen == turnGeneration.get()) {
-                succeeded = false
-                val lowMsg = lastError.message?.lowercase().orEmpty()
-                val isBusy = "being cancelled" in lowMsg ||
-                    "being canceled" in lowMsg ||
-                    "wait for it to finish" in lowMsg ||
-                    "already running" in lowMsg ||
-                    "prompt in progress" in lowMsg ||
-                    "session is busy" in lowMsg
-                if (isBusy) {
-                    _state.update { cur ->
-                        cur.copy(
-                            items = cur.items.filterNot { it.id == msgId },
-                            composerDraft = cur.composerDraft.ifBlank { trimmed },
-                            pendingImages = cur.pendingImages.ifEmpty { imagesToSend },
-                            pendingResources = cur.pendingResources.ifEmpty { resourcesToSend },
-                            bannerMessage = "Previous turn is still wrapping up — try sending again in a moment.",
-                        )
-                    }
-                } else {
-                    val errId = "e-${nextLocalId.getAndIncrement()}"
-                    _state.update {
-                        it.copy(
-                            items = it.items + TimelineItem.Chat(
-                                id = errId,
-                                sender = "Error",
-                                body = lastError.message ?: "Prompt failed",
-                            ),
-                        )
-                    }
-                }
+            if (SessionHistoryReconciler.isTransientBusyError(lowMsg) && attempt < retryDelaysMs.size) {
+                updatePromptRetryLabel(sessionId, "Waiting for previous turn…")
+                delay(retryDelaysMs[attempt++])
+                if (isStaleTurn(myTurnGen, myEpoch)) return null
+                updatePromptRetryLabel(sessionId, "Thinking…")
+                continue
             }
-            if (myTurnGen != turnGeneration.get()) return@launch
-            if (_state.value.voiceRepliesEnabled) {
-                voice.flushResponseSpeech()
-            }
-            lastServiceStatus = null
-            if (TurnActionBridge.isAppInForeground) {
-                RedstartTurnService.stop(getApplication())
-            } else if (_state.value.isConnected) {
-                RedstartTurnService.startOrUpdate(
-                    context = getApplication(),
-                    title = _state.value.hostName.ifBlank { "Redstart" },
-                    status = "Listening for agent replies…",
-                    showStopAction = false,
+            return err
+        }
+    }
+
+    private fun updatePromptRetryLabel(sessionId: String, label: String) {
+        if (_state.value.sessionId == sessionId) {
+            _state.update { it.copy(activityLabel = label) }
+            updateTurnServiceStatus(label)
+        }
+    }
+
+    private fun handlePromptErrorIfAny(
+        lastError: Throwable?,
+        sessionId: String,
+        msgId: String,
+        trimmed: String,
+        imagesToSend: List<PendingImageAttachment>,
+        resourcesToSend: List<PromptResourceAttachment>,
+    ): Boolean {
+        if (lastError == null) return true
+        if (_state.value.sessionId != sessionId) return false
+        if (SessionHistoryReconciler.isTransientBusyError(lastError.message)) {
+            _state.update { cur ->
+                cur.copy(
+                    items = cur.items.filterNot { it.id == msgId },
+                    composerDraft = cur.composerDraft.ifBlank { trimmed },
+                    pendingImages = cur.pendingImages.ifEmpty { imagesToSend },
+                    pendingResources = cur.pendingResources.ifEmpty { resourcesToSend },
+                    bannerMessage = "Previous turn is still wrapping up — try sending again in a moment.",
+                    bannerSessionId = null,
                 )
-            } else {
-                RedstartTurnService.stop(getApplication())
             }
-            val elapsedMs = (System.currentTimeMillis() - turnStartedAtMs).coerceAtLeast(1L)
-            val startTok = turnStartUsedTokens
-            val endTok = _state.value.usedTokens
-            val exactDelta = if (startTok != null && endTok != null && endTok >= startTok) {
-                (endTok - startTok).toInt().takeIf { it > 0 }
-            } else {
-                null
-            }
-            val toolCount = synchronized(turnToolCallIds) { turnToolCallIds.size }
-            val thoughtCharsSnapshot = turnThoughtChars.get()
-            val outputCharsSnapshot = turnOutputChars.get()
-            val completedStats = TurnStats(
-                durationMs = elapsedMs,
-                thoughtTokens = if (thoughtCharsSnapshot > 0) (thoughtCharsSnapshot / 4).coerceAtLeast(1) else 0,
-                outputTokens = if (outputCharsSnapshot > 0) (outputCharsSnapshot / 4).coerceAtLeast(1) else 0,
-                toolCalls = toolCount,
-                exactDeltaTokens = exactDelta,
-            )
-            val startedThought = thoughtStartedAtMs.getAndSet(0L)
-            val computedThoughtMs = if (startedThought > 0L) {
-                (System.currentTimeMillis() - startedThought).coerceAtLeast(100L)
-            } else {
-                null
-            }
-            _state.update { current ->
-                val list = current.items.toMutableList()
-                val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
-                if (lastAgentIdx >= 0) {
-                    val agentItem = list[lastAgentIdx] as TimelineItem.Chat
-                    val finalThoughtMs = agentItem.thoughtDurationMs ?: computedThoughtMs
-                    list[lastAgentIdx] = agentItem.copy(
-                        stats = completedStats,
-                        thoughtDurationMs = finalThoughtMs,
-                    )
-                }
-                current.copy(items = list, isGenerating = false, activityLabel = null)
-            }
-            if (succeeded) {
-                val replyText = (_state.value.items.lastOrNull() as? TimelineItem.Chat)
-                    ?.takeIf { it.sender == "Agent" }
-                    ?.body
-                    .orEmpty()
-                val isStillActive = _state.value.sessionId == sessionId
-                if (!isStillActive) {
-                    _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention + sessionId) }
-                }
-                if (replyText.isNotBlank()) {
-                    RedstartNotifications.notifyTurnCompleted(
-                        context = getApplication(),
-                        sessionTitle = sessionTitleFor(sessionId),
-                        replyPreview = replyText,
-                        sessionId = sessionId,
-                        isActiveSession = isStillActive,
-                    )
-                }
-            }
-            runCatching { activeClient.listSessionsParsed() }
-                .onSuccess { list ->
-                    _state.update { cur ->
-                        cur.copy(
-                            sessions = mergeSessionsPreservingActive(
-                                remote = list,
-                                existing = cur.sessions,
-                                activeSessionId = cur.sessionId,
-                                activeCwd = cur.cwd,
-                            ),
-                        )
-                    }
-                }
-            if (succeeded && _state.value.sessionId == sessionId) {
-                refreshQueueForSession(sessionId)
+        } else {
+            val errId = "e-${nextLocalId.getAndIncrement()}"
+            _state.update {
+                it.copy(items = it.items + TimelineItem.Chat(id = errId, sender = "Error", body = lastError.message ?: "Prompt failed"))
             }
         }
+        return false
+    }
+
+    private suspend fun finalizePromptTurn(
+        activeClient: RedstartClient,
+        sessionId: String,
+        succeeded: Boolean,
+        myEpoch: Long,
+    ) {
+        activePromptSessionId = null
+        if (_state.value.voiceRepliesEnabled) voice.flushResponseSpeech()
+        lastServiceStatus = null
+        if (TurnActionBridge.isAppInForeground || !_state.value.isConnected) {
+            RedstartTurnService.stop(getApplication())
+        } else {
+            RedstartTurnService.startOrUpdate(getApplication(), _state.value.hostName.ifBlank { "Redstart" }, "Listening for agent replies…", false)
+        }
+        val stats = SessionHistoryReconciler.buildTurnStats(
+            elapsedMs = System.currentTimeMillis() - turnStartedAtMs,
+            startTok = turnStartUsedTokens,
+            endTok = _state.value.usedTokens,
+            thoughtChars = turnThoughtChars.get(),
+            outputChars = turnOutputChars.get(),
+            toolCalls = synchronized(turnToolCallIds) { turnToolCallIds.size },
+        )
+        val startedThought = thoughtStartedAtMs.getAndSet(0L)
+        val thoughtMs = if (startedThought > 0L) (System.currentTimeMillis() - startedThought).coerceAtLeast(100L) else null
+        val isStillActive = _state.value.sessionId == sessionId
+        if (isStillActive) {
+            _state.update { SessionHistoryReconciler.applyCompletedStats(it, stats, thoughtMs) }
+        }
+        if (succeeded) {
+            val replyText = if (isStillActive) {
+                (_state.value.items.lastOrNull() as? TimelineItem.Chat)?.takeIf { it.sender == "Agent" }?.body.orEmpty()
+            } else {
+                "Agent finished its turn."
+            }
+            if (!isStillActive) _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention + sessionId) }
+            if (replyText.isNotBlank()) {
+                RedstartNotifications.notifyTurnCompleted(getApplication(), sessionTitleFor(sessionId), replyText, sessionId, isStillActive)
+            }
+        }
+        runCatching { activeClient.listSessionsParsed() }.onSuccess { list ->
+            if (myEpoch != connectionEpoch.get()) return@onSuccess
+            _state.update { cur -> cur.copy(sessions = mergeSessionsPreservingActive(list, cur.sessions, cur.sessionId, cur.cwd)) }
+        }
+        if (succeeded && _state.value.sessionId == sessionId) refreshQueueForSession(sessionId)
     }
 
     fun setConfigOption(configId: String, value: String) {
@@ -2445,9 +2424,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun beginReplayBuffer() {
+    private fun beginReplayBuffer(sessionId: String? = null) {
         synchronized(replayLock) {
             isBufferingReplay = true
+            replaySessionId = sessionId
             replayItems = mutableListOf()
             replayPlanSteps = emptyList()
         }
@@ -2456,6 +2436,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun finishReplayBuffer(): Pair<List<TimelineItem>, List<PlanStep>> {
         synchronized(replayLock) {
             isBufferingReplay = false
+            replaySessionId = null
             val out = replayItems.toList()
             val plan = replayPlanSteps
             replayItems = mutableListOf()
@@ -2464,15 +2445,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun discardReplayBuffer() {
+    private fun discardReplayBuffer(onlyIfSessionId: String? = null) {
         synchronized(replayLock) {
+            if (onlyIfSessionId != null && replaySessionId != onlyIfSessionId) return
             isBufferingReplay = false
+            replaySessionId = null
             replayItems = mutableListOf()
             replayPlanSteps = emptyList()
         }
     }
 
     private inline fun mutateTimeline(
+        eventSessionId: String = "",
         crossinline mutator: (MutableList<TimelineItem>) -> Unit,
         crossinline uiUpdater: (RedstartUiState, List<TimelineItem>) -> RedstartUiState = { cur, list ->
             cur.copy(items = list)
@@ -2480,7 +2464,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     ) {
         synchronized(replayLock) {
             if (isBufferingReplay) {
-                mutator(replayItems)
+                if (replaySessionId == null || eventSessionId.isBlank() || replaySessionId == eventSessionId) {
+                    mutator(replayItems)
+                }
                 return
             }
         }
@@ -2492,8 +2478,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun matchesActiveSession(eventSessionId: String): Boolean {
-        val current = _state.value.sessionId
-        return current == null || eventSessionId.isBlank() || current == eventSessionId
+        val current = _state.value.sessionId ?: return false
+        return eventSessionId.isBlank() || current == eventSessionId
     }
 
     private fun handleEvent(epoch: Long, event: RedstartEvent) {
@@ -2540,6 +2526,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (!matchesActiveSession(event.sessionId)) return
                 val newId = "u-${nextLocalId.getAndIncrement()}"
                 mutateTimeline(
+                    eventSessionId = event.sessionId,
                     mutator = { list ->
                         val last = list.lastOrNull()
                         if (last is TimelineItem.Chat && last.sender == "You") {
@@ -2570,6 +2557,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 val newId = "a-${nextLocalId.getAndIncrement()}"
                 mutateTimeline(
+                    eventSessionId = event.sessionId,
                     mutator = { list ->
                         val last = list.lastOrNull()
                         if (last is TimelineItem.Chat && last.sender == "Agent") {
@@ -2604,6 +2592,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 val newId = "a-${nextLocalId.getAndIncrement()}"
                 mutateTimeline(
+                    eventSessionId = event.sessionId,
                     mutator = { list ->
                         val last = list.lastOrNull()
                         if (last is TimelineItem.Chat && last.sender == "Agent") {
@@ -2635,7 +2624,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val isQuestionTool = isAskQuestionToolTitle(effectiveTitleHint)
                 val isAwaitingQuestion = isQuestionTool &&
                     (effectiveStatusHint == "in_progress" || effectiveStatusHint == "pending")
-                if (isAwaitingQuestion && !isBufferingReplay && bgIndexSessionId == null) {
+                if (isAwaitingQuestion && !isBufferingReplay && (event.sessionId.isBlank() || event.sessionId != bgIndexSessionId)) {
                     if (notifiedQuestionToolIds.add(event.toolCallId)) {
                         val parsedQuestion = parseAskQuestionDetail(event.detail)?.firstOrNull()?.question
                         val preview = parsedQuestion ?: "Agent is waiting for your answer."
@@ -2693,6 +2682,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     updateTurnServiceStatus("Running ${effectiveTitleHint.take(24)}…")
                 }
                 mutateTimeline(
+                    eventSessionId = event.sessionId,
                     mutator = { list ->
                         val idx = list.indexOfFirst {
                             it is TimelineItem.Tool && it.toolCallId == event.toolCallId
@@ -2785,7 +2775,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.TurnFinished -> {
-                if (bgIndexSessionId != null) return
+                if (event.sessionId.isNotBlank() && event.sessionId == bgIndexSessionId) return
                 if (!matchesActiveSession(event.sessionId)) {
                     if (!isBufferingReplay && event.sessionId.isNotBlank()) {
                         val titleForSession = sessionTitleFor(event.sessionId)
@@ -2806,37 +2796,23 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             isActiveSession = false,
                         )
                     }
+                    syncActiveTurns()
                     return
                 }
                 val snapshot = _state.value.items
-                val sid = event.sessionId
-                viewModelScope.launch(Dispatchers.IO) {
-                    searchIndex.indexSession(sid, snapshot)
+                val sid = event.sessionId.ifBlank { _state.value.sessionId.orEmpty() }
+                if (sid.isNotBlank()) {
+                    viewModelScope.launch(Dispatchers.IO) { searchIndex.indexSession(sid, snapshot) }
                 }
+                if (_state.value.voiceRepliesEnabled) voice.flushResponseSpeech()
                 refreshWorkspace()
                 refreshSessions()
-                val reason = event.stopReason?.takeIf { it != "end_turn" }
-                _state.update { current ->
-                    val list = current.items.toMutableList()
-                    if (reason != null) {
-                        val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
-                        if (lastAgentIdx >= 0) {
-                            val agentItem = list[lastAgentIdx] as TimelineItem.Chat
-                            val nextStats = (agentItem.stats ?: TurnStats()).copy(stopReason = reason)
-                            list[lastAgentIdx] = agentItem.copy(stats = nextStats)
-                        }
-                    }
-                    current.copy(
-                        items = list,
-                        planSteps = SessionHistoryReconciler.finalizePlanSteps(current.planSteps, event.stopReason),
-                        isGenerating = false,
-                        activityLabel = null,
-                        hapticEventSeq = current.hapticEventSeq + 1,
-                    )
-                }
+                syncActiveTurns()
+                if (sid.isNotBlank()) refreshQueueForSession(sid)
+                _state.update { current -> SessionHistoryReconciler.applyTurnFinished(current, event.stopReason) }
             }
             is RedstartEvent.PermissionRequest -> {
-                if (bgIndexSessionId != null) return
+                if (event.sessionId.isNotBlank() && event.sessionId == bgIndexSessionId) return
                 val isActive = event.sessionId.isBlank() || matchesActiveSession(event.sessionId)
                 val approveOption = event.options.firstOrNull {
                     it.kind?.contains("allow", ignoreCase = true) == true
@@ -2866,21 +2842,25 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (_state.value.isGenerating) {
                     updateTurnServiceStatus("Waiting for approval…")
                 }
-                val permId = "p-${event.requestId}-${nextLocalId.getAndIncrement()}"
-                _state.update { current ->
-                    current.copy(
-                        isGenerating = true,
-                        activityLabel = "Waiting for input…",
-                        hapticEventSeq = current.hapticEventSeq + 1,
-                        items = current.items + TimelineItem.Permission(
-                            id = permId,
-                            requestId = event.requestId,
-                            title = event.title,
-                            options = event.options,
-                            questions = event.questions,
-                        ),
-                    )
-                }
+                val permItem = TimelineItem.Permission(
+                    id = "p-${event.requestId}-${nextLocalId.getAndIncrement()}",
+                    requestId = event.requestId,
+                    title = event.title,
+                    options = event.options,
+                    questions = event.questions,
+                )
+                mutateTimeline(
+                    eventSessionId = event.sessionId,
+                    mutator = { list -> list.add(permItem) },
+                    uiUpdater = { current, list ->
+                        current.copy(
+                            isGenerating = true,
+                            activityLabel = "Waiting for input…",
+                            hapticEventSeq = current.hapticEventSeq + 1,
+                            items = list,
+                        )
+                    },
+                )
             }
             is RedstartEvent.ProtocolError -> {
                 if (bgIndexSessionId != null) return
@@ -2946,7 +2926,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     RedstartNotifications.notifyTurnCompleted(getApplication(), title, body)
                 }
             }
-            "refresh_sessions" -> refreshSessions()
+            "turn_finished" -> onRemoteTurnFinished(params)
+            "refresh_sessions" -> {
+                refreshSessions()
+                syncActiveTurns()
+            }
             "refresh_schedules" -> refreshSchedules()
             "refresh_queue" -> refreshQueueForSession(params.optString("sessionId").ifBlank { _state.value.sessionId })
             "queued_dispatched" -> onQueuedPromptDispatched(params)
@@ -2965,6 +2949,21 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    private fun onRemoteTurnFinished(params: JSONObject) {
+        val sid = params.optString("sessionId")
+        val reason = params.optString("stopReason").takeIf { it.isNotBlank() }
+        if (sid.isNotBlank() && sid == _state.value.sessionId) {
+            if (_state.value.voiceRepliesEnabled) voice.flushResponseSpeech()
+            _state.update { SessionHistoryReconciler.applyTurnFinished(it, reason) }
+            refreshWorkspace()
+            refreshQueueForSession(sid)
+        } else if (sid.isNotBlank()) {
+            _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention + sid) }
+        }
+        syncActiveTurns()
+        refreshSessions()
     }
 
     private fun onQueuedPromptDispatched(params: JSONObject) {

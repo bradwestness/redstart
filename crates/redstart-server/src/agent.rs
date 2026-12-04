@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,19 +7,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
+use crate::agent_state::{EventRingBuffer, InitCache};
 use crate::terminal::TerminalManager;
 
 const STDIN_QUEUE_CAPACITY: usize = 256;
 const BROADCAST_CAPACITY: usize = 512;
-const REPLAY_RING_CAPACITY: usize = 512;
-const REPLAY_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
-const MAX_INIT_PENDING_IDS: usize = 32;
 const MAX_AGENT_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_AGENT_STDERR_LINE_BYTES: usize = 64 * 1024;
 const STREAM_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
@@ -32,198 +30,7 @@ pub struct OutboundFrame {
     pub seq: Option<u64>,
     pub line: String,
     pub finished_session_id: Option<String>,
-}
-
-#[derive(Default)]
-struct RingState {
-    next_seq: u64,
-    total_bytes: usize,
-    events: VecDeque<(u64, String)>,
-}
-
-/// Bounded ring buffer storing recent `session/update` notifications keyed by monotonic sequence ID
-/// so reconnecting mobile clients can catch up without losing streamed output.
-#[derive(Clone, Default)]
-struct EventRingBuffer {
-    inner: Arc<Mutex<RingState>>,
-}
-
-impl EventRingBuffer {
-    fn record_if_session_update(&self, line: &str) -> Option<u64> {
-        if !line.contains("\"session/update\"") {
-            return None;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
-            return None;
-        };
-        if val.get("method").and_then(Value::as_str) != Some("session/update") {
-            return None;
-        }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.next_seq += 1;
-        let seq = guard.next_seq;
-        // Skip storing individual frames larger than the ring byte cap, but keep monotonic seq.
-        if line.len() <= REPLAY_RING_MAX_BYTES {
-            while guard.events.len() >= REPLAY_RING_CAPACITY
-                || guard.total_bytes.saturating_add(line.len()) > REPLAY_RING_MAX_BYTES
-            {
-                let Some((_, evicted)) = guard.events.pop_front() else {
-                    break;
-                };
-                guard.total_bytes = guard.total_bytes.saturating_sub(evicted.len());
-            }
-            guard.total_bytes = guard.total_bytes.saturating_add(line.len());
-            guard.events.push_back((seq, line.to_owned()));
-        }
-        Some(seq)
-    }
-
-    fn replay_since(&self, after_seq: u64) -> Vec<(u64, String)> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .events
-            .iter()
-            .filter(|(seq, _)| *seq > after_seq)
-            .cloned()
-            .collect()
-    }
-
-    fn latest_seq(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .next_seq
-    }
-}
-
-#[derive(Default)]
-struct InitState {
-    cached_result: Option<Value>,
-    pending_ids: Vec<Value>,
-}
-
-/// Caches the ACP `initialize` result for the lifetime of a single agent child process
-/// so stricter ACP agents that only accept `initialize` once per process still work
-/// seamlessly across client reconnects and multiple clients.
-#[derive(Clone, Default)]
-struct InitCache {
-    inner: Arc<Mutex<InitState>>,
-}
-
-impl InitCache {
-    /// Checks an inbound JSON-RPC line from a client.
-    ///
-    /// If it is an `initialize` request and a cached result is already available, returns a
-    /// synthesized JSON-RPC response matching the client's `id` so the request is NOT forwarded
-    /// to the underlying child process. Otherwise records the request `id` if it is an
-    /// `initialize` call and returns `None` so the caller forwards it normally.
-    fn try_handle_initialize(&self, line: &str) -> Option<String> {
-        if !line.contains("\"initialize\"") {
-            return None;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return None;
-        };
-        if value.get("method").and_then(Value::as_str) != Some("initialize") {
-            return None;
-        }
-        let id = value.get("id")?.clone();
-        if id.is_null() {
-            return None;
-        }
-
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(result) = &guard.cached_result {
-            debug!(?id, "Serving cached ACP initialize response");
-            return Some(
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": result,
-                })
-                .to_string(),
-            );
-        }
-
-        if guard.pending_ids.len() >= MAX_INIT_PENDING_IDS {
-            guard.pending_ids.remove(0);
-        }
-        guard.pending_ids.push(id);
-        None
-    }
-
-    /// Inspects an outbound JSON-RPC line from the agent process and caches the `initialize`
-    /// result once the pending `initialize` request succeeds.
-    fn observe_stdout_line(&self, line: &str) {
-        {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.cached_result.is_some() || guard.pending_ids.is_empty() {
-                return;
-            }
-        }
-
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        if value.get("method").is_some() {
-            return;
-        }
-        let Some(id) = value.get("id") else {
-            return;
-        };
-
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.cached_result.is_some() {
-            return;
-        }
-        let Some(pos) = guard.pending_ids.iter().position(|pending| pending == id) else {
-            return;
-        };
-
-        if let Some(result) = value.get("result") {
-            // Verify this response actually looks like an ACP `initialize` result so a
-            // cross-client ID collision (e.g. another client's `session/list` with `id: 1`)
-            // cannot poison `InitCache`.
-            let looks_like_init = result.as_object().is_some_and(|obj| {
-                obj.contains_key("protocolVersion")
-                    || obj.contains_key("agentInfo")
-                    || obj.contains_key("agentCapabilities")
-                    || obj.contains_key("authMethods")
-            });
-            if looks_like_init {
-                guard.cached_result = Some(result.clone());
-                guard.pending_ids.clear();
-                info!("Cached ACP initialize result for current agent process");
-            }
-        } else if value.get("error").is_some_and(|e| !e.is_null()) {
-            guard.pending_ids.remove(pos);
-        }
-    }
-
-    /// Clears the cached `initialize` result when the agent child process exits or restarts.
-    fn reset(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.cached_result = None;
-        guard.pending_ids.clear();
-    }
+    pub is_loading: bool,
 }
 
 /// Snapshot of an in-flight ACP prompt turn tracked on the server so reconnecting Web/Mobile
@@ -278,13 +85,15 @@ impl ActiveTurnTracker {
         };
 
         if method == "session/load" {
-            let id = value.get("id").cloned().unwrap_or(Value::Null);
+            let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
+                return;
+            };
             let mut loads = self
                 .loading_sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let ids = loads.entry(session_id.to_owned()).or_default();
-            if !id.is_null() && !ids.contains(&id) {
+            if !ids.contains(&id) {
                 ids.push(id);
             }
             return;
@@ -296,7 +105,9 @@ impl ActiveTurnTracker {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match method {
             "session/prompt" => {
-                let id = value.get("id").cloned().unwrap_or(Value::Null);
+                let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
+                    return;
+                };
                 let entry = guard
                     .entry(session_id.to_owned())
                     .or_insert_with(|| ActiveTurnEntry {
@@ -304,7 +115,7 @@ impl ActiveTurnTracker {
                         label: "Thinking…".to_owned(),
                         started_at: Self::now_secs(),
                     });
-                if !id.is_null() && !entry.prompt_ids.contains(&id) {
+                if !entry.prompt_ids.contains(&id) {
                     entry.prompt_ids.push(id);
                 }
                 "Thinking…".clone_into(&mut entry.label);
@@ -377,7 +188,7 @@ impl ActiveTurnTracker {
         }
     }
 
-    fn observe_stdout_line(&self, line: &str) -> Option<String> {
+    fn observe_stdout_line(&self, line: &str) -> (Option<String>, bool) {
         let has_active = !self
             .inner
             .lock()
@@ -389,9 +200,17 @@ impl ActiveTurnTracker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty();
         if !has_active && !has_loading {
-            return None;
+            return (None, false);
         }
-        let value: Value = serde_json::from_str(line).ok()?;
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return (None, false);
+        };
+        let is_loading = has_loading
+            && value
+                .get("params")
+                .and_then(|p| p.get("sessionId"))
+                .and_then(Value::as_str)
+                .is_some_and(|sid| self.is_loading_session(sid));
         if value.get("method").is_none()
             && let Some(resp_id) = value.get("id")
             && has_loading
@@ -406,19 +225,23 @@ impl ActiveTurnTracker {
             });
         }
         if !has_active {
-            return None;
+            return (None, is_loading);
         }
         if let Some(method) = value.get("method").and_then(Value::as_str) {
             self.observe_stdout_notification(method, &value);
-            return None;
+            return (None, is_loading);
         }
-        // JSON-RPC response: check if it resolves a tracked `session/prompt` request.
+        // JSON-RPC response: only match prompt_ids on stopReason or JSON-RPC error responses.
         let id = value.get("id");
         let has_stop_reason = value
             .get("result")
             .and_then(|r| r.get("stopReason"))
             .and_then(Value::as_str)
             .is_some();
+        let has_error = value.get("error").is_some_and(|e| !e.is_null());
+        if !has_stop_reason && !has_error {
+            return (None, is_loading);
+        }
         let mut guard = self
             .inner
             .lock()
@@ -438,7 +261,7 @@ impl ActiveTurnTracker {
             finished_sid = guard.keys().next().cloned();
             guard.clear();
         }
-        finished_sid
+        (finished_sid, is_loading)
     }
 
     fn snapshot(&self) -> Vec<ActiveTurnInfo> {
@@ -500,15 +323,31 @@ impl ActiveTurnTracker {
         .ok()
     }
 
-    fn reset(&self) {
-        self.inner
+    fn reset(&self) -> Vec<String> {
+        let interrupted: Vec<String> = self
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+            .drain()
+            .map(|(sid, _)| sid)
+            .collect();
         self.loading_sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+        interrupted
+    }
+}
+
+type IndexerSlot = Arc<Mutex<Option<mpsc::UnboundedSender<crate::indexer::IndexEvent>>>>;
+
+fn emit_index(slot: &IndexerSlot, ev: crate::indexer::IndexEvent) {
+    if let Some(tx) = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = tx.send(ev);
     }
 }
 
@@ -519,9 +358,11 @@ pub struct AgentHandle {
     stdout_tx: broadcast::Sender<OutboundFrame>,
     running: Arc<AtomicBool>,
     shutdown_tx: watch::Sender<bool>,
+    child_gen_tx: watch::Sender<u64>,
     init_cache: InitCache,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
+    indexer_tx: IndexerSlot,
 }
 
 impl AgentHandle {
@@ -531,19 +372,23 @@ impl AgentHandle {
         let (stdin_tx, stdin_rx) = mpsc::channel::<String>(STDIN_QUEUE_CAPACITY);
         let (stdout_tx, _) = broadcast::channel::<OutboundFrame>(BROADCAST_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (child_gen_tx, _) = watch::channel(0u64);
         let running = Arc::new(AtomicBool::new(false));
         let init_cache = InitCache::default();
         let replay_ring = EventRingBuffer::default();
         let active_turns = ActiveTurnTracker::default();
+        let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
 
         let handle = Self {
             stdin_tx: stdin_tx.clone(),
             stdout_tx: stdout_tx.clone(),
             running: Arc::clone(&running),
             shutdown_tx,
+            child_gen_tx: child_gen_tx.clone(),
             init_cache: init_cache.clone(),
             replay_ring: replay_ring.clone(),
             active_turns: active_turns.clone(),
+            indexer_tx: Arc::clone(&indexer_tx),
         };
 
         tokio::spawn(supervise_agent(
@@ -555,12 +400,28 @@ impl AgentHandle {
             stdout_tx,
             running,
             shutdown_rx,
+            child_gen_tx,
             init_cache,
             replay_ring,
             active_turns,
+            indexer_tx,
         ));
 
         handle
+    }
+
+    /// Attaches the server's sequential SQLite indexer to this agent handle.
+    pub fn attach_indexer(&self, tx: mpsc::UnboundedSender<crate::indexer::IndexEvent>) {
+        *self
+            .indexer_tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
+    }
+
+    /// Subscribes to child-process generation bumps (incremented on every subprocess exit/restart).
+    #[must_use]
+    pub fn child_generation(&self) -> watch::Receiver<u64> {
+        self.child_gen_tx.subscribe()
     }
 
     /// Checks whether an inbound `initialize` request can be answered directly from cache.
@@ -608,6 +469,10 @@ impl AgentHandle {
             ));
         }
         self.active_turns.observe_stdin_line(&line);
+        emit_index(
+            &self.indexer_tx,
+            crate::indexer::IndexEvent::Inbound(line.clone()),
+        );
         self.stdin_tx
             .send(line)
             .await
@@ -651,9 +516,11 @@ async fn supervise_agent(
     stdout_tx: broadcast::Sender<OutboundFrame>,
     running: Arc<AtomicBool>,
     mut shutdown_rx: watch::Receiver<bool>,
+    child_gen_tx: watch::Sender<u64>,
     init_cache: InitCache,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
+    indexer_tx: IndexerSlot,
 ) {
     let terminal_mgr = TerminalManager::default();
     loop {
@@ -661,8 +528,9 @@ async fn supervise_agent(
             break;
         }
 
+        drain_stale_stdin(&stdin_rx).await;
         init_cache.reset();
-        active_turns.reset();
+        let _ = active_turns.reset();
 
         match run_once(
             &command,
@@ -677,6 +545,7 @@ async fn supervise_agent(
             &replay_ring,
             &active_turns,
             &terminal_mgr,
+            &indexer_tx,
         )
         .await
         {
@@ -685,8 +554,16 @@ async fn supervise_agent(
         }
 
         running.store(false, Ordering::Relaxed);
+        let next_gen = child_gen_tx.borrow().wrapping_add(1);
+        let _ = child_gen_tx.send(next_gen);
         init_cache.reset();
-        active_turns.reset();
+        let interrupted = active_turns.reset();
+        if !interrupted.is_empty() {
+            emit_index(
+                &indexer_tx,
+                crate::indexer::IndexEvent::ChildExited(interrupted),
+            );
+        }
         terminal_mgr.kill_all().await;
         drain_stale_stdin(&stdin_rx).await;
 
@@ -782,6 +659,7 @@ async fn run_once(
     replay_ring: &EventRingBuffer,
     active_turns: &ActiveTurnTracker,
     terminal_mgr: &TerminalManager,
+    indexer_tx: &IndexerSlot,
 ) -> Result<()> {
     let mut cmd = Command::new(command);
     cmd.args(args)
@@ -834,6 +712,7 @@ async fn run_once(
     let stdout_active_turns = active_turns.clone();
     let stdout_term_mgr = terminal_mgr.clone();
     let stdout_stdin_tx = stdin_tx.clone();
+    let stdout_indexer_tx = Arc::clone(indexer_tx);
     let mut stdout_task = tokio::spawn(async move {
         let mut reader = BufReader::new(child_stdout);
         let mut buf = Vec::new();
@@ -844,8 +723,6 @@ async fn run_once(
                 continue;
             }
             if TerminalManager::is_terminal_request(&line) {
-                // Spawn terminal RPCs onto a dedicated task so blocking calls like
-                // `terminal/wait_for_exit` never stall stdout draining or deadlock `terminal/kill`.
                 let mgr = stdout_term_mgr.clone();
                 let tx = stdout_stdin_tx.clone();
                 tokio::spawn(async move {
@@ -856,12 +733,21 @@ async fn run_once(
                 continue;
             }
             stdout_init_cache.observe_stdout_line(&line);
-            let finished_session_id = stdout_active_turns.observe_stdout_line(&line);
+            let (finished_session_id, is_loading) = stdout_active_turns.observe_stdout_line(&line);
             let seq = stdout_replay_ring.record_if_session_update(&line);
+            emit_index(
+                &stdout_indexer_tx,
+                crate::indexer::IndexEvent::Outbound {
+                    line: line.clone(),
+                    finished_session_id: finished_session_id.clone(),
+                    is_loading,
+                },
+            );
             let _ = stdout_sender.send(OutboundFrame {
                 seq,
                 line,
                 finished_session_id,
+                is_loading,
             });
         }
     });

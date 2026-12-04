@@ -55,7 +55,7 @@ pub async fn latest_active_plan_json(
         return Ok(None);
     }
     let plan_row = sqlx::query(
-        "SELECT raw_json, updated_at FROM session_events
+        "SELECT id, raw_json, updated_at FROM session_events
          WHERE session_id = ? AND kind = 'plan'
          ORDER BY updated_at DESC, id DESC
          LIMIT 1",
@@ -67,22 +67,30 @@ pub async fn latest_active_plan_json(
     let Some(row) = plan_row else {
         return Ok(None);
     };
+    let plan_id: i64 = row.try_get("id").unwrap_or(0);
     let raw_json: Option<String> = row.try_get("raw_json").ok().flatten();
     let plan_updated_at: i64 = row.try_get("updated_at").unwrap_or(0);
     let Some(raw) = raw_json.filter(|s| !s.trim().is_empty()) else {
         return Ok(None);
     };
 
-    let latest_user_at: Option<i64> = sqlx::query(
-        "SELECT MAX(created_at) AS latest_user_at FROM session_events
+    let latest_user = sqlx::query(
+        "SELECT MAX(id) AS latest_user_id, MAX(created_at) AS latest_user_at FROM session_events
          WHERE session_id = ? AND kind = 'user'",
     )
     .bind(sid)
     .fetch_optional(pool)
-    .await?
-    .and_then(|r| r.try_get::<Option<i64>, _>("latest_user_at").ok().flatten());
+    .await?;
+    let latest_user_id: Option<i64> = latest_user
+        .as_ref()
+        .and_then(|r| r.try_get::<Option<i64>, _>("latest_user_id").ok().flatten());
+    let latest_user_at: Option<i64> = latest_user
+        .as_ref()
+        .and_then(|r| r.try_get::<Option<i64>, _>("latest_user_at").ok().flatten());
 
-    if latest_user_at.is_some_and(|user_ts| user_ts > plan_updated_at) {
+    if latest_user_at.is_some_and(|user_ts| user_ts > plan_updated_at)
+        || latest_user_id.is_some_and(|user_id| user_id > plan_id)
+    {
         return Ok(None);
     }
     Ok(Some(raw))
@@ -188,11 +196,12 @@ pub async fn finalize_plan_event(
     sqlx::query(
         "UPDATE session_events
          SET raw_json = ?, updated_at = ?
-         WHERE session_id = ? AND kind = 'plan'",
+         WHERE session_id = ? AND kind = 'plan' AND raw_json = ?",
     )
     .bind(updated)
     .bind(now)
     .bind(session_id.trim())
+    .bind(&raw)
     .execute(pool)
     .await?;
     Ok(())
@@ -289,6 +298,26 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+
+        // Same-second turn regression (S9): plan inserted in the same second before a new user
+        // turn MUST be hidden by row-id ordering even when timestamps are equal.
+        db.upsert_plan_event("s2", plan_json).await.unwrap();
+        db.append_session_message("s2", "user", "", "Same-second follow-up", true)
+            .await
+            .unwrap();
+        assert!(
+            latest_active_plan_json(db.pool(), "s2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        db.upsert_plan_event("s2", plan_json).await.unwrap();
+        assert!(
+            latest_active_plan_json(db.pool(), "s2")
+                .await
+                .unwrap()
+                .is_some()
         );
 
         let _ = std::fs::remove_dir_all(&dir);

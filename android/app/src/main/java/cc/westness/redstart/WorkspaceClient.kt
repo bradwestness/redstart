@@ -201,6 +201,9 @@ data class SessionHistoryUi(
 )
 
 object WorkspaceClient {
+    internal fun JSONObject.optNonBlankString(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
     fun fetchGitStatus(wsUrl: String, token: String?, cwd: String): GitStatusUi? {
         val qs = "cwd=${enc(cwd)}"
         val json = getJson(wsUrl, token, "/workspace/git", qs) ?: return null
@@ -225,7 +228,7 @@ object WorkspaceClient {
         }
         return GitStatusUi(
             isRepo = json.optBoolean("is_repo", false),
-            branch = json.optString("branch").takeIf { it.isNotBlank() && it != "null" },
+            branch = json.optNonBlankString("branch"),
             ahead = json.optInt("ahead", 0),
             behind = json.optInt("behind", 0),
             files = files,
@@ -289,7 +292,7 @@ object WorkspaceClient {
         }
         return GitHistoryUi(
             isRepo = json.optBoolean("is_repo", false),
-            path = json.optString("path").takeIf { it.isNotBlank() },
+            path = json.optNonBlankString("path"),
             maxLanes = json.optInt("max_lanes", 1),
             commits = commits,
         )
@@ -380,7 +383,7 @@ object WorkspaceClient {
         }
         return DirectoryListUi(
             currentDir = json.optString("current_dir", cwd),
-            parentDir = json.optString("parent_dir").takeIf { it.isNotBlank() && it != "null" },
+            parentDir = json.optNonBlankString("parent_dir"),
             filter = json.optString("filter", ""),
             exists = json.optBoolean("exists", false),
             entries = entries,
@@ -679,16 +682,16 @@ object WorkspaceClient {
             val keys = byAgentObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                val v = byAgentObj.optString(k)
-                if (k.isNotBlank() && v.isNotBlank()) byAgent[k] = v
+                val v = byAgentObj.optNonBlankString(k)
+                if (k.isNotBlank() && v != null) byAgent[k] = v
             }
         }
         return ClientStateUi(
-            activeAgentId = obj.optString("active_agent_id").takeIf { it.isNotBlank() },
-            activeSessionId = obj.optString("active_session_id").takeIf { it.isNotBlank() },
-            activeCwd = obj.optString("active_cwd").takeIf { it.isNotBlank() },
+            activeAgentId = obj.optNonBlankString("active_agent_id"),
+            activeSessionId = obj.optNonBlankString("active_session_id"),
+            activeCwd = obj.optNonBlankString("active_cwd"),
             lastSessionsByAgent = byAgent,
-            busySendMode = obj.optString("busy_send_mode").takeIf { it.isNotBlank() },
+            busySendMode = obj.optNonBlankString("busy_send_mode"),
         )
     }
     fun saveClientState(
@@ -844,47 +847,8 @@ object WorkspaceClient {
 
     fun fetchSessionHistory(wsUrl: String, token: String?, sessionId: String): SessionHistoryUi? {
         if (sessionId.isBlank()) return null
-        val endpoint = "/api/sessions/${enc(sessionId)}/history"
-        val obj = getJson(wsUrl, token, endpoint, "") ?: return null
-        val arr = obj.optJSONArray("items")
-        val items = buildList {
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val kind = item.optString("kind").takeIf { it.isNotBlank() } ?: continue
-                    add(
-                        PersistedEventUi(
-                            itemKey = item.optString("item_key", "$kind-$i"),
-                            kind = kind,
-                            toolCallId = item.optString("tool_call_id").takeIf { it.isNotBlank() },
-                            title = item.optString("title").takeIf { it.isNotBlank() },
-                            toolKind = item.optString("tool_kind").takeIf { it.isNotBlank() },
-                            status = item.optString("status").takeIf { it.isNotBlank() },
-                            thought = item.optString("thought", ""),
-                            body = item.optString("body", ""),
-                            rawJson = item.optString("raw_json").takeIf { it.isNotBlank() },
-                        ),
-                    )
-                }
-            }
-        }
-        val activeObj = obj.optJSONObject("active_turn")
-        val activeTurn = activeObj?.let {
-            val sid = it.optString("session_id").ifBlank { sessionId }
-            ActiveTurnUi(
-                agentId = "",
-                sessionId = sid,
-                label = it.optString("label", "Working…"),
-                startedAt = it.optLong("started_at", 0L),
-            )
-        }
-        val planJson = obj.optString("plan_json").takeIf { it.isNotBlank() && it != "null" }
-        return SessionHistoryUi(
-            sessionId = obj.optString("session_id", sessionId),
-            items = items,
-            planJson = planJson,
-            activeTurn = activeTurn,
-        )
+        val obj = getJson(wsUrl, token, "/api/sessions/${enc(sessionId)}/history", "") ?: return null
+        return SessionHistoryReconciler.parseSessionHistoryJson(obj, sessionId)
     }
 
     fun fetchActiveTurns(wsUrl: String, token: String?): List<ActiveTurnUi>? {
@@ -892,12 +856,12 @@ object WorkspaceClient {
         return buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val sid = obj.optString("session_id").takeIf { it.isNotBlank() } ?: continue
+                val sid = obj.optNonBlankString("session_id") ?: continue
                 add(
                     ActiveTurnUi(
-                        agentId = obj.optString("agent_id", ""),
+                        agentId = obj.optNonBlankString("agent_id").orEmpty(),
                         sessionId = sid,
-                        label = obj.optString("label", "Working…"),
+                        label = obj.optNonBlankString("label") ?: "Working…",
                         startedAt = obj.optLong("started_at", 0L),
                     ),
                 )
