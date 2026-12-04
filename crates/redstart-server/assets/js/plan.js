@@ -65,6 +65,45 @@ function ensurePlanBarStructure(bar) {
   };
 }
 
+function isTerminalPlanStatus(status) {
+  const s = String(status || '').toLowerCase();
+  return s === 'done' || s === 'completed' || s === 'skipped' || s === 'failed' || s === 'cancelled' || s === 'canceled';
+}
+
+function finalizePlanSteps(steps, stopReason) {
+  if (!Array.isArray(steps) || !steps.length) return [];
+  const lowReason = String(stopReason || '').toLowerCase();
+  const isCancelled = lowReason === 'cancelled' || lowReason === 'canceled' || lowReason === 'error';
+  if (isCancelled) {
+    return steps.map((s) => (isTerminalPlanStatus(s.status) ? { ...s } : { ...s, status: 'cancelled' }));
+  }
+  const hasPending = steps.some((s) => {
+    const st = String(s.status || '').toLowerCase();
+    return !st || st === 'pending';
+  });
+  if (hasPending) return steps.map((s) => ({ ...s }));
+  return steps.map((s) => {
+    const st = String(s.status || '').toLowerCase();
+    return (st === 'in_progress' || st === 'in-progress' || st === 'active')
+      ? { ...s, status: 'completed' }
+      : { ...s };
+  });
+}
+
+function reconcilePlanSteps(replayedPlan, persistedPlan, hasActiveTurn) {
+  const rep = Array.isArray(replayedPlan) ? replayedPlan : [];
+  const per = Array.isArray(persistedPlan) ? persistedPlan : [];
+  let chosen;
+  if (rep.length && per.length) {
+    const repResolved = rep.filter((s) => isTerminalPlanStatus(s.status)).length;
+    const perResolved = per.filter((s) => isTerminalPlanStatus(s.status)).length;
+    chosen = (perResolved >= repResolved) ? per : rep;
+  } else {
+    chosen = per.length ? per : rep;
+  }
+  return hasActiveTurn ? chosen : finalizePlanSteps(chosen, 'end_turn');
+}
+
 function renderPlanBar() {
   const bar = $('rs-plan-bar');
   const chip = $('rs-plan-chip');
@@ -75,8 +114,11 @@ function renderPlanBar() {
     return;
   }
   const done = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
+  const allResolved = steps.every((s) => isTerminalPlanStatus(s.status));
   const allDone = done === steps.length;
-  const showBar = state.planVisibleOverride !== null ? state.planVisibleOverride : !allDone;
+  const showBar = state.planVisibleOverride !== null
+    ? state.planVisibleOverride
+    : (Boolean(state.isGenerating) && !allResolved);
   if (chip) {
     chip.hidden = false;
     chip.className = 'rs-plan-chip rs-mono' + (allDone ? ' done' : '') + (showBar ? ' active' : '');
@@ -95,7 +137,8 @@ function renderPlanBar() {
   bar.hidden = false;
   const parts = ensurePlanBarStructure(bar);
   if (!parts) return;
-  const active = steps.find((s) => s.status === 'in_progress') || steps.find((s) => s.status !== 'done' && s.status !== 'completed');
+  const active = steps.find((s) => s.status === 'in_progress' || s.status === 'in-progress' || s.status === 'active')
+    || steps.find((s) => !isTerminalPlanStatus(s.status));
   const pct = Math.round((done / steps.length) * 100);
   const accent = allDone ? '#4ade80' : 'var(--rs-accent)';
   const chevHtml = lucideSvg(state.planExpanded ? 'chevronDown' : 'chevronRight', 14);
@@ -106,10 +149,12 @@ function renderPlanBar() {
     parts.count.style.color = accent;
   }
   if (parts.summary) {
-    const summaryText = active ? `· ${active.title}` : '· All steps complete';
+    const summaryText = active
+      ? `· ${active.title}`
+      : (allDone ? '· All steps complete' : '· Plan finished');
     if (parts.summary.textContent !== summaryText) parts.summary.textContent = summaryText;
     parts.summary.className = active ? 'rs-plan-summary rs-muted' : 'rs-plan-summary';
-    parts.summary.style.color = active ? '' : '#4ade80';
+    parts.summary.style.color = active ? '' : (allDone ? '#4ade80' : 'var(--rs-muted)');
     parts.summary.style.fontWeight = active ? '' : '500';
   }
   if (parts.fill) {
@@ -120,13 +165,18 @@ function renderPlanBar() {
     parts.stepsEl.hidden = !state.planExpanded;
     if (state.planExpanded) {
       const stepsHtml = steps.map((s) => {
-        const isDone = s.status === 'done' || s.status === 'completed';
-        const isActive = s.status === 'in_progress';
-        const isFailed = s.status === 'failed';
+        const st = String(s.status || '').toLowerCase();
+        const isDone = st === 'done' || st === 'completed';
+        const isSkipped = st === 'skipped';
+        const isCancelled = st === 'cancelled' || st === 'canceled';
+        const isActive = st === 'in_progress' || st === 'in-progress' || st === 'active';
+        const isFailed = st === 'failed';
         const mark = isDone
           ? '<span style="color:#4ade80">✓</span>'
-          : (isActive ? '<span style="color:var(--rs-accent)">▸</span>' : (isFailed ? '<span style="color:#f87171">✕</span>' : '<span class="rs-muted">○</span>'));
-        const cls = isDone ? 'rs-plan-step done' : (isActive ? 'rs-plan-step active' : 'rs-plan-step');
+          : (isActive ? '<span style="color:var(--rs-accent)">▸</span>'
+            : (isFailed || isCancelled ? '<span style="color:#f87171">✕</span>'
+              : (isSkipped ? '<span class="rs-muted">–</span>' : '<span class="rs-muted">○</span>')));
+        const cls = (isDone || isSkipped || isCancelled) ? 'rs-plan-step done' : (isActive ? 'rs-plan-step active' : 'rs-plan-step');
         return `<div class="${cls}">${mark}<span>${escapeHtml(s.title)}</span></div>`;
       }).join('');
       if (parts.stepsEl.innerHTML !== stepsHtml) parts.stepsEl.innerHTML = stepsHtml;
@@ -135,8 +185,8 @@ function renderPlanBar() {
 }
 
 function applyPlanSteps(nextSteps) {
-  const prevIncomplete = (state.planSteps || []).some((s) => s.status !== 'done' && s.status !== 'completed');
-  const nextIncomplete = nextSteps.some((s) => s.status !== 'done' && s.status !== 'completed');
+  const prevIncomplete = (state.planSteps || []).some((s) => !isTerminalPlanStatus(s.status));
+  const nextIncomplete = nextSteps.some((s) => !isTerminalPlanStatus(s.status));
   state.planSteps = nextSteps;
   if (nextIncomplete !== prevIncomplete) {
     state.planVisibleOverride = null;

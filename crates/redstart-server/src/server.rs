@@ -495,17 +495,11 @@ async fn session_history_handler(
         Ok(list) => list,
         Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     };
-    let mut plan_json = db.latest_plan_json(&session_id).await.ok().flatten();
-    let mut items = Vec::with_capacity(all_events.len());
-    for ev in all_events {
-        if ev.kind == "plan" {
-            if plan_json.is_none() {
-                plan_json = ev.raw_json;
-            }
-        } else {
-            items.push(ev);
-        }
-    }
+    let plan_json = db.latest_plan_json(&session_id).await.ok().flatten();
+    let items: Vec<PersistedSessionEvent> = all_events
+        .into_iter()
+        .filter(|ev| ev.kind != "plan")
+        .collect();
     let active_turn = state
         .app
         .registry
@@ -1325,15 +1319,16 @@ async fn handle_socket(
                                 let line_bg = frame.line.clone();
                                 let agent_bg = agent.clone();
                                 tokio::spawn(async move {
-                                    index_outbound_frame(&db_cell_bg, &agent_bg, &line_bg).await;
+                                    index_outbound_frame(&db_cell_bg, &agent_bg, &line_bg, None).await;
                                 });
                             }
                         } else if frame.line.contains("\"stopReason\"") {
                             let db_cell_bg = Arc::clone(&db_cell);
                             let line_bg = frame.line.clone();
                             let agent_bg = agent.clone();
+                            let finished_bg = frame.finished_session_id.clone();
                             tokio::spawn(async move {
-                                index_outbound_frame(&db_cell_bg, &agent_bg, &line_bg).await;
+                                index_outbound_frame(&db_cell_bg, &agent_bg, &line_bg, finished_bg.as_deref()).await;
                             });
                         }
                         if ws_tx.send(Message::Text(frame.line.into())).await.is_err() {
@@ -1437,6 +1432,7 @@ async fn index_inbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, raw: &str) {
             } else {
                 String::new()
             };
+            let _ = db.clear_plan_event(sid).await;
             if !body.is_empty() {
                 let _ = db
                     .append_session_message(sid, "user", "", &body, true)
@@ -1448,12 +1444,18 @@ async fn index_inbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, raw: &str) {
         }
         "session/cancel" => {
             let _ = db.finalize_in_progress_tools(sid, "cancelled").await;
+            let _ = db.finalize_plan_event(sid, "cancelled").await;
         }
         _ => {}
     }
 }
 
-async fn index_outbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, agent: &AgentHandle, raw: &str) {
+async fn index_outbound_frame(
+    db_cell: &Arc<OnceCell<ServerDb>>,
+    agent: &AgentHandle,
+    raw: &str,
+    finished_sid: Option<&str>,
+) {
     let Ok(val) = serde_json::from_str::<Value>(raw) else {
         return;
     };
@@ -1472,12 +1474,14 @@ async fn index_outbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, agent: &AgentHa
         } else {
             "completed"
         };
-        if let Some(sid) = val
+        let resolved_sid = val
             .get("result")
             .and_then(|r| r.get("sessionId"))
             .and_then(Value::as_str)
-        {
+            .or(finished_sid);
+        if let Some(sid) = resolved_sid {
             let _ = db.finalize_in_progress_tools(sid, final_status).await;
+            let _ = db.finalize_plan_event(sid, &stop_reason).await;
         }
         return;
     }
@@ -1520,11 +1524,8 @@ async fn index_outbound_frame(db_cell: &Arc<OnceCell<ServerDb>>, agent: &AgentHa
             .and_then(|u| u.get("rawInput").filter(|v| v.is_object()))
             .or_else(|| update.and_then(|u| u.get("rawOutput").filter(|v| v.is_object())));
         let raw_json = raw_obj.and_then(|v| serde_json::to_string(v).ok());
-        // If this tool carries a checklist/plan payload, also persist latest plan snapshot.
-        if let Some(obj) = raw_obj
-            && (obj.get("steps").is_some()
-                || obj.get("todos").is_some()
-                || obj.get("plan").is_some())
+        if let Some(obj) = raw_obj.and_then(Value::as_object)
+            && crate::plan_store::is_plan_payload(obj)
             && let Some(ref raw_str) = raw_json
         {
             let _ = db.upsert_plan_event(&tc.session_id, raw_str).await;

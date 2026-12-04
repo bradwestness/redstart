@@ -12,7 +12,11 @@ function handleWsMessage(raw) {
       if (stoppedSid) clearSessionActiveTurn(stoppedSid);
       if (!stoppedSid || stoppedSid === state.sessionId) {
         ttsFlush();
+        if (state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
+          state.planSteps = finalizePlanSteps(state.planSteps, msg.result.stopReason);
+        }
         setLiveActivity(null);
+        renderPlanBar();
       }
       syncActiveTurns();
       refreshSessions();
@@ -43,6 +47,9 @@ function handleWsMessage(raw) {
       const targetSid = msg.params.sessionId;
       if (targetSid && targetSid === state.sessionId) {
         const body = msg.params.text || msg.params.displayLabel || '';
+        state.planSteps = [];
+        state.planVisibleOverride = null;
+        renderPlanBar();
         if (body) {
           state.items.push({ type: 'user', body });
           renderTimeline();
@@ -145,7 +152,11 @@ function handleWsMessage(raw) {
     if (kind === 'user_message_chunk' && u.content && u.content.text) {
       const last = targetItems[targetItems.length - 1];
       if (last && last.type === 'user') last.body += u.content.text;
-      else { targetItems.push({ type: 'user', body: u.content.text }); noteUnseenUpdate(); }
+      else {
+        if (state.isReplaying) state.replayPlanSteps = null;
+        targetItems.push({ type: 'user', body: u.content.text });
+        noteUnseenUpdate();
+      }
       scheduleRenderTimeline();
     } else if (kind === 'agent_message_chunk' && u.content && u.content.text) {
       if (!state.isReplaying) {
@@ -278,6 +289,7 @@ async function connectAgent(agentId) {
     renderTimeline(false);
   } else if (tlEl && typeof renderTimelineLoadingShimmer === 'function') {
     tlEl.innerHTML = renderTimelineLoadingShimmer();
+    tlEl.scrollTop = tlEl.scrollHeight;
   }
   syncActiveTurns();
   shell.classList.remove('show-mobile-sidebar');

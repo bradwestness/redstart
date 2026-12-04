@@ -21,10 +21,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -53,11 +56,17 @@ internal fun ConversationLoadingShimmer(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 4.dp, vertical = 12.dp)
+            .clipToBounds()
+            .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 12.dp)
             .semantics { contentDescription = "Loading conversation" },
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
     ) {
-        ShimmerUserBubble(brush = brush, widthFraction = 0.78f, twoLines = true)
+        ShimmerUserBubble(
+            brush = brush,
+            widthFraction = 0.78f,
+            twoLines = true,
+            modifier = Modifier.testTag("shimmerFirstBlock"),
+        )
         ShimmerAgentBlock(brush = brush, includeCard = true)
         ShimmerUserBubble(brush = brush, widthFraction = 0.62f, twoLines = false)
         ShimmerAgentBlock(brush = brush, includeCard = false)
@@ -69,12 +78,13 @@ private fun ShimmerUserBubble(
     brush: Brush,
     widthFraction: Float,
     twoLines: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-        modifier = Modifier.fillMaxWidth(widthFraction),
+        modifier = modifier.fillMaxWidth(widthFraction),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

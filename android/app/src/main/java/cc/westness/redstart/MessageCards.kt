@@ -91,8 +91,10 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
     if (steps.isEmpty()) return
     var expanded by rememberSaveable { mutableStateOf(false) }
     val completed = steps.count { it.status == "completed" || it.status == "done" }
-    val activeStep = steps.firstOrNull { it.status == "in_progress" }
-        ?: steps.firstOrNull { it.status != "completed" && it.status != "done" }
+    val allDone = completed == steps.size
+    val activeStep = steps.firstOrNull {
+        it.status == "in_progress" || it.status == "in-progress" || it.status == "active"
+    } ?: steps.firstOrNull { !SessionHistoryReconciler.isTerminalPlanStatus(it.status) }
     val progress = (completed.toFloat() / steps.size.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
 
     Surface(
@@ -120,13 +122,9 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = activeStep?.content ?: "All steps complete",
+                    text = activeStep?.content ?: if (allDone) "All steps complete" else "Plan finished",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (activeStep != null) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        Color(0xFF4ADE80)
-                    },
+                    color = if (activeStep == null && allDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -140,20 +138,20 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
             }
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(999.dp)),
-                color = if (completed == steps.size) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)),
+                color = if (allDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
             )
             if (expanded) {
                 steps.forEach { step ->
-                    val isDone = step.status == "completed" || step.status == "done"
-                    val isInProgress = step.status == "in_progress"
+                    val low = step.status.lowercase()
+                    val isDone = low == "completed" || low == "done"
+                    val isInProgress = low == "in_progress" || low == "in-progress" || low == "active"
+                    val isFailed = low == "failed" || low == "cancelled" || low == "canceled"
                     val (icon, tint) = when {
                         isDone -> Icons.Default.Check to Color(0xFF4ADE80)
                         isInProgress -> Icons.AutoMirrored.Filled.KeyboardArrowRight to MaterialTheme.colorScheme.primary
+                        isFailed -> Icons.Default.Close to MaterialTheme.colorScheme.error
                         else -> Icons.Default.RadioButtonUnchecked to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Row(
@@ -161,18 +159,13 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(14.dp),
-                        )
+                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
                         Text(
                             text = step.content,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontWeight = if (isInProgress) FontWeight.SemiBold else FontWeight.Normal,
                             ),
-                            color = if (isDone) {
+                            color = if (SessionHistoryReconciler.isTerminalPlanStatus(low)) {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
                                 MaterialTheme.colorScheme.onSurface

@@ -31,6 +31,7 @@ const RESTART_DELAY: Duration = Duration::from_secs(2);
 pub struct OutboundFrame {
     pub seq: Option<u64>,
     pub line: String,
+    pub finished_session_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -376,28 +377,21 @@ impl ActiveTurnTracker {
         }
     }
 
-    fn observe_stdout_line(&self, line: &str) {
-        let has_active = {
-            !self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        };
-        let has_loading = {
-            !self
-                .loading_sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        };
+    fn observe_stdout_line(&self, line: &str) -> Option<String> {
+        let has_active = !self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty();
+        let has_loading = !self
+            .loading_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty();
         if !has_active && !has_loading {
-            return;
+            return None;
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-
+        let value: Value = serde_json::from_str(line).ok()?;
         if value.get("method").is_none()
             && let Some(resp_id) = value.get("id")
             && has_loading
@@ -412,14 +406,12 @@ impl ActiveTurnTracker {
             });
         }
         if !has_active {
-            return;
+            return None;
         }
-
         if let Some(method) = value.get("method").and_then(Value::as_str) {
             self.observe_stdout_notification(method, &value);
-            return;
+            return None;
         }
-
         // JSON-RPC response: check if it resolves a tracked `session/prompt` request.
         let id = value.get("id");
         let has_stop_reason = value
@@ -427,25 +419,26 @@ impl ActiveTurnTracker {
             .and_then(|r| r.get("stopReason"))
             .and_then(Value::as_str)
             .is_some();
-
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut matched_by_id = false;
+        let mut finished_sid: Option<String> = None;
         if let Some(resp_id) = id {
-            guard.retain(|_, entry| {
+            guard.retain(|sid, entry| {
                 if let Some(pos) = entry.prompt_ids.iter().position(|p| p == resp_id) {
-                    matched_by_id = true;
+                    finished_sid = Some(sid.clone());
                     entry.prompt_ids.remove(pos);
                     return !entry.prompt_ids.is_empty();
                 }
                 true
             });
         }
-        if !matched_by_id && has_stop_reason && guard.len() == 1 {
+        if finished_sid.is_none() && has_stop_reason && guard.len() == 1 {
+            finished_sid = guard.keys().next().cloned();
             guard.clear();
         }
+        finished_sid
     }
 
     fn snapshot(&self) -> Vec<ActiveTurnInfo> {
@@ -863,9 +856,13 @@ async fn run_once(
                 continue;
             }
             stdout_init_cache.observe_stdout_line(&line);
-            stdout_active_turns.observe_stdout_line(&line);
+            let finished_session_id = stdout_active_turns.observe_stdout_line(&line);
             let seq = stdout_replay_ring.record_if_session_update(&line);
-            let _ = stdout_sender.send(OutboundFrame { seq, line });
+            let _ = stdout_sender.send(OutboundFrame {
+                seq,
+                line,
+                finished_session_id,
+            });
         }
     });
 

@@ -1,12 +1,17 @@
 package cc.westness.redstart
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import cc.westness.redstart.ui.theme.RedstartTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -226,12 +231,19 @@ class RedstartUiTest {
     }
 
     @Test
-    fun conversationLoadingShimmerRendersAccessibleSkeleton() {
+    fun conversationLoadingShimmerRendersBottomAnchoredSkeleton() {
         composeRule.setContent {
             RedstartTheme {
-                ConversationLoadingShimmer()
+                Box(modifier = Modifier.size(width = 360.dp, height = 800.dp)) {
+                    ConversationLoadingShimmer()
+                }
             }
         }
-        composeRule.onNodeWithContentDescription("Loading conversation").assertIsDisplayed()
+        val rootBounds = composeRule.onNodeWithContentDescription("Loading conversation").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val firstBounds = composeRule.onNodeWithTag("shimmerFirstBlock").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Shimmer skeleton should be anchored toward the bottom of the viewport, got top=${firstBounds.top} in root=$rootBounds",
+            firstBounds.top > rootBounds.top + 24.dp,
+        )
     }
 }

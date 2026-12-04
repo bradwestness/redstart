@@ -143,6 +143,80 @@ object SessionHistoryReconciler {
         return out
     }
 
+    fun isTerminalPlanStatus(status: String?): Boolean {
+        val low = status?.lowercase().orEmpty()
+        return low == "completed" ||
+            low == "done" ||
+            low == "skipped" ||
+            low == "failed" ||
+            low == "cancelled" ||
+            low == "canceled"
+    }
+
+    fun finalizePlanSteps(steps: List<PlanStep>, stopReason: String?): List<PlanStep> {
+        if (steps.isEmpty()) return emptyList()
+        val lowReason = stopReason?.lowercase().orEmpty()
+        val isCancelled = lowReason == "cancelled" || lowReason == "canceled" || lowReason == "error"
+        if (isCancelled) {
+            return steps.map { step ->
+                if (isTerminalPlanStatus(step.status)) step else step.copy(status = "cancelled")
+            }
+        }
+        val hasPending = steps.any { step ->
+            val st = step.status.lowercase()
+            st.isEmpty() || st == "pending"
+        }
+        if (hasPending) return steps
+        return steps.map { step ->
+            val st = step.status.lowercase()
+            if (st == "in_progress" || st == "in-progress" || st == "active") {
+                step.copy(status = "completed")
+            } else {
+                step
+            }
+        }
+    }
+
+    fun reconcilePlanSteps(
+        replayedPlan: List<PlanStep>,
+        persistedPlanJson: String?,
+        hasActiveTurn: Boolean,
+    ): List<PlanStep> {
+        val persistedPlan = parsePlanJson(persistedPlanJson)
+        val chosen = when {
+            replayedPlan.isNotEmpty() && persistedPlan.isNotEmpty() -> {
+                val repResolved = replayedPlan.count { isTerminalPlanStatus(it.status) }
+                val perResolved = persistedPlan.count { isTerminalPlanStatus(it.status) }
+                if (perResolved >= repResolved) persistedPlan else replayedPlan
+            }
+            persistedPlan.isNotEmpty() -> persistedPlan
+            else -> replayedPlan
+        }
+        return if (hasActiveTurn) chosen else finalizePlanSteps(chosen, "end_turn")
+    }
+
+    fun applyResumedHistory(
+        current: RedstartUiState,
+        persisted: SessionHistoryUi,
+    ): RedstartUiState {
+        val hasActive = persisted.activeTurn != null
+        val reconciled = reconcile(current.items, persisted)
+        val persistedPlan = parsePlanJson(persisted.planJson)
+        val nextPlan = when {
+            persistedPlan.isNotEmpty() -> reconcilePlanSteps(current.planSteps, persisted.planJson, hasActive)
+            // Server filtered out or cleared stale plan when no longer valid for latest turn.
+            persisted.planJson == null && current.items.size < reconciled.size -> emptyList()
+            !hasActive -> finalizePlanSteps(current.planSteps, "end_turn")
+            else -> current.planSteps
+        }
+        return current.copy(
+            items = reconciled,
+            planSteps = nextPlan,
+            isGenerating = hasActive,
+            activityLabel = persisted.activeTurn?.label,
+        )
+    }
+
     fun reconcile(
         replayed: List<TimelineItem>,
         persisted: SessionHistoryUi?,

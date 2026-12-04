@@ -716,21 +716,26 @@ fun RedstartApp(
                         }
                     }
                 }
-                if (visibleSessions.isEmpty()) {
-                    Text(
-                        text = when {
-                            state.sessionSearchQuery.isNotBlank() -> "No matching sessions or messages."
-                            state.sessionFilter == SessionFilter.ARCHIVED -> "No archived sessions."
-                            state.sessionFilter == SessionFilter.PINNED -> "No pinned sessions."
-                            else -> "No recent sessions yet."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    )
-                } else {
-                    @OptIn(ExperimentalFoundationApi::class)
-                    LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (visibleSessions.isEmpty()) {
+                        Text(
+                            text = when {
+                                state.sessionSearchQuery.isNotBlank() -> "No matching sessions or messages."
+                                state.sessionFilter == SessionFilter.ARCHIVED -> "No archived sessions."
+                                state.sessionFilter == SessionFilter.PINNED -> "No pinned sessions."
+                                else -> "No recent sessions yet."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    } else {
+                        @OptIn(ExperimentalFoundationApi::class)
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(visibleSessions, key = { it.id }) { session ->
                             val isSelected = session.id == state.sessionId
                             val isPinned = session.id in state.pinnedSessionIds
@@ -855,6 +860,7 @@ fun RedstartApp(
                                 }
                             }
                         }
+                    }
                     }
                 }
                 DrawerFooterDock(
@@ -1345,13 +1351,19 @@ fun RedstartApp(
                         state.items
                     }
                 }
-                val totalRowCount = visibleItems.size +
+                val lastUserIdx = remember(visibleItems) {
+                    visibleItems.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
+                }
+                val displayEntries = remember(visibleItems, state.isGenerating, lastUserIdx) {
+                    groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx)
+                }
+                val totalRowCount = displayEntries.size +
                     (if (hiddenCount > 0) 1 else 0) +
                     (if (state.isGenerating) 1 else 0)
 
                 val isNearBottom by remember(totalRowCount) {
                     derivedStateOf {
-                        if (totalRowCount <= 0) {
+                        if (totalRowCount <= 0 || !listState.canScrollForward) {
                             true
                         } else {
                             val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -1378,7 +1390,7 @@ fun RedstartApp(
                 // During live streaming, follow the bottom ONLY when the user is already near the bottom;
                 // when scrolled up, preserve scroll position and count incoming updates for the jump chip.
                 val lastItemTail = (visibleItems.lastOrNull() as? TimelineItem.Chat)?.body?.length ?: 0
-                LaunchedEffect(visibleItems.size, lastItemTail, state.isGenerating) {
+                LaunchedEffect(displayEntries.size, visibleItems.size, lastItemTail, state.isGenerating) {
                     if (visibleItems.size > prevItemCount && !isNearBottom) {
                         unseenUpdates += (visibleItems.size - prevItemCount)
                     }
@@ -1446,11 +1458,9 @@ fun RedstartApp(
                                 }
                             }
                             val lastVisibleId = visibleItems.lastOrNull()?.id
-                            val lastUserIdx = visibleItems.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
                             val loadMedia: suspend (String, String) -> ByteArray? = { mediaCwd, mediaPath ->
                                 WorkspaceClient.fetchRawMedia(state.url, state.token?.ifBlank { null }, mediaCwd, mediaPath)
                             }
-                            val displayEntries = groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx)
                             items(displayEntries.size, key = { idx -> displayEntries[idx].stableKey }) { dIdx ->
                                 when (val entry = displayEntries[dIdx]) {
                                     is TimelineDisplayEntry.ActivityGroup -> ToolGroupCard(
@@ -1800,8 +1810,14 @@ fun RedstartApp(
                     planSteps.count { it.status == "completed" || it.status == "done" }
                 }
                 val planAllDone = planSteps.isNotEmpty() && planDoneCount == planSteps.size
-                var planVisibleOverride by remember(state.sessionId, planAllDone) { mutableStateOf<Boolean?>(null) }
-                val showPlanCard = planSteps.isNotEmpty() && (planVisibleOverride ?: !planAllDone)
+                val planAllResolved = remember(planSteps) {
+                    planSteps.isNotEmpty() && planSteps.all { SessionHistoryReconciler.isTerminalPlanStatus(it.status) }
+                }
+                var planVisibleOverride by remember(state.sessionId, planAllResolved, state.isGenerating) {
+                    mutableStateOf<Boolean?>(null)
+                }
+                val showPlanCard = planSteps.isNotEmpty() &&
+                    (planVisibleOverride ?: (state.isGenerating && !planAllResolved))
                 val planBadgeLabel = if (planSteps.isNotEmpty()) {
                     if (planAllDone) "✓ Plan $planDoneCount/${planSteps.size}" else "Plan $planDoneCount/${planSteps.size}"
                 } else {

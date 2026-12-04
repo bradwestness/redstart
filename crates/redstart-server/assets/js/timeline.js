@@ -429,5 +429,8 @@ function setLiveActivity(label) {
       pill.textContent = '';
     }
   }
-  if (changed && !state.isReplaying) scheduleRenderTimeline();
+  if (changed && !state.isReplaying) {
+    scheduleRenderTimeline();
+    if (typeof renderPlanBar === 'function') renderPlanBar();
+  }
 }

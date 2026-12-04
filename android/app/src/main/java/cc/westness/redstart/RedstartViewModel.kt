@@ -1241,24 +1241,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         }
                         val persistedHistory = WorkspaceClient.fetchSessionHistory(trimmedUrl, _state.value.token, tid)
                         if (loadResult.isSuccess || (persistedHistory != null && persistedHistory.items.isNotEmpty())) {
-                            val (replayed, replayedPlan) = if (loadResult.isSuccess) {
-                                finishReplayBuffer()
-                            } else {
-                                discardReplayBuffer()
-                                emptyList<TimelineItem>() to emptyList()
+                            val (replayed, replayedPlan) = if (loadResult.isSuccess) finishReplayBuffer() else {
+                                discardReplayBuffer(); emptyList<TimelineItem>() to emptyList()
                             }
                             val reconciled = SessionHistoryReconciler.reconcile(replayed, persistedHistory)
-                            val finalPlan = replayedPlan.ifEmpty {
-                                SessionHistoryReconciler.parsePlanJson(persistedHistory?.planJson)
-                            }
+                            val finalPlan = SessionHistoryReconciler.reconcilePlanSteps(
+                                replayedPlan, persistedHistory?.planJson, persistedHistory?.activeTurn != null,
+                            )
                             searchIndex.indexSession(tid, reconciled)
                             _state.update {
                                 it.copy(
-                                    items = reconciled,
-                                    isLoadingSession = false,
-                                    planSteps = if (finalPlan.isNotEmpty()) finalPlan else it.planSteps,
-                                    isGenerating = persistedHistory?.activeTurn != null || it.isGenerating,
-                                    activityLabel = persistedHistory?.activeTurn?.label ?: it.activityLabel,
+                                    items = reconciled, isLoadingSession = false, planSteps = finalPlan,
+                                    isGenerating = persistedHistory?.activeTurn != null,
+                                    activityLabel = persistedHistory?.activeTurn?.label,
                                     sessionRenderRevision = it.sessionRenderRevision + 1,
                                 )
                             }
@@ -1268,9 +1263,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             val freshId = nextClient.newSessionFull(effectiveCwd, extraDirs, mcpServers)
                             _state.update {
                                 it.copy(
-                                    sessionId = freshId,
-                                    items = emptyList(),
-                                    isLoadingSession = false,
+                                    sessionId = freshId, items = emptyList(), isLoadingSession = false,
                                     sessionRenderRevision = it.sessionRenderRevision + 1,
                                     bannerMessage = "Started a fresh session here",
                                 )
@@ -1278,6 +1271,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             freshId
                         }
                     } else {
+                        WorkspaceClient.fetchSessionHistory(trimmedUrl, _state.value.token, tid)?.let { persisted ->
+                            _state.update { SessionHistoryReconciler.applyResumedHistory(it, persisted) }
+                        }
                         tid
                     }
                 } else {
@@ -1865,32 +1861,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             if (myGen != selectSessionGen.get()) return@launch
             if (loadResult.isSuccess || (persistedHistory != null && persistedHistory.items.isNotEmpty())) {
-                val (replayed, replayedPlan) = if (loadResult.isSuccess) {
-                    finishReplayBuffer()
-                } else {
-                    discardReplayBuffer()
-                    emptyList<TimelineItem>() to emptyList()
+                val (replayed, replayedPlan) = if (loadResult.isSuccess) finishReplayBuffer() else {
+                    discardReplayBuffer(); emptyList<TimelineItem>() to emptyList()
                 }
                 val reconciled = SessionHistoryReconciler.reconcile(replayed, persistedHistory)
-                val finalPlan = replayedPlan.ifEmpty {
-                    SessionHistoryReconciler.parsePlanJson(persistedHistory?.planJson)
-                }
-                searchIndex.indexSession(session.id, reconciled)
-                persistConnection(
-                    url = _state.value.url,
-                    hostName = _state.value.hostName,
-                    cwd = targetCwd,
-                    token = _state.value.token,
-                    sessionId = session.id,
+                val finalPlan = SessionHistoryReconciler.reconcilePlanSteps(
+                    replayedPlan, persistedHistory?.planJson, persistedHistory?.activeTurn != null,
                 )
-                _state.value.activeAgentId?.let { agentId ->
-                    prefs.edit().putString("session_id_$agentId", session.id).apply()
-                }
+                searchIndex.indexSession(session.id, reconciled)
+                persistConnection(_state.value.url, _state.value.hostName, targetCwd, _state.value.token, session.id)
+                _state.value.activeAgentId?.let { agentId -> prefs.edit().putString("session_id_$agentId", session.id).apply() }
                 _state.update {
                     it.copy(
-                        items = reconciled,
-                        isLoadingSession = false,
-                        planSteps = if (finalPlan.isNotEmpty()) finalPlan else it.planSteps,
+                        items = reconciled, isLoadingSession = false, planSteps = finalPlan,
                         isGenerating = persistedHistory?.activeTurn != null,
                         activityLabel = persistedHistory?.activeTurn?.label,
                         sessionRenderRevision = it.sessionRenderRevision + 1,
@@ -2173,6 +2156,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 isGenerating = true,
                 activityLabel = if (wasGenerating) "Steering…" else "Thinking…",
+                planSteps = emptyList(),
                 speakingItemId = null,
                 composerDraft = "",
                 pendingImages = emptyList(),
@@ -2380,7 +2364,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val sessionId = _state.value.sessionId ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { activeClient.cancelTurn(sessionId) }
-            _state.update { it.copy(isGenerating = false, activityLabel = null) }
+            _state.update {
+                it.copy(
+                    isGenerating = false,
+                    activityLabel = null,
+                    planSteps = SessionHistoryReconciler.finalizePlanSteps(it.planSteps, "cancelled"),
+                )
+            }
         }
     }
 
@@ -2551,13 +2541,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         if (last is TimelineItem.Chat && last.sender == "You") {
                             list[list.lastIndex] = last.copy(body = last.body + event.text)
                         } else {
-                            list.add(
-                                TimelineItem.Chat(
-                                    id = newId,
-                                    sender = "You",
-                                    body = event.text,
-                                ),
-                            )
+                            if (isBufferingReplay) replayPlanSteps = emptyList()
+                            list.add(TimelineItem.Chat(id = newId, sender = "You", body = event.text))
                         }
                     },
                 )
@@ -2840,6 +2825,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }
                     current.copy(
                         items = list,
+                        planSteps = SessionHistoryReconciler.finalizePlanSteps(current.planSteps, event.stopReason),
                         isGenerating = false,
                         activityLabel = null,
                         hapticEventSeq = current.hapticEventSeq + 1,
@@ -2986,6 +2972,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 it.copy(
                     isGenerating = true,
                     activityLabel = "Thinking…",
+                    planSteps = emptyList(),
                     items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = body),
                 )
             }

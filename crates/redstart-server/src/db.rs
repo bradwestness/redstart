@@ -614,22 +614,19 @@ impl ServerDb {
         Ok(())
     }
 
-    /// Returns the latest persisted plan JSON for `session_id`, independent of timeline pagination.
+    /// Returns the latest active plan JSON for `session_id` (ignoring stale plans from prior turns).
     pub async fn latest_plan_json(&self, session_id: &str) -> Result<Option<String>> {
-        let sid = session_id.trim();
-        if sid.is_empty() {
-            return Ok(None);
-        }
-        let row = sqlx::query(
-            "SELECT raw_json FROM session_events
-             WHERE session_id = ? AND kind = 'plan'
-             ORDER BY updated_at DESC, id DESC
-             LIMIT 1",
-        )
-        .bind(sid)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.and_then(|r| r.try_get::<Option<String>, _>("raw_json").ok().flatten()))
+        crate::plan_store::latest_active_plan_json(&self.pool, session_id).await
+    }
+
+    /// Clears the persisted plan snapshot when a brand-new user turn starts.
+    pub async fn clear_plan_event(&self, session_id: &str) -> Result<()> {
+        crate::plan_store::clear_plan_event(&self.pool, session_id).await
+    }
+
+    /// Reconciles lingering non-terminal steps in the persisted plan once a turn finishes/cancels.
+    pub async fn finalize_plan_event(&self, session_id: &str, stop_reason: &str) -> Result<()> {
+        crate::plan_store::finalize_plan_event(&self.pool, session_id, stop_reason).await
     }
 
     /// Reconciles any lingering `in_progress` or `pending` tool events for `session_id`

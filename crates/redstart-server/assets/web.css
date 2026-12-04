@@ -212,6 +212,7 @@ html, body {
   100% { background-position: -200% 0; }
 }
 .rs-shimmer-stack {
+  margin-top: auto;
   display: flex; flex-direction: column; gap: 1rem; padding: 0.25rem 0; width: 100%;
 }
 .rs-shimmer-block {

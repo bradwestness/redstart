@@ -224,6 +224,7 @@ async function selectSession(rawSession, persist = true) {
     if (tl) {
       tl.classList.remove('is-loading');
       tl.innerHTML = renderTimelineLoadingShimmer();
+      tl.scrollTop = tl.scrollHeight;
     }
     const bar = $('rs-live-progress');
     if (bar) bar.hidden = false;
@@ -268,18 +269,15 @@ async function selectSession(rawSession, persist = true) {
     ? { ...persisted, active_turn: activeTurn }
     : persisted;
   state.items = reconcileSessionHistory(replayed, reconciledPersisted, cachedItemsSnapshot);
-  if (replayedPlan && replayedPlan.length) {
-    state.planSteps = replayedPlan;
-  } else if (persisted && persisted.plan_json) {
+  let persistedPlan = null;
+  if (persisted && persisted.plan_json) {
     try {
-      const parsedPlan = extractPlanStepsFromObj(JSON.parse(persisted.plan_json));
-      state.planSteps = parsedPlan || (cached ? cached.planSteps : []);
+      persistedPlan = extractPlanStepsFromObj(JSON.parse(persisted.plan_json));
     } catch {
-      state.planSteps = cached ? cached.planSteps : [];
+      persistedPlan = null;
     }
-  } else if (!cached) {
-    state.planSteps = [];
   }
+  state.planSteps = reconcilePlanSteps(replayedPlan, persistedPlan, Boolean(activeTurn));
   if (tl) tl.classList.remove('is-loading');
   if (activeTurn) {
     setSessionActiveTurn(s.sessionId, activeTurn.label || 'Working…', state.activeAgentId);

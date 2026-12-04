@@ -1,0 +1,296 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use serde_json::{Map, Value};
+use sqlx::{Row, SqlitePool};
+
+const PLAN_ARRAY_KEYS: [&str; 4] = ["steps", "todos", "plan", "entries"];
+
+fn now_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Returns `true` when `obj` carries a checklist/plan step array (`steps`, `todos`, `plan`, or
+/// `entries`) containing at least one step object with a textual title/content field.
+#[must_use]
+pub fn is_plan_payload(obj: &Map<String, Value>) -> bool {
+    PLAN_ARRAY_KEYS.iter().any(|key| {
+        obj.get(*key).and_then(Value::as_array).is_some_and(|arr| {
+            arr.iter().any(|item| {
+                item.as_object().is_some_and(|step| {
+                    ["title", "content", "step", "description"].iter().any(|f| {
+                        step.get(*f)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                    })
+                })
+            })
+        })
+    })
+}
+
+/// Deletes the persisted plan snapshot for `session_id` (e.g., when a brand-new user turn starts).
+pub async fn clear_plan_event(pool: &SqlitePool, session_id: &str) -> Result<()> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Ok(());
+    }
+    sqlx::query("DELETE FROM session_events WHERE session_id = ? AND kind = 'plan'")
+        .bind(sid)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Returns the latest persisted plan JSON for `session_id` only if it belongs to the current
+/// (most recent) user turn—ignoring stale plans whose `updated_at` predates the latest user prompt.
+pub async fn latest_active_plan_json(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> Result<Option<String>> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Ok(None);
+    }
+    let plan_row = sqlx::query(
+        "SELECT raw_json, updated_at FROM session_events
+         WHERE session_id = ? AND kind = 'plan'
+         ORDER BY updated_at DESC, id DESC
+         LIMIT 1",
+    )
+    .bind(sid)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = plan_row else {
+        return Ok(None);
+    };
+    let raw_json: Option<String> = row.try_get("raw_json").ok().flatten();
+    let plan_updated_at: i64 = row.try_get("updated_at").unwrap_or(0);
+    let Some(raw) = raw_json.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+
+    let latest_user_at: Option<i64> = sqlx::query(
+        "SELECT MAX(created_at) AS latest_user_at FROM session_events
+         WHERE session_id = ? AND kind = 'user'",
+    )
+    .bind(sid)
+    .fetch_optional(pool)
+    .await?
+    .and_then(|r| r.try_get::<Option<i64>, _>("latest_user_at").ok().flatten());
+
+    if latest_user_at.is_some_and(|user_ts| user_ts > plan_updated_at) {
+        return Ok(None);
+    }
+    Ok(Some(raw))
+}
+
+fn is_in_progress_status(status: &str) -> bool {
+    matches!(status, "in_progress" | "in-progress" | "active")
+}
+
+fn is_pending_status(status: &str) -> bool {
+    status.is_empty() || status == "pending"
+}
+
+/// Reconciles lingering non-terminal steps in a persisted plan JSON snapshot once a turn ends.
+///
+/// - On `cancelled` / `canceled` / `error`: marks lingering `in_progress` and `pending` steps as
+///   `"cancelled"` so aborted checklists never remain stuck open.
+/// - On normal turn completion (`end_turn` / `completed`): if all remaining non-terminal steps are
+///   `in_progress` (zero `pending` steps left—the agent finished its final step without emitting a
+///   closing `update_steps`), marks them `"completed"`.
+#[must_use]
+pub fn finalize_plan_json(raw_json: &str, stop_reason: &str) -> Option<String> {
+    let mut val: Value = serde_json::from_str(raw_json).ok()?;
+    let obj = val.as_object_mut()?;
+    let key = PLAN_ARRAY_KEYS
+        .iter()
+        .copied()
+        .find(|k| obj.get(*k).is_some_and(Value::is_array))?;
+    let steps = obj.get_mut(key)?.as_array_mut()?;
+    if steps.is_empty() {
+        return None;
+    }
+
+    let is_cancelled = stop_reason.eq_ignore_ascii_case("cancelled")
+        || stop_reason.eq_ignore_ascii_case("canceled")
+        || stop_reason.eq_ignore_ascii_case("error");
+
+    let mut changed = false;
+    if is_cancelled {
+        for step in steps.iter_mut() {
+            let Some(map) = step.as_object_mut() else {
+                continue;
+            };
+            let st = map
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if is_in_progress_status(&st) || is_pending_status(&st) {
+                map.insert("status".to_owned(), Value::String("cancelled".to_owned()));
+                changed = true;
+            }
+        }
+    } else {
+        let has_pending = steps.iter().any(|step| {
+            step.as_object().is_some_and(|map| {
+                let st = map
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                is_pending_status(&st)
+            })
+        });
+        if !has_pending {
+            for step in steps.iter_mut() {
+                let Some(map) = step.as_object_mut() else {
+                    continue;
+                };
+                let st = map
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if is_in_progress_status(&st) {
+                    map.insert("status".to_owned(), Value::String("completed".to_owned()));
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if changed {
+        serde_json::to_string(&val).ok()
+    } else {
+        None
+    }
+}
+
+/// Updates the persisted `plan:latest` snapshot in SQLite when a turn completes or is cancelled.
+pub async fn finalize_plan_event(
+    pool: &SqlitePool,
+    session_id: &str,
+    stop_reason: &str,
+) -> Result<()> {
+    let Some(raw) = latest_active_plan_json(pool, session_id).await? else {
+        return Ok(());
+    };
+    let Some(updated) = finalize_plan_json(&raw, stop_reason) else {
+        return Ok(());
+    };
+    let now = now_epoch_secs();
+    sqlx::query(
+        "UPDATE session_events
+         SET raw_json = ?, updated_at = ?
+         WHERE session_id = ? AND kind = 'plan'",
+    )
+    .bind(updated)
+    .bind(now)
+    .bind(session_id.trim())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::ServerDb;
+
+    #[test]
+    fn validates_plan_payload_and_finalizes_steps() {
+        let valid: Value = serde_json::json!({
+            "steps": [
+                {"title": "Step 1", "status": "done"},
+                {"title": "Step 2", "status": "in_progress"}
+            ]
+        });
+        assert!(is_plan_payload(valid.as_object().unwrap()));
+
+        let non_plan: Value = serde_json::json!({ "plan": "just a string" });
+        assert!(!is_plan_payload(non_plan.as_object().unwrap()));
+
+        let completed = finalize_plan_json(&valid.to_string(), "end_turn").unwrap();
+        assert!(completed.contains("\"completed\""));
+
+        let mid_plan: Value = serde_json::json!({
+            "steps": [
+                {"title": "Step 1", "status": "done"},
+                {"title": "Step 2", "status": "in_progress"},
+                {"title": "Step 3", "status": "pending"}
+            ]
+        });
+        // Do not fabricate completion when pending steps still remain on normal turn end.
+        assert!(finalize_plan_json(&mid_plan.to_string(), "end_turn").is_none());
+
+        // On cancellation, both in_progress and pending steps become cancelled.
+        let cancelled = finalize_plan_json(&mid_plan.to_string(), "cancelled").unwrap();
+        assert!(!cancelled.contains("\"in_progress\""));
+        assert!(!cancelled.contains("\"pending\""));
+        assert!(cancelled.contains("\"cancelled\""));
+    }
+
+    #[tokio::test]
+    async fn clears_and_filters_stale_plans_across_turns() {
+        let dir = std::env::temp_dir().join(format!(
+            "redstart-plan-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db = ServerDb::open(&dir.join("state.db")).await.unwrap();
+        let plan_json = r#"{"steps":[{"title":"Build","status":"in_progress"}]}"#;
+        db.upsert_plan_event("s1", plan_json).await.unwrap();
+        assert!(
+            latest_active_plan_json(db.pool(), "s1")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Simulate a newer user turn created after the plan's updated_at.
+        sqlx::query(
+            "UPDATE session_events SET updated_at = 100 WHERE session_id = 's1' AND kind = 'plan'",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        db.append_session_message("s1", "user", "", "Next unrelated question", true)
+            .await
+            .unwrap();
+        assert!(
+            latest_active_plan_json(db.pool(), "s1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // New plan after the user turn is visible and finalizes cleanly.
+        db.upsert_plan_event("s1", plan_json).await.unwrap();
+        finalize_plan_event(db.pool(), "s1", "end_turn")
+            .await
+            .unwrap();
+        let active = latest_active_plan_json(db.pool(), "s1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(active.contains("\"completed\""));
+
+        clear_plan_event(db.pool(), "s1").await.unwrap();
+        assert!(
+            latest_active_plan_json(db.pool(), "s1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

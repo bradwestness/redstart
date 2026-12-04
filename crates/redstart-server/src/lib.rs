@@ -8,6 +8,7 @@ pub mod homelab;
 pub mod mcp;
 pub mod mdns;
 pub mod pairing;
+pub mod plan_store;
 pub mod probe;
 pub mod prompt_queue;
 pub mod prompt_queue_store;

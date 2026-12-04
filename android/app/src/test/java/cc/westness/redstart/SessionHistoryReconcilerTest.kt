@@ -1,9 +1,12 @@
 package cc.westness.redstart
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import uniffi.redstart_core.PlanStep
 
 @RunWith(RobolectricTestRunner::class)
 class SessionHistoryReconcilerTest {
@@ -71,5 +74,60 @@ class SessionHistoryReconcilerTest {
         assertEquals("completed", tool.status)
         assertEquals("ok 40 passed", tool.detail)
         assertEquals("All 40 tests passed.", (merged[2] as TimelineItem.Chat).body)
+    }
+
+    @Test
+    fun reconcilesAndFinalizesPlanStepsAcrossResumeAndCancellation() {
+        val staleReplay = listOf(
+            PlanStep("Build", "completed"),
+            PlanStep("Verify", "in_progress"),
+        )
+        val persistedDone = """{"steps":[{"title":"Build","status":"completed"},{"title":"Verify","status":"completed"}]}"""
+        val merged = SessionHistoryReconciler.reconcilePlanSteps(
+            replayedPlan = staleReplay,
+            persistedPlanJson = persistedDone,
+            hasActiveTurn = false,
+        )
+        assertEquals(listOf("completed", "completed"), merged.map { it.status })
+
+        // Final in_progress step resolves to completed on idle turn when zero pending remain.
+        val finalizedIdle = SessionHistoryReconciler.finalizePlanSteps(staleReplay, "end_turn")
+        assertEquals(listOf("completed", "completed"), finalizedIdle.map { it.status })
+
+        // Cancelled turn marks both in_progress and pending steps cancelled.
+        val midPlan = listOf(
+            PlanStep("Step 1", "completed"),
+            PlanStep("Step 2", "in_progress"),
+            PlanStep("Step 3", "pending"),
+        )
+        val cancelled = SessionHistoryReconciler.finalizePlanSteps(midPlan, "cancelled")
+        assertEquals(listOf("completed", "cancelled", "cancelled"), cancelled.map { it.status })
+        assertTrue(cancelled.all { SessionHistoryReconciler.isTerminalPlanStatus(it.status) })
+        assertTrue(SessionHistoryReconciler.isTerminalPlanStatus("skipped"))
+        assertFalse(SessionHistoryReconciler.isTerminalPlanStatus("in_progress"))
+    }
+
+    @Test
+    fun applyResumedHistoryCatchesUpMissedReplyAndClearsGeneratingState() {
+        val current = RedstartUiState(
+            sessionId = "s-4",
+            isGenerating = true,
+            activityLabel = "Working…",
+            items = listOf(TimelineItem.Chat("u-1", "You", "Deploy")),
+            planSteps = listOf(PlanStep("Build", "completed"), PlanStep("Deploy", "in_progress")),
+        )
+        val persisted = SessionHistoryUi(
+            sessionId = "s-4",
+            items = listOf(
+                PersistedEventUi("user:1", "user", null, null, null, null, "", "Deploy", null),
+                PersistedEventUi("agent:2", "agent", null, null, null, null, "", "Deployed!", null),
+            ),
+            planJson = """{"steps":[{"title":"Build","status":"completed"},{"title":"Deploy","status":"completed"}]}""",
+            activeTurn = null,
+        )
+        val updated = SessionHistoryReconciler.applyResumedHistory(current, persisted)
+        assertFalse(updated.isGenerating)
+        assertEquals(2, updated.items.size)
+        assertEquals(listOf("completed", "completed"), updated.planSteps.map { it.status })
     }
 }

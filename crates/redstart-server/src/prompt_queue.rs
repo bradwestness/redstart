@@ -265,6 +265,7 @@ async fn prepare_agent_for_queued_prompt(
 }
 
 async fn record_dispatched_user_message(db: &ServerDb, item: &QueuedPromptRecord) {
+    let _ = db.clear_plan_event(&item.session_id).await;
     let display_body = if item.text.trim().is_empty() {
         item.display_label.as_str()
     } else {

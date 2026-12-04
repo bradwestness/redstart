@@ -122,6 +122,9 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   const pendingImagesSnapshot = images.slice();
   const pendingFilesSnapshot = files.slice();
   const optimisticUserItem = { type: 'user', body: displayText };
+  state.planSteps = [];
+  state.planVisibleOverride = null;
+  renderPlanBar();
   state.items.push(optimisticUserItem);
   state.isPinnedToBottom = true;
   state.unseenUpdates = 0;
@@ -152,9 +155,10 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
       Notification.requestPermission().catch(() => {});
     }
     let attempt = 0;
+    let promptRes = null;
     while (true) {
       try {
-        await rpcCall('session/prompt', { sessionId: promptSessionId, prompt: blocks });
+        promptRes = await rpcCall('session/prompt', { sessionId: promptSessionId, prompt: blocks });
         break;
       } catch (err) {
         const msg = String((err && err.message) || '');
@@ -172,6 +176,9 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
         }
         throw err;
       }
+    }
+    if (state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
+      state.planSteps = finalizePlanSteps(state.planSteps, promptRes && promptRes.stopReason);
     }
     notifyBrowserAttention('Redstart · Waiting for response', 'Agent finished its turn.');
   } catch (err) {
