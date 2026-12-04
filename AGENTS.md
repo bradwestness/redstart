@@ -21,12 +21,15 @@ Guidance for AI agents and contributors working in this repository.
 1. **Tailnet-first, zero third-party relays:** Redstart binds locally (`127.0.0.1`) and relies on Tailscale (`tailscale serve`) for TLS and identity-verified access. Never introduce external cloud relays or telemetry dependencies.
 2. **Rust owns the logic; Kotlin stays thin:** All ACP protocol framing, WebSocket lifecycle, reconnect/replay buffering, and local persistence belong in `redstart-protocol` / `redstart-core`. Keep `android/` focused on Material 3 Compose UI, ViewModel state mapping, and Android OS integration (notifications, foreground service, IME).
 3. **Strict Rust build hygiene:**
-   - Workspace lints enforce `clippy::all` and `clippy::pedantic` as warnings (treated as errors in CI via `-D warnings`).
+   - Workspace lints enforce `clippy::all`, `clippy::pedantic`, and `clippy::cognitive_complexity` as warnings (treated as errors in CI via `-D warnings`, with thresholds in `clippy.toml`).
    - `unsafe_code = "forbid"` is enforced across `redstart-protocol` and `redstart-server`. `redstart-core` allows `unsafe_code` strictly for UniFFI's generated FFI scaffolding; hand-written Rust code must remain 100% safe.
    - Avoid `unwrap()` / `expect()` in production paths; use typed `thiserror` errors across the UniFFI boundary (`RedstartError`) and `anyhow` in the CLI/daemon.
-   - Keep modules focused (~400–500 lines soft ceiling) and decompose by responsibility.
-4. **Web UI ↔ Android feature parity:** Any feature, UX improvement, workspace/git visualization, or bug fix MUST maintain parity across both the built-in Web UI (`crates/redstart-server/src/web.rs`) and the Android app (`android/`) whenever possible. The only permitted exceptions are Android-native hardware or OS integrations that cannot be implemented in a standard web browser (e.g., camera / ML Kit Document Scanner / on-device OCR, volume-key Push-to-Talk, Bluetooth media-button triggers, NFC tag intents, foreground service notifications, and Home Screen widgets).
-5. **End-to-end test coverage:** Every new protocol message, server behavior, or `RedstartClient` capability must have unit tests in `redstart-protocol` and/or WebSocket integration tests in `crates/redstart-core/tests/`. New Android pure helpers and key Compose UI components should be covered by JVM unit tests and Robolectric Compose UI tests under `android/app/src/test/`. Keep Kotlin warning-free (`allWarningsAsErrors = true`).
+   - Keep modules focused (enforced by `scripts/check-file-sizes.sh` with a 500-line ceiling for new files) and genuinely decompose by responsibility—extracting cohesive types and pure helpers to reduce cyclomatic/cognitive complexity rather than mechanically splitting large files.
+4. **Idiomatic HTMX first; modular, fingerprinted JS when justified:**
+   - Prefer **idiomatic HTMX + Maud server-rendered partials** (`web_partials.rs`, `web_schedules.rs`, `web_routes.rs`, declarative `hx-*` triggers, and `hx-swap-oob`) whenever possible for server-backed views and interactions.
+   - Use **modular, well-factored, content-fingerprinted JavaScript** (`crates/redstart-server/assets/js/`, served via `web_assets.rs` with immutable cache headers) only when it provides a meaningful UX improvement that cannot be accomplished with HTMX alone (e.g., live WebSocket ACP streaming, keyed in-place timeline patching, Push-to-Talk/TTS audio, local drafts, and drag-and-drop file uploads). Keep each JS module focused (`<= 500` lines) and syntax-checked via `node --check`.
+5. **Web UI ↔ Android feature parity:** Any feature, UX improvement, workspace/git visualization, or bug fix MUST maintain parity across both the built-in Web UI (`crates/redstart-server/src/web*.rs` + `assets/js/`) and the Android app (`android/`) whenever possible. The only permitted exceptions are Android-native hardware or OS integrations that cannot be implemented in a standard web browser (e.g., camera / ML Kit Document Scanner / on-device OCR, volume-key Push-to-Talk, Bluetooth media-button triggers, NFC tag intents, foreground service notifications, and Home Screen widgets).
+6. **End-to-end test coverage:** Every new protocol message, server behavior, or `RedstartClient` capability must have unit tests in `redstart-protocol` and/or WebSocket integration tests in `crates/redstart-core/tests/`. New Android pure helpers and key Compose UI components should be covered by JVM unit tests and Robolectric Compose UI tests under `android/app/src/test/`. Keep Kotlin warning-free (`allWarningsAsErrors = true`) and Detekt-clean (`android/detekt.yml`).
 
 ## Repository Hygiene — Keep Everything In Sync
 
@@ -42,10 +45,12 @@ After every notable feature, protocol change, or bug fix, update all user-facing
 Before committing or pushing any change, run the full local Rust and Android gates:
 
 ```bash
+./scripts/check-file-sizes.sh
+for f in crates/redstart-server/assets/js/*.js; do node --check "$f"; done
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-./android/gradlew -p android testDebugUnitTest assembleDebug
+./android/gradlew -p android detekt testDebugUnitTest assembleDebug
 ```
 
 To verify UniFFI Kotlin binding generation after changing `redstart-core`:
