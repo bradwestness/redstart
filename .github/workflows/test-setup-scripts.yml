@@ -1,0 +1,427 @@
+name: Test Setup Scripts
+
+on:
+  workflow_dispatch:
+    inputs:
+      install_mode:
+        description: "Bootstrap path to exercise (local checkout, standalone remote install, or both)"
+        required: true
+        type: choice
+        default: local
+        options:
+          - local
+          - standalone
+          - both
+      test_fresh_rustup:
+        description: "Hide preinstalled cargo to test user-level rustup auto-installation end-to-end"
+        required: false
+        type: boolean
+        default: false
+      repo_ref:
+        description: "Branch/ref for standalone installs (defaults to the dispatched branch)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-setup-scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unix-setup:
+    name: Setup Script (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux (Ubuntu)
+            os: ubuntu-latest
+          - label: macOS
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !inputs.test_fresh_rustup }}
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.test_fresh_rustup }}
+
+      - name: Lint and syntax-check scripts/setup-server.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/setup-server.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck scripts/setup-server.sh
+          fi
+          ./scripts/setup-server.sh --help | grep -q "Usage:"
+
+      - name: Run Unix setup smoke test
+        shell: bash
+        env:
+          INSTALL_MODE: ${{ inputs.install_mode }}
+          TEST_FRESH_RUSTUP: ${{ inputs.test_fresh_rustup }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+          REPO_REF: ${{ inputs.repo_ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          WORKSPACE_DIR="${RUNNER_TEMP}/redstart-workspace"
+          mkdir -p "${WORKSPACE_DIR}"
+          export XDG_CONFIG_HOME="${RUNNER_TEMP}/xdg-config"
+          mkdir -p "${XDG_CONFIG_HOME}"
+
+          if [[ "${TEST_FRESH_RUSTUP}" == "true" ]]; then
+            export CARGO_HOME="${RUNNER_TEMP}/fresh-cargo"
+            export RUSTUP_HOME="${RUNNER_TEMP}/fresh-rustup"
+            mkdir -p "${CARGO_HOME}" "${RUSTUP_HOME}"
+            # Strip preinstalled cargo directories from PATH to exercise rustup auto-install.
+            CLEAN_PATH=""
+            IFS=':' read -ra PATH_PARTS <<< "${PATH}"
+            for dir in "${PATH_PARTS[@]}"; do
+              if [[ -n "${dir}" && ! -x "${dir}/cargo" ]]; then
+                CLEAN_PATH="${CLEAN_PATH:+${CLEAN_PATH}:}${dir}"
+              fi
+            done
+            export PATH="${CLEAN_PATH}"
+            if command -v cargo >/dev/null 2>&1; then
+              echo "ERROR: cargo still present on PATH: $(command -v cargo)" >&2
+              exit 1
+            fi
+          else
+            export CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}"
+          fi
+
+          verify_setup_artifacts() {
+            local port="$1"
+            local log_file="$2"
+            local env_file="${XDG_CONFIG_HOME}/redstart/server.env"
+            local bin_path="${CARGO_HOME}/bin/redstart-server"
+
+            test -x "${bin_path}"
+            "${bin_path}" --version
+            test -f "${env_file}"
+
+            # Verify 0600 permissions on server.env
+            local mode
+            if [[ "$(uname -s)" == "Darwin" ]]; then
+              mode="$(stat -f '%Lp' "${env_file}")"
+            else
+              mode="$(stat -c '%a' "${env_file}")"
+            fi
+            echo "server.env mode: ${mode}"
+            test "${mode}" = "600"
+
+            grep -Eq "^REDSTART_BIND=\"?127\.0\.0\.1:${port}\"?$" "${env_file}"
+            grep -q "^REDSTART_CWD=" "${env_file}"
+            local token
+            token="$(sed -n 's/^REDSTART_TOKEN=//p' "${env_file}" | tr -d '"' | head -n 1)"
+            if [[ ! "${token}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "ERROR: Expected 64-hex-char REDSTART_TOKEN in ${env_file}" >&2
+              exit 1
+            fi
+
+            # Non-interactive output must redact the raw token by default.
+            if grep -Fq "${token}" "${log_file}"; then
+              echo "ERROR: Raw bearer token leaked into non-interactive setup output!" >&2
+              exit 1
+            fi
+
+            # Verify platform service file generation & no embedded secret.
+            if [[ "$(uname -s)" == "Darwin" ]]; then
+              local plist="${HOME}/Library/LaunchAgents/cc.westness.redstart.plist"
+              test -f "${plist}"
+              local plist_mode
+              plist_mode="$(stat -f '%Lp' "${plist}")"
+              test "${plist_mode}" = "600"
+              plutil -lint "${plist}"
+              grep -q -- "--env-file" "${plist}"
+              if grep -Fq "${token}" "${plist}"; then
+                echo "ERROR: Raw bearer token embedded in LaunchAgent plist!" >&2
+                exit 1
+              fi
+            else
+              local unit="${XDG_CONFIG_HOME}/systemd/user/redstart-server.service"
+              test -f "${unit}"
+              grep -q -- "--env-file" "${unit}"
+              if grep -Fq "${token}" "${unit}"; then
+                echo "ERROR: Raw bearer token embedded in systemd unit!" >&2
+                exit 1
+              fi
+            fi
+
+            # Live server smoke test: /healthz (200), unauth /api/state (401), auth /api/state (200).
+            local server_pid=""
+            if ! curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
+              "${bin_path}" --env-file "${env_file}" >"${RUNNER_TEMP}/server-${port}.log" 2>&1 &
+              server_pid=$!
+            fi
+            cleanup_server() {
+              if [[ -n "${server_pid}" ]]; then
+                kill "${server_pid}" >/dev/null 2>&1 || true
+                wait "${server_pid}" >/dev/null 2>&1 || true
+              fi
+              if [[ "$(uname -s)" == "Darwin" ]]; then
+                launchctl bootout "gui/$(id -u)" "${HOME}/Library/LaunchAgents/cc.westness.redstart.plist" >/dev/null 2>&1 || true
+              fi
+            }
+            trap cleanup_server RETURN
+
+            local ready=0
+            for _ in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 0.25
+            done
+            if [[ "${ready}" -ne 1 ]]; then
+              echo "ERROR: redstart-server did not become healthy on port ${port}" >&2
+              cat "${RUNNER_TEMP}/server-${port}.log" 2>/dev/null || true
+              exit 1
+            fi
+
+            local unauth_code auth_code
+            unauth_code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/api/state")"
+            auth_code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" "http://127.0.0.1:${port}/api/state")"
+            echo "HTTP checks: unauth=${unauth_code}, auth=${auth_code}"
+            test "${unauth_code}" = "401"
+            test "${auth_code}" = "200"
+          }
+
+          if [[ "${INSTALL_MODE}" == "local" || "${INSTALL_MODE}" == "both" ]]; then
+            echo "::group::Local checkout setup-server.sh test"
+            LOCAL_LOG="${RUNNER_TEMP}/setup-local.log"
+            ./scripts/setup-server.sh \
+              --rebuild \
+              --non-interactive \
+              --no-tailscale \
+              --port 19123 \
+              --cwd "${WORKSPACE_DIR}" | tee "${LOCAL_LOG}"
+            verify_setup_artifacts 19123 "${LOCAL_LOG}"
+            echo "::endgroup::"
+          fi
+
+          if [[ "${INSTALL_MODE}" == "standalone" || "${INSTALL_MODE}" == "both" ]]; then
+            echo "::group::Standalone piped setup-server.sh test"
+            STANDALONE_SCRIPT="${RUNNER_TEMP}/setup-server-standalone.sh"
+            STANDALONE_DIR="${RUNNER_TEMP}/standalone-run"
+            STANDALONE_LOG="${RUNNER_TEMP}/setup-standalone.log"
+            cp scripts/setup-server.sh "${STANDALONE_SCRIPT}"
+            rm -rf "${STANDALONE_DIR}"
+            mkdir -p "${STANDALONE_DIR}"
+            rm -f "${XDG_CONFIG_HOME}/redstart/server.env"
+            (
+              cd "${STANDALONE_DIR}"
+              cat "${STANDALONE_SCRIPT}" | bash -s -- \
+                --rebuild \
+                --non-interactive \
+                --no-tailscale \
+                --repo "${REPO_URL}" \
+                --branch "${REPO_REF}" \
+                --port 19124 \
+                --cwd "${WORKSPACE_DIR}"
+            ) | tee "${STANDALONE_LOG}"
+            if [[ -n "$(ls -A "${STANDALONE_DIR}")" ]]; then
+              echo "ERROR: Standalone install left files behind in ${STANDALONE_DIR}:" >&2
+              ls -la "${STANDALONE_DIR}" >&2
+              exit 1
+            fi
+            verify_setup_artifacts 19124 "${STANDALONE_LOG}"
+            echo "::endgroup::"
+          fi
+
+  windows-setup:
+    name: Setup Script (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !inputs.test_fresh_rustup }}
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.test_fresh_rustup }}
+
+      - name: Syntax-check scripts/setup-server.ps1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path "scripts\setup-server.ps1").Path,
+            [ref]$tokens,
+            [ref]$errors
+          )
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          $helpOut = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup-server.ps1" -Help | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $helpOut -notmatch "Usage:") {
+            Write-Error "setup-server.ps1 -Help failed (exit $LASTEXITCODE)"
+            exit 1
+          }
+
+      - name: Run Windows setup smoke test
+        shell: powershell
+        env:
+          INSTALL_MODE: ${{ inputs.install_mode }}
+          TEST_FRESH_RUSTUP: ${{ inputs.test_fresh_rustup }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+          REPO_REF: ${{ inputs.repo_ref || github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspaceDir = Join-Path $env:RUNNER_TEMP "redstart-workspace"
+          New-Item -ItemType Directory -Path $workspaceDir -Force | Out-Null
+
+          if ($env:TEST_FRESH_RUSTUP -eq "true") {
+            $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP "fresh-cargo"
+            $env:RUSTUP_HOME = Join-Path $env:RUNNER_TEMP "fresh-rustup"
+            New-Item -ItemType Directory -Path $env:CARGO_HOME -Force | Out-Null
+            New-Item -ItemType Directory -Path $env:RUSTUP_HOME -Force | Out-Null
+            $filtered = ($env:PATH -split ';') | Where-Object {
+              $_ -and -not (Test-Path (Join-Path $_ "cargo.exe"))
+            }
+            $env:PATH = ($filtered -join ';')
+            if (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue) {
+              Write-Error "cargo.exe still on PATH before fresh rustup test"
+              exit 1
+            }
+          } else {
+            if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $env:USERPROFILE ".cargo" }
+          }
+
+          function Verify-SetupArtifacts {
+            param([int]$Port, [string]$LogFile)
+            $envFile = Join-Path $env:APPDATA "redstart\server.env"
+            $launcherPath = Join-Path $env:APPDATA "redstart\start-redstart-server.ps1"
+            $binPath = Join-Path $env:CARGO_HOME "bin\redstart-server.exe"
+
+            if (-not (Test-Path $binPath)) { throw "Missing installed binary: $binPath" }
+            & $binPath --version
+            if ($LASTEXITCODE -ne 0) { throw "redstart-server.exe --version failed" }
+            if (-not (Test-Path $envFile)) { throw "Missing server.env: $envFile" }
+
+            $envText = Get-Content -Raw $envFile
+            if ($envText -notmatch "(?m)^REDSTART_BIND=`"?127\.0\.0\.1:$Port`"?\r?$") {
+              throw "REDSTART_BIND mismatch in $envFile"
+            }
+            if ($envText -notmatch "(?m)^REDSTART_TOKEN=`"?([0-9a-f]{64})`"?\r?$") {
+              throw "Expected 64-hex-char REDSTART_TOKEN in $envFile"
+            }
+            $token = $Matches[1]
+
+            $logText = Get-Content -Raw $LogFile
+            if ($logText.Contains($token)) {
+              throw "Raw bearer token leaked into non-interactive setup output!"
+            }
+
+            if (-not (Test-Path $launcherPath)) { throw "Missing launcher script: $launcherPath" }
+            $launcherText = Get-Content -Raw $launcherPath
+            if ($launcherText.Contains($token)) {
+              throw "Raw bearer token embedded in PowerShell launcher!"
+            }
+            $lt = $null; $le = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($launcherPath, [ref]$lt, [ref]$le)
+            if ($le -and $le.Count -gt 0) {
+              throw "Generated launcher has PowerShell syntax errors: $($le[0])"
+            }
+
+            $proc = $null
+            try {
+              $healthy = $false
+              try {
+                $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/healthz" -UseBasicParsing -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { $healthy = $true }
+              } catch {}
+
+              if (-not $healthy) {
+                $proc = Start-Process -FilePath $binPath -ArgumentList @("--env-file", $envFile) -PassThru -WindowStyle Hidden
+                for ($i = 0; $i -lt 30; $i++) {
+                  Start-Sleep -Milliseconds 250
+                  try {
+                    $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/healthz" -UseBasicParsing -TimeoutSec 2
+                    if ($r.StatusCode -eq 200) { $healthy = $true; break }
+                  } catch {}
+                }
+              }
+              if (-not $healthy) { throw "redstart-server.exe did not become healthy on port $Port" }
+
+              $unauthCode = 0
+              try {
+                $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/state" -UseBasicParsing -TimeoutSec 5
+                $unauthCode = $r.StatusCode
+              } catch {
+                if ($_.Exception.Response) {
+                  $unauthCode = [int]$_.Exception.Response.StatusCode
+                }
+              }
+              if ($unauthCode -ne 401) { throw "Expected HTTP 401 for unauthenticated /api/state, got $unauthCode" }
+
+              $authResp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ Authorization = "Bearer $token" } -UseBasicParsing -TimeoutSec 5
+              if ($authResp.StatusCode -ne 200) { throw "Expected HTTP 200 for authenticated /api/state, got $($authResp.StatusCode)" }
+              Write-Host "HTTP checks passed: unauth=$unauthCode, auth=$($authResp.StatusCode)"
+            } finally {
+              $prevEap = $ErrorActionPreference
+              $ErrorActionPreference = "Continue"
+              if ($proc -and -not $proc.HasExited) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              }
+              & schtasks.exe /End /TN RedstartServer *> $null
+              & schtasks.exe /Delete /TN RedstartServer /F *> $null
+              $ErrorActionPreference = $prevEap
+            }
+          }
+
+          if ($env:INSTALL_MODE -eq "local" -or $env:INSTALL_MODE -eq "both") {
+            Write-Host "::group::Local checkout setup-server.ps1 test"
+            $localLog = Join-Path $env:RUNNER_TEMP "setup-local.log"
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup-server.ps1" `
+              -Rebuild -NonInteractive --no-tailscale --port 19123 --cwd $workspaceDir |
+              Tee-Object -FilePath $localLog
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Verify-SetupArtifacts -Port 19123 -LogFile $localLog
+            Write-Host "::endgroup::"
+          }
+
+          if ($env:INSTALL_MODE -eq "standalone" -or $env:INSTALL_MODE -eq "both") {
+            Write-Host "::group::Standalone scriptblock (irm | iex equivalent) setup-server.ps1 test"
+            $standaloneScript = Join-Path $env:RUNNER_TEMP "setup-server-standalone.ps1"
+            $standaloneDir = Join-Path $env:RUNNER_TEMP "standalone-run"
+            $standaloneLog = Join-Path $env:RUNNER_TEMP "setup-standalone.log"
+            Copy-Item "scripts\setup-server.ps1" $standaloneScript -Force
+            if (Test-Path $standaloneDir) { Remove-Item -Recurse -Force $standaloneDir }
+            New-Item -ItemType Directory -Path $standaloneDir -Force | Out-Null
+            Remove-Item (Join-Path $env:APPDATA "redstart\server.env") -Force -ErrorAction SilentlyContinue
+
+            Push-Location $standaloneDir
+            try {
+              # Invoke via ScriptBlock in a child PowerShell 5.1 process so $PSScriptRoot is empty
+              # (matching `irm ... | iex`) and `exit $LASTEXITCODE` does not terminate this runner step.
+              $escapedScript = $standaloneScript.Replace("'", "''")
+              $escapedUrl = $env:REPO_URL.Replace("'", "''")
+              $escapedRef = $env:REPO_REF.Replace("'", "''")
+              $escapedWs = $workspaceDir.Replace("'", "''")
+              $cmd = "& ([scriptblock]::Create((Get-Content -Raw '$escapedScript'))) -Rebuild -NonInteractive -RepoUrl '$escapedUrl' -Branch '$escapedRef' --no-tailscale --port 19124 --cwd '$escapedWs'"
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $cmd |
+                Tee-Object -FilePath $standaloneLog
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+            $leftover = Get-ChildItem -Force $standaloneDir
+            if ($leftover.Count -gt 0) {
+              throw "Standalone install left files behind in ${standaloneDir}: $($leftover.Name -join ', ')"
+            }
+            Verify-SetupArtifacts -Port 19124 -LogFile $standaloneLog
+            Write-Host "::endgroup::"
+          }

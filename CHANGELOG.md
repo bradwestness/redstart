@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **On-Demand Cross-Platform Setup Script Test Workflow (`.github/workflows/test-setup-scripts.yml`):**
+  - Added a `workflow_dispatch`-only GitHub Actions workflow testing [setup-server.sh](scripts/setup-server.sh) on Linux (`ubuntu-latest`) and macOS (`macos-latest`) and [setup-server.ps1](scripts/setup-server.ps1) on Windows (`windows-latest`), supporting `local`, `standalone` (`curl | bash` / `irm | iex` equivalent), or `both` install modes plus an optional `test_fresh_rustup` toggle. Validates script linting/syntax, `0600` secret file permissions, token redaction in non-interactive logs, generated `systemd`/LaunchAgent/PowerShell service files, zero leftover standalone clones, and live `/healthz` + bearer-auth `/api/state` checks.
 - **Resizable Workspace Side Panel on Web UI (`redstart-server`):**
   - Added a drag-to-resize vertical sash along the left edge of the desktop Workspace inspector ([web.rs](crates/redstart-server/src/web.rs), [web.css](crates/redstart-server/assets/web.css), [ui.js](crates/redstart-server/assets/js/ui.js)) clamped dynamically between `260px` and `min(680px, 50vw)` (preserving at least `420px` for the chat timeline), persisted in `localStorage`, double-click to reset (`340px`), and keyboard accessible (`ArrowLeft`/`ArrowRight`/`Home`).
 - **Streaming Host-to-Client File Downloads Across Server, Web UI & Android (`redstart-server`, `android/`):**
