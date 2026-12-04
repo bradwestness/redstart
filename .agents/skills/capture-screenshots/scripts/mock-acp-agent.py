@@ -187,8 +187,15 @@ def replay_demo_session(sid):
             "type": "text",
             "text": (
                 "Added `beacon_rate_limit_rejected_total` in `src/metrics.rs` and wired "
-                "`record_rejected_rate_limit()` on every `429` response.\n\n"
-                "Verified with `cargo clippy --all-targets -- -D warnings` and `cargo test` (`16/16` passing)."
+                "`record_rejected_rate_limit()` on every `429` response:\n\n"
+                "```mermaid\n"
+                "flowchart LR\n"
+                "  Req[POST /api/login] --> Bucket{TokenBucket}\n"
+                "  Bucket -->|allow| OK([200 Auth])\n"
+                "  Bucket -->|429| Metrics[(/metrics +1)]\n"
+                "```\n\n"
+                "> [!TIP]\n"
+                "> Refill rate $r = 2\\text{ req/s}$ with burst $B = 10$ verified (`16/16` tests passing, `clippy -D warnings` clean)."
             ),
         },
     })

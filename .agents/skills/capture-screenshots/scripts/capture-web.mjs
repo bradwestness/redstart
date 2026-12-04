@@ -139,7 +139,7 @@ async function openCdpSession(chromeBin) {
   const close = () => {
     try { ws.close(); } catch {}
     try { proc.kill('SIGTERM'); } catch {}
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   };
 
   return { send, evalJs, close };
