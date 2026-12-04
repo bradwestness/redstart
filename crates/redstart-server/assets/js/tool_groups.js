@@ -63,8 +63,19 @@ function formatCompactWebToolTitle(rawTitle) {
   return prefix ? `${prefix}${fileName} · ${hint}` : `${fileName} · ${hint}`;
 }
 
-function isCollapsibleWebItem(item, idx, lastIdx, isGenerating, lastUserIdx) {
+function webItemDetailKey(item, idx) {
+  if (!item) return null;
+  if (item.type === 'tool') return `tool:${item.toolCallId || idx}`;
+  if (item.type === 'agent') return `thought:${idx}`;
+  return null;
+}
+
+function isCollapsibleWebItem(item, idx, lastIdx, isGenerating, lastUserIdx, expandedTopLevel) {
   if (item.type === 'user' || item.type === 'permission') return false;
+  if (expandedTopLevel && expandedTopLevel.size > 0) {
+    const dk = webItemDetailKey(item, idx);
+    if (dk && expandedTopLevel.has(dk)) return false;
+  }
   if (item.type === 'agent') {
     const hasBody = Boolean(item.body && String(item.body).trim());
     const hasThought = Boolean(item.thought && String(item.thought).trim());
@@ -81,7 +92,7 @@ function isCollapsibleWebItem(item, idx, lastIdx, isGenerating, lastUserIdx) {
   return false;
 }
 
-function groupWebTimelineEntries(items, isGenerating, lastUserIdx) {
+function groupWebTimelineEntries(items, isGenerating, lastUserIdx, expandedTopLevel) {
   if (!items || !items.length) return [];
   const out = [];
   const run = [];
@@ -93,8 +104,8 @@ function groupWebTimelineEntries(items, isGenerating, lastUserIdx) {
     if (toolCount >= 2) {
       const { summary, toolCount: count } = summarizeWebToolGroup(run);
       const firstId = run[0].item.toolCallId || run[0].idx;
-      const lastId = run[run.length - 1].item.toolCallId || run[run.length - 1].idx;
-      const key = `grp:${firstId}:${lastId}`;
+      // Anchor group identity to its first item so appending new tools never collapses an open group.
+      const key = `grp:${firstId}`;
       const sig = `${count}:${summary}:${run.map((e) => timelineItemKeyAndSig(e.item, e.idx, lastUserIdx)[1]).join('|')}`;
       out.push({ kind: 'group', key, sig, summary, toolCount: count, entries: run.slice() });
     } else {
@@ -104,7 +115,7 @@ function groupWebTimelineEntries(items, isGenerating, lastUserIdx) {
   };
 
   items.forEach((item, idx) => {
-    if (isCollapsibleWebItem(item, idx, lastIdx, isGenerating, lastUserIdx)) {
+    if (isCollapsibleWebItem(item, idx, lastIdx, isGenerating, lastUserIdx, expandedTopLevel)) {
       run.push({ item, idx });
     } else {
       flushRun();
@@ -113,4 +124,100 @@ function groupWebTimelineEntries(items, isGenerating, lastUserIdx) {
   });
   flushRun();
   return out;
+}
+
+function captureTimelineAnchor(el) {
+  if (!el || !el.children.length) return null;
+  const elRect = el.getBoundingClientRect();
+  for (const child of el.children) {
+    const key = child.dataset && child.dataset.rsKey;
+    if (!key) continue;
+    const rect = child.getBoundingClientRect();
+    if (rect.bottom > elRect.top + 1) {
+      if (child.classList.contains('rs-tool-group') && child.open) {
+        const body = child.querySelector(':scope > .rs-tool-group-body');
+        if (body) {
+          for (const sub of body.children) {
+            const subKey = sub.dataset && sub.dataset.rsKey;
+            if (!subKey) continue;
+            const subRect = sub.getBoundingClientRect();
+            if (subRect.bottom > elRect.top + 1) {
+              return { key: subKey, groupKey: key, offset: subRect.top - elRect.top };
+            }
+          }
+        }
+      }
+      return { key, groupKey: null, offset: rect.top - elRect.top };
+    }
+  }
+  return null;
+}
+
+function findTimelineAnchorEl(el, key) {
+  if (!el || !key) return null;
+  for (const child of el.children) {
+    if (child.dataset && child.dataset.rsKey === key) return child;
+    if (child.classList.contains('rs-tool-group') && child.open) {
+      const body = child.querySelector(':scope > .rs-tool-group-body');
+      if (body) {
+        for (const sub of body.children) {
+          if (sub.dataset && sub.dataset.rsKey === key) return sub;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function restoreTimelineAnchor(el, anchor, fallbackScrollTop) {
+  if (!el) return;
+  if (anchor) {
+    const target = findTimelineAnchorEl(el, anchor.key) || findTimelineAnchorEl(el, anchor.groupKey);
+    if (target) {
+      const elRect = el.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const delta = (targetRect.top - elRect.top) - anchor.offset;
+      if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+      return;
+    }
+  }
+  el.scrollTop = fallbackScrollTop;
+}
+
+function bindDetailsToggle(detailsEl, key, isTopLevel, onOpenOnce) {
+  let loaded = false;
+  const triggerLoad = () => {
+    if (!loaded && typeof onOpenOnce === 'function') {
+      loaded = true;
+      onOpenOnce();
+    }
+  };
+  const shouldOpen = state.expandedDetails.has(key);
+  detailsEl._rsIsTopLevel = Boolean(isTopLevel);
+  detailsEl._rsExpectedOpen = shouldOpen;
+  detailsEl.open = shouldOpen;
+  if (shouldOpen) triggerLoad();
+  detailsEl.addEventListener('toggle', () => {
+    if (detailsEl._rsExpectedOpen !== undefined && detailsEl.open === detailsEl._rsExpectedOpen) {
+      detailsEl._rsExpectedOpen = undefined;
+      if (detailsEl.open) triggerLoad();
+      return;
+    }
+    detailsEl._rsExpectedOpen = undefined;
+    if (detailsEl.open) {
+      state.expandedDetails.add(key);
+      if (detailsEl._rsIsTopLevel) state.expandedTopLevelDetails.add(key);
+      triggerLoad();
+      const tl = $('rs-timeline');
+      if (state.isGenerating || (tl && (tl.scrollHeight - tl.scrollTop - tl.clientHeight) > 48)) {
+        state.isPinnedToBottom = false;
+        updateJumpLatestBtn();
+      }
+    } else {
+      state.expandedDetails.delete(key);
+      if (detailsEl._rsIsTopLevel && state.expandedTopLevelDetails.delete(key)) {
+        scheduleRenderTimeline();
+      }
+    }
+  });
 }

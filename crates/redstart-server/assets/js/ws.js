@@ -331,6 +331,7 @@ async function connectAgent(agentId) {
   state.planSteps = [];
   state.planVisibleOverride = null;
   state.expandedDetails.clear();
+  state.expandedTopLevelDetails.clear();
   state.isPinnedToBottom = true;
   state.unseenUpdates = 0;
   renderPlanBar();

@@ -89,6 +89,7 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   renderPlanBar();
   state.items.push(optimisticUserItem);
   state.isPinnedToBottom = true;
+  state.autoScrollingUntil = Date.now() + 250;
   state.unseenUpdates = 0;
   updateJumpLatestBtn();
   const isTransientPromptBusyError = (rawMsg) => {

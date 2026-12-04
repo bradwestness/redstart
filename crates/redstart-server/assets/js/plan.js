@@ -346,6 +346,8 @@ function saveSessionCache() {
     configOptions: (state.configOptions || []).slice(),
     scrollTop: el ? el.scrollTop : 0,
     isPinnedToBottom: state.isPinnedToBottom,
+    expandedDetails: Array.from(state.expandedDetails),
+    expandedTopLevelDetails: Array.from(state.expandedTopLevelDetails),
   });
   while (state.sessionCache.size > 15) {
     const oldest = state.sessionCache.keys().next().value;

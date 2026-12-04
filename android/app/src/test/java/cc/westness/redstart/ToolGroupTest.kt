@@ -51,4 +51,67 @@ class ToolGroupTest {
         )
         assertEquals("cargo test", formatCompactToolTitle("cargo test"))
     }
+
+    @Test
+    fun activityGroupKeyStaysStableWhenMoreToolsStreamIn() {
+        val initial = listOf(
+            TimelineItem.Tool(id = "t1", toolCallId = "c1", title = "Read a.rs", kind = "read", status = "completed"),
+            TimelineItem.Tool(id = "t2", toolCallId = "c2", title = "Read b.rs", kind = "read", status = "completed"),
+        )
+        val expanded = initial + TimelineItem.Tool(
+            id = "t3",
+            toolCallId = "c3",
+            title = "Edit b.rs",
+            kind = "edit",
+            status = "completed",
+        )
+        val g1 = groupTimelineItems(initial, isGenerating = true, lastUserIdx = -1).single() as TimelineDisplayEntry.ActivityGroup
+        val g2 = groupTimelineItems(expanded, isGenerating = true, lastUserIdx = -1).single() as TimelineDisplayEntry.ActivityGroup
+        assertEquals("grp:t1", g1.stableKey)
+        assertEquals(g1.stableKey, g2.stableKey)
+        assertEquals(3, g2.toolCount)
+    }
+
+    @Test
+    fun expandedTopLevelToolOrThoughtIsNeverSwallowedIntoCollapsedGroup() {
+        val items = listOf(
+            TimelineItem.Chat(id = "th1", sender = "Agent", body = "", thought = "Analyzing state"),
+            TimelineItem.Tool(id = "t1", toolCallId = "c1", title = "Read a.rs", kind = "read", status = "completed"),
+            TimelineItem.Tool(id = "t2", toolCallId = "c2", title = "Read b.rs", kind = "read", status = "completed"),
+            TimelineItem.Tool(id = "t3", toolCallId = "c3", title = "Read c.rs", kind = "read", status = "completed"),
+        )
+        val grouped = groupTimelineItems(
+            items = items,
+            isGenerating = true,
+            lastUserIdx = -1,
+            expandedTopLevelIds = setOf("th1", "t3"),
+        )
+        assertEquals(3, grouped.size)
+        assertEquals("th1", (grouped[0] as TimelineDisplayEntry.Single).entry.item.id)
+        val middleGroup = grouped[1] as TimelineDisplayEntry.ActivityGroup
+        assertEquals("grp:t1", middleGroup.stableKey)
+        assertEquals(2, middleGroup.toolCount)
+        assertEquals("t3", (grouped[2] as TimelineDisplayEntry.Single).entry.item.id)
+    }
+
+    @Test
+    fun expansionStateTracksTopLevelSeparatelyAndNotifiesOnExpandOnly() {
+        var expandCount = 0
+        val state = TimelineExpansionState(onUserExpand = { expandCount += 1 })
+        state.toggle("t1", isTopLevel = true)
+        assertTrue(state.isExpanded("t1"))
+        assertEquals(setOf("t1"), state.expandedTopLevelKeys)
+        assertEquals(1, expandCount)
+
+        // Expanding a child inside an already-open group should not split the group.
+        state.toggle("t2", isTopLevel = false)
+        assertTrue(state.isExpanded("t2"))
+        assertEquals(setOf("t1"), state.expandedTopLevelKeys)
+        assertEquals(2, expandCount)
+
+        // Collapsing does not trigger onUserExpand and lets the item rejoin groups.
+        state.toggle("t1", isTopLevel = true)
+        assertEquals(emptySet<String>(), state.expandedTopLevelKeys)
+        assertEquals(2, expandCount)
+    }
 }

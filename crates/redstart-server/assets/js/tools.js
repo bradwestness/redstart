@@ -401,3 +401,74 @@ function formatToolOutput(raw) {
   }
   return String(raw);
 }
+
+function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel) {
+  const detailKey = `tool:${item.toolCallId || idx}`;
+  const normStatus = String(item.status || 'in_progress').toLowerCase();
+  const effectiveDone = normStatus === 'completed' || Boolean(qAnswered);
+  const isFailed = normStatus === 'failed' || normStatus === 'error';
+  const isCancelled = normStatus === 'cancelled' || normStatus === 'canceled';
+  const icon = effectiveDone
+    ? `<span style="color:#4ade80">${lucideSvg('checkCircle', 14)}</span>`
+    : (isFailed
+      ? `<span style="color:#f87171">${lucideSvg('x', 14)}</span>`
+      : (isCancelled
+        ? `<span class="rs-muted">${lucideSvg('x', 14)}</span>`
+        : `<span style="color:var(--rs-accent)">${lucideSvg('chevronRight', 14)}</span>`));
+  const statusPill = isCancelled
+    ? '<span class="rs-mono rs-muted" style="font-size:0.7rem;">Cancelled</span>'
+    : (isFailed ? '<span class="rs-mono" style="font-size:0.7rem;color:#f87171;">Failed</span>' : '');
+  const mediaTarget = resolveToolMediaTarget(item.title, item.kind, item.detail, state.cwd);
+
+  let sum = d.querySelector(':scope > summary');
+  if (!sum) {
+    sum = document.createElement('summary');
+    sum.style.cssText = 'display:flex;align-items:center;gap:0.4rem;';
+    d.appendChild(sum);
+  }
+  d._rsIsTopLevel = Boolean(isTopLevel);
+  if (mediaTarget) {
+    const badgeHtml = `<span class="rs-mono" style="font-size:0.72rem;color:var(--rs-accent);">${escapeHtml(mediaTarget.badgeLabel)}</span>`;
+    sum.title = item.title || '';
+    sum.innerHTML = `${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(`File ${mediaTarget.fileName}`)}</span>${statusPill}${badgeHtml}`;
+    let slot = d.querySelector(':scope > .rs-tool-media-slot');
+    if (!slot) {
+      slot = document.createElement('div');
+      slot.className = 'rs-tool-media-slot';
+      slot.style.cssText = 'padding:0.45rem 0.65rem;font-size:0.82rem;';
+      slot.innerHTML = '<span class="rs-muted">Expand to load preview…</span>';
+      d.appendChild(slot);
+    }
+    if (!d._rsToggleBound) {
+      d._rsToggleBound = true;
+      bindDetailsToggle(d, detailKey, isTopLevel, () => loadToolMediaPreview(slot, mediaTarget, item.detail || ''));
+    }
+    return;
+  }
+  let bodyWrap = d.querySelector(':scope > .rs-tool-body');
+  if (!bodyWrap) {
+    bodyWrap = document.createElement('div');
+    bodyWrap.className = 'rs-tool-body';
+    d.appendChild(bodyWrap);
+  }
+  if (qList) {
+    const badgeHtml = '<span class="rs-mono" style="font-size:0.72rem;color:#4ade80;">Answered</span>';
+    const summaryTitle = qList[0].question || item.title;
+    sum.title = summaryTitle || '';
+    sum.innerHTML = `${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(summaryTitle)}</span>${badgeHtml}`;
+    bodyWrap.innerHTML = `<div style="padding:0.45rem 0.65rem;font-size:0.82rem;">${qList.map((q) => `<div><strong>${escapeHtml(q.question)}</strong></div>${(q.options || []).map((o) => `<div class="rs-muted">• ${escapeHtml(o.label)}</div>`).join('')}`).join('')}</div>`;
+  } else {
+    const { badgeHtml, bodyHtml } = renderWellKnownOrDetail(item.title, item.detail, item.rawObj);
+    const compactTitle = typeof formatCompactWebToolTitle === 'function' ? formatCompactWebToolTitle(item.title) : item.title;
+    sum.title = item.title || '';
+    sum.innerHTML = `${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(compactTitle)}</span>${statusPill}${badgeHtml}`;
+    if (bodyWrap._rsHtml !== bodyHtml) {
+      bodyWrap._rsHtml = bodyHtml;
+      bodyWrap.innerHTML = bodyHtml;
+    }
+  }
+  if (!d._rsToggleBound) {
+    d._rsToggleBound = true;
+    bindDetailsToggle(d, detailKey, isTopLevel);
+  }
+}

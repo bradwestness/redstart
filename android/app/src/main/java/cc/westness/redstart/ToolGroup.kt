@@ -18,10 +18,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,6 +34,45 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+internal class TimelineExpansionState(
+    private val onUserExpand: () -> Unit = {},
+) {
+    private val expandedIds = mutableStateMapOf<String, Boolean>()
+    private val topLevelIds = mutableStateMapOf<String, Boolean>()
+
+    val expandedTopLevelKeys: Set<String>
+        get() = topLevelIds.keys.toSet()
+
+    fun isExpanded(id: String): Boolean = expandedIds[id] == true
+
+    fun toggle(id: String, isTopLevel: Boolean) {
+        val next = expandedIds[id] != true
+        if (next) {
+            expandedIds[id] = true
+            if (isTopLevel) topLevelIds[id] = true
+            onUserExpand()
+        } else {
+            expandedIds.remove(id)
+            topLevelIds.remove(id)
+        }
+    }
+}
+
+internal val LocalTimelineExpansionState = compositionLocalOf<TimelineExpansionState?> { null }
+internal val LocalTimelineIsTopLevel = staticCompositionLocalOf { true }
+
+@Composable
+internal fun rememberTimelineCardExpanded(id: String): Pair<Boolean, () -> Unit> {
+    val expansionState = LocalTimelineExpansionState.current
+    val isTopLevel = LocalTimelineIsTopLevel.current
+    var localExpanded by rememberSaveable(id) { mutableStateOf(false) }
+    val expanded = expansionState?.isExpanded(id) ?: localExpanded
+    val toggle = {
+        if (expansionState != null) expansionState.toggle(id, isTopLevel) else localExpanded = !localExpanded
+    }
+    return expanded to toggle
+}
 
 internal data class IndexedTimelineItem(
     val index: Int,
@@ -118,26 +162,30 @@ private fun isCollapsibleTimelineItem(
     lastIndex: Int,
     isGenerating: Boolean,
     lastUserIdx: Int,
-): Boolean = when (item) {
-    is TimelineItem.Permission -> false
-    is TimelineItem.Chat -> {
-        // Only collapse completed thought-only agent steps sitting in a tool run.
-        item.sender == "Agent" &&
-            item.body.isBlank() &&
-            item.thought.isNotBlank() &&
-            !(isGenerating && index == lastIndex)
-    }
-    is TimelineItem.Tool -> {
-        val status = item.status.trim().lowercase()
-        val isDone = status == "completed" || status == "cancelled" || status == "canceled"
-        if (!isDone) {
-            false
-        } else {
-            val detail = item.detail?.takeIf { it.isNotBlank() }
-            val wellKnown = parseWellKnownToolDetail(item.title, detail)
-            val unansweredQuestion = wellKnown is WellKnownToolView.QuestionPrompt &&
-                index >= lastUserIdx && status != "completed"
-            !unansweredQuestion
+    expandedTopLevelIds: Set<String> = emptySet(),
+): Boolean {
+    if (item.id in expandedTopLevelIds) return false
+    return when (item) {
+        is TimelineItem.Permission -> false
+        is TimelineItem.Chat -> {
+            // Only collapse completed thought-only agent steps sitting in a tool run.
+            item.sender == "Agent" &&
+                item.body.isBlank() &&
+                item.thought.isNotBlank() &&
+                !(isGenerating && index == lastIndex)
+        }
+        is TimelineItem.Tool -> {
+            val status = item.status.trim().lowercase()
+            val isDone = status == "completed" || status == "cancelled" || status == "canceled"
+            if (!isDone) {
+                false
+            } else {
+                val detail = item.detail?.takeIf { it.isNotBlank() }
+                val wellKnown = parseWellKnownToolDetail(item.title, detail)
+                val unansweredQuestion = wellKnown is WellKnownToolView.QuestionPrompt &&
+                    index >= lastUserIdx && status != "completed"
+                !unansweredQuestion
+            }
         }
     }
 }
@@ -146,6 +194,7 @@ internal fun groupTimelineItems(
     items: List<TimelineItem>,
     isGenerating: Boolean,
     lastUserIdx: Int,
+    expandedTopLevelIds: Set<String> = emptySet(),
 ): List<TimelineDisplayEntry> {
     if (items.isEmpty()) return emptyList()
     val out = ArrayList<TimelineDisplayEntry>(items.size)
@@ -157,7 +206,8 @@ internal fun groupTimelineItems(
         val toolCount = run.count { it.item is TimelineItem.Tool }
         if (toolCount >= 2) {
             val (summary, count) = summarizeToolGroup(run)
-            val key = "grp:${run.first().item.id}:${run.last().item.id}"
+            // Anchor group key to its first item so appending new tools never collapses an open group.
+            val key = "grp:${run.first().item.id}"
             out.add(TimelineDisplayEntry.ActivityGroup(key, run.toList(), summary, count))
         } else {
             run.forEach { out.add(TimelineDisplayEntry.Single(it)) }
@@ -166,7 +216,7 @@ internal fun groupTimelineItems(
     }
 
     items.forEachIndexed { idx, item ->
-        if (isCollapsibleTimelineItem(item, idx, lastIdx, isGenerating, lastUserIdx)) {
+        if (isCollapsibleTimelineItem(item, idx, lastIdx, isGenerating, lastUserIdx, expandedTopLevelIds)) {
             run.add(IndexedTimelineItem(idx, item))
         } else {
             flushRun()
@@ -186,7 +236,16 @@ internal fun ToolGroupCard(
     onAnswerQuestion: (String) -> Unit,
     loadMediaBytes: suspend (String, String) -> ByteArray?,
 ) {
-    var expanded by rememberSaveable(group.stableKey) { mutableStateOf(false) }
+    val expansionState = LocalTimelineExpansionState.current
+    var localExpanded by rememberSaveable(group.stableKey) { mutableStateOf(false) }
+    val expanded = expansionState?.isExpanded(group.stableKey) ?: localExpanded
+    val onToggle = {
+        if (expansionState != null) {
+            expansionState.toggle(group.stableKey, isTopLevel = false)
+        } else {
+            localExpanded = !localExpanded
+        }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
@@ -198,7 +257,7 @@ internal fun ToolGroupCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable(onClick = onToggle)
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -237,29 +296,33 @@ internal fun ToolGroupCard(
                 )
             }
             if (expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    group.entries.forEach { entry ->
-                        when (val child = entry.item) {
-                            is TimelineItem.Tool -> ToolCallCard(
-                                item = child,
-                                sessionCwd = sessionCwd,
-                                hasSubsequentUserMessage = entry.index < lastUserIdx,
-                                isAgentGenerating = isAgentGenerating,
-                                onAnswerQuestion = onAnswerQuestion,
-                                loadMediaBytes = loadMediaBytes,
-                            )
-                            is TimelineItem.Chat -> ChatMessageCard(
-                                item = child,
-                                isLive = false,
-                                isSpeakingThis = false,
-                                onToggleSpeak = null,
-                            )
-                            is TimelineItem.Permission -> Unit
+                CompositionLocalProvider(LocalTimelineIsTopLevel provides false) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        group.entries.forEach { entry ->
+                            key(entry.item.id) {
+                                when (val child = entry.item) {
+                                    is TimelineItem.Tool -> ToolCallCard(
+                                        item = child,
+                                        sessionCwd = sessionCwd,
+                                        hasSubsequentUserMessage = entry.index < lastUserIdx,
+                                        isAgentGenerating = isAgentGenerating,
+                                        onAnswerQuestion = onAnswerQuestion,
+                                        loadMediaBytes = loadMediaBytes,
+                                    )
+                                    is TimelineItem.Chat -> ChatMessageCard(
+                                        item = child,
+                                        isLive = false,
+                                        isSpeakingThis = false,
+                                        onToggleSpeak = null,
+                                    )
+                                    is TimelineItem.Permission -> Unit
+                                }
+                            }
                         }
                     }
                 }

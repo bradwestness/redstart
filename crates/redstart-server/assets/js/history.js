@@ -282,6 +282,7 @@ async function selectSession(rawSession, persist = true) {
   state.replayConfigOptions = null;
   state.planVisibleOverride = null;
   state.expandedDetails.clear();
+  state.expandedTopLevelDetails.clear();
   state.unseenUpdates = 0;
   restoreDraft(s.sessionId);
   if (typeof fetchSessionQueue === 'function') fetchSessionQueue(s.sessionId);
@@ -295,6 +296,12 @@ async function selectSession(rawSession, persist = true) {
     state.items = cached.items.map((it) => ({ ...it }));
     state.planSteps = cached.planSteps.map((st) => ({ ...st }));
     state.isPinnedToBottom = cached.isPinnedToBottom;
+    if (Array.isArray(cached.expandedDetails)) {
+      cached.expandedDetails.forEach((k) => state.expandedDetails.add(k));
+    }
+    if (Array.isArray(cached.expandedTopLevelDetails)) {
+      cached.expandedTopLevelDetails.forEach((k) => state.expandedTopLevelDetails.add(k));
+    }
     if (cached.configOptions && cached.configOptions.length) {
       state.configOptions = cached.configOptions.slice();
       renderConfigOptions();
@@ -379,7 +386,7 @@ async function selectSession(rawSession, persist = true) {
     syncActiveTurns();
   }
   renderPlanBar();
-  renderTimeline(true);
+  renderTimeline(!cached);
   saveSessionCache();
   refreshInspector();
 }
@@ -405,6 +412,7 @@ async function startNewSession(targetCwd) {
   state.planSteps = [];
   state.planVisibleOverride = null;
   state.expandedDetails.clear();
+  state.expandedTopLevelDetails.clear();
   state.isPinnedToBottom = true;
   state.unseenUpdates = 0;
   renderPlanBar();

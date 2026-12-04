@@ -206,6 +206,7 @@ $('rs-search-input').oninput = (e) => {
 const timelineEl = $('rs-timeline');
 if (timelineEl) {
   timelineEl.addEventListener('scroll', () => {
+    if (Date.now() < state.autoScrollingUntil) return;
     const dist = timelineEl.scrollHeight - timelineEl.scrollTop - timelineEl.clientHeight;
     const nearBottom = dist <= 48;
     if (nearBottom !== state.isPinnedToBottom) {
@@ -219,6 +220,7 @@ const jumpLatestBtn = $('rs-jump-latest-btn');
 if (jumpLatestBtn) {
   jumpLatestBtn.onclick = () => {
     state.isPinnedToBottom = true;
+    state.autoScrollingUntil = Date.now() + 650;
     state.unseenUpdates = 0;
     updateJumpLatestBtn();
     if (timelineEl) timelineEl.scrollTo({ top: timelineEl.scrollHeight, behavior: 'smooth' });

@@ -114,7 +114,9 @@ import androidx.compose.material3.rememberDrawerState
 import cc.westness.redstart.ui.theme.RedstartTheme
 import cc.westness.redstart.ui.theme.ThemePreference
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -1352,35 +1354,20 @@ fun RedstartApp(
                 }
 
                 val listState = rememberLazyListState()
-                var visibleWindow by remember(state.sessionId, state.sessionRenderRevision) {
-                    mutableStateOf(40)
+                var isPinnedToBottom by remember(state.sessionId, state.sessionRenderRevision) {
+                    mutableStateOf(true)
                 }
-                val hiddenCount = (state.items.size - visibleWindow).coerceAtLeast(0)
-                val visibleItems = remember(state.items, visibleWindow) {
-                    if (state.items.size > visibleWindow) {
-                        state.items.takeLast(visibleWindow)
-                    } else {
-                        state.items
-                    }
-                }
-                val lastUserIdx = remember(visibleItems) {
-                    visibleItems.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
-                }
-                val displayEntries = remember(visibleItems, state.isGenerating, lastUserIdx) {
-                    groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx)
-                }
-                val totalRowCount = displayEntries.size + (if (hiddenCount > 0) 1 else 0)
-
-                val isNearBottom by remember(totalRowCount) {
+                val isAtBottom by remember {
                     derivedStateOf {
-                        if (totalRowCount <= 0 || !listState.canScrollForward) {
+                        val info = listState.layoutInfo
+                        val total = info.totalItemsCount
+                        if (total <= 0 || !listState.canScrollForward) {
                             true
                         } else {
-                            val info = listState.layoutInfo
                             val lastVisible = info.visibleItemsInfo.lastOrNull()
                             if (lastVisible == null) {
                                 true
-                            } else if (lastVisible.index < totalRowCount - 1) {
+                            } else if (lastVisible.index < total - 1) {
                                 false
                             } else {
                                 (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 96
@@ -1388,35 +1375,85 @@ fun RedstartApp(
                         }
                     }
                 }
+                val currentIsGenerating = rememberUpdatedState(state.isGenerating)
+                val currentIsAtBottom = rememberUpdatedState(isAtBottom)
+                val expansionState = remember(state.sessionId) {
+                    TimelineExpansionState(
+                        onUserExpand = {
+                            if (currentIsGenerating.value || !currentIsAtBottom.value) {
+                                isPinnedToBottom = false
+                            }
+                        },
+                    )
+                }
+                // Anchor the visible slice by start index so appending new streaming items never drops
+                // items from the top of the list and jerks the user's scroll position.
+                var windowStartIndex by remember(state.sessionId, state.sessionRenderRevision) {
+                    mutableIntStateOf((state.items.size - 40).coerceAtLeast(0))
+                }
+                val clampedStart = windowStartIndex.coerceIn(0, state.items.size)
+                val hiddenCount = clampedStart
+                val visibleItems = remember(state.items, clampedStart) {
+                    if (clampedStart > 0) state.items.subList(clampedStart, state.items.size) else state.items
+                }
+                val lastUserIdx = remember(visibleItems) {
+                    visibleItems.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
+                }
+                val expandedTopLevelKeys = expansionState.expandedTopLevelKeys
+                val displayEntries = remember(visibleItems, state.isGenerating, lastUserIdx, expandedTopLevelKeys) {
+                    groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx, expandedTopLevelKeys)
+                }
+                val totalRowCount = displayEntries.size + (if (hiddenCount > 0) 1 else 0)
+
                 var unseenUpdates by remember(state.sessionRenderRevision) { mutableIntStateOf(0) }
                 var prevItemCount by remember(state.sessionRenderRevision) { mutableIntStateOf(state.items.size) }
+                var prevLastUserId by remember(state.sessionRenderRevision) {
+                    mutableStateOf(visibleItems.getOrNull(lastUserIdx)?.id)
+                }
+                var wasUserScrolling by remember(state.sessionId) { mutableStateOf(false) }
 
-                LaunchedEffect(isNearBottom) {
-                    if (isNearBottom) unseenUpdates = 0
+                LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+                    if (listState.isScrollInProgress) {
+                        wasUserScrolling = true
+                        isPinnedToBottom = isAtBottom
+                        if (isAtBottom) unseenUpdates = 0
+                    } else if (wasUserScrolling) {
+                        wasUserScrolling = false
+                        isPinnedToBottom = isAtBottom
+                        if (isAtBottom) unseenUpdates = 0
+                    }
                 }
 
                 // Instant jump to bottom whenever a session finishes loading/restoring (no fast-scroll blur).
                 LaunchedEffect(state.sessionRenderRevision) {
+                    isPinnedToBottom = true
                     unseenUpdates = 0
                     prevItemCount = state.items.size
+                    prevLastUserId = visibleItems.getOrNull(lastUserIdx)?.id
                     if (totalRowCount > 0) {
                         listState.scrollToItem(totalRowCount - 1, Int.MAX_VALUE)
                     }
                 }
 
-                // During live streaming, follow the bottom ONLY when the user is already near the bottom;
-                // when scrolled up, preserve scroll position and count incoming updates for the jump chip.
+                // During live streaming, follow the bottom ONLY when pinned and not actively scrolled/paused;
+                // when reading scrolled up or inside an expanded card, keep viewport calm and count updates.
                 val lastItemTail = when (val last = visibleItems.lastOrNull()) {
                     is TimelineItem.Chat -> last.body.length + last.thought.length
                     is TimelineItem.Tool -> (last.detail?.length ?: 0) + last.status.length
                     else -> 0
                 }
-                LaunchedEffect(displayEntries.size, state.items.size, lastItemTail, state.isGenerating) {
-                    if (state.items.size > prevItemCount && !isNearBottom) {
+                val currentLastUserId = visibleItems.getOrNull(lastUserIdx)?.id
+                LaunchedEffect(displayEntries.size, state.items.size, lastItemTail, state.isGenerating, currentLastUserId) {
+                    if (currentLastUserId != null && currentLastUserId != prevLastUserId) {
+                        prevLastUserId = currentLastUserId
+                        isPinnedToBottom = true
+                        unseenUpdates = 0
+                    }
+                    if (state.items.size > prevItemCount && (!isPinnedToBottom || !isAtBottom)) {
                         unseenUpdates += (state.items.size - prevItemCount)
                     }
                     prevItemCount = state.items.size
-                    if (totalRowCount > 0 && isNearBottom) {
+                    if (totalRowCount > 0 && isPinnedToBottom && !listState.isScrollInProgress) {
                         listState.scrollToItem(totalRowCount - 1, Int.MAX_VALUE)
                     }
                 }
@@ -1460,68 +1497,70 @@ fun RedstartApp(
                             )
                         }
                     } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
-                        ) {
-                            if (hiddenCount > 0) {
-                                item(key = "load_earlier") {
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        TextButton(onClick = { visibleWindow += 40 }) {
-                                            Text("Load earlier ($hiddenCount hidden)")
+                        CompositionLocalProvider(LocalTimelineExpansionState provides expansionState) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
+                            ) {
+                                if (hiddenCount > 0) {
+                                    item(key = "load_earlier") {
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            TextButton(onClick = { windowStartIndex = (clampedStart - 40).coerceAtLeast(0) }) {
+                                                Text("Load earlier ($hiddenCount hidden)")
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            val lastVisibleId = visibleItems.lastOrNull()?.id
-                            val loadMedia: suspend (String, String) -> ByteArray? = { mediaCwd, mediaPath ->
-                                WorkspaceClient.fetchRawMedia(state.url, state.token?.ifBlank { null }, mediaCwd, mediaPath)
-                            }
-                            items(displayEntries.size, key = { idx -> displayEntries[idx].stableKey }) { dIdx ->
-                                when (val entry = displayEntries[dIdx]) {
-                                    is TimelineDisplayEntry.ActivityGroup -> ToolGroupCard(
-                                        group = entry,
-                                        sessionCwd = state.cwd,
-                                        lastUserIdx = lastUserIdx,
-                                        isAgentGenerating = state.isGenerating,
-                                        onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
-                                        loadMediaBytes = loadMedia,
-                                    )
-                                    is TimelineDisplayEntry.Single -> {
-                                        val idx = entry.entry.index
-                                        when (val item = entry.entry.item) {
-                                            is TimelineItem.Chat -> ChatMessageCard(
-                                                item = item,
-                                                isLive = state.isGenerating && item.id == lastVisibleId,
-                                                isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
-                                                onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
-                                                    { vm.toggleSpeakTurn(item.id, item.body) }
-                                                } else null,
-                                            )
-                                            is TimelineItem.Tool -> ToolCallCard(
-                                                item = item,
-                                                sessionCwd = state.cwd,
-                                                hasSubsequentUserMessage = idx < lastUserIdx,
-                                                isAgentGenerating = state.isGenerating,
-                                                onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
-                                                loadMediaBytes = loadMedia,
-                                            )
-                                            is TimelineItem.Permission -> PermissionRequestCard(
-                                                item = item,
-                                                onRespond = { reqId, opt, answers -> vm.respondToPermission(reqId, opt, answers) },
-                                            )
+                                val lastVisibleId = visibleItems.lastOrNull()?.id
+                                val loadMedia: suspend (String, String) -> ByteArray? = { mediaCwd, mediaPath ->
+                                    WorkspaceClient.fetchRawMedia(state.url, state.token?.ifBlank { null }, mediaCwd, mediaPath)
+                                }
+                                items(displayEntries.size, key = { idx -> displayEntries[idx].stableKey }) { dIdx ->
+                                    when (val entry = displayEntries[dIdx]) {
+                                        is TimelineDisplayEntry.ActivityGroup -> ToolGroupCard(
+                                            group = entry,
+                                            sessionCwd = state.cwd,
+                                            lastUserIdx = lastUserIdx,
+                                            isAgentGenerating = state.isGenerating,
+                                            onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
+                                            loadMediaBytes = loadMedia,
+                                        )
+                                        is TimelineDisplayEntry.Single -> {
+                                            val idx = entry.entry.index
+                                            when (val item = entry.entry.item) {
+                                                is TimelineItem.Chat -> ChatMessageCard(
+                                                    item = item,
+                                                    isLive = state.isGenerating && item.id == lastVisibleId,
+                                                    isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
+                                                    onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
+                                                        { vm.toggleSpeakTurn(item.id, item.body) }
+                                                    } else null,
+                                                )
+                                                is TimelineItem.Tool -> ToolCallCard(
+                                                    item = item,
+                                                    sessionCwd = state.cwd,
+                                                    hasSubsequentUserMessage = idx < lastUserIdx,
+                                                    isAgentGenerating = state.isGenerating,
+                                                    onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
+                                                    loadMediaBytes = loadMedia,
+                                                )
+                                                is TimelineItem.Permission -> PermissionRequestCard(
+                                                    item = item,
+                                                    onRespond = { reqId, opt, answers -> vm.respondToPermission(reqId, opt, answers) },
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    if (!isNearBottom && totalRowCount > 0) {
+                    if ((!isPinnedToBottom || !isAtBottom) && totalRowCount > 0) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -1532,6 +1571,7 @@ fun RedstartApp(
                                 .padding(bottom = 10.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable {
+                                    isPinnedToBottom = true
                                     unseenUpdates = 0
                                     scope.launch {
                                         if (totalRowCount > 0) {

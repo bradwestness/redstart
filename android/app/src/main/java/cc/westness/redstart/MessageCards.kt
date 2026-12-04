@@ -241,7 +241,7 @@ fun ChatMessageCard(
     // Full-width TUI agent output stream with collapsible Thinking trace, rendered Markdown,
     // and compact visualized turn statistics + copy button.
     val context = LocalContext.current
-    var showThought by rememberSaveable(item.id) { mutableStateOf(false) }
+    val (showThought, toggleThought) = rememberTimelineCardExpanded(item.id)
     var justCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(justCopied) {
@@ -276,7 +276,7 @@ fun ChatMessageCard(
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showThought = !showThought },
+                        .clickable(onClick = toggleThought),
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                         val isActivelyThinking = isLive &&
@@ -746,7 +746,7 @@ fun ToolCallCard(
     onAnswerQuestion: ((String) -> Unit)? = null,
     loadMediaBytes: (suspend (cwd: String, path: String) -> ByteArray?)? = null,
 ) {
-    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
+    val (expanded, toggleExpanded) = rememberTimelineCardExpanded(item.id)
     val detail = item.detail?.takeIf { it.isNotBlank() }
     val isDiff = remember(item.kind, detail) {
         detail != null && isUnifiedDiff(item.kind ?: "", detail)
@@ -802,7 +802,7 @@ fun ToolCallCard(
     Surface(
         color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.small,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().clickable(enabled = hasExpandableBody) { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth().clickable(enabled = hasExpandableBody, onClick = toggleExpanded),
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(
