@@ -86,9 +86,6 @@ function renderTimeline(forceReset = false) {
   const loadingStub = el.querySelector(':scope > .rs-loading-stub');
   if (loadingStub) loadingStub.remove();
 
-  let workingEl = el.querySelector(':scope > .rs-working-row');
-  if (workingEl) workingEl.remove();
-
   let lastUserIdx = -1;
   state.items.forEach((it, idx) => { if (it.type === 'user') lastUserIdx = idx; });
 
@@ -383,15 +380,6 @@ function renderTimeline(forceReset = false) {
   });
   while (el.children.length > displayEntries.length) {
     el.lastElementChild.remove();
-  }
-  if (state.isGenerating && state.activityLabel) {
-    if (!workingEl) {
-      workingEl = document.createElement('div');
-      workingEl.className = 'rs-working-row';
-    }
-    const nextHtml = `<span class="rs-working-spinner" aria-hidden="true"></span><span>${escapeHtml(state.activityLabel)}</span>`;
-    if (workingEl.innerHTML !== nextHtml) workingEl.innerHTML = nextHtml;
-    el.appendChild(workingEl);
   }
   if (state.isPinnedToBottom) {
     el.scrollTop = el.scrollHeight;

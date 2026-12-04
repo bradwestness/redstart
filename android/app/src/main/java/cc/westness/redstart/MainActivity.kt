@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -88,7 +89,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -1366,9 +1366,7 @@ fun RedstartApp(
                 val displayEntries = remember(visibleItems, state.isGenerating, lastUserIdx) {
                     groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx)
                 }
-                val totalRowCount = displayEntries.size +
-                    (if (hiddenCount > 0) 1 else 0) +
-                    (if (state.isGenerating) 1 else 0)
+                val totalRowCount = displayEntries.size + (if (hiddenCount > 0) 1 else 0)
 
                 val isNearBottom by remember(totalRowCount) {
                     derivedStateOf {
@@ -1507,32 +1505,6 @@ fun RedstartApp(
                                     }
                                 }
                             }
-                            if (state.isGenerating) {
-                                item(key = "live_working_indicator") {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                            Text(
-                                                text = state.activityLabel ?: "Working…",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                     if (!isNearBottom && totalRowCount > 0) {
@@ -1566,13 +1538,6 @@ fun RedstartApp(
                             )
                         }
                     }
-                }
-
-                if (state.isGenerating) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
                 }
 
                 activeConfigSheet?.let { opt ->
@@ -1849,12 +1814,23 @@ fun RedstartApp(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (state.isGenerating) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .align(Alignment.TopCenter),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                         if (state.pendingImages.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
@@ -2154,6 +2130,7 @@ fun RedstartApp(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

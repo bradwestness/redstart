@@ -389,23 +389,9 @@ html, body {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.35; transform: scale(0.75); }
 }
-@keyframes rs-spin {
-  to { transform: rotate(360deg); }
-}
 .rs-live-dot {
   width: 7px; height: 7px; border-radius: 50%; background: var(--rs-accent); flex-shrink: 0;
   animation: rs-pulse 1.2s ease-in-out infinite;
-}
-.rs-working-row {
-  display: inline-flex; align-items: center; gap: 0.5rem; align-self: flex-start;
-  padding: 0.38rem 0.7rem; border-radius: 999px;
-  background: rgba(var(--rs-accent-rgb), 0.12); border: 1px solid rgba(var(--rs-accent-rgb), 0.3);
-  color: var(--rs-accent); font-size: 0.8rem; font-weight: 500;
-}
-.rs-working-spinner {
-  width: 13px; height: 13px; border-radius: 50%; flex-shrink: 0;
-  border: 2px solid rgba(var(--rs-accent-rgb), 0.25); border-top-color: var(--rs-accent);
-  animation: rs-spin 0.8s linear infinite;
 }
 .rs-status-strip { display: flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .rs-status-strip::-webkit-scrollbar { display: none; }
