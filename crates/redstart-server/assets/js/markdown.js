@@ -179,7 +179,7 @@ function renderMarkdown(md) {
         rows.push(splitTableCells(lines[i]));
         i++;
       }
-      html += '<div style="overflow-x:auto"><table><thead><tr>' +
+      html += '<div class="rs-table-wrap" style="overflow-x:auto"><table><thead><tr>' +
         headers.map((h, c) => `<th style="text-align:${aligns[c] || 'left'}">${renderInlineMd(h)}</th>`).join('') +
         '</tr></thead><tbody>' +
         rows.map((r) => '<tr>' + headers.map((_, c) => `<td style="text-align:${aligns[c] || 'left'}">${renderInlineMd(r[c] || '')}</td>`).join('') + '</tr>').join('') +
@@ -346,6 +346,46 @@ function patchListInPlace(cur, nextEl, isStreaming, animateNew) {
   cur._rsHtml = nextEl.outerHTML;
 }
 
+function patchTableInPlace(curWrap, nextWrap, animateNew) {
+  const curThead = curWrap.querySelector('thead');
+  const nextThead = nextWrap.querySelector('thead');
+  const curTbody = curWrap.querySelector('tbody');
+  const nextTbody = nextWrap.querySelector('tbody');
+  if (!curThead || !nextThead || !curTbody || !nextTbody) return false;
+  if (curThead.innerHTML !== nextThead.innerHTML) curThead.innerHTML = nextThead.innerHTML;
+  const nextRows = Array.from(nextTbody.children);
+  const prevCount = curTbody.children.length;
+  nextRows.forEach((nextTr, idx) => {
+    const curTr = curTbody.children[idx];
+    const nextHtml = nextTr.outerHTML;
+    if (curTr && curTr._rsHtml === nextHtml) return;
+    nextTr._rsHtml = nextHtml;
+    if (animateNew && idx >= prevCount) markStreamBlockIn(nextTr);
+    if (curTr) curTr.replaceWith(nextTr);
+    else curTbody.appendChild(nextTr);
+  });
+  while (curTbody.children.length > nextRows.length) curTbody.lastElementChild.remove();
+  curWrap._rsHtml = nextWrap.outerHTML;
+  return true;
+}
+
+function patchCodeCardInPlace(curCard, nextCard) {
+  const curPre = curCard.querySelector('pre');
+  const nextPre = nextCard.querySelector('pre');
+  const curHdrSpan = curCard.querySelector('.rs-code-hdr > span');
+  const nextHdrSpan = nextCard.querySelector('.rs-code-hdr > span');
+  const curCopy = curCard.querySelector('.rs-copy-code');
+  const nextCopy = nextCard.querySelector('.rs-copy-code');
+  if (!curPre || !nextPre) return false;
+  if (curHdrSpan && nextHdrSpan && curHdrSpan.textContent !== nextHdrSpan.textContent) {
+    curHdrSpan.textContent = nextHdrSpan.textContent;
+  }
+  if (curCopy && nextCopy) curCopy.dataset.code = nextCopy.dataset.code || '';
+  if (curPre.innerHTML !== nextPre.innerHTML) curPre.innerHTML = nextPre.innerHTML;
+  curCard._rsHtml = nextCard.outerHTML;
+  return true;
+}
+
 function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlocks) {
   const tpl = document.createElement('template');
   tpl.innerHTML = renderMarkdown(markdown);
@@ -376,6 +416,12 @@ function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlock
     if (cur && cur.tagName === nextEl.tagName && isListBlock) {
       patchListInPlace(cur, nextEl, isStreaming, shouldAnimate);
       return;
+    }
+    if (cur && cur.classList.contains('rs-table-wrap') && nextEl.classList.contains('rs-table-wrap')) {
+      if (patchTableInPlace(cur, nextEl, shouldAnimate)) return;
+    }
+    if (cur && cur.classList.contains('rs-code-card') && nextEl.classList.contains('rs-code-card')) {
+      if (patchCodeCardInPlace(cur, nextEl)) return;
     }
     nextEl._rsPlainHtml = nextEl.innerHTML;
     nextEl._rsHtml = nextHtml;

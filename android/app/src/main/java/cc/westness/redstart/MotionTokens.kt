@@ -119,7 +119,7 @@ internal fun AnnotatedString.withStreamingCaret(color: Color, alpha: Float): Ann
     return buildAnnotatedString {
         append(this@withStreamingCaret)
         withStyle(SpanStyle(color = color.copy(alpha = alpha), fontFamily = FontFamily.Monospace)) {
-            append(" ▍")
+            append("\u2009▎")
         }
     }
 }

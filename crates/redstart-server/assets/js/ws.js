@@ -384,11 +384,7 @@ async function connectAgent(agentId) {
       $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
       await Promise.all([refreshSessions(), syncActiveTurns()]);
       if (state.ws !== ws) return;
-      const savedForAgent = agentId && state.savedState.last_sessions_by_agent
-        ? state.savedState.last_sessions_by_agent[agentId]
-        : state.savedState.active_session_id;
-      const preferred = (savedForAgent && state.sessions.find((s) => s.sessionId === savedForAgent))
-        || state.sessions.find((s) => !(state.meta[s.sessionId] || {}).archived);
+      const preferred = pickPreferredSession(agentId);
       if (preferred) await selectSession(preferred, true);
       else await startNewSession();
     } catch (e) {

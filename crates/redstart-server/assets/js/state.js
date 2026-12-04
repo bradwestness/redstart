@@ -67,7 +67,37 @@ const state = {
   savedState: { active_agent_id: null, active_session_id: null, active_cwd: null, last_sessions_by_agent: {} },
 };
 
+function getTabSessionForAgent(agentId) {
+  try {
+    return sessionStorage.getItem(`rs_tab_session:${agentId || 'default'}`) || null;
+  } catch {
+    return null;
+  }
+}
+
+function pickPreferredSession(agentId) {
+  const tabSession = getTabSessionForAgent(agentId);
+  const savedForAgent = tabSession
+    || (agentId && state.savedState.last_sessions_by_agent
+      ? state.savedState.last_sessions_by_agent[agentId]
+      : state.savedState.active_session_id);
+  if (savedForAgent) {
+    const found = state.sessions.find((s) => s.sessionId === savedForAgent);
+    if (found) return found;
+  }
+  const unarchived = state.sessions
+    .filter((s) => !(state.meta[s.sessionId] || {}).archived)
+    .sort((a, b) => (typeof sessionRecencyScore === 'function' ? sessionRecencyScore(b) - sessionRecencyScore(a) : 0));
+  return unarchived[0] || null;
+}
+
 function persistClientState(patch) {
+  if (patch && patch.active_session_id) {
+    try {
+      const k = `rs_tab_session:${patch.active_agent_id || state.activeAgentId || 'default'}`;
+      sessionStorage.setItem(k, patch.active_session_id);
+    } catch {}
+  }
   state.savedState = {
     ...state.savedState,
     ...patch,

@@ -900,6 +900,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         cwd: String,
         token: String?,
         sessionId: String?,
+        syncRemoteState: Boolean = true,
     ) {
         val nextHosts = upsertHostProfile(
             HostProfile(name = hostName, url = url, cwd = cwd, token = token),
@@ -913,7 +914,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             .putString("session_id", sessionId)
             .apply()
         _state.update { it.copy(savedHosts = nextHosts, recentCwds = nextCwds) }
-        if (url.isNotBlank() && !sessionId.isNullOrBlank()) {
+        if (syncRemoteState && url.isNotBlank() && !sessionId.isNullOrBlank()) {
             val agentId = _state.value.activeAgentId ?: ServerUrlResolver.inferAgentIdFromUrl(url)
             viewModelScope.launch(Dispatchers.IO) {
                 WorkspaceClient.saveClientState(
@@ -1259,7 +1260,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 RedstartNotifications.clearSessionNotification(getApplication(), activeSession)
                 _state.update { SessionHistoryReconciler.clearSessionAttention(it, activeSession) }
                 reconnectAttempt = 0
-                persistConnection(trimmedUrl, hostName, _state.value.cwd, _state.value.token, activeSession)
+                persistConnection(trimmedUrl, hostName, _state.value.cwd, _state.value.token, activeSession, syncRemoteState = !isAutoReconnect)
                 _state.update {
                     it.copy(
                         sessions = updatedSessions,
