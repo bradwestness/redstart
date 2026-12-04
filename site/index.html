@@ -89,10 +89,14 @@
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Git Graph</button>
         </div>
 
-        <div id="showcase-carousel" class="carousel" tabindex="0" aria-roledescription="carousel" aria-label="Redstart screenshots">
-          <div class="carousel-viewport">
-            <div id="carousel-track" class="carousel-track">
-              <article class="carousel-slide" aria-label="1 of 6: Web UI Workspace">
+        <div id="showcase-carousel" class="carousel coverflow" tabindex="0" aria-roledescription="carousel" aria-label="Redstart screenshots">
+          <div class="coverflow-stage">
+            <div id="carousel-track" class="coverflow-track">
+              <article class="carousel-slide"
+                       data-index="0"
+                       data-title="Web UI · 3-Pane Workspace"
+                       data-desc="Multi-agent session sidebar, grouped tool runs, syntax-highlighted Markdown &amp; code cards, plan &amp; model strip, and live Git changes."
+                       aria-label="1 of 6: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -103,13 +107,14 @@
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-workspace.png"
                        alt="Redstart Web UI showing a 3-pane dark workspace with sessions, grouped tool calls, syntax-highlighted Rust code, and live Git changes" />
-                  <figcaption class="showcase-caption">
-                    <strong>Web UI · 3-Pane Workspace:</strong> Multi-agent session sidebar, grouped tool runs, syntax-highlighted Markdown &amp; code cards, plan &amp; model strip, and live Git changes.
-                  </figcaption>
                 </figure>
               </article>
 
-              <article class="carousel-slide" aria-label="2 of 6: Web UI Git Commit Graph">
+              <article class="carousel-slide"
+                       data-index="1"
+                       data-title="Web UI · SVG Git Commit Graph"
+                       data-desc="Server-rendered parallel branch rails and merge nodes alongside the interactive plan progress tracker."
+                       aria-label="2 of 6: Web UI Git Commit Graph">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -119,15 +124,15 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-git-history.png"
-                       alt="Redstart Web UI showing the multi-branch SVG Git commit rail graph and completed plan tracker"
-                       loading="lazy" />
-                  <figcaption class="showcase-caption">
-                    <strong>Web UI · SVG Git Commit Graph:</strong> Server-rendered parallel branch rails and merge nodes alongside the interactive plan progress tracker.
-                  </figcaption>
+                       alt="Redstart Web UI showing the multi-branch SVG Git commit rail graph and completed plan tracker" />
                 </figure>
               </article>
 
-              <article class="carousel-slide" aria-label="3 of 6: Web UI Light Theme">
+              <article class="carousel-slide"
+                       data-index="2"
+                       data-title="Web UI · Light Theme"
+                       data-desc="Automatic System, Light, and Dark palettes across desktop and mobile browsers."
+                       aria-label="3 of 6: Web UI Light Theme">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -137,21 +142,20 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-light.png"
-                       alt="Redstart Web UI in crisp light theme with syntax highlighting and Git commit graph"
-                       loading="lazy" />
-                  <figcaption class="showcase-caption">
-                    <strong>Web UI · Light Theme:</strong> Automatic System, Light, and Dark palettes across desktop and mobile browsers.
-                  </figcaption>
+                       alt="Redstart Web UI in crisp light theme with syntax highlighting and Git commit graph" />
                 </figure>
               </article>
 
-              <article class="carousel-slide" aria-label="4 of 6: Android Chat and Push-to-Talk">
+              <article class="carousel-slide"
+                       data-index="3"
+                       data-title="Android · Mobile TUI &amp; Push-to-Talk"
+                       data-desc="Bottom-anchored Jetpack Compose chat with grouped tool runs, syntax-highlighted code cards, plan &amp; model chips, and one-thumb Push-to-Talk."
+                       aria-label="4 of 6: Android Chat and Push-to-Talk">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/android-chat.png"
-                         alt="Redstart Android chat view showing syntax-highlighted Rust code, grouped tool runs, plan and model chips, and flame Push-to-Talk button"
-                         loading="lazy" />
+                         alt="Redstart Android chat view showing syntax-highlighted Rust code, grouped tool runs, plan and model chips, and flame Push-to-Talk button" />
                   </div>
                   <div class="spotlight-copy">
                     <span class="spotlight-badge">Android · Jetpack Compose</span>
@@ -168,13 +172,16 @@
                 </div>
               </article>
 
-              <article class="carousel-slide" aria-label="5 of 6: Android Multi-Agent Drawer">
+              <article class="carousel-slide"
+                       data-index="4"
+                       data-title="Android · Workstations, Agents &amp; Sessions"
+                       data-desc="Jump across workstations and auto-discovered ACP agents with full-text SQLite FTS5 search and a compact bottom dock."
+                       aria-label="5 of 6: Android Multi-Agent Drawer">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/android-drawer.png"
-                         alt="Redstart Android navigation drawer with workstation header, multi-agent chips, session list, and bottom 4-button dock"
-                         loading="lazy" />
+                         alt="Redstart Android navigation drawer with workstation header, multi-agent chips, session list, and bottom 4-button dock" />
                   </div>
                   <div class="spotlight-copy">
                     <span class="spotlight-badge">Android · Multi-Agent</span>
@@ -191,13 +198,16 @@
                 </div>
               </article>
 
-              <article class="carousel-slide" aria-label="6 of 6: Android Workspace and Git Graph">
+              <article class="carousel-slide"
+                       data-index="5"
+                       data-title="Android · Workspace Inspector &amp; Git Graph"
+                       data-desc="Native multi-branch Git commit rail graph, working tree diffs, file browser, and live workstation CPU/RAM/GPU telemetry."
+                       aria-label="6 of 6: Android Workspace and Git Graph">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/android-history.png"
-                         alt="Redstart Android Workspace bottom sheet showing native multi-branch Git commit rail graph"
-                         loading="lazy" />
+                         alt="Redstart Android Workspace bottom sheet showing native multi-branch Git commit rail graph" />
                   </div>
                   <div class="spotlight-copy">
                     <span class="spotlight-badge">Android · Workspace Inspector</span>
@@ -214,6 +224,15 @@
                 </div>
               </article>
             </div>
+            <div class="coverflow-floor" aria-hidden="true"></div>
+          </div>
+
+          <div class="coverflow-caption-bar" aria-live="polite">
+            <div class="coverflow-caption-text">
+              <strong id="coverflow-title">Web UI · 3-Pane Workspace</strong>
+              <span id="coverflow-desc">Multi-agent session sidebar, grouped tool runs, syntax-highlighted Markdown &amp; code cards, plan &amp; model strip, and live Git changes.</span>
+            </div>
+            <span class="coverflow-hint">Click side previews to browse &middot; Click center to zoom</span>
           </div>
 
           <div class="carousel-dots" role="tablist" aria-label="Choose screenshot slide">
@@ -368,19 +387,40 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
   <script>
     (function () {
       var carousel = document.getElementById("showcase-carousel");
-      var track = document.getElementById("carousel-track");
+      var slides = Array.prototype.slice.call(document.querySelectorAll("#carousel-track > .carousel-slide"));
       var tabs = Array.prototype.slice.call(document.querySelectorAll(".showcase-tab"));
       var dots = Array.prototype.slice.call(document.querySelectorAll(".carousel-dot"));
       var prevBtn = document.getElementById("carousel-prev");
       var nextBtn = document.getElementById("carousel-next");
       var counter = document.getElementById("carousel-counter");
-      var total = tabs.length;
+      var cfTitle = document.getElementById("coverflow-title");
+      var cfDesc = document.getElementById("coverflow-desc");
+      var total = slides.length;
       var index = 0;
+
+      function signedOffset(i, active, n) {
+        var diff = i - active;
+        var half = Math.floor(n / 2);
+        if (diff > half) diff -= n;
+        if (diff < -half) diff += n;
+        return diff;
+      }
 
       function goTo(nextIdx) {
         if (!total) return;
         index = ((nextIdx % total) + total) % total;
-        if (track) track.style.transform = "translate3d(-" + (index * 100) + "%, 0, 0)";
+        slides.forEach(function (slide, i) {
+          var off = signedOffset(i, index, total);
+          var pos = Math.abs(off) >= 3 ? "hidden" : String(off);
+          slide.dataset.pos = pos;
+          slide.classList.toggle("is-active", off === 0);
+          slide.setAttribute("aria-hidden", off === 0 ? "false" : "true");
+        });
+        var curSlide = slides[index];
+        if (curSlide) {
+          if (cfTitle) cfTitle.textContent = curSlide.dataset.title || "";
+          if (cfDesc) cfDesc.textContent = curSlide.dataset.desc || "";
+        }
         tabs.forEach(function (t, i) {
           var active = i === index;
           t.classList.toggle("active", active);
@@ -391,6 +431,28 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
         });
         if (counter) counter.textContent = (index + 1) + " / " + total;
       }
+
+      var lb = document.getElementById("lightbox");
+      var lbImg = document.getElementById("lightbox-img");
+      var lbClose = document.getElementById("lightbox-close");
+      function openLightbox(img) {
+        if (!lb || !lbImg || !img) return;
+        lbImg.src = img.src;
+        lbImg.alt = img.alt || "";
+        lb.showModal();
+      }
+
+      slides.forEach(function (slide, i) {
+        slide.addEventListener("click", function (ev) {
+          if (i !== index) {
+            ev.preventDefault();
+            goTo(i);
+            return;
+          }
+          var img = ev.target.closest ? ev.target.closest(".zoomable") : null;
+          if (img) openLightbox(img);
+        });
+      });
 
       tabs.forEach(function (t, i) {
         t.addEventListener("click", function () { goTo(i); });
@@ -406,35 +468,38 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
           if (ev.key === "ArrowLeft") { ev.preventDefault(); goTo(index - 1); }
           else if (ev.key === "ArrowRight") { ev.preventDefault(); goTo(index + 1); }
         });
-        var touchStartX = null;
-        carousel.addEventListener("touchstart", function (ev) {
-          if (ev.touches && ev.touches.length === 1) touchStartX = ev.touches[0].clientX;
-        }, { passive: true });
-        carousel.addEventListener("touchend", function (ev) {
-          if (touchStartX === null || !ev.changedTouches || !ev.changedTouches.length) return;
-          var dx = ev.changedTouches[0].clientX - touchStartX;
-          touchStartX = null;
-          if (Math.abs(dx) > 42) goTo(dx < 0 ? index + 1 : index - 1);
-        }, { passive: true });
+        var dragStartX = null;
+        carousel.addEventListener("pointerdown", function (ev) {
+          if (ev.button !== 0 && ev.pointerType === "mouse") return;
+          dragStartX = ev.clientX;
+        });
+        carousel.addEventListener("pointerup", function (ev) {
+          if (dragStartX === null) return;
+          var dx = ev.clientX - dragStartX;
+          dragStartX = null;
+          if (Math.abs(dx) > 48) goTo(dx < 0 ? index + 1 : index - 1);
+        });
+        var lastWheelAt = 0;
+        carousel.addEventListener("wheel", function (ev) {
+          var delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : (ev.shiftKey ? ev.deltaY : 0);
+          if (Math.abs(delta) < 18) return;
+          ev.preventDefault();
+          var now = Date.now();
+          if (now - lastWheelAt < 280) return;
+          lastWheelAt = now;
+          goTo(delta > 0 ? index + 1 : index - 1);
+        }, { passive: false });
       }
 
-      var lb = document.getElementById("lightbox");
-      var lbImg = document.getElementById("lightbox-img");
-      var lbClose = document.getElementById("lightbox-close");
-      document.querySelectorAll(".zoomable").forEach(function (img) {
-        img.addEventListener("click", function () {
-          if (!lb || !lbImg) return;
-          lbImg.src = img.src;
-          lbImg.alt = img.alt || "";
-          lb.showModal();
-        });
-      });
       if (lbClose && lb) lbClose.addEventListener("click", function () { lb.close(); });
       if (lb) {
         lb.addEventListener("click", function (ev) {
           if (ev.target === lb) lb.close();
         });
       }
+
+      var initialSlide = parseInt(new URLSearchParams(window.location.search).get("slide") || "0", 10);
+      goTo(isNaN(initialSlide) ? 0 : initialSlide);
     })();
 
     (function () {
