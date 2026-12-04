@@ -570,104 +570,51 @@ fun RedstartApp(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { scope.launch { drawerState.close() } }) {
-                        Icon(Icons.Default.Close, contentDescription = "Close menu")
-                    }
-                    Text(
-                        text = "Sessions",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 8.dp),
-                    )
-                    IconButton(
-                        onClick = {
-                            if (knownCwds.size > 1) {
-                                showNewSessionRepoSheet = true
-                            } else {
-                                vm.startNewSession()
-                                scope.launch { drawerState.close() }
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "New session")
-                    }
-                }
-                HorizontalDivider()
-                if (state.savedHosts.size > 1) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "Workstations",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(state.savedHosts, key = { it.url }) { host ->
-                                FilterChip(
-                                    selected = host.url.equals(state.url, ignoreCase = true),
-                                    onClick = {
-                                        if (!host.url.equals(state.url, ignoreCase = true)) {
-                                            vm.selectHostProfile(host)
-                                        }
-                                        scope.launch { drawerState.close() }
-                                    },
-                                    label = { Text(host.name) },
-                                )
-                            }
+                DrawerHeaderBar(
+                    hostName = state.hostName,
+                    activeUrl = state.url,
+                    savedHosts = state.savedHosts,
+                    onClose = { scope.launch { drawerState.close() } },
+                    onSelectHost = { host ->
+                        if (!host.url.equals(state.url, ignoreCase = true)) vm.selectHostProfile(host)
+                        scope.launch { drawerState.close() }
+                    },
+                    onNewSession = {
+                        if (knownCwds.size > 1) {
+                            showNewSessionRepoSheet = true
+                        } else {
+                            vm.startNewSession()
+                            scope.launch { drawerState.close() }
                         }
-                    }
-                    HorizontalDivider()
-                }
+                    },
+                )
+                HorizontalDivider()
                 if (state.availableAgents.isNotEmpty()) {
-                    Column(
+                    LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = "Agents on ${state.hostName}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(state.availableAgents, key = { it.id }) { agent ->
-                                val agentBusy = state.activeTurns.values.any { it.agentId == agent.id }
-                                FilterChip(
-                                    selected = agent.id == state.activeAgentId,
-                                    onClick = {
-                                        if (agent.id != state.activeAgentId) {
-                                            vm.selectAgent(agent)
-                                        }
-                                        scope.launch { drawerState.close() }
-                                    },
-                                    label = { Text(agent.label) },
-                                    trailingIcon = if (agentBusy) {
-                                        {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(7.dp),
-                                            ) {}
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                )
-                            }
+                        items(state.availableAgents, key = { it.id }) { agent ->
+                            val agentBusy = state.activeTurns.values.any { it.agentId == agent.id }
+                            FilterChip(
+                                selected = agent.id == state.activeAgentId,
+                                onClick = {
+                                    if (agent.id != state.activeAgentId) vm.selectAgent(agent)
+                                    scope.launch { drawerState.close() }
+                                },
+                                label = { Text(agent.label) },
+                                trailingIcon = if (agentBusy) {
+                                    {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(7.dp),
+                                        ) {}
+                                    }
+                                } else null,
+                            )
                         }
                     }
                     HorizontalDivider()
@@ -910,87 +857,29 @@ fun RedstartApp(
                         }
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                val activeScheduleCount = state.schedules.count { it.enabled }
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
-                    label = { Text("Scheduled Tasks") },
-                    badge = if (activeScheduleCount > 0) {
-                        { Text(activeScheduleCount.toString()) }
-                    } else {
-                        null
-                    },
-                    selected = showSchedulesSheet,
-                    onClick = {
+                DrawerFooterDock(
+                    activeScheduleCount = state.schedules.count { it.enabled },
+                    schedulesSelected = showSchedulesSheet,
+                    prefsSelected = showSessionAudioSheet || showVoiceSettingsSheet,
+                    settingsSelected = state.showConnectionEditor,
+                    onOpenSchedules = {
                         scope.launch { drawerState.close() }
                         vm.refreshSchedules()
                         showSchedulesSheet = true
                     },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null) },
-                    label = { Text("Voice & Composer") },
-                    selected = showSessionAudioSheet || showVoiceSettingsSheet,
-                    onClick = {
+                    onOpenPrefs = {
                         scope.launch { drawerState.close() }
                         showSessionAudioSheet = true
                     },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
-                    label = { Text("Scan Pairing QR") },
-                    selected = false,
-                    onClick = {
+                    onScanQr = {
                         scope.launch { drawerState.close() }
                         onScanQr()
                     },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("Connection Settings") },
-                    selected = state.showConnectionEditor,
-                    onClick = {
+                    onOpenConnectionSettings = {
                         scope.launch { drawerState.close() }
                         vm.toggleConnectionEditor()
                     },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                 )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Info, contentDescription = null) },
-                    label = { Text("About Redstart") },
-                    selected = showAboutSheet,
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        showAboutSheet = true
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("Appearance", style = MaterialTheme.typography.titleSmall)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ThemePreference.entries.forEach { pref ->
-                            FilterChip(
-                                selected = state.themePreference == pref,
-                                onClick = { vm.setThemePreference(pref) },
-                                label = {
-                                    Text(pref.name.lowercase().replaceFirstChar { it.uppercase() })
-                                },
-                            )
-                        }
-                    }
-                }
             }
         },
     ) {
@@ -1510,7 +1399,9 @@ fun RedstartApp(
                         .weight(1f)
                         .fillMaxWidth(),
                 ) {
-                    if (state.items.isEmpty() && state.isConnected) {
+                    if (state.items.isEmpty() && state.isLoadingSession) {
+                        ConversationLoadingShimmer()
+                    } else if (state.items.isEmpty() && state.isConnected) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1555,48 +1446,46 @@ fun RedstartApp(
                                 }
                             }
                             val lastVisibleId = visibleItems.lastOrNull()?.id
-                            val lastUserIdx = visibleItems.indexOfLast {
-                                it is TimelineItem.Chat && it.sender == "You"
+                            val lastUserIdx = visibleItems.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
+                            val loadMedia: suspend (String, String) -> ByteArray? = { mediaCwd, mediaPath ->
+                                WorkspaceClient.fetchRawMedia(state.url, state.token?.ifBlank { null }, mediaCwd, mediaPath)
                             }
-                            items(visibleItems.size, key = { idx -> visibleItems[idx].id }) { idx ->
-                                val item = visibleItems[idx]
-                                when (item) {
-                                    is TimelineItem.Chat -> ChatMessageCard(
-                                        item = item,
-                                        isLive = state.isGenerating && item.id == lastVisibleId,
-                                        isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
-                                        onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
-                                            { vm.toggleSpeakTurn(item.id, item.body) }
-                                        } else {
-                                            null
-                                        },
+                            val displayEntries = groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx)
+                            items(displayEntries.size, key = { idx -> displayEntries[idx].stableKey }) { dIdx ->
+                                when (val entry = displayEntries[dIdx]) {
+                                    is TimelineDisplayEntry.ActivityGroup -> ToolGroupCard(
+                                        group = entry,
+                                        sessionCwd = state.cwd,
+                                        lastUserIdx = lastUserIdx,
+                                        isAgentGenerating = state.isGenerating,
+                                        onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
+                                        loadMediaBytes = loadMedia,
                                     )
-                                    is TimelineItem.Tool -> {
-                                        val loadMedia: suspend (String, String) -> ByteArray? = remember(state.url, state.token) {
-                                            { mediaCwd, mediaPath ->
-                                                WorkspaceClient.fetchRawMedia(
-                                                    wsUrl = state.url,
-                                                    token = state.token?.ifBlank { null },
-                                                    cwd = mediaCwd,
-                                                    path = mediaPath,
-                                                )
-                                            }
+                                    is TimelineDisplayEntry.Single -> {
+                                        val idx = entry.entry.index
+                                        when (val item = entry.entry.item) {
+                                            is TimelineItem.Chat -> ChatMessageCard(
+                                                item = item,
+                                                isLive = state.isGenerating && item.id == lastVisibleId,
+                                                isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
+                                                onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
+                                                    { vm.toggleSpeakTurn(item.id, item.body) }
+                                                } else null,
+                                            )
+                                            is TimelineItem.Tool -> ToolCallCard(
+                                                item = item,
+                                                sessionCwd = state.cwd,
+                                                hasSubsequentUserMessage = idx < lastUserIdx,
+                                                isAgentGenerating = state.isGenerating,
+                                                onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
+                                                loadMediaBytes = loadMedia,
+                                            )
+                                            is TimelineItem.Permission -> PermissionRequestCard(
+                                                item = item,
+                                                onRespond = { reqId, opt, answers -> vm.respondToPermission(reqId, opt, answers) },
+                                            )
                                         }
-                                        ToolCallCard(
-                                            item = item,
-                                            sessionCwd = state.cwd,
-                                            hasSubsequentUserMessage = idx < lastUserIdx,
-                                            isAgentGenerating = state.isGenerating,
-                                            onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
-                                            loadMediaBytes = loadMedia,
-                                        )
                                     }
-                                    is TimelineItem.Permission -> PermissionRequestCard(
-                                        item = item,
-                                        onRespond = { reqId, opt, answers ->
-                                            vm.respondToPermission(reqId, opt, answers)
-                                        },
-                                    )
                                 }
                             }
                             if (state.isGenerating) {
@@ -1709,6 +1598,7 @@ fun RedstartApp(
                         pttAutoSendEnabled = state.pttAutoSendEnabled,
                         enterToSendEnabled = state.enterToSendEnabled,
                         busySendMode = state.busySendMode,
+                        themePreference = state.themePreference,
                         agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
                         isSpeaking = state.isSpeaking,
                         onToggleVoiceReplies = vm::toggleVoiceReplies,
@@ -1719,6 +1609,8 @@ fun RedstartApp(
                         onPttAutoSendChange = vm::setPttAutoSendEnabled,
                         onEnterToSendChange = vm::setEnterToSendEnabled,
                         onBusySendModeChange = vm::setBusySendMode,
+                        onThemePreferenceChange = vm::setThemePreference,
+                        onOpenAbout = { showAboutSheet = true },
                         onStopSpeaking = vm::stopSpeaking,
                         onOpenVoiceSettings = { showVoiceSettingsSheet = true },
                         onDismiss = { showSessionAudioSheet = false },

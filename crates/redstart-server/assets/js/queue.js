@@ -1,34 +1,117 @@
-let queueItemSeq = 1;
-
 function getSessionQueue(sid) {
   if (!sid) return [];
   if (!state.promptQueues.has(sid)) state.promptQueues.set(sid, []);
   return state.promptQueues.get(sid);
 }
 
-function enqueuePrompt(sid, entry) {
+function buildQueueBlocks(entry) {
+  const images = entry.images || [];
+  const files = entry.files || [];
+  const blocks = images.map((img) => ({ type: 'image', mimeType: img.mimeType, data: img.data }));
+  const uploadedNotes = [];
+  let attachCount = images.length;
+  for (const f of files) {
+    if (f.uploading || f.error) continue;
+    attachCount += 1;
+    if (f.kind === 'audio') {
+      blocks.push({ type: 'audio', mimeType: f.mimeType, data: f.data });
+    } else if (f.kind === 'uploaded' && f.serverPath) {
+      uploadedNotes.push(`[Attached file: ${f.serverPath} (${f.mimeType || 'application/octet-stream'})]`);
+    } else {
+      blocks.push({
+        type: 'resource',
+        resource: {
+          uri: `attachment://${encodeURIComponent(f.name)}`,
+          mimeType: f.mimeType || 'text/plain',
+          text: f.text || '',
+        },
+      });
+    }
+  }
+  const combinedText = [entry.text || '', ...uploadedNotes].filter(Boolean).join('\n');
+  if (combinedText) blocks.push({ type: 'text', text: combinedText });
+  return { blocks, combinedText, attachCount };
+}
+
+async function fetchSessionQueue(sid) {
+  if (!sid) return;
+  try {
+    const rows = await apiGet(`/api/queue?session_id=${encodeURIComponent(sid)}`);
+    if (Array.isArray(rows)) {
+      state.promptQueues.set(sid, rows.map((r) => ({
+        id: r.id,
+        text: r.text || '',
+        displayLabel: r.display_label || r.text || '',
+        attachmentCount: Number(r.attachment_count || 0),
+        images: [],
+        files: [],
+      })));
+      if (state.sessionId === sid) renderPromptQueue();
+    }
+  } catch {}
+}
+
+async function enqueuePrompt(sid, entry) {
+  if (!sid) return;
+  const { blocks, combinedText, attachCount } = buildQueueBlocks(entry);
+  const displayLabel = (entry.text || '').replace(/\s+/g, ' ').trim()
+    || (attachCount === 1 ? '[1 attachment]' : `[${attachCount} attachments]`);
+  const optimisticId = `pending-${Date.now()}`;
   const q = getSessionQueue(sid);
   q.push({
-    id: `q-${queueItemSeq++}`,
+    id: optimisticId,
     text: entry.text || '',
+    displayLabel,
+    attachmentCount: attachCount,
     images: (entry.images || []).slice(),
     files: (entry.files || []).slice(),
   });
   renderPromptQueue();
+  try {
+    await apiPost('/api/queue', {
+      session_id: sid,
+      agent_id: state.activeAgentId || '',
+      cwd: state.cwd || '.',
+      text: combinedText || entry.text || '',
+      blocks,
+      display_label: displayLabel,
+      attachment_count: attachCount,
+    });
+    await fetchSessionQueue(sid);
+  } catch {
+    // Keep optimistic item visible on transient error; user can retry or Send now.
+  }
 }
 
-function removeQueuedPrompt(sid, id) {
+async function removeQueuedPrompt(sid, id) {
   const q = getSessionQueue(sid);
   const idx = q.findIndex((item) => item.id === id);
   if (idx >= 0) q.splice(idx, 1);
   renderPromptQueue();
+  if (!String(id).startsWith('pending-')) {
+    try {
+      await fetch(withToken(`${basePrefix}/api/queue/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+    } catch {}
+  }
 }
 
-function editQueuedPrompt(sid, id) {
+async function editQueuedPrompt(sid, id) {
   const q = getSessionQueue(sid);
   const idx = q.findIndex((item) => item.id === id);
   if (idx < 0) return;
   const [item] = q.splice(idx, 1);
+  renderPromptQueue();
+  if (!String(id).startsWith('pending-')) {
+    try {
+      await fetch(withToken(`${basePrefix}/api/queue/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+    } catch {}
+  }
   const inp = $('rs-prompt-input');
   if (inp) {
     inp.value = inp.value.trim() ? `${item.text}\n${inp.value}` : item.text;
@@ -41,42 +124,33 @@ function editQueuedPrompt(sid, id) {
     state.pendingFiles = state.pendingFiles.concat(item.files);
   }
   renderPendingAttachments();
-  renderPromptQueue();
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
 }
 
-function sendQueuedPromptNow(sid, id) {
+async function sendQueuedPromptNow(sid, id) {
   const q = getSessionQueue(sid);
   const idx = q.findIndex((item) => item.id === id);
-  if (idx < 0) return;
-  const [item] = q.splice(idx, 1);
+  const item = idx >= 0 ? q.splice(idx, 1)[0] : null;
   renderPromptQueue();
-  dispatchPrompt({
-    text: item.text,
-    images: item.images,
-    files: item.files,
-    interrupt: true,
-  });
+  if (!String(id).startsWith('pending-')) {
+    try {
+      await apiPost(`/api/queue/${encodeURIComponent(id)}/send-now`, {});
+      return;
+    } catch {}
+  }
+  if (item) {
+    dispatchPrompt({
+      text: item.text,
+      images: item.images || [],
+      files: item.files || [],
+      interrupt: true,
+    });
+  }
 }
 
+// Host drains the SQLite queue automatically; clients just sync UI state.
 function drainPromptQueue(sid) {
-  if (!sid || state.sessionId !== sid || state.isGenerating) return;
-  const q = getSessionQueue(sid);
-  if (!q.length) return;
-  const next = q.shift();
-  renderPromptQueue();
-  setTimeout(() => {
-    if (state.sessionId === sid && !state.isGenerating) {
-      dispatchPrompt({
-        text: next.text,
-        images: next.images,
-        files: next.files,
-        interrupt: false,
-      });
-    } else if (next) {
-      getSessionQueue(sid).unshift(next);
-      renderPromptQueue();
-    }
-  }, 80);
+  if (sid) fetchSessionQueue(sid);
 }
 
 function renderPromptQueue() {
@@ -93,14 +167,15 @@ function renderPromptQueue() {
 
   const hdr = document.createElement('div');
   hdr.className = 'rs-queue-hdr';
-  hdr.innerHTML = `<span class="rs-queue-title">Queued (${q.length})</span><span class="rs-muted" style="font-size:0.72rem;">Sends automatically when the current turn finishes</span>`;
+  hdr.innerHTML = `<span class="rs-queue-title">Queued (${q.length})</span><span class="rs-muted" style="font-size:0.72rem;">Host sends automatically when the turn ends</span>`;
   tray.appendChild(hdr);
 
   for (const item of q) {
     const row = document.createElement('div');
     row.className = 'rs-queue-row';
-    const attachCount = (item.images ? item.images.length : 0) + (item.files ? item.files.length : 0);
-    const preview = (item.text || '').replace(/\s+/g, ' ').trim()
+    const attachCount = Number(item.attachmentCount || 0)
+      || ((item.images ? item.images.length : 0) + (item.files ? item.files.length : 0));
+    const preview = (item.displayLabel || item.text || '').replace(/\s+/g, ' ').trim()
       || (attachCount === 1 ? '[1 attachment]' : `[${attachCount} attachments]`);
     const badge = attachCount && item.text
       ? `<span class="rs-queue-attach">+${attachCount}</span>`

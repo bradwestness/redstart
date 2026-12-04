@@ -9,6 +9,7 @@ const JS_MODULES: &[(&str, &str)] = &[
     ("state", include_str!("../assets/js/state.js")),
     ("markdown", include_str!("../assets/js/markdown.js")),
     ("plan", include_str!("../assets/js/plan.js")),
+    ("tool_groups", include_str!("../assets/js/tool_groups.js")),
     ("timeline", include_str!("../assets/js/timeline.js")),
     ("tools", include_str!("../assets/js/tools.js")),
     ("sessions", include_str!("../assets/js/sessions.js")),

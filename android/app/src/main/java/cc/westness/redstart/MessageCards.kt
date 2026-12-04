@@ -802,16 +802,14 @@ fun ToolCallCard(
     val headerTitle = when {
         !expanded && mediaTarget != null -> "File ${mediaTarget.fileName}"
         !expanded && questionPrompt != null -> questionPrompt.questions.firstOrNull()?.question ?: item.title
+        !expanded -> formatCompactToolTitle(item.title)
         else -> item.title
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.small,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = hasExpandableBody) { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth().clickable(enabled = hasExpandableBody) { expanded = !expanded },
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(

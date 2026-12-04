@@ -139,15 +139,20 @@ data class QueuedFollowUp(
     val images: List<PendingImageAttachment> = emptyList(),
     val resources: List<PromptResourceAttachment> = emptyList(),
     val audioClip: RecordedAudioClip? = null,
+    val displayLabel: String = "",
+    val remoteAttachmentCount: Int = 0,
 ) {
     fun previewLabel(): String {
-        val clean = text.replace(Regex("\\s+"), " ").trim()
+        val clean = (displayLabel.ifBlank { text }).replace(Regex("\\s+"), " ").trim()
         if (clean.isNotEmpty()) return clean
-        val count = images.size + resources.size + if (audioClip != null) 1 else 0
+        val count = attachmentCount()
         return if (count == 1) "[1 attachment]" else "[$count attachments]"
     }
 
-    fun attachmentCount(): Int = images.size + resources.size + if (audioClip != null) 1 else 0
+    fun attachmentCount(): Int {
+        val local = images.size + resources.size + if (audioClip != null) 1 else 0
+        return if (local > 0) local else remoteAttachmentCount
+    }
 }
 
 internal class PromptQueueStore {
@@ -177,6 +182,11 @@ internal class PromptQueueStore {
 
     fun forSession(sessionId: String?): List<QueuedFollowUp> = synchronized(lock) {
         if (sessionId.isNullOrBlank()) emptyList() else bySession[sessionId]?.toList().orEmpty()
+    }
+
+    fun replaceSession(sessionId: String, items: List<QueuedFollowUp>): List<QueuedFollowUp> = synchronized(lock) {
+        if (items.isEmpty()) bySession.remove(sessionId) else bySession[sessionId] = items.toMutableList()
+        items
     }
 
     fun popNext(sessionId: String): Pair<QueuedFollowUp?, List<QueuedFollowUp>> = synchronized(lock) {
@@ -317,7 +327,7 @@ internal fun PromptQueueBar(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "Sends after current turn",
+                    text = "Host sends when turn ends",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

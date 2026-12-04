@@ -1,6 +1,7 @@
 package cc.westness.redstart
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -222,5 +223,15 @@ class RedstartUiTest {
 
         val afterSpace = filterSlashCommands("/compact now", commands)
         assertTrue(afterSpace.isEmpty())
+    }
+
+    @Test
+    fun conversationLoadingShimmerRendersAccessibleSkeleton() {
+        composeRule.setContent {
+            RedstartTheme {
+                ConversationLoadingShimmer()
+            }
+        }
+        composeRule.onNodeWithContentDescription("Loading conversation").assertIsDisplayed()
     }
 }

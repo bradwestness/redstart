@@ -145,6 +145,31 @@ function reconcileSessionHistory(replayedItems, persistedHistory, cachedItems = 
   return merged;
 }
 
+function renderTimelineLoadingShimmer() {
+  return `
+    <div class="rs-loading-stub rs-shimmer-stack" role="status" aria-label="Loading conversation">
+      <div class="rs-shimmer-block is-user">
+        <div class="rs-shimmer-line" style="width:72%"></div>
+        <div class="rs-shimmer-line" style="width:46%"></div>
+      </div>
+      <div class="rs-shimmer-block">
+        <div class="rs-shimmer-pill"></div>
+        <div class="rs-shimmer-line" style="width:94%"></div>
+        <div class="rs-shimmer-line" style="width:88%"></div>
+        <div class="rs-shimmer-line" style="width:62%"></div>
+        <div class="rs-shimmer-card"></div>
+      </div>
+      <div class="rs-shimmer-block is-user" style="max-width:62%">
+        <div class="rs-shimmer-line" style="width:80%"></div>
+      </div>
+      <div class="rs-shimmer-block">
+        <div class="rs-shimmer-line" style="width:91%"></div>
+        <div class="rs-shimmer-line" style="width:78%"></div>
+        <div class="rs-shimmer-line" style="width:52%"></div>
+      </div>
+    </div>`;
+}
+
 async function selectSession(rawSession, persist = true) {
   const s = (typeof rawSession === 'string')
     ? { sessionId: rawSession, cwd: state.cwd, title: null }
@@ -172,6 +197,7 @@ async function selectSession(rawSession, persist = true) {
   state.expandedDetails.clear();
   state.unseenUpdates = 0;
   restoreDraft(s.sessionId);
+  if (typeof fetchSessionQueue === 'function') fetchSessionQueue(s.sessionId);
   state.isReplaying = true;
   setLiveActivity(knownActiveTurn ? (knownActiveTurn.label || 'Working…') : null);
   $('rs-session-title').textContent = s.title || s.sessionId.slice(0, 12);
@@ -193,13 +219,11 @@ async function selectSession(rawSession, persist = true) {
       if (!cached.isPinnedToBottom) tl.scrollTop = cached.scrollTop;
     }
   } else {
+    state.items = [];
     state.isPinnedToBottom = true;
     if (tl) {
-      if (!state.items.length) {
-        tl.innerHTML = '<div class="rs-muted rs-loading-stub" style="padding:1rem;">Loading session…</div>';
-      } else {
-        tl.classList.add('is-loading');
-      }
+      tl.classList.remove('is-loading');
+      tl.innerHTML = renderTimelineLoadingShimmer();
     }
     const bar = $('rs-live-progress');
     if (bar) bar.hidden = false;

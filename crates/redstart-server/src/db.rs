@@ -7,8 +7,8 @@ use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 
 pub use crate::db_types::{
-    AgentMemory, ClientState, PersistedSessionEvent, ScheduledTask, SearchHit, SessionMeta,
-    UpsertScheduledTask, normalize_busy_send_mode,
+    AgentMemory, ClientState, PersistedSessionEvent, QueuedPromptRecord, ScheduledTask, SearchHit,
+    SessionMeta, UpsertScheduledTask, normalize_busy_send_mode,
 };
 
 /// Server-owned `SQLite` + `FTS5` database shared across Web and Android clients.
@@ -70,6 +70,12 @@ impl ServerDb {
                 .join("redstart.db");
         }
         PathBuf::from("redstart.db")
+    }
+
+    /// Exposes the underlying `SQLite` connection pool for companion storage modules.
+    #[must_use]
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     async fn migrate(&self) -> Result<()> {
@@ -171,6 +177,8 @@ impl ServerDb {
         )
         .execute(&self.pool)
         .await?;
+
+        crate::prompt_queue_store::migrate_queue_table(&self.pool).await?;
 
         Ok(())
     }

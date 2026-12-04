@@ -100,23 +100,14 @@ function renderTimeline(forceReset = false) {
     else el.appendChild(node);
   };
 
-  state.items.forEach((item, idx) => {
-    const [key, sig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
-    const existing = el.children[idx];
-    if (existing && existing.dataset.rsKey === key) {
-      if (existing.dataset.rsSig === sig) return;
-      if (item.type === 'agent' && existing.classList.contains('rs-agent-msg')) {
-        patchAgentNode(existing, item, idx);
-        existing.dataset.rsSig = sig;
-        return;
-      }
-    }
+  const buildSingleNode = (item, idx) => {
     if (item.type === 'user') {
       const div = document.createElement('div');
       div.className = 'rs-user-msg';
       div.innerHTML = `<span class="rs-user-chev">${lucideSvg('chevronRight', 15)}</span><span>${escapeHtml(item.body)}</span>`;
-      commitNode(idx, key, sig, div);
-    } else if (item.type === 'tool') {
+      return div;
+    }
+    if (item.type === 'tool') {
       const qList = parseAskQuestionTool(item.title, item.rawObj);
       const qAnswered = qList && (idx < lastUserIdx || item.status === 'completed');
       if (qList && !qAnswered) {
@@ -197,8 +188,7 @@ function renderTimeline(forceReset = false) {
           $('rs-composer-form').requestSubmit();
         };
         div.appendChild(form);
-        commitNode(idx, key, sig, div);
-        return;
+        return div;
       }
       const d = document.createElement('details');
       d.className = 'rs-tool-card';
@@ -243,15 +233,19 @@ function renderTimeline(forceReset = false) {
         });
       } else {
         const { badgeHtml, bodyHtml } = renderWellKnownOrDetail(item.title, item.detail, item.rawObj);
-        d.innerHTML = `<summary style="display:flex;align-items:center;gap:0.4rem;">${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.title)}</span>${statusPill}${badgeHtml}</summary>${bodyHtml}`;
+        const compactTitle = typeof formatCompactWebToolTitle === 'function'
+          ? formatCompactWebToolTitle(item.title)
+          : item.title;
+        d.innerHTML = `<summary style="display:flex;align-items:center;gap:0.4rem;" title="${escapeHtml(item.title)}">${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(compactTitle)}</span>${statusPill}${badgeHtml}</summary>${bodyHtml}`;
         d.open = state.expandedDetails.has(detailKey);
         d.addEventListener('toggle', () => {
           if (d.open) state.expandedDetails.add(detailKey);
           else state.expandedDetails.delete(detailKey);
         });
       }
-      commitNode(idx, key, sig, d);
-    } else if (item.type === 'permission') {
+      return d;
+    }
+    if (item.type === 'permission') {
       const div = document.createElement('div');
       div.className = 'rs-perm-card';
       const qs = Array.isArray(item.questions) ? item.questions : [];
@@ -337,15 +331,57 @@ function renderTimeline(forceReset = false) {
           div.appendChild(row);
         }
       }
-      commitNode(idx, key, sig, div);
-    } else {
-      const div = document.createElement('div');
-      div.className = 'rs-agent-msg';
-      patchAgentNode(div, item, idx);
-      commitNode(idx, key, sig, div);
+      return div;
     }
+    const div = document.createElement('div');
+    div.className = 'rs-agent-msg';
+    patchAgentNode(div, item, idx);
+    return div;
+  };
+
+  const displayEntries = typeof groupWebTimelineEntries === 'function'
+    ? groupWebTimelineEntries(state.items, state.isGenerating, lastUserIdx)
+    : state.items.map((item, idx) => ({ kind: 'single', item, idx }));
+
+  displayEntries.forEach((entry, renderIdx) => {
+    if (entry.kind === 'group') {
+      const existing = el.children[renderIdx];
+      if (existing && existing.dataset.rsKey === entry.key && existing.dataset.rsSig === entry.sig) {
+        return;
+      }
+      const grp = document.createElement('details');
+      grp.className = 'rs-tool-group';
+      grp.open = state.expandedDetails.has(entry.key);
+      const sum = document.createElement('summary');
+      sum.className = 'rs-tool-group-sum';
+      sum.innerHTML = `<span style="color:#4ade80;display:inline-flex">${lucideSvg('checkCircle', 14)}</span><span class="rs-tool-group-label rs-mono">${escapeHtml(entry.summary)}</span><span class="rs-tool-group-count rs-mono">${entry.toolCount}</span>`;
+      const body = document.createElement('div');
+      body.className = 'rs-tool-group-body';
+      for (const child of entry.entries) {
+        body.appendChild(buildSingleNode(child.item, child.idx));
+      }
+      grp.append(sum, body);
+      grp.addEventListener('toggle', () => {
+        if (grp.open) state.expandedDetails.add(entry.key);
+        else state.expandedDetails.delete(entry.key);
+      });
+      commitNode(renderIdx, entry.key, entry.sig, grp);
+      return;
+    }
+    const { item, idx } = entry;
+    const [key, sig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
+    const existing = el.children[renderIdx];
+    if (existing && existing.dataset.rsKey === key) {
+      if (existing.dataset.rsSig === sig) return;
+      if (item.type === 'agent' && existing.classList.contains('rs-agent-msg')) {
+        patchAgentNode(existing, item, idx);
+        existing.dataset.rsSig = sig;
+        return;
+      }
+    }
+    commitNode(renderIdx, key, sig, buildSingleNode(item, idx));
   });
-  while (el.children.length > state.items.length) {
+  while (el.children.length > displayEntries.length) {
     el.lastElementChild.remove();
   }
   if (state.isGenerating && state.activityLabel) {

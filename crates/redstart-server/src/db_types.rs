@@ -110,3 +110,18 @@ pub struct UpsertScheduledTask {
     pub enabled: bool,
     pub next_run_at: Option<i64>,
 }
+
+/// A follow-up prompt queued in `SQLite` on the host so it drains automatically when the active
+/// turn finishes—even if all browser/mobile clients switch sessions, background, or disconnect.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueuedPromptRecord {
+    pub id: String,
+    pub session_id: String,
+    pub agent_id: String,
+    pub cwd: String,
+    pub text: String,
+    pub blocks_json: String,
+    pub display_label: String,
+    pub attachment_count: i64,
+    pub created_at: i64,
+}

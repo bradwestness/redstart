@@ -48,6 +48,7 @@ data class RedstartUiState(
     val discoveredHosts: List<DiscoveredLanHost> = emptyList(),
     val connectionState: String = "Not connected",
     val isConnected: Boolean = false,
+    val isLoadingSession: Boolean = false,
     val isGenerating: Boolean = false,
     val activityLabel: String? = null,
     val availableAgents: List<ServerAgentInfo> = emptyList(),
@@ -1003,42 +1004,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun loadSavedHosts(): List<HostProfile> {
-        val raw = prefs.getString("saved_hosts_json", null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val u = obj.optString("url").trim()
-                    if (u.isEmpty()) continue
-                    add(
-                        HostProfile(
-                            name = obj.optString("name").ifBlank { "Redstart" },
-                            url = u,
-                            cwd = obj.optString("cwd").ifBlank { "." },
-                            token = obj.optString("token").takeIf { it.isNotBlank() },
-                        ),
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
+    private fun loadSavedHosts(): List<HostProfile> = loadSavedHostsFromPrefs(prefs)
 
-    private fun saveHostProfiles(hosts: List<HostProfile>) {
-        val arr = JSONArray()
-        hosts.take(10).forEach { h ->
-            arr.put(
-                JSONObject().apply {
-                    put("name", h.name)
-                    put("url", h.url)
-                    put("cwd", h.cwd)
-                    if (!h.token.isNullOrBlank()) put("token", h.token)
-                },
-            )
-        }
-        prefs.edit().putString("saved_hosts_json", arr.toString()).apply()
-    }
+    private fun saveHostProfiles(hosts: List<HostProfile>) = saveHostProfilesToPrefs(prefs, hosts)
 
     private fun upsertHostProfile(profile: HostProfile): List<HostProfile> {
         val current = _state.value.savedHosts.filterNot {
@@ -1194,6 +1162,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 token = token?.takeIf { t -> t.isNotBlank() },
                 hostName = hostName,
                 connectionState = if (isAutoReconnect) "Reconnecting…" else "Connecting…",
+                isLoadingSession = !isAutoReconnect && it.items.isEmpty(),
                 showConnectionEditor = if (isAutoReconnect) it.showConnectionEditor else false,
                 agentCapabilities = if (isAutoReconnect) it.agentCapabilities else null,
                 bannerMessage = null,
@@ -1260,6 +1229,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         _state.update {
                             it.copy(
                                 sessionId = tid,
+                                isLoadingSession = true,
+                                items = if (it.sessionId == tid) it.items else emptyList(),
                                 planSteps = emptyList(),
                                 usedTokens = null,
                                 maxTokens = null,
@@ -1284,6 +1255,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             _state.update {
                                 it.copy(
                                     items = reconciled,
+                                    isLoadingSession = false,
                                     planSteps = if (finalPlan.isNotEmpty()) finalPlan else it.planSteps,
                                     isGenerating = persistedHistory?.activeTurn != null || it.isGenerating,
                                     activityLabel = persistedHistory?.activeTurn?.label ?: it.activityLabel,
@@ -1298,6 +1270,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                                 it.copy(
                                     sessionId = freshId,
                                     items = emptyList(),
+                                    isLoadingSession = false,
                                     sessionRenderRevision = it.sessionRenderRevision + 1,
                                     bannerMessage = "Started a fresh session here",
                                 )
@@ -1341,6 +1314,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         sessions = updatedSessions,
                         sessionId = activeSession,
                         isConnected = true,
+                        isLoadingSession = false,
                         needsTailscaleReminder = false,
                         errorDialogMessage = null,
                     )
@@ -1348,6 +1322,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 refreshAvailableAgents()
                 refreshWorkspace()
                 syncActiveTurns()
+                refreshQueueForSession(activeSession)
                 scheduleIdleBackgroundIndexing()
                 val queued = pendingPromptAfterConnect
                 if (queued != null) {
@@ -1370,6 +1345,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             else -> "Connection failed"
                         },
                         isConnected = false,
+                        isLoadingSession = false,
                         isGenerating = false,
                         activityLabel = null,
                         showConnectionEditor = if (isAutoReconnect || missingTailscale) it.showConnectionEditor else true,
@@ -1865,6 +1841,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 sessionId = session.id,
                 cwd = targetCwd,
                 items = emptyList(),
+                isLoadingSession = true,
                 planSteps = emptyList(),
                 usedTokens = null,
                 maxTokens = null,
@@ -1912,6 +1889,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 _state.update {
                     it.copy(
                         items = reconciled,
+                        isLoadingSession = false,
                         planSteps = if (finalPlan.isNotEmpty()) finalPlan else it.planSteps,
                         isGenerating = persistedHistory?.activeTurn != null,
                         activityLabel = persistedHistory?.activeTurn?.label,
@@ -1919,20 +1897,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 refreshWorkspace()
-                if (persistedHistory?.activeTurn == null) {
-                    syncActiveTurns()
-                }
+                refreshQueueForSession(session.id)
+                if (persistedHistory?.activeTurn == null) syncActiveTurns()
             } else {
                 val err = loadResult.exceptionOrNull()
                 discardReplayBuffer()
                 _state.update {
                     it.copy(
-                        sessionId = previousState.sessionId,
-                        cwd = previousState.cwd,
-                        items = previousState.items,
-                        planSteps = previousState.planSteps,
-                        usedTokens = previousState.usedTokens,
-                        maxTokens = previousState.maxTokens,
+                        sessionId = previousState.sessionId, cwd = previousState.cwd, items = previousState.items,
+                        isLoadingSession = false, planSteps = previousState.planSteps,
+                        usedTokens = previousState.usedTokens, maxTokens = previousState.maxTokens,
                         activityLabel = null,
                         bannerMessage = "Failed to load session: ${err?.let(::formatError) ?: "unknown error"}",
                     )
@@ -1968,15 +1942,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 )
                 _state.update {
                     it.copy(
-                        cwd = cleanCwd,
-                        sessionId = id,
-                        sessions = sessions,
-                        items = emptyList(),
-                        composerDraft = "",
-                        pendingImages = emptyList(),
-                        pendingResources = emptyList(),
+                        cwd = cleanCwd, sessionId = id, sessions = sessions, items = emptyList(),
+                        isLoadingSession = false, composerDraft = "", pendingImages = emptyList(),
+                        pendingResources = emptyList(), planSteps = emptyList(),
                         sessionRenderRevision = it.sessionRenderRevision + 1,
-                        planSteps = emptyList(),
                     )
                 }
             }.onFailure { err ->
@@ -2065,46 +2034,57 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun refreshQueueForSession(sessionId: String?) {
+        val sid = sessionId?.takeIf { it.isNotBlank() } ?: return
+        val url = _state.value.url.trim().takeIf { it.isNotEmpty() } ?: return
+        val tok = _state.value.token
+        viewModelScope.launch(Dispatchers.IO) {
+            val remote = PromptQueueApi.fetchQueue(url, tok, sid) ?: return@launch
+            val synced = promptQueueStore.replaceSession(sid, remote)
+            if (_state.value.sessionId == sid) _state.update { it.copy(queuedPrompts = synced) }
+        }
+    }
+
     fun removeQueuedPrompt(id: String) {
-        val sid = _state.value.sessionId ?: return
+        val s = _state.value
+        val sid = s.sessionId ?: return
         val (_, remaining) = promptQueueStore.takeById(sid, id)
         _state.update { it.copy(queuedPrompts = remaining) }
+        if (s.url.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) { PromptQueueApi.deleteQueuedPrompt(s.url, s.token, id) }
+        }
     }
 
     fun editQueuedPrompt(id: String) {
-        val sid = _state.value.sessionId ?: return
+        val s = _state.value
+        val sid = s.sessionId ?: return
         val (item, remaining) = promptQueueStore.takeById(sid, id)
         if (item == null) return
         _state.update { cur ->
             val merged = if (cur.composerDraft.isBlank()) item.text else "${item.text}\n${cur.composerDraft}"
             cur.copy(
-                composerDraft = merged,
-                pendingImages = cur.pendingImages + item.images,
-                pendingResources = cur.pendingResources + item.resources,
-                queuedPrompts = remaining,
+                composerDraft = merged, pendingImages = cur.pendingImages + item.images,
+                pendingResources = cur.pendingResources + item.resources, queuedPrompts = remaining,
             )
+        }
+        if (s.url.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) { PromptQueueApi.deleteQueuedPrompt(s.url, s.token, id) }
         }
     }
 
     fun sendQueuedPromptNow(id: String) {
-        val sid = _state.value.sessionId ?: return
+        val s = _state.value
+        val sid = s.sessionId ?: return
         val (item, remaining) = promptQueueStore.takeById(sid, id)
         _state.update { it.copy(queuedPrompts = remaining) }
-        if (item != null) {
-            nextPromptAttachments = item.images to item.resources
-            nextPromptInterrupt = true
-            sendPrompt(item.text, item.audioClip)
-        }
-    }
-
-    private fun drainNextQueuedPrompt(sessionId: String) {
-        if (_state.value.sessionId != sessionId || _state.value.isGenerating) return
-        val (next, remaining) = promptQueueStore.popNext(sessionId)
-        _state.update { it.copy(queuedPrompts = remaining) }
-        if (next != null) {
-            nextPromptAttachments = next.images to next.resources
-            nextPromptInterrupt = false
-            sendPrompt(next.text, next.audioClip)
+        if (s.url.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                if (!PromptQueueApi.sendQueuedPromptNow(s.url, s.token, id) && item != null) {
+                    nextPromptAttachments = item.images to item.resources
+                    nextPromptInterrupt = true
+                    sendPrompt(item.text, item.audioClip)
+                }
+            }
         }
     }
 
@@ -2117,15 +2097,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     ): Boolean {
         val s = _state.value
         if (interrupt || !s.isGenerating || !s.isConnected || s.sessionId == null) return false
-        val nextQueue = promptQueueStore.enqueue(s.sessionId, trimmed, imagesToSend, resourcesToSend, audioClip)
-        draftsBySession.remove(s.sessionId)
+        val sid = s.sessionId
+        val nextQueue = promptQueueStore.enqueue(sid, trimmed, imagesToSend, resourcesToSend, audioClip)
+        draftsBySession.remove(sid)
         _state.update {
-            it.copy(
-                composerDraft = "",
-                pendingImages = emptyList(),
-                pendingResources = emptyList(),
-                queuedPrompts = nextQueue,
-            )
+            it.copy(composerDraft = "", pendingImages = emptyList(), pendingResources = emptyList(), queuedPrompts = nextQueue)
+        }
+        if (s.url.isNotBlank()) {
+            val req = EnqueuePromptPayload(sid, s.activeAgentId, s.cwd, trimmed, imagesToSend, resourcesToSend, audioClip)
+            viewModelScope.launch(Dispatchers.IO) {
+                PromptQueueApi.enqueuePrompt(s.url, s.token, req)
+                refreshQueueForSession(sid)
+            }
         }
         return true
     }
@@ -2372,7 +2355,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             if (succeeded && _state.value.sessionId == sessionId) {
-                drainNextQueuedPrompt(sessionId)
+                refreshQueueForSession(sessionId)
             }
         }
     }
@@ -2974,6 +2957,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             "refresh_sessions" -> refreshSessions()
             "refresh_schedules" -> refreshSchedules()
+            "refresh_queue" -> refreshQueueForSession(params.optString("sessionId").ifBlank { _state.value.sessionId })
+            "queued_dispatched" -> onQueuedPromptDispatched(params)
             "refresh_state" -> viewModelScope.launch(Dispatchers.IO) {
                 val s = _state.value
                 if (s.url.isNotBlank()) {
@@ -2989,6 +2974,23 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    private fun onQueuedPromptDispatched(params: JSONObject) {
+        val sid = params.optString("sessionId")
+        if (sid.isBlank() || sid != _state.value.sessionId) return
+        val body = params.optString("text").ifBlank { params.optString("displayLabel") }
+        if (body.isNotBlank()) {
+            val msgId = "u-${nextLocalId.getAndIncrement()}"
+            _state.update {
+                it.copy(
+                    isGenerating = true,
+                    activityLabel = "Thinking…",
+                    items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = body),
+                )
+            }
+        }
+        refreshQueueForSession(sid)
     }
 
     private fun captureBackgroundIndexChunk(sessionId: String, sender: String, text: String): Boolean {

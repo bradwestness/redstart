@@ -28,6 +28,7 @@ use crate::db::{PersistedSessionEvent, ServerDb, UpsertScheduledTask};
 use crate::git_graph::{git_commit_diff, git_history_graph};
 use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, handle_mcp_request};
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
+use crate::prompt_queue::{self, PromptQueueHandle};
 use crate::registry::{AgentRegistry, AgentsResponse};
 use crate::scheduler::{SchedulerHandle, compute_next_run};
 use crate::web_auth::{
@@ -68,6 +69,7 @@ pub(crate) struct RouterState {
     pub(crate) phone_action_tx: broadcast::Sender<String>,
     db: Arc<OnceCell<ServerDb>>,
     pub(crate) scheduler: SchedulerHandle,
+    pub(crate) prompt_queue: PromptQueueHandle,
     last_indexed_seq: Arc<AtomicU64>,
 }
 
@@ -113,21 +115,20 @@ struct UpsertScheduleRequest {
     enabled: Option<bool>,
 }
 
-/// Builds the Axum router serving WebSocket ACP upgrades on `/`, `/ws`, `/acp`, and `/acp/{agent}`,
-/// a JSON agent catalog on `/agents`, workspace & host inspection endpoints, a built-in MCP
-/// Streamable HTTP server on `/mcp`, a MASH + Pico CSS Web UI on `/` & `/ui`, server-owned `SQLite`
-/// metadata/search/schedule endpoints on `/api/meta`, `/api/search`, and `/api/schedules`, a JSON
-/// health check on `/healthz`, and branded pairing QR endpoints on `/pair` and `/pair.svg`.
+/// Builds the Axum router serving WebSocket ACP upgrades, REST/MCP APIs, MASH Web UI, and `/pair`.
 pub fn build_router(state: AppState) -> Router {
     let (phone_action_tx, _) = broadcast::channel::<String>(32);
     let db = Arc::new(OnceCell::new());
     let scheduler =
         SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
+    let prompt_queue =
+        PromptQueueHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
     let router_state = RouterState {
         app: state,
         phone_action_tx,
         db,
         scheduler,
+        prompt_queue,
         last_indexed_seq: Arc::new(AtomicU64::new(0)),
     };
     Router::new()
@@ -213,6 +214,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/favicon.ico", get(favicon_handler))
         .route("/{agent}", get(ws_named_handler))
         .merge(web_routes::routes())
+        .merge(prompt_queue::routes())
         .layer(axum::middleware::from_fn(csrf_origin_guard))
         .with_state(router_state)
 }

@@ -34,6 +34,22 @@ function handleWsMessage(raw) {
     } else if (action === 'refresh_schedules') {
       const dlg = $('rs-schedules-dialog');
       if (dlg && dlg.open) refreshSchedules();
+    } else if (action === 'refresh_queue') {
+      const targetSid = msg.params.sessionId || state.sessionId;
+      if (targetSid && targetSid === state.sessionId && typeof fetchSessionQueue === 'function') {
+        fetchSessionQueue(targetSid);
+      }
+    } else if (action === 'queued_dispatched') {
+      const targetSid = msg.params.sessionId;
+      if (targetSid && targetSid === state.sessionId) {
+        const body = msg.params.text || msg.params.displayLabel || '';
+        if (body) {
+          state.items.push({ type: 'user', body });
+          renderTimeline();
+        }
+        setLiveActivity('Thinking…');
+        if (typeof fetchSessionQueue === 'function') fetchSessionQueue(targetSid);
+      }
     } else if (action === 'refresh_state') {
       apiGet('/api/state')
         .then((st) => {
@@ -252,6 +268,17 @@ async function connectAgent(agentId) {
   renderConfigOptions();
   renderSessions();
   renderTimeline();
+  const expectedSid = (state.savedState && state.savedState.last_sessions_by_agent && agentId && state.savedState.last_sessions_by_agent[agentId])
+    || (state.savedState && state.savedState.active_session_id)
+    || null;
+  const expectedCached = expectedSid ? state.sessionCache.get(expectedSid) : null;
+  const tlEl = $('rs-timeline');
+  if (expectedCached && tlEl) {
+    state.items = expectedCached.items.map((it) => ({ ...it }));
+    renderTimeline(false);
+  } else if (tlEl && typeof renderTimelineLoadingShimmer === 'function') {
+    tlEl.innerHTML = renderTimelineLoadingShimmer();
+  }
   syncActiveTurns();
   shell.classList.remove('show-mobile-sidebar');
   $('rs-session-title').textContent = 'Redstart';
@@ -289,6 +316,7 @@ async function connectAgent(agentId) {
       else await startNewSession();
     } catch (e) {
       if (state.ws !== ws) return;
+      renderTimeline();
       $('rs-conn-status').textContent = `Error: ${e.message}`;
     }
   };

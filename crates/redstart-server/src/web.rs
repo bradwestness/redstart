@@ -74,8 +74,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             button type="button" class="outline secondary rs-icon-btn" id="rs-new-session-btn" title="New session" aria-label="New session" { (lucide(ICON_PLUS, 18)) }
                         }
 
-                        div class="rs-section" {
-                            div class="rs-section-label" { "Agents" }
+                        div class="rs-section" style="padding:0.45rem 0.75rem;" {
                             div class="rs-chips" id="rs-agent-chips" {}
                         }
 
@@ -93,39 +92,22 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             div class="rs-muted" { "Connecting…" }
                         }
 
-                        div class="rs-sidebar-footer" {
-                            button type="button" class="rs-sidebar-about-btn" id="rs-side-schedules-btn" title="Scheduled Tasks" aria-label="Scheduled Tasks" {
-                                span class="rs-sidebar-about-left" {
-                                    (lucide(ICON_CLOCK, 15))
-                                    span { "Scheduled Tasks" }
-                                }
+                        div class="rs-sidebar-footer rs-sidebar-dock" {
+                            button type="button" class="rs-dock-btn" id="rs-side-schedules-btn" title="Scheduled Tasks" aria-label="Scheduled Tasks" {
+                                (lucide(ICON_CLOCK, 16))
+                                span { "Tasks" }
                             }
-                            button type="button" class="rs-sidebar-about-btn" id="rs-side-prefs-btn" title="Voice & Composer Preferences" aria-label="Voice and composer preferences" {
-                                span class="rs-sidebar-about-left" {
-                                    (lucide(ICON_SLIDERS, 15))
-                                    span { "Voice & Composer" }
-                                }
+                            button type="button" class="rs-dock-btn" id="rs-side-prefs-btn" title="Preferences & Appearance" aria-label="Preferences" {
+                                (lucide(ICON_SLIDERS, 16))
+                                span { "Prefs" }
                             }
-                            button type="button" class="rs-sidebar-about-btn" id="rs-side-pair-btn" title="Show Pairing QR" aria-label="Show Pairing QR" {
-                                span class="rs-sidebar-about-left" {
-                                    (lucide(ICON_QR, 15))
-                                    span { "Show Pairing QR" }
-                                }
+                            button type="button" class="rs-dock-btn" id="rs-side-pair-btn" title="Show Pairing QR" aria-label="Show Pairing QR" {
+                                (lucide(ICON_QR, 16))
+                                span { "Pair QR" }
                             }
-                            button type="button" class="rs-sidebar-about-btn" id="rs-about-btn" title="About Redstart" aria-label="About Redstart" {
-                                span class="rs-sidebar-about-left" {
-                                    (lucide(ICON_INFO, 15))
-                                    span { "About Redstart" }
-                                }
-                                span class="rs-muted rs-mono" style="font-size:0.74rem;" { "v" (env!("CARGO_PKG_VERSION")) }
-                            }
-                            div class="rs-sidebar-appearance" {
-                                span class="rs-section-label" style="margin:0;" { "Appearance" }
-                                div class="rs-theme-seg" id="rs-theme-chips" {
-                                    button type="button" class="rs-chip" data-theme-pref="system" { "System" }
-                                    button type="button" class="rs-chip" data-theme-pref="light" { "Light" }
-                                    button type="button" class="rs-chip" data-theme-pref="dark" { "Dark" }
-                                }
+                            button type="button" class="rs-dock-btn" id="rs-about-btn" title=(concat!("About Redstart v", env!("CARGO_PKG_VERSION"))) aria-label="About Redstart" {
+                                (lucide(ICON_INFO, 16))
+                                span { "About" }
                             }
                         }
                     }
@@ -339,9 +321,20 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
             article class="rs-prefs-article" {
                 header {
                     button type="button" aria-label="Close" rel="prev" id="rs-prefs-close" {}
-                    strong { "Voice & Composer Preferences" }
+                    strong { "Preferences" }
                 }
                 div class="rs-prefs-list" {
+                    div class="rs-pref-row rs-pref-row-stack" {
+                        div class="rs-pref-copy" {
+                            strong { "Appearance" }
+                            span class="rs-muted" { "Theme for this browser." }
+                        }
+                        div class="rs-theme-seg" id="rs-theme-chips" style="min-width:190px;" {
+                            button type="button" class="rs-chip" data-theme-pref="system" { "System" }
+                            button type="button" class="rs-chip" data-theme-pref="light" { "Light" }
+                            button type="button" class="rs-chip" data-theme-pref="dark" { "Dark" }
+                        }
+                    }
                     div class="rs-pref-row rs-pref-row-stack" {
                         div class="rs-pref-copy" {
                             div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {

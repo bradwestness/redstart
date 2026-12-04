@@ -9,6 +9,8 @@ pub mod mcp;
 pub mod mdns;
 pub mod pairing;
 pub mod probe;
+pub mod prompt_queue;
+pub mod prompt_queue_store;
 pub mod registry;
 pub mod scheduler;
 pub mod server;

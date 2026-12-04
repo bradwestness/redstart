@@ -1,5 +1,7 @@
 package cc.westness.redstart
 
+import cc.westness.redstart.ui.theme.ThemePreference
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -320,6 +322,7 @@ fun SessionAudioBottomSheet(
     pttAutoSendEnabled: Boolean,
     enterToSendEnabled: Boolean,
     busySendMode: BusySendMode,
+    themePreference: ThemePreference,
     agentSupportsAudio: Boolean,
     isSpeaking: Boolean,
     onToggleVoiceReplies: () -> Unit,
@@ -330,6 +333,8 @@ fun SessionAudioBottomSheet(
     onPttAutoSendChange: (Boolean) -> Unit,
     onEnterToSendChange: (Boolean) -> Unit,
     onBusySendModeChange: (BusySendMode) -> Unit,
+    onThemePreferenceChange: (ThemePreference) -> Unit,
+    onOpenAbout: () -> Unit,
     onStopSpeaking: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -341,7 +346,7 @@ fun SessionAudioBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = "Voice & Composer", style = MaterialTheme.typography.titleMedium)
+                Text(text = "Preferences", style = MaterialTheme.typography.titleMedium)
                 if (isSpeaking) TextButton(onClick = onStopSpeaking) { Text("Stop speaking") }
             }
             HorizontalDivider()
@@ -564,6 +569,14 @@ fun SessionAudioBottomSheet(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            AppearanceAndAboutSection(
+                themePreference = themePreference,
+                onThemePreferenceChange = onThemePreferenceChange,
+                onOpenAbout = {
+                    onDismiss()
+                    onOpenAbout()
+                },
+            )
         }
     }
 }
