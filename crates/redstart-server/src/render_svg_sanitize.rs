@@ -367,10 +367,15 @@ fn sanitize_attrs(src: &str, is_root_svg: bool) -> Option<String> {
             has_xmlns = true;
         }
         let canon = canonical_svg_attr(&lower);
+        let safe_val = if lower == "orient" && val.eq_ignore_ascii_case("auto-start-reverse") {
+            "auto"
+        } else {
+            val
+        };
         out.push(' ');
         out.push_str(canon);
         out.push_str("=\"");
-        for ch in val.chars() {
+        for ch in safe_val.chars() {
             match ch {
                 '"' => out.push_str("&quot;"),
                 c if (c.is_control() && !matches!(c, '\n' | '\t'))

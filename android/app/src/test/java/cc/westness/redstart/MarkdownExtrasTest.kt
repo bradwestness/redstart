@@ -5,7 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class MarkdownExtrasTest {
     @Test
     fun parsesDisplayMathBlocksSingleAndMultiline() {
@@ -76,6 +79,14 @@ class MarkdownExtrasTest {
         assertFalse(isSafeHostSvg("<!DOCTYPE svg><svg></svg>"))
         assertFalse(isSafeHostSvg("<svg><script>alert(1)</script></svg>"))
         assertFalse(isSafeHostSvg("<svg><use href=\"#a\"/></svg>"))
+
+        // Verify AndroidSVG 1.4 parses Mermaid's SVG 1.1 marker (`orient="auto"`).
+        val mermaidSvg = """<svg xmlns="http://www.w3.org/2000/svg" width="320" height="220" viewBox="0 0 320 220" role="img" aria-label="Mermaid diagram"><defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker></defs><g font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif"><path d="M 40 40 C 40 80, 40 80, 40 120" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr)"/><rect x="10" y="10" width="80" height="40" rx="6" fill="#111b2e" stroke="#2a3b55" stroke-width="1.5"/><text x="50" y="34" text-anchor="middle" font-size="13" font-weight="500" fill="#e2e8f0">Hello</text></g></svg>"""
+        val parsed = com.caverock.androidsvg.SVG.getFromString(mermaidSvg)
+        assertEquals(320f, parsed.documentWidth, 0.1f)
+        // Confirm SVG 2 `orient="auto-start-reverse"` is rejected by AndroidSVG 1.4.
+        val badSvg2 = mermaidSvg.replace("orient=\"auto\"", "orient=\"auto-start-reverse\"")
+        assertTrue(runCatching { com.caverock.androidsvg.SVG.getFromString(badSvg2) }.isFailure)
 
         val nav = ComposerHistoryNavigator()
         var editedId: String? = null

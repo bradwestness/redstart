@@ -212,6 +212,7 @@ fn assert_svg_invariants(svg: &str) {
         "<foreignobject",
         "<use ",
         "javascript:",
+        "auto-start-reverse",
     ] {
         assert!(
             !lower.contains(forbidden),
