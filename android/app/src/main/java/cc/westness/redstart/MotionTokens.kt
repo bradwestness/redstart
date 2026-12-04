@@ -27,7 +27,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -119,6 +124,68 @@ internal fun AnnotatedString.withStreamingCaret(color: Color, alpha: Float): Ann
     }
 }
 
+private data class TokenFadeRun(
+    val startIdx: Int,
+    val endIdx: Int,
+    val startedAtMs: Long,
+)
+
+private const val STREAM_TOKEN_FADE_MS = 260L
+private const val STREAM_BLOCK_REVEAL_MS = 220
+private const val TIMELINE_ITEM_REVEAL_MS = 240
+
+@Composable
+internal fun rememberStreamingTextFade(
+    annotated: AnnotatedString,
+    isStreaming: Boolean,
+    textColor: Color,
+): AnnotatedString {
+    val runs = remember { mutableStateListOf<TokenFadeRun>() }
+    var lastLen by remember { mutableIntStateOf(annotated.length) }
+    var frameNowMs by remember { mutableLongStateOf(0L) }
+
+    if (!isStreaming) {
+        if (runs.isNotEmpty()) runs.clear()
+        lastLen = annotated.length
+        return annotated
+    }
+
+    val curLen = annotated.length
+    if (curLen > lastLen) {
+        val now = android.os.SystemClock.uptimeMillis()
+        runs.add(TokenFadeRun(startIdx = lastLen, endIdx = curLen, startedAtMs = now))
+        if (runs.size > 12) runs.removeAt(0)
+        frameNowMs = now
+    } else if (curLen < lastLen) {
+        runs.clear()
+    }
+    lastLen = curLen
+
+    LaunchedEffect(runs.size) {
+        while (runs.isNotEmpty()) {
+            withFrameMillis {
+                val now = android.os.SystemClock.uptimeMillis()
+                frameNowMs = now
+                runs.removeAll { now - it.startedAtMs >= STREAM_TOKEN_FADE_MS }
+            }
+        }
+    }
+
+    if (runs.isEmpty()) return annotated
+    val now = frameNowMs
+    return buildAnnotatedString {
+        append(annotated)
+        for (run in runs) {
+            val s = run.startIdx.coerceIn(0, length)
+            val e = run.endIdx.coerceIn(s, length)
+            if (e <= s) continue
+            val t = ((now - run.startedAtMs).toFloat() / STREAM_TOKEN_FADE_MS.toFloat()).coerceIn(0f, 1f)
+            val eased = FastOutSlowInEasing.transform(t)
+            addStyle(SpanStyle(color = textColor.copy(alpha = eased)), s, e)
+        }
+    }
+}
+
 @Composable
 internal fun StreamingBlockReveal(
     animateEntrance: Boolean,
@@ -130,13 +197,37 @@ internal fun StreamingBlockReveal(
     }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing))
+        progress.animateTo(1f, tween(STREAM_BLOCK_REVEAL_MS, easing = FastOutSlowInEasing))
     }
     Box(
         modifier = Modifier.graphicsLayer {
             val p = progress.value
             alpha = p
-            translationY = (1f - p) * 6f
+            translationY = (1f - p) * 10f
+        },
+    ) {
+        content()
+    }
+}
+
+@Composable
+internal fun TimelineItemReveal(
+    animateEntrance: Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (!animateEntrance) {
+        content()
+        return
+    }
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(TIMELINE_ITEM_REVEAL_MS, easing = FastOutSlowInEasing))
+    }
+    Box(
+        modifier = Modifier.graphicsLayer {
+            val p = progress.value
+            alpha = p
+            translationY = (1f - p) * 16f
         },
     ) {
         content()

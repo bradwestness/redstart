@@ -273,27 +273,115 @@ function wireCopyCodeButtons(root) {
   });
 }
 
-function patchMarkdownBlocksInPlace(body, markdown, animateNewBlocks) {
+function markStreamBlockIn(el) {
+  el.classList.add('rs-stream-block-in');
+  el.addEventListener('animationend', () => el.classList.remove('rs-stream-block-in'), { once: true });
+}
+
+function patchStreamingInlineElement(cur, nextEl, isStreaming) {
+  const nextInner = nextEl.innerHTML;
+  const prevInner = cur._rsPlainHtml != null ? cur._rsPlainHtml : cur.innerHTML;
+  if (prevInner === nextInner) {
+    if (!isStreaming && cur._rsHasTokenFades) {
+      cur.innerHTML = nextInner;
+      cur._rsHasTokenFades = false;
+    }
+    return;
+  }
+  if (isStreaming && nextInner.startsWith(prevInner) && nextInner.length > prevInner.length) {
+    const tailHtml = nextInner.slice(prevInner.length);
+    if (tailHtml && !/[<>]/.test(tailHtml) && !/&[^;\s]*$/.test(prevInner)) {
+      const span = document.createElement('span');
+      span.className = 'rs-token-fade';
+      span.innerHTML = tailHtml;
+      cur.appendChild(span);
+      cur._rsPlainHtml = nextInner;
+      cur._rsHtml = nextEl.outerHTML;
+      cur._rsHasTokenFades = true;
+      return;
+    }
+  }
+  const prevTextLen = (cur.textContent || '').length;
+  cur.innerHTML = nextInner;
+  cur._rsPlainHtml = nextInner;
+  cur._rsHtml = nextEl.outerHTML;
+  cur._rsHasTokenFades = false;
+  if (isStreaming) {
+    const last = cur.lastChild;
+    const added = (cur.textContent || '').length - prevTextLen;
+    if (last && last.nodeType === 3 && added > 0 && last.nodeValue) {
+      const val = last.nodeValue;
+      const cut = Math.max(0, val.length - added);
+      const before = val.slice(0, cut);
+      const fresh = val.slice(cut);
+      if (fresh) {
+        if (before) last.nodeValue = before;
+        else last.remove();
+        const span = document.createElement('span');
+        span.className = 'rs-token-fade';
+        span.textContent = fresh;
+        cur.appendChild(span);
+        cur._rsHasTokenFades = true;
+      }
+    }
+  }
+}
+
+function patchListInPlace(cur, nextEl, isStreaming, animateNew) {
+  const nextItems = Array.from(nextEl.children);
+  const prevCount = cur.children.length;
+  nextItems.forEach((nextLi, idx) => {
+    const curLi = cur.children[idx];
+    if (curLi && curLi.tagName === nextLi.tagName) {
+      patchStreamingInlineElement(curLi, nextLi, isStreaming);
+      return;
+    }
+    nextLi._rsPlainHtml = nextLi.innerHTML;
+    nextLi._rsHtml = nextLi.outerHTML;
+    if (animateNew && idx >= prevCount) markStreamBlockIn(nextLi);
+    if (curLi) curLi.replaceWith(nextLi);
+    else cur.appendChild(nextLi);
+  });
+  while (cur.children.length > nextItems.length) cur.lastElementChild.remove();
+  cur._rsHtml = nextEl.outerHTML;
+}
+
+function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlocks) {
   const tpl = document.createElement('template');
   tpl.innerHTML = renderMarkdown(markdown);
   const nextChildren = Array.from(tpl.content.children);
   const prevCount = body.children.length;
-  const shouldAnimate = animateNewBlocks && prevCount > 0;
+  const shouldAnimate = Boolean(animateNewBlocks);
 
   nextChildren.forEach((nextEl, i) => {
     const nextHtml = nextEl.outerHTML;
     const cur = body.children[i];
-    if (cur && cur._rsHtml === nextHtml) return;
-    if (cur && cur.tagName === nextEl.tagName && (cur.tagName === 'P' || cur.tagName === 'BLOCKQUOTE' || /^H[1-6]$/.test(cur.tagName))) {
-      cur.innerHTML = nextEl.innerHTML;
-      cur._rsHtml = nextHtml;
+    const isInlineBlock = nextEl.tagName === 'P' || nextEl.tagName === 'BLOCKQUOTE' || /^H[1-6]$/.test(nextEl.tagName);
+    const isListBlock = nextEl.tagName === 'UL' || nextEl.tagName === 'OL';
+    if (cur && cur._rsHtml === nextHtml && (!cur._rsHasTokenFades || isStreaming)) {
+      if (!isStreaming && isListBlock) {
+        Array.from(cur.children).forEach((li) => {
+          if (li._rsHasTokenFades && li._rsPlainHtml != null) {
+            li.innerHTML = li._rsPlainHtml;
+            li._rsHasTokenFades = false;
+          }
+        });
+      }
       return;
     }
+    if (cur && cur.tagName === nextEl.tagName && isInlineBlock) {
+      patchStreamingInlineElement(cur, nextEl, isStreaming);
+      return;
+    }
+    if (cur && cur.tagName === nextEl.tagName && isListBlock) {
+      patchListInPlace(cur, nextEl, isStreaming, shouldAnimate);
+      return;
+    }
+    nextEl._rsPlainHtml = nextEl.innerHTML;
     nextEl._rsHtml = nextHtml;
     wireCopyCodeButtons(nextEl);
-    if (shouldAnimate && i >= prevCount) {
-      nextEl.classList.add('rs-stream-block-in');
-      nextEl.addEventListener('animationend', () => nextEl.classList.remove('rs-stream-block-in'), { once: true });
+    if (shouldAnimate && (i >= prevCount || (prevCount === 0 && isStreaming))) {
+      markStreamBlockIn(nextEl);
     }
     if (cur) cur.replaceWith(nextEl);
     else body.appendChild(nextEl);

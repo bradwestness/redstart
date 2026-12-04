@@ -205,10 +205,15 @@ private fun MarkdownBlockItem(
                     }
                 }
             }
+            val fadedAnnotated = rememberStreamingTextFade(
+                annotated = baseAnnotated,
+                isStreaming = caretAlpha > 0f,
+                textColor = MaterialTheme.colorScheme.onSurface,
+            )
             val displayText = if (caretAlpha > 0f) {
-                baseAnnotated.withStreamingCaret(primaryColor, caretAlpha)
+                fadedAnnotated.withStreamingCaret(primaryColor, caretAlpha)
             } else {
-                baseAnnotated
+                fadedAnnotated
             }
             Text(
                 text = displayText,
@@ -471,10 +476,15 @@ private fun MarkdownBlockquoteCard(
     val baseAnnotated = remember(text, codeBg, primaryColor, workspaceFileHandler) {
         renderInlineMarkdown(text, codeBg, primaryColor, onWorkspaceFile = workspaceFileHandler)
     }
+    val fadedAnnotated = rememberStreamingTextFade(
+        annotated = baseAnnotated,
+        isStreaming = caretAlpha > 0f,
+        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     val annotated = if (caretAlpha > 0f) {
-        baseAnnotated.withStreamingCaret(primaryColor, caretAlpha)
+        fadedAnnotated.withStreamingCaret(primaryColor, caretAlpha)
     } else {
-        baseAnnotated
+        fadedAnnotated
     }
     Row(
         modifier = Modifier

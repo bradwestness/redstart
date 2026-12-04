@@ -81,10 +81,11 @@ function patchAgentNode(div, item, idx, isTopLevel = true, groupHasTools = false
       body.className = 'rs-agent-body';
       div.appendChild(body);
     }
+    const wasStreaming = body.classList.contains('rs-streaming');
     body.classList.toggle('rs-streaming', Boolean(isStreaming));
-    if (div._rsBody !== item.body) {
+    if (div._rsBody !== item.body || (wasStreaming && !isStreaming)) {
       div._rsBody = item.body;
-      patchMarkdownBlocksInPlace(body, item.body, animateNewBlocks);
+      patchMarkdownBlocksInPlace(body, item.body, Boolean(isStreaming), animateNewBlocks);
     }
     let footer = div.querySelector(':scope > .rs-agent-footer');
     if (!footer) {
@@ -126,7 +127,11 @@ function renderTimeline(forceReset = false) {
   const anchor = (!forceReset && !state.isPinnedToBottom && typeof captureTimelineAnchor === 'function')
     ? captureTimelineAnchor(el)
     : null;
-  if (forceReset) el.innerHTML = '';
+  if (!state.seenTimelineKeys) state.seenTimelineKeys = new Set();
+  if (forceReset) {
+    el.innerHTML = '';
+    state.seenTimelineKeys.clear();
+  }
   const loadingStub = el.querySelector(':scope > .rs-loading-stub');
   if (loadingStub) loadingStub.remove();
 
@@ -138,15 +143,15 @@ function renderTimeline(forceReset = false) {
   const commitNode = (container, idx, key, sig, node, animateAppend = false) => {
     node.dataset.rsKey = key;
     node.dataset.rsSig = sig;
+    const isFreshKey = !state.seenTimelineKeys.has(key);
+    state.seenTimelineKeys.add(key);
+    if (animateAppend && isFreshKey) {
+      node.classList.add('rs-enter');
+      node.addEventListener('animationend', () => node.classList.remove('rs-enter'), { once: true });
+    }
     const existing = container.children[idx];
     if (existing) existing.replaceWith(node);
-    else {
-      if (animateAppend) {
-        node.classList.add('rs-enter');
-        node.addEventListener('animationend', () => node.classList.remove('rs-enter'), { once: true });
-      }
-      container.appendChild(node);
-    }
+    else container.appendChild(node);
   };
 
   const buildSingleNode = (item, idx, isTopLevel = true, groupHasTools = false, isStreaming = false) => {
@@ -362,7 +367,7 @@ function renderTimeline(forceReset = false) {
         }
       }
     }
-    commitNode(container, slotIdx, key, sig, buildSingleNode(item, idx, isTopLevel, groupHasTools, isStreaming), animateNew && isTopLevel);
+    commitNode(container, slotIdx, key, sig, buildSingleNode(item, idx, isTopLevel, groupHasTools, isStreaming), animateNew);
   };
 
   const renderGroupStatusIconHtml = (status) => {
@@ -380,6 +385,7 @@ function renderTimeline(forceReset = false) {
       const groupHasTools = entry.toolCount > 0;
       const existing = el.children[renderIdx];
       if (existing && existing.dataset.rsKey === entry.key && existing.classList.contains('rs-tool-group')) {
+        state.seenTimelineKeys.add(entry.key);
         if (existing.dataset.rsSig === entry.sig) return;
         const iconWrap = existing.querySelector(':scope > summary .rs-tool-group-icon');
         const lbl = existing.querySelector(':scope > summary .rs-tool-group-label');
