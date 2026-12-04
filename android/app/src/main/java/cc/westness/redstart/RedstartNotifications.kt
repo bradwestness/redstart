@@ -10,12 +10,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.ConcurrentHashMap
 
 object TurnActionBridge {
     @Volatile
@@ -103,6 +105,7 @@ object RedstartNotifications {
     private const val COMPLETION_NOTIFICATION_ID = 1002
     private const val PERMISSION_NOTIFICATION_BASE = 2000
     private const val WAITING_NOTIFICATION_BASE = 3000
+    private val sessionNotificationIds = ConcurrentHashMap<String, MutableSet<Int>>()
 
     const val ACTION_STOP_TURN = "cc.westness.redstart.ACTION_STOP_TURN"
     const val ACTION_PERMISSION_APPROVE = "cc.westness.redstart.ACTION_PERMISSION_APPROVE"
@@ -240,10 +243,16 @@ object RedstartNotifications {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .apply {
+                if (!sessionId.isNullOrBlank()) {
+                    addExtras(Bundle().apply { putString(EXTRA_SESSION_ID, sessionId) })
+                }
+            }
             .build()
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notification)
+            trackSessionNotification(sessionId, notifId)
         }
     }
 
@@ -289,10 +298,12 @@ object RedstartNotifications {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .addExtras(Bundle().apply { putString(EXTRA_SESSION_ID, sessionId) })
             .build()
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notification)
+            trackSessionNotification(sessionId, notifId)
         }
     }
 
@@ -368,8 +379,12 @@ object RedstartNotifications {
         )
         builder.addAction(android.R.drawable.ic_delete, "Deny", denyPending)
 
+        if (!sessionId.isNullOrBlank()) {
+            builder.addExtras(Bundle().apply { putString(EXTRA_SESSION_ID, sessionId) })
+        }
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
+            trackSessionNotification(sessionId, notifId)
         }
     }
 
@@ -382,8 +397,25 @@ object RedstartNotifications {
     fun clearSessionNotification(context: Context, sessionId: String) {
         if (sessionId.isBlank()) return
         runCatching {
-            NotificationManagerCompat.from(context).cancel(waitingNotificationId(sessionId))
+            val nmCompat = NotificationManagerCompat.from(context)
+            nmCompat.cancel(waitingNotificationId(sessionId))
+            sessionNotificationIds.remove(sessionId)?.forEach { id -> nmCompat.cancel(id) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.activeNotifications?.forEach { sbn ->
+                    if (sbn.notification.extras.getString(EXTRA_SESSION_ID) == sessionId) {
+                        nm.cancel(sbn.tag, sbn.id)
+                    }
+                }
+            }
         }
+    }
+
+    private fun trackSessionNotification(sessionId: String?, notifId: Int) {
+        if (sessionId.isNullOrBlank()) return
+        sessionNotificationIds
+            .computeIfAbsent(sessionId) { ConcurrentHashMap.newKeySet() }
+            .add(notifId)
     }
 
     fun clearCompletionNotification(context: Context) {

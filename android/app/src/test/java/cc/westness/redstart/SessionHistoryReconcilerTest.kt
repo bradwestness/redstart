@@ -130,4 +130,25 @@ class SessionHistoryReconcilerTest {
         assertEquals(2, updated.items.size)
         assertEquals(listOf("completed", "completed"), updated.planSteps.map { it.status })
     }
+
+    @Test
+    fun clearSessionAttentionDismissesMatchingBannerAndPreservesOtherSessions() {
+        val state = RedstartUiState(
+            sessionId = "s-active",
+            sessionsAwaitingAttention = setOf("s-other", "s-third"),
+            bannerMessage = "Other session is waiting for your response",
+            bannerSessionId = "s-other",
+        )
+        // Switching to a different session keeps s-other's banner intact.
+        val untouched = SessionHistoryReconciler.clearSessionAttention(state, "s-third")
+        assertEquals("Other session is waiting for your response", untouched.bannerMessage)
+        assertEquals("s-other", untouched.bannerSessionId)
+        assertEquals(setOf("s-other"), untouched.sessionsAwaitingAttention)
+
+        // Switching to s-other clears both its banner and attention dot.
+        val cleared = SessionHistoryReconciler.clearSessionAttention(untouched, "s-other")
+        assertEquals(null, cleared.bannerMessage)
+        assertEquals(null, cleared.bannerSessionId)
+        assertTrue(cleared.sessionsAwaitingAttention.isEmpty())
+    }
 }

@@ -29,7 +29,7 @@ function handleWsMessage(raw) {
     if (action === 'notify') {
       const title = msg.params.title || 'Redstart';
       const body = msg.params.body || '';
-      notifyBrowserAttention(title, body);
+      notifyBrowserAttention(title, body, msg.params.sessionId || null);
       refreshSessions();
       const dlg = $('rs-schedules-dialog');
       if (dlg && dlg.open) refreshSchedules();
@@ -74,7 +74,7 @@ function handleWsMessage(raw) {
       || (tc && tc.rawInput && Array.isArray(tc.rawInput.questions) && tc.rawInput.questions)
       || [];
     const permTitle = (tc && tc.title) || 'Approve tool?';
-    notifyBrowserAttention('Redstart · Needs your input', permTitle);
+    notifyBrowserAttention('Redstart · Needs your input', permTitle, (msg.params && msg.params.sessionId) || state.sessionId);
     setLiveActivity('Waiting for input…');
     state.items.push({ type: 'permission', requestId: msg.id, title: permTitle, options: (msg.params && msg.params.options) || [], questions });
     renderTimeline();
@@ -86,7 +86,7 @@ function handleWsMessage(raw) {
     const kind = u.sessionUpdate;
     if ((kind === 'tool_call' || kind === 'tool_call_update') && isAskQuestionTitle(u.title) && (!u.status || u.status === 'in_progress' || u.status === 'pending')) {
       const qPreview = u.rawInput && Array.isArray(u.rawInput.questions) && u.rawInput.questions[0] ? u.rawInput.questions[0].question : 'Agent asked a question.';
-      notifyBrowserAttention('Redstart · Needs your answer', qPreview);
+      notifyBrowserAttention('Redstart · Needs your answer', qPreview, sid || state.sessionId);
     }
     if (kind === 'session_info_update' && u.title) {
       if (!state.sessionId || sid === state.sessionId) {

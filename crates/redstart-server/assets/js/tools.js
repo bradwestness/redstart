@@ -60,20 +60,46 @@ function parseAskQuestionTool(title, rawObj) {
   return out.length ? out : null;
 }
 
-function notifyBrowserAttention(title, body) {
+const activeNotificationsBySession = new Map();
+
+function notifyBrowserAttention(title, body, sessionId = null) {
   if (document.hidden && !document.title.startsWith('● ')) {
     document.title = `● ${document.title}`;
   }
-  if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
+  const isOtherSession = Boolean(sessionId && state.sessionId && sessionId !== state.sessionId);
+  if ('Notification' in window && Notification.permission === 'granted' && (document.hidden || isOtherSession)) {
     try {
-      new Notification(title, { body: String(body || '').slice(0, 160), icon: `${basePrefix}/favicon.ico` });
+      const opts = { body: String(body || '').slice(0, 160), icon: `${basePrefix}/favicon.ico` };
+      if (sessionId) opts.tag = `redstart-session-${sessionId}`;
+      const n = new Notification(title, opts);
+      if (sessionId) {
+        n.onclick = () => {
+          window.focus();
+          const target = state.sessions.find((s) => s.sessionId === sessionId) || { sessionId };
+          if (typeof selectSession === 'function') selectSession(target);
+          n.close();
+        };
+        const prev = activeNotificationsBySession.get(sessionId);
+        if (prev) { try { prev.close(); } catch {} }
+        activeNotificationsBySession.set(sessionId, n);
+      }
     } catch {}
   }
 }
 
+function clearSessionBrowserNotification(sessionId) {
+  if (!sessionId) return;
+  const n = activeNotificationsBySession.get(sessionId);
+  if (n) {
+    activeNotificationsBySession.delete(sessionId);
+    try { n.close(); } catch {}
+  }
+}
+
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && document.title.startsWith('● ')) {
-    document.title = document.title.slice(2);
+  if (!document.hidden) {
+    if (document.title.startsWith('● ')) document.title = document.title.slice(2);
+    clearSessionBrowserNotification(state.sessionId);
   }
 });
 

@@ -180,7 +180,7 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
     if (state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
       state.planSteps = finalizePlanSteps(state.planSteps, promptRes && promptRes.stopReason);
     }
-    notifyBrowserAttention('Redstart · Waiting for response', 'Agent finished its turn.');
+    notifyBrowserAttention('Redstart · Waiting for response', 'Agent finished its turn.', promptSessionId);
   } catch (err) {
     const msg = String((err && err.message) || '');
     if (msg === 'Connection switched' || msg === 'Disconnected') {

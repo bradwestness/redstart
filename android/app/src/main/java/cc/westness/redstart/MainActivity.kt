@@ -1294,10 +1294,19 @@ fun RedstartApp(
                 }
 
                 state.bannerMessage?.let { msg ->
+                    val targetSid = state.bannerSessionId?.takeIf { it.isNotBlank() && it != state.sessionId }
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (targetSid != null) {
+                                    Modifier.clickable { vm.selectSessionById(targetSid) }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         Row(
                             modifier = Modifier

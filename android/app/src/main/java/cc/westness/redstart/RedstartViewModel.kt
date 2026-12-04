@@ -84,6 +84,7 @@ data class RedstartUiState(
     val sessionRenderRevision: Int = 0,
     val showConnectionEditor: Boolean = false,
     val bannerMessage: String? = null,
+    val bannerSessionId: String? = null,
     val errorDialogMessage: String? = null,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val voiceRepliesEnabled: Boolean = false,
@@ -859,9 +860,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
         s.sessionId?.let { activeSid ->
             RedstartNotifications.clearSessionNotification(getApplication(), activeSid)
-            if (activeSid in s.sessionsAwaitingAttention) {
-                _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention - activeSid) }
-            }
+            _state.update { SessionHistoryReconciler.clearSessionAttention(it, activeSid) }
         }
         if (s.url.isNotBlank() && !s.isConnected && connectJob?.isActive != true) {
             reconnectJob?.cancel()
@@ -929,7 +928,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun selectSessionById(sessionId: String) {
         if (sessionId.isBlank()) return
         RedstartNotifications.clearSessionNotification(getApplication(), sessionId)
-        _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention - sessionId) }
+        _state.update { SessionHistoryReconciler.clearSessionAttention(it, sessionId) }
         val cur = _state.value
         if (cur.sessionId == sessionId) return
         val existing = cur.sessions.firstOrNull { it.id == sessionId }
@@ -1101,7 +1100,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun dismissBanner() {
-        _state.update { it.copy(bannerMessage = null) }
+        _state.update { it.copy(bannerMessage = null, bannerSessionId = null) }
     }
 
     fun dismissErrorDialog() {
@@ -1297,14 +1296,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     activeCwd = _state.value.cwd,
                 )
 
+                RedstartNotifications.clearSessionNotification(getApplication(), activeSession)
+                _state.update { SessionHistoryReconciler.clearSessionAttention(it, activeSession) }
                 reconnectAttempt = 0
-                persistConnection(
-                    url = trimmedUrl,
-                    hostName = hostName,
-                    cwd = _state.value.cwd,
-                    token = _state.value.token,
-                    sessionId = activeSession,
-                )
+                persistConnection(trimmedUrl, hostName, _state.value.cwd, _state.value.token, activeSession)
                 _state.update {
                     it.copy(
                         sessions = updatedSessions,
@@ -1833,7 +1828,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         RedstartNotifications.clearSessionNotification(getApplication(), session.id)
         beginReplayBuffer()
         _state.update {
-            it.copy(
+            SessionHistoryReconciler.clearSessionAttention(it, session.id).copy(
                 sessionId = session.id,
                 cwd = targetCwd,
                 items = emptyList(),
@@ -1847,7 +1842,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 pendingImages = nextDraft.images,
                 pendingResources = nextDraft.resources,
                 queuedPrompts = promptQueueStore.forSession(session.id),
-                sessionsAwaitingAttention = it.sessionsAwaitingAttention - session.id,
             )
         }
 
@@ -2649,6 +2643,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                                 it.copy(
                                     sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
                                     bannerMessage = "$titleForSession needs your answer",
+                                    bannerSessionId = event.sessionId,
                                 )
                             }
                         } else if (_state.value.isGenerating) {
@@ -2784,14 +2779,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (!matchesActiveSession(event.sessionId)) {
                     if (!isBufferingReplay && event.sessionId.isNotBlank()) {
                         val titleForSession = sessionTitleFor(event.sessionId)
+                        val inFg = TurnActionBridge.isAppInForeground
                         _state.update {
                             it.copy(
                                 sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
-                                bannerMessage = if (TurnActionBridge.isAppInForeground) {
-                                    "$titleForSession is waiting for your response"
-                                } else {
-                                    it.bannerMessage
-                                },
+                                bannerMessage = if (inFg) "$titleForSession is waiting for your response" else it.bannerMessage,
+                                bannerSessionId = if (inFg) event.sessionId else it.bannerSessionId,
                             )
                         }
                         RedstartNotifications.notifyAwaitingResponse(
@@ -2854,6 +2847,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         it.copy(
                             sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
                             bannerMessage = "${titleForSession ?: "Session"} needs approval: ${event.title.take(60)}",
+                            bannerSessionId = event.sessionId,
                             hapticEventSeq = it.hapticEventSeq + 1,
                         )
                     }
@@ -2919,10 +2913,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         isQuestion = false,
                         isActiveSession = isActive,
                     )
-                    if (TurnActionBridge.isAppInForeground) {
+                    if (TurnActionBridge.isAppInForeground && !isActive) {
                         _state.update {
                             it.copy(
                                 bannerMessage = if (body.isNotBlank()) "$title: $body" else title,
+                                bannerSessionId = sid,
                                 hapticEventSeq = it.hapticEventSeq + 1,
                             )
                         }

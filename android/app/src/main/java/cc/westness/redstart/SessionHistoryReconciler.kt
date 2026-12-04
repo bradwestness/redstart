@@ -195,6 +195,15 @@ object SessionHistoryReconciler {
         return if (hasActiveTurn) chosen else finalizePlanSteps(chosen, "end_turn")
     }
 
+    fun clearSessionAttention(current: RedstartUiState, sessionId: String): RedstartUiState {
+        val clearBanner = current.bannerSessionId == sessionId
+        return current.copy(
+            sessionsAwaitingAttention = current.sessionsAwaitingAttention - sessionId,
+            bannerMessage = if (clearBanner) null else current.bannerMessage,
+            bannerSessionId = if (clearBanner) null else current.bannerSessionId,
+        )
+    }
+
     fun applyResumedHistory(
         current: RedstartUiState,
         persisted: SessionHistoryUi,

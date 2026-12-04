@@ -181,6 +181,7 @@ async function selectSession(rawSession, persist = true) {
   if (pttState.active) stopPtt(true);
   const seq = ++state.loadSeq;
   state.sessionId = s.sessionId;
+  if (typeof clearSessionBrowserNotification === 'function') clearSessionBrowserNotification(s.sessionId);
   if (s.cwd) state.cwd = s.cwd;
   updateTopbarCwd();
   if (persist) {
