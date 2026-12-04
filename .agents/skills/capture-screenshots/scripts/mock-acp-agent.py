@@ -6,7 +6,9 @@ grouped completed tool calls, syntax-highlighted Rust code, and a completed plan
 so screenshots never depend on live LLM output or personal conversations.
 """
 import json
+import os
 import sys
+import time
 
 AGENT_KIND = sys.argv[1] if len(sys.argv) > 1 else "agy"
 DEMO_CWD = sys.argv[2] if len(sys.argv) > 2 else "/tmp/redstart-demo/projects/beacon-api"
@@ -260,10 +262,30 @@ def main():
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": CONFIG_OPTIONS}})
         elif method == "session/prompt":
             sid = params.get("sessionId") or SESSIONS[0]["sessionId"]
-            emit_update(sid, {
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "Demo mock agent reply: changes verified and ready."},
-            })
+            if os.environ.get("MOCK_SLOW_PROMPT") == "1":
+                emit_update(sid, {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-live-1",
+                    "title": "Run cargo test --workspace",
+                    "kind": "execute",
+                    "status": "in_progress",
+                })
+                time.sleep(6.0)
+                emit_update(sid, {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-live-1",
+                    "status": "completed",
+                })
+                emit_update(sid, {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "All 16 workspace tests passed cleanly (`cargo test` exit 0)."},
+                })
+                time.sleep(1.0)
+            else:
+                emit_update(sid, {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Demo mock agent reply: changes verified and ready."},
+                })
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn", "sessionId": sid}})
         elif req_id is not None:
             emit({"jsonrpc": "2.0", "id": req_id, "result": {}})
