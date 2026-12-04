@@ -385,10 +385,15 @@ jobs:
           if ($env:INSTALL_MODE -eq "local" -or $env:INSTALL_MODE -eq "both") {
             Write-Host "::group::Local checkout setup-server.ps1 test"
             $localLog = Join-Path $env:RUNNER_TEMP "setup-local.log"
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup-server.ps1" `
-              -Rebuild -NonInteractive --no-tailscale --port 19123 --cwd $workspaceDir |
+              -Rebuild -NonInteractive --no-tailscale --port 19123 --cwd $workspaceDir 2>&1 |
+              ForEach-Object { "$_" } |
               Tee-Object -FilePath $localLog
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $rc = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($rc -ne 0) { exit $rc }
             Verify-SetupArtifacts -Port 19123 -LogFile $localLog
             Write-Host "::endgroup::"
           }
@@ -412,9 +417,14 @@ jobs:
               $escapedRef = $env:REPO_REF.Replace("'", "''")
               $escapedWs = $workspaceDir.Replace("'", "''")
               $cmd = "& ([scriptblock]::Create((Get-Content -Raw '$escapedScript'))) -Rebuild -NonInteractive -RepoUrl '$escapedUrl' -Branch '$escapedRef' --no-tailscale --port 19124 --cwd '$escapedWs'"
-              & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $cmd |
+              $prevEap = $ErrorActionPreference
+              $ErrorActionPreference = "Continue"
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 |
+                ForEach-Object { "$_" } |
                 Tee-Object -FilePath $standaloneLog
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $rc = $LASTEXITCODE
+              $ErrorActionPreference = $prevEap
+              if ($rc -ne 0) { exit $rc }
             } finally {
               Pop-Location
             }

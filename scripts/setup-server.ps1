@@ -120,27 +120,57 @@ function Refresh-ProcessPath {
 
 Add-CargoBinToPath
 
+function Invoke-NativeCommand {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @()
+    )
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $FilePath @Arguments
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 function Install-RustUserLevel {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
-    $url = "https://win.rustup.rs/$arch"
+    $target = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+    $url = "https://static.rust-lang.org/rustup/dist/$target/rustup-init.exe"
+    $shaUrl = "$url.sha256"
     $tmpDir = Join-Path $env:TEMP ("redstart-rustup-" + [IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
     $installer = Join-Path $tmpDir "rustup-init.exe"
     try {
         Write-Host "Downloading user-level rustup-init.exe from $url (no Administrator elevation required)..."
         Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
-        $sig = Get-AuthenticodeSignature -FilePath $installer
-        if ($sig.Status -ne "Valid") {
-            Write-Error "Refusing to run rustup-init.exe: Authenticode signature status is $($sig.Status)."
-            exit 1
+        $shaText = (Invoke-WebRequest -Uri $shaUrl -UseBasicParsing).Content
+        if ($shaText -is [byte[]]) {
+            $shaText = [Text.Encoding]::ASCII.GetString($shaText)
         }
-        & $installer -y
-        if ($LASTEXITCODE -ne 0) {
+        $expectedSha = (($shaText.Trim()) -split '\s+')[0].ToLowerInvariant()
+        if ($expectedSha -notmatch '^[0-9a-f]{64}$') {
+            throw "Unexpected SHA-256 checksum payload from $shaUrl."
+        }
+        $actualSha = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha -ne $expectedSha) {
+            throw "SHA-256 mismatch for rustup-init.exe (expected $expectedSha, got $actualSha)."
+        }
+        # Rust's official rustup-init.exe is currently unsigned; reject tampered/untrusted signatures if one is present.
+        $sig = Get-AuthenticodeSignature -FilePath $installer
+        if ($sig.Status -ne "Valid" -and $sig.Status -ne "NotSigned") {
+            throw "Refusing to run rustup-init.exe: Authenticode signature status is $($sig.Status)."
+        }
+        $rc = Invoke-NativeCommand -FilePath $installer -Arguments @("-y")
+        if ($rc -ne 0) {
+            Write-Warning "rustup-init.exe exited with code $rc."
             return $false
         }
         return $true
     } catch {
+        Write-Warning "Direct rustup-init.exe install failed: $($_.Exception.Message)"
         return $false
     } finally {
         Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
@@ -159,14 +189,17 @@ function Ensure-Rust {
             exit 1
         }
     }
-    # Prefer direct user-level rustup-init.exe first (zero UAC elevation); fall back to user-scoped winget.
+    # Prefer direct user-level rustup-init.exe first (zero UAC elevation); fall back to winget.
     $installed = Install-RustUserLevel
     if (-not $installed -and (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-        Write-Host "Falling back to user-scoped winget install for Rustlang.Rustup..."
-        & winget.exe install --id Rustlang.Rustup -e --scope user --accept-source-agreements --accept-package-agreements
-        if ($LASTEXITCODE -ne 0) {
-            Write-Error "winget failed installing Rustlang.Rustup (exit code $LASTEXITCODE)."
-            exit $LASTEXITCODE
+        Write-Host "Falling back to winget install for Rustlang.Rustup..."
+        $rc = Invoke-NativeCommand -FilePath "winget.exe" -Arguments @(
+            "install", "--id", "Rustlang.Rustup", "-e", "--source", "winget",
+            "--accept-source-agreements", "--accept-package-agreements"
+        )
+        if ($rc -ne 0) {
+            Write-Error "winget failed installing Rustlang.Rustup (exit code $rc)."
+            exit $rc
         }
     } elseif (-not $installed) {
         Write-Error "Failed installing Rust via rustup-init.exe. Please install Rust from https://rustup.rs and re-run."
@@ -229,15 +262,15 @@ if (Test-NeedsBuild) {
     if ($RootDir) {
         $cratePath = Join-Path $RootDir "crates\redstart-server"
         Write-Host "Building and installing redstart-server from local checkout ($RootDir) into $CargoBin..."
-        & cargo.exe install --root $CargoHome --path $cratePath --locked --force
+        $rc = Invoke-NativeCommand -FilePath "cargo.exe" -Arguments @("install", "--root", $CargoHome, "--path", $cratePath, "--locked", "--force")
     } else {
         Write-Host "Building and installing redstart-server from $RepoUrl ($Branch) into $CargoBin..."
         Write-Host "(Cargo manages a temporary build checkout automatically — no local repo clone will be left behind.)"
-        & cargo.exe install --root $CargoHome --git $RepoUrl --branch $Branch --locked --force redstart-server
+        $rc = Invoke-NativeCommand -FilePath "cargo.exe" -Arguments @("install", "--root", $CargoHome, "--git", $RepoUrl, "--branch", $Branch, "--locked", "--force", "redstart-server")
     }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "cargo install failed (exit code $LASTEXITCODE)."
-        exit $LASTEXITCODE
+    if ($rc -ne 0) {
+        Write-Error "cargo install failed (exit code $rc)."
+        exit $rc
     }
     Add-CargoBinToPath
 }
@@ -248,8 +281,8 @@ if (-not $serverExe) {
     exit 1
 }
 
-$forward = @()
+$forward = @("setup")
 if ($NonInteractive) { $forward += "--non-interactive" }
 if ($filteredArgs.Count -gt 0) { $forward += $filteredArgs }
-& $serverExe setup @forward
-exit $LASTEXITCODE
+$rc = Invoke-NativeCommand -FilePath $serverExe -Arguments $forward
+exit $rc
