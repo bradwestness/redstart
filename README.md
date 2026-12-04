@@ -13,6 +13,18 @@
 
 Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdio ACP server) from your browser or Android phone over your private Tailscale tailnet—no third-party cloud relays, no SSH terminal juggling.
 
+## Screenshots
+
+### Built-in Web UI (Dark & Light Themes, Workspace Diffs & Git Graph)
+
+![Redstart Web UI Workspace](assets/screenshots/web-workspace.png)
+
+### Native Android Client (Jetpack Compose)
+
+| Mobile TUI & Push-to-Talk | Multi-Agent Drawer | Workspace & Git Graph |
+| :---: | :---: | :---: |
+| ![Android Chat](assets/screenshots/android-chat.png) | ![Android Drawer](assets/screenshots/android-drawer.png) | ![Android Git History](assets/screenshots/android-history.png) |
+
 ## Why "Redstart"?
 
 A **redstart** is a small songbird known for its bright flame-orange tail. Its name comes from Old English *rēadsteort* (*steort* = **"tail"**)—a nod to staying privately connected to your workstation over your **Tailscale tailnet** with zero cloud relays.
