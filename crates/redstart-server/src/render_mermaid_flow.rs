@@ -127,7 +127,12 @@ fn compute_layout(
     }
     let sizes: Vec<(f64, f64)> = nodes.iter().map(measure_node_size).collect();
     let has_labels = edges.iter().any(|e| !e.label.is_empty());
-    let (base_gap_main, gap_cross, pad) = (68.0, if has_labels { 40.0 } else { 28.0 }, 26.0);
+    let gap_cross = match (dir, has_labels) {
+        (FlowDir::Td, true) => 56.0,
+        (FlowDir::Lr, true) => 42.0,
+        _ => 28.0,
+    };
+    let (base_gap_main, pad) = (68.0, 26.0);
     let mut layer_gaps = vec![base_gap_main; max_layer + 1];
     for e in edges {
         if e.label.is_empty() {
@@ -214,6 +219,33 @@ fn edge_endpoints(layout: &FlowLayout, u: usize, v: usize, dir: FlowDir) -> (f64
     }
 }
 
+type CubicBezier = [(f64, f64); 4];
+
+fn cubic_bezier_pt(pts: CubicBezier, t: f64) -> (f64, f64) {
+    let [p0, p1, p2, p3] = pts;
+    let inv = 1.0 - t;
+    let c0 = inv * inv * inv;
+    let c1 = 3.0 * inv * inv * t;
+    let c2 = 3.0 * inv * t * t;
+    let c3 = t * t * t;
+    (
+        c0 * p0.0 + c1 * p1.0 + c2 * p2.0 + c3 * p3.0,
+        c0 * p0.1 + c1 * p1.1 + c2 * p2.1 + c3 * p3.1,
+    )
+}
+
+fn edge_bezier(layout: &FlowLayout, u: usize, v: usize, dir: FlowDir) -> CubicBezier {
+    let (sx, sy, ex, ey) = edge_endpoints(layout, u, v, dir);
+    let (c1, c2) = if dir == FlowDir::Td {
+        let my = f64::midpoint(sy, ey);
+        ((sx, my), (ex, my))
+    } else {
+        let mx = f64::midpoint(sx, ex);
+        ((mx, sy), (mx, ey))
+    };
+    [(sx, sy), c1, c2, (ex, ey)]
+}
+
 fn emit_flow_edge_path(
     svg: &mut String,
     e: &FlowEdge,
@@ -223,14 +255,7 @@ fn emit_flow_edge_path(
     dir: FlowDir,
     pal: SvgPalette,
 ) {
-    let (sx, sy, ex, ey) = edge_endpoints(layout, u, v, dir);
-    let (cx1, cy1, cx2, cy2) = if dir == FlowDir::Td {
-        let my = f64::midpoint(sy, ey);
-        (sx, my, ex, my)
-    } else {
-        let mx = f64::midpoint(sx, ex);
-        (mx, sy, mx, ey)
-    };
+    let [(sx, sy), (cx1, cy1), (cx2, cy2), (ex, ey)] = edge_bezier(layout, u, v, dir);
     let (stroke_w, dash) = match e.style {
         EdgeStyle::Thick => ("2.4", ""),
         EdgeStyle::Dashed => ("1.5", r#" stroke-dasharray="5 4""#),
@@ -243,32 +268,72 @@ fn emit_flow_edge_path(
     );
 }
 
-fn emit_flow_edge_label(
+fn emit_flow_edge_labels(
     svg: &mut String,
-    e: &FlowEdge,
+    edges: &[FlowEdge],
+    node_map: &HashMap<String, usize>,
     layout: &FlowLayout,
-    u: usize,
-    v: usize,
     dir: FlowDir,
     pal: SvgPalette,
 ) {
-    if e.label.is_empty() {
-        return;
+    let mut placed: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let lh = 22.0_f64;
+    for e in edges {
+        if e.label.is_empty() {
+            continue;
+        }
+        let (Some(&u), Some(&v)) = (node_map.get(&e.from), node_map.get(&e.to)) else {
+            continue;
+        };
+        let bez = edge_bezier(layout, u, v, dir);
+        let is_forked = if dir == FlowDir::Td {
+            (bez[3].0 - bez[0].0).abs() > 2.0
+        } else {
+            (bez[3].1 - bez[0].1).abs() > 2.0
+        };
+        let t = if is_forked { 0.64 } else { 0.5 };
+        let (mut lx, mut ly) = cubic_bezier_pt(bez, t);
+        let lw = edge_label_box_width(&e.label);
+        for _ in 0..8 {
+            let hit = placed.iter().find(|&&(px, py, pw, ph)| {
+                (lx - px).abs() < f64::midpoint(lw, pw) + 8.0
+                    && (ly - py).abs() < f64::midpoint(lh, ph) + 4.0
+            });
+            let Some(&(px, py, pw, ph)) = hit else { break };
+            if dir == FlowDir::Td {
+                let push = f64::midpoint(lw, pw) + 10.0 - (lx - px).abs();
+                if lx >= px {
+                    lx += push;
+                } else {
+                    lx -= push;
+                }
+            } else {
+                let push = f64::midpoint(lh, ph) + 6.0 - (ly - py).abs();
+                if ly >= py {
+                    ly += push;
+                } else {
+                    ly -= push;
+                }
+            }
+        }
+        let half_w = lw * 0.5;
+        lx = lx.clamp(
+            half_w + 6.0,
+            (layout.width - half_w - 6.0).max(half_w + 6.0),
+        );
+        placed.push((lx, ly, lw, lh));
+        let _ = write!(
+            svg,
+            r#"<rect x="{:.1}" y="{:.1}" width="{lw:.1}" height="{lh:.0}" rx="6" fill="{}" stroke="{}" stroke-width="1"/><text x="{lx:.1}" y="{:.1}" text-anchor="middle" font-size="11.5" fill="{}">{}</text>"#,
+            lx - half_w,
+            ly - lh * 0.5,
+            pal.bg,
+            pal.border,
+            ly + 4.0,
+            pal.text,
+            xml_escape(&e.label)
+        );
     }
-    let (sx, sy, ex, ey) = edge_endpoints(layout, u, v, dir);
-    let (lx, ly) = (f64::midpoint(sx, ex), f64::midpoint(sy, ey));
-    let lw = edge_label_box_width(&e.label);
-    let _ = write!(
-        svg,
-        r#"<rect x="{:.1}" y="{:.1}" width="{lw:.1}" height="22" rx="6" fill="{}" stroke="{}" stroke-width="1"/><text x="{lx:.1}" y="{:.1}" text-anchor="middle" font-size="11.5" fill="{}">{}</text>"#,
-        lx - lw * 0.5,
-        ly - 11.0,
-        pal.bg,
-        pal.border,
-        ly + 4.0,
-        pal.text,
-        xml_escape(&e.label)
-    );
 }
 
 fn emit_flow_node(
@@ -378,11 +443,50 @@ fn emit_flow_svg(
             pal,
         );
     }
-    for e in edges {
-        if let (Some(&u), Some(&v)) = (node_map.get(&e.from), node_map.get(&e.to)) {
-            emit_flow_edge_label(&mut svg, e, &layout, u, v, dir, pal);
-        }
-    }
+    emit_flow_edge_labels(&mut svg, edges, node_map, &layout, dir, pal);
     svg.push_str("</g></svg>");
     svg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forked_td_edge_labels_do_not_overlap() {
+        let svg = render_mermaid_flow_svg(
+            "flowchart LR",
+            &[
+                "MD[Markdown Fence] -->|POST /api/render/svg| Host(Rust SVG Engine)",
+                "Host -->|image/svg+xml| Web([Web UI img])",
+                "Host -->|image/svg+xml| Phone([Android SVG])",
+            ],
+            SvgPalette::for_theme(true),
+            Some(360),
+        )
+        .expect("forked td svg");
+        // Extract all label pill rects (`height="22"`) and confirm none overlap.
+        let mut rects: Vec<(f64, f64, f64)> = Vec::new();
+        for part in svg.split("<rect ").skip(1) {
+            if !part.contains(r#"height="22""#) {
+                continue;
+            }
+            let grab = |attr: &str| -> f64 {
+                let pat = format!(r#"{attr}=""#);
+                let after = part.split(&pat).nth(1).expect("attr");
+                after.split('"').next().expect("val").parse().expect("f64")
+            };
+            rects.push((grab("x"), grab("y"), grab("width")));
+        }
+        assert_eq!(rects.len(), 3);
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let (x1, y1, w1) = rects[i];
+                let (x2, y2, w2) = rects[j];
+                let overlap_x = x1 < x2 + w2 && x2 < x1 + w1;
+                let overlap_y = (y1 - y2).abs() < 22.0;
+                assert!(!(overlap_x && overlap_y), "overlapping labels: {rects:?}");
+            }
+        }
+    }
 }
