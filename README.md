@@ -9,7 +9,7 @@
 
 **Tailscale-native ACP host server, Web UI, and Android Jetpack Compose client powered by Rust and UniFFI.**
 
-[Website](https://redstart.westness.cc) · [Setup Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started) · [Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
+[Website](https://redstart.westness.cc) · [Android Closed Beta](https://redstart.westness.cc/#android-beta) · [Setup Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started) · [Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
 
 Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdio ACP server) from your browser or Android phone over your private Tailscale tailnet—no third-party cloud relays, no SSH terminal juggling.
 
@@ -24,6 +24,10 @@ Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdi
 | Mobile TUI & Push-to-Talk | Multi-Agent Drawer | Workspace & Git Graph |
 | :---: | :---: | :---: |
 | ![Android Chat](assets/screenshots/android-chat.png) | ![Android Drawer](assets/screenshots/android-drawer.png) | ![Android Git History](assets/screenshots/android-history.png) |
+
+> **Join the Android Closed Beta (Google Play):**
+> 1. Join the open tester group: **[redstart-testers@googlegroups.com](https://groups.google.com/g/redstart-testers)**
+> 2. Opt in and install from Google Play: **[play.google.com/apps/testing/cc.westness.redstart](https://play.google.com/apps/testing/cc.westness.redstart)**
 
 ## Why "Redstart"?
 
