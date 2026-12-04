@@ -81,7 +81,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.core.content.ContextCompat
@@ -1918,6 +1920,17 @@ fun RedstartApp(
                             }
                         }
 
+                        val focusManager = LocalFocusManager.current
+                        val keyboardController = LocalSoftwareKeyboardController.current
+                        val sendCurrentDraft = {
+                            if (canSend && (promptInput.isNotBlank() || hasAttachments)) {
+                                vm.sendPrompt(promptInput)
+                                vm.updateComposerDraft("")
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1966,12 +1979,6 @@ fun RedstartApp(
                                         )
                                     }
 
-                                    val sendCurrentDraft = {
-                                        if (canSend && (promptInput.isNotBlank() || hasAttachments)) {
-                                            vm.sendPrompt(promptInput)
-                                            vm.updateComposerDraft("")
-                                        }
-                                    }
                                     TextField(
                                         value = promptInput,
                                         onValueChange = vm::updateComposerDraft,
@@ -2034,10 +2041,7 @@ fun RedstartApp(
                                         },
                                         modifier = Modifier
                                             .size(86.dp)
-                                            .clickable(enabled = canSend) {
-                                                vm.sendPrompt(promptInput)
-                                                vm.updateComposerDraft("")
-                                            },
+                                            .clickable(enabled = canSend) { sendCurrentDraft() },
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(

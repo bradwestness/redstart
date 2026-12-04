@@ -65,9 +65,13 @@ $('rs-composer-form').onsubmit = async (e) => {
   const images = state.pendingImages.slice();
   const files = state.pendingFiles.slice();
   const activeTurn = state.sessionId && (state.isGenerating || state.activeTurns.has(state.sessionId));
+  const blurOnMobile = () => {
+    if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) input.blur();
+  };
   if (activeTurn && prefs.busySendMode !== 'interrupt') {
     enqueuePrompt(state.sessionId, { text, images, files });
     input.value = '';
+    blurOnMobile();
     state.pendingImages = [];
     state.pendingFiles = [];
     state.drafts.delete(state.sessionId);
@@ -76,6 +80,7 @@ $('rs-composer-form').onsubmit = async (e) => {
     return;
   }
   input.value = '';
+  blurOnMobile();
   state.pendingImages = [];
   state.pendingFiles = [];
   state.drafts.delete(state.sessionId);
