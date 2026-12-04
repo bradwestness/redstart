@@ -143,7 +143,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
 
                         div class="rs-timeline-wrap" {
                             div class="rs-timeline" id="rs-timeline" {}
-                            button type="button" class="rs-jump-latest-btn" id="rs-jump-latest-btn" hidden {
+                            button type="button" class="rs-jump-latest-btn" id="rs-jump-latest-btn" aria-hidden="true" tabindex="-1" disabled {
                                 (lucide(ICON_ARROW_DOWN, 14))
                                 span { "Jump to latest" }
                             }

@@ -3,6 +3,9 @@ package cc.westness.redstart
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,8 +29,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
@@ -105,7 +106,9 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
             .clickable { expanded = !expanded },
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier
+                .animateContentSize(tween(RedstartMotion.DUR_MED_MS, easing = FastOutSlowInEasing))
+                .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -129,11 +132,10 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Icon(
-                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                RotatingChevron(
+                    expanded = expanded,
                     contentDescription = if (expanded) "Collapse plan" else "Expand plan",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
                 )
             }
             LinearProgressIndicator(
@@ -298,15 +300,11 @@ fun ChatMessageCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = if (showThought) {
-                                    Icons.Default.KeyboardArrowDown
-                                } else {
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight
-                                },
+                            RotatingChevron(
+                                expanded = showThought,
                                 contentDescription = if (showThought) "Collapse thought" else "Expand thought",
                                 tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(16.dp),
+                                size = 16.dp,
                             )
                             Text(
                                 text = thoughtLabel,
@@ -804,7 +802,11 @@ fun ToolCallCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().clickable(enabled = hasExpandableBody, onClick = toggleExpanded),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(
+            modifier = Modifier
+                .animateContentSize(tween(RedstartMotion.DUR_MED_MS, easing = FastOutSlowInEasing))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -887,11 +889,10 @@ fun ToolCallCard(
                     )
                 }
                 if (hasExpandableBody) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    RotatingChevron(
+                        expanded = expanded,
                         contentDescription = if (expanded) "Collapse details" else "Expand details",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
                     )
                 }
             }

@@ -1515,15 +1515,20 @@ fun RedstartApp(
                             }
                         }
                     }
-                    if ((!isPinnedToBottom || !isAtBottom) && totalRowCount > 0) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = (!isPinnedToBottom || !isAtBottom) && totalRowCount > 0,
+                        enter = RedstartMotion.pillEnter(),
+                        exit = RedstartMotion.pillExit(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp),
+                    ) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
                             shadowElevation = 6.dp,
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 10.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable {
                                     isPinnedToBottom = true
@@ -1753,7 +1758,11 @@ fun RedstartApp(
                     onUpdateDraft = vm::updateComposerDraft,
                 )
 
-                AnimatedVisibility(visible = state.isListening || state.isRecordingAudioClip) {
+                AnimatedVisibility(
+                    visible = state.isListening || state.isRecordingAudioClip,
+                    enter = RedstartMotion.panelEnter(),
+                    exit = RedstartMotion.panelExit(),
+                ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                         shape = MaterialTheme.shapes.medium,
@@ -1832,7 +1841,11 @@ fun RedstartApp(
                     gitBranchChip != null
                 val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
 
-                if (showPlanCard) {
+                AnimatedVisibility(
+                    visible = showPlanCard,
+                    enter = RedstartMotion.panelEnter(),
+                    exit = RedstartMotion.panelExit(),
+                ) {
                     PlanTrackerBanner(planSteps)
                 }
 
@@ -1850,12 +1863,18 @@ fun RedstartApp(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        if (state.isGenerating) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = state.isGenerating,
+                            enter = RedstartMotion.fadeEnter(),
+                            exit = RedstartMotion.fadeExit(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter),
+                        ) {
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(2.5.dp)
-                                    .align(Alignment.TopCenter),
+                                    .height(2.5.dp),
                                 color = MaterialTheme.colorScheme.primary,
                                 trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                             )

@@ -1,5 +1,6 @@
 package cc.westness.redstart
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -208,30 +209,23 @@ internal fun ComposerAutocompletePopup(
     val filteredCommands = remember(promptInput, mergedCommands) {
         filterSlashCommands(promptInput, mergedCommands)
     }
-    if (filteredCommands.isNotEmpty()) {
-        SlashCommandsPopupList(
-            commands = filteredCommands.take(10),
-            onSelect = { cmd -> onUpdateDraft("${cmd.name} ") },
-        )
-        return
+    val activeMention = remember(promptInput, filteredCommands) {
+        if (filteredCommands.isNotEmpty()) null else findActiveFileMention(promptInput)
     }
-
-    val activeMention = remember(promptInput) { findActiveFileMention(promptInput) }
-    if (activeMention == null) return
-
     val dirtyMap = remember(gitStatus) {
         gitStatus?.files?.associate { it.path.replace('\\', '/') to it.status.trim() }.orEmpty()
     }
     var remoteFiles by remember(cwd) { mutableStateOf<List<String>>(emptyList()) }
     var remoteQuery by remember(cwd) { mutableStateOf("") }
 
-    val localMatches = remember(activeMention.query, workspaceFiles, dirtyMap, remoteFiles, remoteQuery) {
-        val extra = if (remoteQuery == activeMention.query.trim()) remoteFiles else emptyList()
-        filterWorkspaceFileMentions(activeMention.query, workspaceFiles, dirtyMap, extra)
+    val localMatches = remember(activeMention?.query, workspaceFiles, dirtyMap, remoteFiles, remoteQuery) {
+        val mention = activeMention ?: return@remember emptyList()
+        val extra = if (remoteQuery == mention.query.trim()) remoteFiles else emptyList()
+        filterWorkspaceFileMentions(mention.query, workspaceFiles, dirtyMap, extra)
     }
 
-    LaunchedEffect(activeMention.query, cwd, serverUrl) {
-        val q = activeMention.query.trim()
+    LaunchedEffect(activeMention?.query, cwd, serverUrl) {
+        val q = activeMention?.query?.trim().orEmpty()
         if (q.length < 2 || serverUrl.isBlank() || localMatches.size >= 8) return@LaunchedEffect
         delay(140)
         val fetched = withContext(Dispatchers.IO) {
@@ -243,14 +237,25 @@ internal fun ComposerAutocompletePopup(
         }
     }
 
-    if (localMatches.isEmpty()) return
-
-    FileMentionsPopupList(
-        suggestions = localMatches,
-        onSelect = { item ->
-            onUpdateDraft(applyFileMention(promptInput, activeMention, item.path))
-        },
-    )
+    AnimatedVisibility(
+        visible = filteredCommands.isNotEmpty() || (activeMention != null && localMatches.isNotEmpty()),
+        enter = RedstartMotion.panelEnter(),
+        exit = RedstartMotion.panelExit(),
+    ) {
+        if (filteredCommands.isNotEmpty()) {
+            SlashCommandsPopupList(
+                commands = filteredCommands.take(10),
+                onSelect = { cmd -> onUpdateDraft("${cmd.name} ") },
+            )
+        } else if (activeMention != null && localMatches.isNotEmpty()) {
+            FileMentionsPopupList(
+                suggestions = localMatches,
+                onSelect = { item ->
+                    onUpdateDraft(applyFileMention(promptInput, activeMention, item.path))
+                },
+            )
+        }
+    }
 }
 
 @Composable

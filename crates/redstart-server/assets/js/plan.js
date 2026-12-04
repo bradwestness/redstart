@@ -1,11 +1,12 @@
 function updateJumpLatestBtn() {
   const btn = $('rs-jump-latest-btn');
   if (!btn) return;
-  if (state.isPinnedToBottom) {
-    btn.hidden = true;
-    return;
-  }
-  btn.hidden = false;
+  const visible = !state.isPinnedToBottom;
+  btn.classList.toggle('is-visible', visible);
+  btn.disabled = !visible;
+  btn.tabIndex = visible ? 0 : -1;
+  btn.setAttribute('aria-hidden', visible ? 'false' : 'true');
+  if (!visible) return;
   const label = state.unseenUpdates > 0
     ? `View latest ${state.unseenUpdates === 1 ? 'update' : `${state.unseenUpdates} updates`}`
     : 'Jump to latest';

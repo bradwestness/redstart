@@ -1,5 +1,6 @@
 package cc.westness.redstart
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,8 +13,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -380,14 +379,17 @@ internal fun ToolGroupCard(
                         )
                     }
                 }
-                Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                RotatingChevron(
+                    expanded = expanded,
                     contentDescription = if (expanded) "Collapse group" else "Expand group",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
                 )
             }
-            if (expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = RedstartMotion.expandEnter(),
+                exit = RedstartMotion.expandExit(),
+            ) {
                 CompositionLocalProvider(LocalTimelineIsTopLevel provides false) {
                     Column(
                         modifier = Modifier
