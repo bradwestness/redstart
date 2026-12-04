@@ -296,9 +296,9 @@ mod tests {
     #[test]
     fn renders_terminal_and_branded_svg_qr() {
         let uri = PairingUri {
-            url: "wss://bazzite.tailc8ba29.ts.net/acp".to_owned(),
-            name: Some("bazzite".to_owned()),
-            cwd: Some("/home/brad/source/repos".to_owned()),
+            url: "wss://my-host.tail12345.ts.net/acp".to_owned(),
+            name: Some("my-host".to_owned()),
+            cwd: Some("/home/dev/repos".to_owned()),
             token: None,
         };
         let encoded = uri.to_uri_string();
@@ -313,7 +313,7 @@ mod tests {
         assert!(svg.ends_with("</svg>"));
 
         let html = render_pair_html(&uri).expect("pair html");
-        assert!(html.contains("Pair with bazzite"));
-        assert!(html.contains("wss://bazzite.tailc8ba29.ts.net/acp"));
+        assert!(html.contains("Pair with my-host"));
+        assert!(html.contains("wss://my-host.tail12345.ts.net/acp"));
     }
 }

@@ -1099,7 +1099,7 @@ internal fun ConnectionSettingsContent(
                 value = url,
                 onValueChange = onUrlChange,
                 label = { Text("Tailscale ACP URL") },
-                placeholder = { Text("wss://bazzite.tailc8ba29.ts.net:8444/acp") },
+                placeholder = { Text("wss://my-host.tail12345.ts.net:8444/acp") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )

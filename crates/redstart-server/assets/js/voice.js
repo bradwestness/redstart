@@ -181,14 +181,7 @@ const pttState = {
 };
 
 function setPttVisual(active, label) {
-  const btn = $('rs-ptt-btn');
-  if (btn) {
-    btn.classList.toggle('listening', active);
-    btn.innerHTML = lucideSvg(active ? 'square' : 'mic', 19);
-    btn.title = active
-      ? 'Listening… release or click to finish'
-      : `Push-to-Talk (${prefs.pttAutoSend ? 'auto-send' : 'fill composer'}) — hold or click`;
-  }
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   const pill = $('rs-activity-pill');
   if (active && pill) {
     pill.innerHTML = `<span class="rs-activity-dot"></span>${escapeHtml(label || 'Listening…')}`;

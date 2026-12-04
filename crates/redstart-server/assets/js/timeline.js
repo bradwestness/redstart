@@ -384,6 +384,7 @@ function setLiveActivity(label) {
         ? 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)'
         : 'Message, /command, or @file…');
   }
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   if (pill) {
     pill.hidden = !nextGen;
     if (nextLabel) {

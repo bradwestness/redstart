@@ -263,6 +263,7 @@ function attachWorkspaceFileToPrompt(path) {
   const prefix = inp.value && !inp.value.endsWith(' ') ? ' ' : '';
   inp.value = `${inp.value}${prefix}@${path} `;
   inp.focus();
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
 }
 
 async function previewFile(path) {

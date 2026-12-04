@@ -156,7 +156,7 @@ class RedstartUiTest {
 
     @Test
     fun connectionSettingsContentShowsLanHostsAndConnects() {
-        val host = DiscoveredLanHost("bazzite", "wss://bazzite.tailc8ba29.ts.net:8444/acp", "/repos")
+        val host = DiscoveredLanHost("my-host", "wss://my-host.tail12345.ts.net:8444/acp", "/repos")
         var selectedHost: DiscoveredLanHost? = null
         composeRule.setContent {
             RedstartTheme {
@@ -177,7 +177,7 @@ class RedstartUiTest {
 
         composeRule.onNodeWithText("Connection Settings").assertIsDisplayed()
         composeRule.onNodeWithText("Nearby on LAN").assertIsDisplayed()
-        composeRule.onNodeWithText("bazzite").performClick()
+        composeRule.onNodeWithText("my-host").performClick()
         assertEquals(host, selectedHost)
     }
 

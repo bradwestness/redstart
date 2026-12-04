@@ -415,17 +415,17 @@ mod tests {
     #[test]
     fn dirs_partial_emits_htmx_nav_and_oob_current_dir() {
         let listing = DirectoryListResponse {
-            current_dir: "/home/brad/repos".to_owned(),
-            parent_dir: Some("/home/brad".to_owned()),
+            current_dir: "/home/dev/repos".to_owned(),
+            parent_dir: Some("/home/dev".to_owned()),
             filter: String::new(),
             exists: true,
             entries: vec![DirectoryEntry {
                 name: "redstart".to_owned(),
-                path: "/home/brad/repos/redstart".to_owned(),
+                path: "/home/dev/repos/redstart".to_owned(),
                 is_git_repo: true,
             }],
         };
-        let rendered = render_dirs_partial(&listing, "/acp", "/home/brad").into_string();
+        let rendered = render_dirs_partial(&listing, "/acp", "/home/dev").into_string();
         assert!(rendered.contains(r#"id="rs-dir-current""#));
         assert!(rendered.contains(r#"hx-swap-oob="outerHTML""#));
         assert!(rendered.contains(r#"hx-get="/acp/partials/dirs?"#));

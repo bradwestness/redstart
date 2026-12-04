@@ -20,11 +20,11 @@ impl RedstartEventListener for RecordingListener {
 #[test]
 fn parses_pairing_uri_across_uniffi_export() {
     let parsed = parse_pairing_uri(
-        "redstart://connect?url=wss%3A%2F%2Fbazzite.ts.net%2Facp&name=bazzite&cwd=%2Frepos",
+        "redstart://connect?url=wss%3A%2F%2Fmy-host.ts.net%2Facp&name=my-host&cwd=%2Frepos",
     )
     .expect("valid pairing uri");
-    assert_eq!(parsed.url, "wss://bazzite.ts.net/acp");
-    assert_eq!(parsed.name.as_deref(), Some("bazzite"));
+    assert_eq!(parsed.url, "wss://my-host.ts.net/acp");
+    assert_eq!(parsed.name.as_deref(), Some("my-host"));
     assert_eq!(parsed.cwd.as_deref(), Some("/repos"));
 }
 

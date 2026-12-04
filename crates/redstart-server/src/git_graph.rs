@@ -537,7 +537,7 @@ mod tests {
         RawCommit {
             hash: hash.to_owned(),
             parents: parents.iter().map(|s| (*s).to_owned()).collect(),
-            author: "Brad".to_owned(),
+            author: "Alex".to_owned(),
             timestamp: 1_700_000_000,
             subject: format!("Commit {hash}"),
             refs: refs.iter().map(|s| (*s).to_owned()).collect(),
@@ -601,12 +601,12 @@ mod tests {
 
     #[test]
     fn parses_commit_metadata_and_numstats() {
-        let meta_raw = "430be5bd268c16d5\x1faaaa1111 bbbb2222\x1fBrad Westness\x1fbrad@example.com\x1f1796248716\x1fLink to SDK\x1fBody line 1\nBody line 2\n";
+        let meta_raw = "430be5bd268c16d5\x1faaaa1111 bbbb2222\x1fAlex Dev\x1falex@example.com\x1f1796248716\x1fLink to SDK\x1fBody line 1\nBody line 2\n";
         let meta = parse_commit_metadata(meta_raw, "fallback");
         assert_eq!(meta.hash, "430be5bd268c16d5");
         assert_eq!(meta.parents, vec!["aaaa1111", "bbbb2222"]);
-        assert_eq!(meta.author, "Brad Westness");
-        assert_eq!(meta.author_email, "brad@example.com");
+        assert_eq!(meta.author, "Alex Dev");
+        assert_eq!(meta.author_email, "alex@example.com");
         assert_eq!(meta.timestamp, 1_796_248_716);
         assert_eq!(meta.subject, "Link to SDK");
         assert_eq!(meta.body, "Body line 1\nBody line 2");

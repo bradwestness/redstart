@@ -222,7 +222,10 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
 
 let promptShiftHeld = false;
 applyPrefsUI();
-promptInputEl.addEventListener('input', renderSlashPopup);
+promptInputEl.addEventListener('input', () => {
+  renderSlashPopup();
+  syncComposerActionButton();
+});
 promptInputEl.addEventListener('click', renderSlashPopup);
 promptInputEl.addEventListener('keydown', (e) => {
   if (e.key === 'Shift') promptShiftHeld = true;
@@ -287,6 +290,7 @@ $('rs-stop-btn').onclick = () => {
 function renderPendingAttachments() {
   const row = $('rs-pending-row');
   row.innerHTML = '';
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   if (!state.pendingImages.length && !state.pendingFiles.length) {
     row.hidden = true;
     return;

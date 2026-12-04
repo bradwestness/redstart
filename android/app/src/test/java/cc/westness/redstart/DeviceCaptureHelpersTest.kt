@@ -10,9 +10,9 @@ class DeviceCaptureHelpersTest {
     @Test
     fun parsesNfcTriggerUriWithAllParameters() {
         val parsed = DeviceCaptureHelpers.parseTriggerUri(
-            "redstart://trigger?cwd=%2Fhome%2Fbrad%2Fsource%2Frepos%2Fredstart&prompt=Check+git+status&agent=agy&autoSend=true",
+            "redstart://trigger?cwd=%2Fhome%2Fdev%2Frepos%2Fredstart&prompt=Check+git+status&agent=agy&autoSend=true",
         )
-        assertEquals("/home/brad/source/repos/redstart", parsed?.cwd)
+        assertEquals("/home/dev/repos/redstart", parsed?.cwd)
         assertEquals("Check git status", parsed?.prompt)
         assertEquals("agy", parsed?.agent)
         assertTrue(parsed?.autoSend == true)

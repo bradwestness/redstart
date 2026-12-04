@@ -39,7 +39,7 @@ import uniffi.redstart_core.parsePairingUri
 data class RedstartUiState(
     val hostName: String = "Redstart",
     val url: String = "",
-    val cwd: String = "/home/brad/source/repos",
+    val cwd: String = ".",
     val additionalDirs: String = "",
     val mcpServersRaw: String = "",
     val token: String? = null,
@@ -277,7 +277,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun loadInitialState(): RedstartUiState {
         val savedUrl = prefs.getString("url", "") ?: ""
         val savedName = prefs.getString("host_name", "Redstart") ?: "Redstart"
-        val savedCwd = prefs.getString("cwd", "/home/brad/source/repos") ?: "/home/brad/source/repos"
+        val savedCwd = prefs.getString("cwd", ".") ?: "."
         val savedAdditionalDirs = prefs.getString("additional_dirs", "") ?: ""
         val savedMcpServers = prefs.getString("mcp_servers", "") ?: ""
         val savedToken = prefs.getString("token", null)
@@ -1011,7 +1011,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         HostProfile(
                             name = obj.optString("name").ifBlank { "Redstart" },
                             url = u,
-                            cwd = obj.optString("cwd").ifBlank { "/home/brad/source/repos" },
+                            cwd = obj.optString("cwd").ifBlank { "." },
                             token = obj.optString("token").takeIf { it.isNotBlank() },
                         ),
                     )
@@ -1185,7 +1185,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update {
             it.copy(
                 url = trimmedUrl,
-                cwd = cwd.trim().ifEmpty { "/home/brad/source/repos" },
+                cwd = cwd.trim().ifEmpty { "." },
                 token = token?.takeIf { t -> t.isNotBlank() },
                 hostName = hostName,
                 connectionState = if (isAutoReconnect) "Reconnecting…" else "Connecting…",

@@ -1236,12 +1236,12 @@ mod tests {
         assert!(hits[0].snippet.contains("FTS5"));
 
         let st = db
-            .update_client_state(Some("qwen"), Some("q-sess-9"), Some("/home/brad/repo"))
+            .update_client_state(Some("qwen"), Some("q-sess-9"), Some("/home/dev/repo"))
             .await
             .expect("update state");
         assert_eq!(st.active_agent_id.as_deref(), Some("qwen"));
         assert_eq!(st.active_session_id.as_deref(), Some("q-sess-9"));
-        assert_eq!(st.active_cwd.as_deref(), Some("/home/brad/repo"));
+        assert_eq!(st.active_cwd.as_deref(), Some("/home/dev/repo"));
         assert_eq!(
             st.last_sessions_by_agent.get("qwen").map(String::as_str),
             Some("q-sess-9")

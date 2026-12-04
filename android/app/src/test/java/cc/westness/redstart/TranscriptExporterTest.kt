@@ -8,8 +8,8 @@ class TranscriptExporterTest {
     fun formatsConversationWithThoughtsToolsAndRepliesAsMarkdown() {
         val md = formatTranscriptMarkdown(
             title = "Wave 4 Polish",
-            hostName = "bazzite",
-            cwd = "/home/brad/source/repos/redstart",
+            hostName = "my-host",
+            cwd = "/home/dev/repos/redstart",
             items = listOf(
                 TimelineItem.Chat(id = "u1", sender = "You", body = "Ship the transcript exporter", imageCount = 1),
                 TimelineItem.Tool(id = "t1", toolCallId = "tc1", title = "cargo test", kind = "execute", status = "completed"),
@@ -23,8 +23,8 @@ class TranscriptExporterTest {
         )
 
         assertTrue(md.startsWith("# Wave 4 Polish"))
-        assertTrue(md.contains("- **Host:** bazzite"))
-        assertTrue(md.contains("`/home/brad/source/repos/redstart`"))
+        assertTrue(md.contains("- **Host:** my-host"))
+        assertTrue(md.contains("`/home/dev/repos/redstart`"))
         assertTrue(md.contains("## You\n\nShip the transcript exporter"))
         assertTrue(md.contains("_1 image attached_"))
         assertTrue(md.contains("> **Tool (`done`):** `cargo test`"))

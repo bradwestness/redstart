@@ -1576,9 +1576,9 @@ mod tests {
     #[test]
     fn round_trips_pairing_uri() {
         let pairing = PairingUri {
-            url: "wss://bazzite.tailc8ba29.ts.net/acp".to_owned(),
-            name: Some("bazzite dev".to_owned()),
-            cwd: Some("/home/brad/source/repos".to_owned()),
+            url: "wss://my-host.tail12345.ts.net/acp".to_owned(),
+            name: Some("my-host dev".to_owned()),
+            cwd: Some("/home/dev/repos".to_owned()),
             token: Some("tok+123/abc=".to_owned()),
         };
         let encoded = pairing.to_uri_string();

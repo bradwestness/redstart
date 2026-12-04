@@ -1,3 +1,38 @@
+function hasComposerDraftContent() {
+  return Boolean(
+    (promptInputEl && promptInputEl.value.trim())
+    || state.pendingImages.length
+    || state.pendingFiles.length
+  );
+}
+
+function syncComposerActionButton() {
+  const btn = $('rs-send-btn');
+  if (!btn) return;
+  const canPtt = Boolean(SpeechRecognitionCtor || hasMediaRecorder);
+  let mode = 'send';
+  if (pttState.active) mode = 'recording';
+  else if (!hasComposerDraftContent() && canPtt) mode = 'ptt';
+
+  const prevMode = btn.dataset.mode;
+  btn.dataset.mode = mode;
+  btn.classList.toggle('listening', mode === 'recording');
+
+  if (mode === 'recording') {
+    if (prevMode !== 'recording') btn.innerHTML = lucideSvg('square', 19);
+    btn.title = 'Listening… release or click to finish';
+    btn.setAttribute('aria-label', 'Stop recording');
+  } else if (mode === 'ptt') {
+    if (prevMode !== 'ptt') btn.innerHTML = lucideSvg('mic', 20);
+    btn.title = `Push-to-Talk (${prefs.pttAutoSend ? 'auto-send' : 'fill composer'}) — hold or click`;
+    btn.setAttribute('aria-label', 'Push-to-Talk');
+  } else {
+    if (prevMode !== 'send') btn.innerHTML = lucideSvg('send', 20);
+    btn.title = state.isGenerating ? 'Queue follow-up' : 'Send';
+    btn.setAttribute('aria-label', btn.title);
+  }
+}
+
 function applyPrefsUI() {
   promptInputEl.setAttribute('enterkeyhint', prefs.enterToSend ? 'send' : 'enter');
   promptInputEl.placeholder = prefs.enterToSend
@@ -10,13 +45,7 @@ function applyPrefsUI() {
     ttsBtn.innerHTML = lucideSvg(prefs.voiceReplies ? 'volume2' : 'volumeX', 18);
     ttsBtn.title = prefs.voiceReplies ? 'Spoken Replies (On — click to turn off)' : 'Spoken Replies (Off — click to enable)';
   }
-  const pttBtn = $('rs-ptt-btn');
-  if (pttBtn) {
-    pttBtn.hidden = !SpeechRecognitionCtor && !hasMediaRecorder;
-    if (!pttState.active) {
-      pttBtn.title = `Push-to-Talk (${prefs.pttAutoSend ? 'auto-send' : 'fill composer'}) — hold or click`;
-    }
-  }
+  syncComposerActionButton();
   const cbEnter = $('rs-pref-enter-send');
   if (cbEnter) cbEnter.checked = prefs.enterToSend;
   const cbPttAuto = $('rs-pref-ptt-autosend');
@@ -58,10 +87,12 @@ function setVoiceRepliesEnabled(next) {
   applyPrefsUI();
 }
 
-const pttBtnEl = $('rs-ptt-btn');
-if (pttBtnEl) {
-  pttBtnEl.addEventListener('pointerdown', (ev) => {
+const actionBtnEl = $('rs-send-btn');
+if (actionBtnEl) {
+  actionBtnEl.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0) return;
+    const mode = actionBtnEl.dataset.mode;
+    if (mode !== 'ptt' && mode !== 'recording') return;
     ev.preventDefault();
     if (pttState.active) {
       stopPtt(false);
@@ -69,10 +100,10 @@ if (pttBtnEl) {
     }
     pttState.downAt = Date.now();
     pttState.toggleMode = false;
-    try { pttBtnEl.setPointerCapture(ev.pointerId); } catch {}
+    try { actionBtnEl.setPointerCapture(ev.pointerId); } catch {}
     startPtt();
   });
-  pttBtnEl.addEventListener('pointerup', (ev) => {
+  actionBtnEl.addEventListener('pointerup', (ev) => {
     if (!pttState.active) return;
     const heldMs = Date.now() - pttState.downAt;
     if (heldMs >= 320) {
@@ -80,16 +111,23 @@ if (pttBtnEl) {
     } else {
       pttState.toggleMode = true;
     }
-    try { pttBtnEl.releasePointerCapture(ev.pointerId); } catch {}
+    try { actionBtnEl.releasePointerCapture(ev.pointerId); } catch {}
   });
-  pttBtnEl.addEventListener('pointercancel', () => {
+  actionBtnEl.addEventListener('pointercancel', () => {
     if (pttState.active && !pttState.toggleMode) stopPtt(true);
   });
-  pttBtnEl.addEventListener('keydown', (ev) => {
+  actionBtnEl.addEventListener('click', () => {
+    if (actionBtnEl.dataset.mode === 'send') {
+      $('rs-composer-form').requestSubmit();
+    }
+  });
+  actionBtnEl.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();
-      if (pttState.active) stopPtt(false);
-      else { pttState.toggleMode = true; startPtt(); }
+      const mode = actionBtnEl.dataset.mode;
+      if (mode === 'recording') stopPtt(false);
+      else if (mode === 'ptt') { pttState.toggleMode = true; startPtt(); }
+      else $('rs-composer-form').requestSubmit();
     }
   });
 }

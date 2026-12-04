@@ -274,6 +274,7 @@ function restoreDraft(sessionId) {
   renderPendingAttachments();
   renderSlashPopup();
   if (typeof renderPromptQueue === 'function') renderPromptQueue();
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
 }
 
 function saveSessionCache() {

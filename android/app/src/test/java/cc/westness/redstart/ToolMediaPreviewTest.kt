@@ -12,14 +12,14 @@ class ToolMediaPreviewTest {
     @Test
     fun resolvesParentRelativeArtifactImageFromReadTool() {
         val target = resolveToolMediaTarget(
-            title = "File ../../../../../home/brad/.gemini/antigravity-cli/brain/e593614d/logo_concept_a.jpg",
+            title = "File ../../../../home/dev/.gemini/antigravity-cli/brain/e593614d/logo_concept_a.jpg",
             kind = "read",
             detail = "Showing binary file of type image/jpeg",
-            sessionCwd = "/var/home/brad/source/repos/redstart",
+            sessionCwd = "/var/home/dev/repos/redstart",
         )
         assertNotNull(target)
         assertEquals(
-            "/var/home/brad/.gemini/antigravity-cli/brain/e593614d",
+            "/var/home/dev/.gemini/antigravity-cli/brain/e593614d",
             target!!.fetchCwd,
         )
         assertEquals("logo_concept_a.jpg", target.fetchPath)
@@ -35,10 +35,10 @@ class ToolMediaPreviewTest {
             title = "File assets/icon.png",
             kind = "read",
             detail = "Showing binary file of type image/png",
-            sessionCwd = "/var/home/brad/source/repos/redstart",
+            sessionCwd = "/var/home/dev/repos/redstart",
         )
         assertNotNull(target)
-        assertEquals("/var/home/brad/source/repos/redstart", target!!.fetchCwd)
+        assertEquals("/var/home/dev/repos/redstart", target!!.fetchCwd)
         assertEquals("assets/icon.png", target.fetchPath)
         assertEquals("icon.png", target.fileName)
         assertEquals("image/png", target.mimeType)
@@ -52,7 +52,7 @@ class ToolMediaPreviewTest {
             title = "Run read_file",
             kind = "read",
             detail = "Path: /tmp/screenshot.webp\nShowing binary file of type image/webp",
-            sessionCwd = "/var/home/brad/source/repos/redstart",
+            sessionCwd = "/var/home/dev/repos/redstart",
         )
         assertNotNull(target)
         assertEquals("/tmp", target!!.fetchCwd)
@@ -68,7 +68,7 @@ class ToolMediaPreviewTest {
             title = "File assets/logo.svg",
             kind = "read",
             detail = "Showing binary file of type image/svg+xml",
-            sessionCwd = "/var/home/brad/source/repos/redstart",
+            sessionCwd = "/var/home/dev/repos/redstart",
         )
         assertNotNull(target)
         assertEquals("image/svg+xml", target!!.mimeType)
@@ -105,15 +105,15 @@ class ToolMediaPreviewTest {
             title = "File redstart/assets/icon.png",
             kind = "read",
             detail = "Showing binary file of type image/png",
-            sessionCwd = "/var/home/brad/source/repos/redstart",
+            sessionCwd = "/var/home/dev/repos/redstart",
         )
         assertNotNull(target)
         assertEquals("icon.png", target!!.fileName)
         assertTrue(
-            target.allCandidates.contains("/var/home/brad/source/repos/redstart" to "assets/icon.png"),
+            target.allCandidates.contains("/var/home/dev/repos/redstart" to "assets/icon.png"),
         )
         assertTrue(
-            target.allCandidates.contains("/var/home/brad/source/repos" to "redstart/assets/icon.png"),
+            target.allCandidates.contains("/var/home/dev/repos" to "redstart/assets/icon.png"),
         )
     }
 
@@ -123,7 +123,7 @@ class ToolMediaPreviewTest {
             title = "File crates/redstart-protocol/src/lib.rs",
             kind = "read",
             detail = "1: pub fn hello() {}",
-            sessionCwd = "/var/home/brad/source/repos/redstart",
+            sessionCwd = "/var/home/dev/repos/redstart",
         )
         assertNull(target)
     }

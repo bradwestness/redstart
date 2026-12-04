@@ -36,7 +36,6 @@ const ICON_CLOCK: &str = r#"<circle cx="12" cy="12" r="10"/><polyline points="12
 const ICON_INFO: &str =
     r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#;
 const ICON_FOLDER: &str = r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#;
-const ICON_MIC: &str = r#"<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>"#;
 const ICON_VOLUME_X: &str = r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#;
 const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
 
@@ -183,8 +182,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                     (lucide(ICON_IMAGE_PLUS, 18))
                                 }
                                 textarea id="rs-prompt-input" rows="2" enterkeyhint="send" placeholder="Message, /command, or @file…" {}
-                                button type="button" id="rs-ptt-btn" class="outline secondary rs-ptt-btn" title="Push-to-Talk (hold or click)" aria-label="Push-to-Talk" { (lucide(ICON_MIC, 19)) }
-                                button type="submit" id="rs-send-btn" class="rs-primary-btn" title="Send" aria-label="Send" { (lucide(ICON_SEND, 20)) }
+                                button type="button" id="rs-send-btn" class="rs-primary-btn" data-mode="send" title="Send" aria-label="Send" { (lucide(ICON_SEND, 20)) }
                                 button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" title="Stop turn" aria-label="Stop turn" hidden { (lucide(ICON_SQUARE, 18)) }
                             }
                         }

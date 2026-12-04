@@ -9,34 +9,34 @@ class ServerUrlResolverTest {
     fun infersAgentIdFromNamedEndpoint() {
         assertEquals(
             "qwen",
-            ServerUrlResolver.inferAgentIdFromUrl("wss://bazzite.tailc8ba29.ts.net/acp/qwen"),
+            ServerUrlResolver.inferAgentIdFromUrl("wss://my-host.tail12345.ts.net/acp/qwen"),
         )
         assertEquals(
             "agy",
-            ServerUrlResolver.inferAgentIdFromUrl("wss://bazzite.tailc8ba29.ts.net:8444/acp/agy"),
+            ServerUrlResolver.inferAgentIdFromUrl("wss://my-host.tail12345.ts.net:8444/acp/agy"),
         )
         assertNull(
-            ServerUrlResolver.inferAgentIdFromUrl("wss://bazzite.tailc8ba29.ts.net/acp"),
+            ServerUrlResolver.inferAgentIdFromUrl("wss://my-host.tail12345.ts.net/acp"),
         )
     }
 
     @Test
     fun buildsAgentWsUrlAcrossSubpathAndRootProxies() {
         assertEquals(
-            "wss://bazzite.tailc8ba29.ts.net/acp/qwen",
-            ServerUrlResolver.buildAgentWsUrl("wss://bazzite.tailc8ba29.ts.net/acp", "/acp/qwen"),
+            "wss://my-host.tail12345.ts.net/acp/qwen",
+            ServerUrlResolver.buildAgentWsUrl("wss://my-host.tail12345.ts.net/acp", "/acp/qwen"),
         )
         assertEquals(
-            "wss://bazzite.tailc8ba29.ts.net/acp/agy",
-            ServerUrlResolver.buildAgentWsUrl("wss://bazzite.tailc8ba29.ts.net/acp/qwen", "/acp/agy"),
+            "wss://my-host.tail12345.ts.net/acp/agy",
+            ServerUrlResolver.buildAgentWsUrl("wss://my-host.tail12345.ts.net/acp/qwen", "/acp/agy"),
         )
         assertEquals(
-            "wss://bazzite.tailc8ba29.ts.net:8444/acp/qwen",
-            ServerUrlResolver.buildAgentWsUrl("wss://bazzite.tailc8ba29.ts.net:8444/acp", "/acp/qwen"),
+            "wss://my-host.tail12345.ts.net:8444/acp/qwen",
+            ServerUrlResolver.buildAgentWsUrl("wss://my-host.tail12345.ts.net:8444/acp", "/acp/qwen"),
         )
         assertEquals(
-            "wss://bazzite.tailc8ba29.ts.net:8444/acp/qwen",
-            ServerUrlResolver.buildAgentWsUrl("wss://bazzite.tailc8ba29.ts.net:8444/", "/acp/qwen"),
+            "wss://my-host.tail12345.ts.net:8444/acp/qwen",
+            ServerUrlResolver.buildAgentWsUrl("wss://my-host.tail12345.ts.net:8444/", "/acp/qwen"),
         )
     }
 
@@ -44,17 +44,17 @@ class ServerUrlResolverTest {
     fun derivesAgentsHttpCandidatesForBothSubpathAndRoot() {
         assertEquals(
             listOf(
-                "https://bazzite.tailc8ba29.ts.net/acp/agents",
-                "https://bazzite.tailc8ba29.ts.net/agents",
+                "https://my-host.tail12345.ts.net/acp/agents",
+                "https://my-host.tail12345.ts.net/agents",
             ),
-            ServerUrlResolver.candidateAgentsHttpUrls("wss://bazzite.tailc8ba29.ts.net/acp"),
+            ServerUrlResolver.candidateAgentsHttpUrls("wss://my-host.tail12345.ts.net/acp"),
         )
         assertEquals(
             listOf(
-                "https://bazzite.tailc8ba29.ts.net:8444/acp/agents",
-                "https://bazzite.tailc8ba29.ts.net:8444/agents",
+                "https://my-host.tail12345.ts.net:8444/acp/agents",
+                "https://my-host.tail12345.ts.net:8444/agents",
             ),
-            ServerUrlResolver.candidateAgentsHttpUrls("wss://bazzite.tailc8ba29.ts.net:8444/acp/qwen"),
+            ServerUrlResolver.candidateAgentsHttpUrls("wss://my-host.tail12345.ts.net:8444/acp/qwen"),
         )
         assertEquals(
             listOf("http://127.0.0.1:9123/agents"),

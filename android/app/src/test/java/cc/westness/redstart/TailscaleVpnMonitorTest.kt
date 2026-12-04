@@ -7,7 +7,7 @@ import org.junit.Test
 class TailscaleVpnMonitorTest {
     @Test
     fun detectsTailscaleMagicDnsAndCgnatUrls() {
-        assertTrue(TailscaleDetector.isTailscaleUrl("wss://bazzite.tailc8ba29.ts.net/acp"))
+        assertTrue(TailscaleDetector.isTailscaleUrl("wss://my-host.tail12345.ts.net/acp"))
         assertTrue(TailscaleDetector.isTailscaleUrl("wss://100.64.0.1:8444/acp"))
         assertTrue(TailscaleDetector.isTailscaleUrl("wss://100.127.255.254/acp"))
         assertTrue(TailscaleDetector.isTailscaleUrl("wss://[fd7a:115c:a1e0::1]:8444/acp"))
