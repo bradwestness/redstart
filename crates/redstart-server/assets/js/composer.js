@@ -7,10 +7,19 @@ $('rs-composer-form').onsubmit = async (e) => {
   if (!text && !state.pendingImages.length && !readyFiles.length) return;
   const images = state.pendingImages.slice();
   const files = readyFiles.slice();
-  const activeTurn = state.sessionId && (state.isGenerating || state.activeTurns.has(state.sessionId));
   const blurOnMobile = () => {
     if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) input.blur();
   };
+  if (!images.length && !files.length && typeof parseLocalSlashCommand === 'function' && parseLocalSlashCommand(text)) {
+    input.value = '';
+    blurOnMobile();
+    state.drafts.delete(state.sessionId);
+    if (typeof renderSlashPopup === 'function') renderSlashPopup();
+    if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+    await executeLocalSlashCommand(text);
+    return;
+  }
+  const activeTurn = state.sessionId && (state.isGenerating || state.activeTurns.has(state.sessionId));
   if (activeTurn && prefs.busySendMode !== 'interrupt') {
     enqueuePrompt(state.sessionId, { text, images, files });
     input.value = '';

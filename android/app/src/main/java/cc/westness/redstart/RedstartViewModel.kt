@@ -1593,24 +1593,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun mergeSessionsPreservingActive(
-        remote: List<SessionInfo>,
-        existing: List<SessionInfo>,
-        activeSessionId: String?,
-        activeCwd: String?,
-    ): List<SessionInfo> {
-        if (activeSessionId.isNullOrBlank() || remote.any { it.id == activeSessionId }) {
-            return remote
-        }
-        val prev = existing.firstOrNull { it.id == activeSessionId }
-        val localEntry = SessionInfo(
-            id = activeSessionId,
-            title = prev?.title,
-            cwd = prev?.cwd ?: activeCwd,
-        )
-        return listOf(localEntry) + remote
-    }
-
     fun refreshSessions() {
         refreshAvailableAgents()
         val activeClient = client ?: return
@@ -1872,6 +1854,33 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun startNewSession() {
         startNewSessionInCwd(_state.value.cwd)
+    }
+
+    fun showBannerNotice(message: String) {
+        _state.update { it.copy(bannerMessage = message, bannerSessionId = null) }
+    }
+
+    fun clearCurrentSession() {
+        val s = _state.value
+        if (s.isGenerating) cancelActiveTurn()
+        val sid = s.sessionId
+        if (sid != null && s.items.isNotEmpty()) {
+            archiveSession(s.sessions.firstOrNull { it.id == sid } ?: SessionInfo(id = sid, title = null, cwd = s.cwd))
+        }
+        startNewSessionInCwd(s.cwd)
+    }
+
+    fun renameCurrentSession(newTitle: String) {
+        val s = _state.value
+        val sid = s.sessionId ?: return
+        val clean = newTitle.trim().ifEmpty { return }
+        _state.update { cur ->
+            val updated = cur.sessions.map { if (it.id == sid) it.copy(title = clean) else it }
+            cur.copy(sessions = updated)
+        }
+        if (s.url.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) { WorkspaceClient.upsertSessionMeta(s.url, s.token, sid, title = clean) }
+        }
     }
 
     fun startNewSessionInCwd(targetCwd: String) {

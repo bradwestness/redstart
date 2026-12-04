@@ -666,11 +666,13 @@ object WorkspaceClient {
         sessionId: String,
         pinned: Boolean? = null,
         archived: Boolean? = null,
+        title: String? = null,
     ): Boolean {
         val payload = JSONObject().apply {
             put("session_id", sessionId)
             if (pinned != null) put("pinned", pinned)
             if (archived != null) put("archived", archived)
+            if (title != null) put("title", title)
         }.toString()
         return postJson(wsUrl, token, "/api/meta", payload) != null
     }

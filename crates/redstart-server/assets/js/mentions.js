@@ -195,19 +195,20 @@ function renderSlashPopup() {
   if (!popup || !inp) return;
   const val = inp.value || '';
 
-  // 1. Leading /command autocomplete
-  if (val.startsWith('/') && !val.includes(' ') && !val.includes('\n') && state.slashCommands.length) {
+  // 1. Leading /command autocomplete (Redstart local TUI commands + agent-advertised commands)
+  const allCommands = typeof getMergedSlashCommands === 'function' ? getMergedSlashCommands() : (state.slashCommands || []);
+  if (val.startsWith('/') && !val.includes(' ') && !val.includes('\n') && allCommands.length) {
     activeMentionRange = null;
     const q = val.trim().toLowerCase();
     const qBare = q.slice(1);
-    const prefix = state.slashCommands.filter((c) => c.name.toLowerCase().startsWith(q));
+    const prefix = allCommands.filter((c) => c.name.toLowerCase().startsWith(q));
     const substr = qBare
-      ? state.slashCommands.filter((c) => {
+      ? allCommands.filter((c) => {
           const low = c.name.toLowerCase();
           return !low.startsWith(q) && low.includes(qBare);
         })
       : [];
-    const matches = prefix.concat(substr).slice(0, 8).map((c) => ({
+    const matches = prefix.concat(substr).slice(0, 10).map((c) => ({
       kind: 'command',
       name: c.name,
       description: c.description || '',

@@ -1123,44 +1123,7 @@ fun RedstartApp(
                     actions = {
                         if (state.items.isNotEmpty()) {
                             IconButton(
-                                onClick = {
-                                    val title = state.sessions
-                                        .firstOrNull { it.id == state.sessionId }
-                                        ?.title
-                                        ?.takeIf { it.isNotBlank() }
-                                        ?: state.hostName
-                                    val markdown = formatTranscriptMarkdown(
-                                        title = title,
-                                        hostName = state.hostName,
-                                        cwd = state.cwd,
-                                        items = state.items,
-                                    )
-                                    runCatching {
-                                        val shareIntent = if (markdown.length > 100_000) {
-                                            val exportDir = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
-                                            val exportFile = java.io.File(exportDir, "redstart-transcript-${System.currentTimeMillis()}.md")
-                                            exportFile.writeText(markdown)
-                                            val uri = androidx.core.content.FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                exportFile,
-                                            )
-                                            Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/markdown"
-                                                putExtra(Intent.EXTRA_SUBJECT, title)
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                        } else {
-                                            Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_SUBJECT, title)
-                                                putExtra(Intent.EXTRA_TEXT, markdown)
-                                            }
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, "Export transcript"))
-                                    }
-                                },
+                                onClick = { shareSessionTranscript(context, state) },
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Download,
@@ -2001,7 +1964,31 @@ fun RedstartApp(
                         val focusManager = LocalFocusManager.current
                         val keyboardController = LocalSoftwareKeyboardController.current
                         val sendCurrentDraft = {
-                            if (canSend && (promptInput.isNotBlank() || hasAttachments)) {
+                            val localAction = if (!hasAttachments) parseLocalSlashCommand(promptInput) else null
+                            if (localAction != null) {
+                                vm.updateComposerDraft("")
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                dispatchLocalSlashAction(
+                                    action = localAction,
+                                    state = state,
+                                    vm = vm,
+                                    callbacks = LocalSlashCallbacks(
+                                        onOpenUsage = { showUsageSheet = true },
+                                        onOpenWorkspaceTab = { tab ->
+                                            workspaceInitialTab = tab
+                                            vm.refreshWorkspace()
+                                            showWorkspaceSheet = true
+                                        },
+                                        onOpenConfigOption = { opt -> activeConfigSheet = opt },
+                                        onOpenSchedules = {
+                                            vm.refreshSchedules()
+                                            showSchedulesSheet = true
+                                        },
+                                        onExport = { shareSessionTranscript(context, state) },
+                                    ),
+                                )
+                            } else if (canSend && (promptInput.isNotBlank() || hasAttachments)) {
                                 vm.sendPrompt(promptInput)
                                 vm.updateComposerDraft("")
                                 focusManager.clearFocus()

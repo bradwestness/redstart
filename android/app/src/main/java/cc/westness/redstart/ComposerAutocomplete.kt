@@ -204,12 +204,13 @@ internal fun ComposerAutocompletePopup(
     cwd: String,
     onUpdateDraft: (String) -> Unit,
 ) {
-    val filteredCommands = remember(promptInput, slashCommands) {
-        filterSlashCommands(promptInput, slashCommands)
+    val mergedCommands = remember(slashCommands) { mergeSlashCommands(slashCommands) }
+    val filteredCommands = remember(promptInput, mergedCommands) {
+        filterSlashCommands(promptInput, mergedCommands)
     }
     if (filteredCommands.isNotEmpty()) {
         SlashCommandsPopupList(
-            commands = filteredCommands.take(8),
+            commands = filteredCommands.take(10),
             onSelect = { cmd -> onUpdateDraft("${cmd.name} ") },
         )
         return
