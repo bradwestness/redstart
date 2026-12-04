@@ -7,7 +7,8 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/source/repos
 Environment=RUST_LOG=info
-ExecStart=%h/.cargo/bin/redstart-server --bind 127.0.0.1:9123 --cwd %h/source/repos --command %h/.local/bin/agy -- acp
+EnvironmentFile=-%h/.config/redstart/server.env
+ExecStart=%h/.cargo/bin/redstart-server --bind 127.0.0.1:9123 --cwd %h/source/repos
 Restart=always
 RestartSec=3
 

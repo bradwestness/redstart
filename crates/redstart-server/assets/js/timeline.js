@@ -376,6 +376,14 @@ function setLiveActivity(label) {
   const bar = $('rs-live-progress');
   if (stopBtn) stopBtn.hidden = !nextGen;
   if (bar) bar.hidden = !nextGen;
+  const promptInp = $('rs-prompt-input');
+  if (promptInp) {
+    promptInp.placeholder = nextGen
+      ? 'Queue a follow-up message…'
+      : ((typeof prefs !== 'undefined' && !prefs.enterToSend)
+        ? 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)'
+        : 'Message, /command, or @file…');
+  }
   if (pill) {
     pill.hidden = !nextGen;
     if (nextLabel) {

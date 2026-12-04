@@ -1,0 +1,278 @@
+package cc.westness.redstart
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.util.concurrent.atomic.AtomicLong
+import uniffi.redstart_core.PermissionOption
+import uniffi.redstart_core.PromptResourceAttachment
+
+data class TurnStats(
+    val durationMs: Long? = null,
+    val thoughtTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val toolCalls: Int = 0,
+    val exactDeltaTokens: Int? = null,
+    val stopReason: String? = null,
+)
+
+sealed interface TimelineItem {
+    val id: String
+
+    data class Chat(
+        override val id: String,
+        val sender: String,
+        val body: String,
+        val thought: String = "",
+        val thoughtDurationMs: Long? = null,
+        val stats: TurnStats? = null,
+        val imageCount: Int = 0,
+    ) : TimelineItem
+
+    data class Tool(
+        override val id: String,
+        val toolCallId: String,
+        val title: String,
+        val kind: String?,
+        val status: String,
+        val detail: String? = null,
+    ) : TimelineItem
+
+    data class Permission(
+        override val id: String,
+        val requestId: ULong,
+        val title: String,
+        val options: List<PermissionOption>,
+        val questions: List<uniffi.redstart_core.UserQuestionInfo> = emptyList(),
+        val resolvedLabel: String? = null,
+    ) : TimelineItem
+}
+
+data class ServerAgentInfo(
+    val id: String,
+    val label: String,
+    val command: String,
+    val wsPath: String,
+    val running: Boolean,
+)
+
+enum class SessionFilter {
+    RECENT,
+    PINNED,
+    ARCHIVED,
+    ALL,
+}
+
+data class HostProfile(
+    val name: String,
+    val url: String,
+    val cwd: String,
+    val token: String? = null,
+)
+
+data class PairingConfirmationRequest(
+    val url: String,
+    val name: String,
+    val cwd: String,
+    val token: String?,
+)
+
+internal data class SessionDraft(
+    val text: String,
+    val images: List<PendingImageAttachment>,
+    val resources: List<PromptResourceAttachment>,
+)
+
+internal data class QueuedPrompt(
+    val text: String,
+    val audioClip: RecordedAudioClip?,
+)
+
+data class QueuedFollowUp(
+    val id: String,
+    val text: String,
+    val images: List<PendingImageAttachment> = emptyList(),
+    val resources: List<PromptResourceAttachment> = emptyList(),
+    val audioClip: RecordedAudioClip? = null,
+) {
+    fun previewLabel(): String {
+        val clean = text.replace(Regex("\\s+"), " ").trim()
+        if (clean.isNotEmpty()) return clean
+        val count = images.size + resources.size + if (audioClip != null) 1 else 0
+        return if (count == 1) "[1 attachment]" else "[$count attachments]"
+    }
+
+    fun attachmentCount(): Int = images.size + resources.size + if (audioClip != null) 1 else 0
+}
+
+internal class PromptQueueStore {
+    private val seq = AtomicLong(1L)
+    private val lock = Any()
+    private val bySession = mutableMapOf<String, MutableList<QueuedFollowUp>>()
+
+    fun enqueue(
+        sessionId: String,
+        text: String,
+        images: List<PendingImageAttachment>,
+        resources: List<PromptResourceAttachment>,
+        audioClip: RecordedAudioClip?,
+    ): List<QueuedFollowUp> = synchronized(lock) {
+        val list = bySession.getOrPut(sessionId) { mutableListOf() }
+        list.add(
+            QueuedFollowUp(
+                id = "q-${seq.getAndIncrement()}",
+                text = text,
+                images = images,
+                resources = resources,
+                audioClip = audioClip,
+            ),
+        )
+        list.toList()
+    }
+
+    fun forSession(sessionId: String?): List<QueuedFollowUp> = synchronized(lock) {
+        if (sessionId.isNullOrBlank()) emptyList() else bySession[sessionId]?.toList().orEmpty()
+    }
+
+    fun popNext(sessionId: String): Pair<QueuedFollowUp?, List<QueuedFollowUp>> = synchronized(lock) {
+        val list = bySession[sessionId] ?: return@synchronized null to emptyList()
+        if (list.isEmpty()) return@synchronized null to emptyList()
+        val next = list.removeAt(0)
+        if (list.isEmpty()) bySession.remove(sessionId)
+        next to list.toList()
+    }
+
+    fun takeById(sessionId: String, id: String): Pair<QueuedFollowUp?, List<QueuedFollowUp>> = synchronized(lock) {
+        val list = bySession[sessionId] ?: return@synchronized null to emptyList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx < 0) return@synchronized null to list.toList()
+        val item = list.removeAt(idx)
+        if (list.isEmpty()) bySession.remove(sessionId)
+        item to list.toList()
+    }
+}
+
+@Composable
+internal fun PromptQueueBar(
+    queued: List<QueuedFollowUp>,
+    onSendNow: (String) -> Unit,
+    onEdit: (String) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    if (queued.isEmpty()) return
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "QUEUED (${queued.size})",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Sends after current turn",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            queued.forEach { item ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = item.previewLabel(),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val attach = item.attachmentCount()
+                        if (attach > 0 && item.text.isNotBlank()) {
+                            Text(
+                                text = "+$attach",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onSendNow(item.id) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FlashOn,
+                                contentDescription = "Interrupt and send now",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { onEdit(item.id) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Edit queued prompt",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRemove(item.id) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remove queued prompt",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

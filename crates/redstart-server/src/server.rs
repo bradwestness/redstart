@@ -30,7 +30,7 @@ use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, han
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::registry::{AgentRegistry, AgentsResponse};
 use crate::scheduler::{SchedulerHandle, compute_next_run};
-use crate::web::render_web_ui;
+use crate::web_auth::{extract_session_cookie, serve_web_ui_with_auth};
 use crate::web_routes;
 use crate::workspace::{
     collect_host_stats, git_file_diff, git_status_summary, list_host_directories,
@@ -214,50 +214,20 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(router_state)
 }
 
-async fn web_ui_root_handler(State(state): State<RouterState>) -> impl IntoResponse {
-    let host_name = state
-        .app
-        .pairing
-        .as_ref()
-        .and_then(|p| p.name.as_deref())
-        .unwrap_or("Redstart");
-    let default_cwd = state
-        .app
-        .pairing
-        .as_ref()
-        .and_then(|p| p.cwd.as_deref())
-        .unwrap_or(".");
-    (
-        [
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::X_FRAME_OPTIONS, "DENY"),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        render_web_ui(host_name, default_cwd, ""),
-    )
+async fn web_ui_root_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    serve_web_ui_with_auth(&state, &headers, &query, "", "/")
 }
 
-async fn web_ui_acp_handler(State(state): State<RouterState>) -> impl IntoResponse {
-    let host_name = state
-        .app
-        .pairing
-        .as_ref()
-        .and_then(|p| p.name.as_deref())
-        .unwrap_or("Redstart");
-    let default_cwd = state
-        .app
-        .pairing
-        .as_ref()
-        .and_then(|p| p.cwd.as_deref())
-        .unwrap_or(".");
-    (
-        [
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::X_FRAME_OPTIONS, "DENY"),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        render_web_ui(host_name, default_cwd, "/acp"),
-    )
+async fn web_ui_acp_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    serve_web_ui_with_auth(&state, &headers, &query, "/acp", "/acp/ui")
 }
 
 async fn list_meta_handler(
@@ -979,7 +949,9 @@ async fn root_or_ws_handler(
         let agent = state.app.registry.default_agent();
         return upgrade_for_agent(upgrade, state, agent, "default", &headers, &query);
     }
-    web_ui_root_handler(State(state)).await.into_response()
+    web_ui_root_handler(State(state), headers, Query(query))
+        .await
+        .into_response()
 }
 
 async fn acp_root_or_ws_handler(
@@ -992,7 +964,9 @@ async fn acp_root_or_ws_handler(
         let agent = state.app.registry.default_agent();
         return upgrade_for_agent(upgrade, state, agent, "default", &headers, &query);
     }
-    web_ui_acp_handler(State(state)).await.into_response()
+    web_ui_acp_handler(State(state), headers, Query(query))
+        .await
+        .into_response()
 }
 
 async fn ws_default_handler(
@@ -1144,7 +1118,7 @@ fn is_allowed_ws_origin(headers: &HeaderMap) -> bool {
     origin_auth.eq_ignore_ascii_case(host_hdr.trim())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -1169,6 +1143,12 @@ pub(crate) fn is_authorized(
         .and_then(|v| v.to_str().ok())
         && let Some(bearer) = auth_value.strip_prefix("Bearer ")
         && constant_time_eq(bearer.as_bytes(), expected.as_bytes())
+    {
+        return true;
+    }
+
+    if let Some(cookie_token) = extract_session_cookie(headers)
+        && constant_time_eq(cookie_token.as_bytes(), expected.as_bytes())
     {
         return true;
     }

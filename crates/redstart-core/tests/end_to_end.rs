@@ -566,6 +566,7 @@ async fn server_enforces_auth_on_pair_mcp_and_ws_origin() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn server_serves_fingerprinted_assets_and_htmx_partials() {
     let agent = AgentHandle::spawn(
         "python3".to_owned(),
@@ -588,14 +589,35 @@ async fn server_serves_fingerprinted_assets_and_htmx_partials() {
         let _ = axum::serve(listener, build_router(state)).await;
     });
 
-    // 1. /ui embeds fingerprinted CSS and JS URLs.
-    let ui_resp = raw_http(
+    // 1. Unauthenticated /ui shows the Unlock screen (with fingerprinted CSS, no app scripts).
+    let unlock_resp = raw_http(
         addr,
         "GET /ui HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
     )
     .await;
-    assert!(ui_resp.starts_with("HTTP/1.1 200"));
+    assert!(unlock_resp.starts_with("HTTP/1.1 200"));
+    assert!(unlock_resp.contains("Unlock Redstart"));
     let urls = redstart_server::web_assets::urls("");
+    assert!(unlock_resp.contains(&urls.web_css));
+    assert!(unlock_resp.contains(&urls.pico_css));
+
+    // 1b. Visiting /ui?token=<valid> sets an HttpOnly session cookie and 303-redirects cleanly.
+    let exchange_resp = raw_http(
+        addr,
+        "GET /ui?token=secret-token HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(exchange_resp.starts_with("HTTP/1.1 303"));
+    assert!(exchange_resp.contains("redstart_session=secret-token"));
+    assert!(exchange_resp.contains("HttpOnly"));
+
+    // 1c. Authenticated /ui via session cookie renders the full Web UI with all fingerprinted assets.
+    let ui_resp = raw_http(
+        addr,
+        "GET /ui HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: redstart_session=secret-token\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(ui_resp.starts_with("HTTP/1.1 200"));
     assert!(ui_resp.contains(&urls.web_css));
     assert!(ui_resp.contains(&urls.pico_css));
     assert!(ui_resp.contains(&urls.htmx_js));

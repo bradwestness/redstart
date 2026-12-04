@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::setup::SetupArgs;
+
 /// Redstart ACP host server, Web UI, workspace inspector, and MCP server.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "redstart-server", version, about)]
@@ -15,9 +17,9 @@ pub struct ServerConfig {
     #[arg(long, env = "REDSTART_BIND", default_value = "127.0.0.1:9123")]
     pub bind: SocketAddr,
 
-    /// Command to spawn for the persistent ACP stdio server.
-    #[arg(long, env = "REDSTART_CMD", default_value = "agy")]
-    pub command: String,
+    /// Optional command to spawn for the primary ACP stdio server (auto-discovers installed CLIs when omitted).
+    #[arg(long, env = "REDSTART_CMD")]
+    pub command: Option<String>,
 
     /// Working directory for the spawned ACP process.
     #[arg(long, env = "REDSTART_CWD")]
@@ -51,6 +53,8 @@ pub struct ServerConfig {
 /// Subcommands supported by `redstart-server`.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ServerCommand {
+    /// Interactive setup wizard (token generation, Tailscale HTTPS, systemd service, and QR pairing).
+    Setup(SetupArgs),
     /// Print a cross-platform terminal QR code and pairing URI for the Redstart Android app.
     Pair(PairArgs),
     /// Scan the local machine for installed ACP-capable CLIs and print their launch specs.
@@ -104,10 +108,10 @@ pub struct PairArgs {
 }
 
 impl ServerConfig {
-    /// Returns the effective argument list for the spawned ACP process.
+    /// Returns the effective argument list for an explicit `--command` ACP process.
     #[must_use]
     pub fn effective_args(&self) -> Vec<String> {
-        if self.args.is_empty() && self.command == "agy" {
+        if self.args.is_empty() && self.command.as_deref() == Some("agy") {
             vec!["acp".to_owned()]
         } else {
             self.args.clone()

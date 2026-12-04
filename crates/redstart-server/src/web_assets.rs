@@ -17,6 +17,7 @@ const JS_MODULES: &[(&str, &str)] = &[
     ("inspector", include_str!("../assets/js/inspector.js")),
     ("schedules", include_str!("../assets/js/schedules.js")),
     ("mentions", include_str!("../assets/js/mentions.js")),
+    ("queue", include_str!("../assets/js/queue.js")),
     ("ws", include_str!("../assets/js/ws.js")),
     ("voice", include_str!("../assets/js/voice.js")),
     ("prefs", include_str!("../assets/js/prefs.js")),

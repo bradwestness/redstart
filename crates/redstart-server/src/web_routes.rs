@@ -13,13 +13,19 @@ use crate::db::UpsertScheduledTask;
 use crate::git_graph::git_history_graph;
 use crate::mcp::{broadcast_client_refresh, generate_schedule_id};
 use crate::scheduler::compute_next_run;
-use crate::server::{RouterState, is_authorized, resolve_query_cwd};
+use crate::server::{RouterState, constant_time_eq, is_authorized, resolve_query_cwd};
 use crate::web_assets;
+use crate::web_auth::{build_clear_cookie, build_session_cookie, render_unlock_page};
 use crate::web_partials::{
     render_dirs_partial, render_git_changes_panel, render_git_history_panel, render_host_panel,
 };
 use crate::web_schedules::{render_schedule_error, render_schedules_list};
 use crate::workspace::{collect_host_stats, git_status_summary, list_host_directories};
+
+#[derive(Debug, Deserialize)]
+struct AuthLoginForm {
+    token: String,
+}
 
 #[derive(Debug, Deserialize)]
 struct ScheduleFormInput {
@@ -39,6 +45,10 @@ struct ScheduleFormInput {
 /// Builds the Axum sub-router for fingerprinted static assets and HTMX Maud partials.
 pub(crate) fn routes() -> Router<RouterState> {
     Router::new()
+        .route("/auth/login", post(auth_login_handler))
+        .route("/acp/auth/login", post(auth_login_handler))
+        .route("/auth/logout", post(auth_logout_handler))
+        .route("/acp/auth/logout", post(auth_logout_handler))
         .route("/assets/{file}", get(static_asset_handler))
         .route("/acp/assets/{file}", get(static_asset_handler))
         .route("/partials/host", get(partial_host_handler))
@@ -105,6 +115,69 @@ fn now_unix_secs() -> i64 {
             .as_secs(),
     )
     .unwrap_or(0)
+}
+
+async fn auth_login_handler(
+    State(state): State<RouterState>,
+    uri: Uri,
+    headers: HeaderMap,
+    Form(form): Form<AuthLoginForm>,
+) -> impl IntoResponse {
+    let prefix = prefix_from_uri(&uri);
+    let redirect_target = if prefix.is_empty() { "/" } else { "/acp/ui" };
+    let Some(expected) = state.app.token.as_deref() else {
+        return (StatusCode::SEE_OTHER, [(header::LOCATION, redirect_target)]).into_response();
+    };
+    let provided = form.token.trim();
+    if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        let cookie = build_session_cookie(expected, &headers);
+        let mut resp = StatusCode::SEE_OTHER.into_response();
+        resp.headers_mut()
+            .insert(header::LOCATION, HeaderValue::from_static(redirect_target));
+        if let Ok(ck) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, ck);
+        }
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return resp;
+    }
+    let host_name = state
+        .app
+        .pairing
+        .as_ref()
+        .and_then(|p| p.name.as_deref())
+        .unwrap_or("Redstart");
+    (
+        StatusCode::UNAUTHORIZED,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        render_unlock_page(
+            host_name,
+            prefix,
+            Some("Invalid access token. Run `redstart-server pair` on your host to view or scan your token."),
+        ),
+    )
+        .into_response()
+}
+
+async fn auth_logout_handler(uri: Uri, headers: HeaderMap) -> impl IntoResponse {
+    let redirect_target = if prefix_from_uri(&uri).is_empty() {
+        "/"
+    } else {
+        "/acp/ui"
+    };
+    let cookie = build_clear_cookie(&headers);
+    let mut resp = StatusCode::SEE_OTHER.into_response();
+    resp.headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_static(redirect_target));
+    if let Ok(ck) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, ck);
+    }
+    resp
 }
 
 async fn static_asset_handler(AxumPath(file): AxumPath<String>) -> impl IntoResponse {

@@ -36,76 +36,6 @@ import uniffi.redstart_core.SessionInfo
 import uniffi.redstart_core.SlashCommandInfo
 import uniffi.redstart_core.parsePairingUri
 
-data class TurnStats(
-    val durationMs: Long? = null,
-    val thoughtTokens: Int = 0,
-    val outputTokens: Int = 0,
-    val toolCalls: Int = 0,
-    val exactDeltaTokens: Int? = null,
-    val stopReason: String? = null,
-)
-
-sealed interface TimelineItem {
-    val id: String
-
-    data class Chat(
-        override val id: String,
-        val sender: String,
-        val body: String,
-        val thought: String = "",
-        val thoughtDurationMs: Long? = null,
-        val stats: TurnStats? = null,
-        val imageCount: Int = 0,
-    ) : TimelineItem
-
-    data class Tool(
-        override val id: String,
-        val toolCallId: String,
-        val title: String,
-        val kind: String?,
-        val status: String,
-        val detail: String? = null,
-    ) : TimelineItem
-
-    data class Permission(
-        override val id: String,
-        val requestId: ULong,
-        val title: String,
-        val options: List<PermissionOption>,
-        val questions: List<uniffi.redstart_core.UserQuestionInfo> = emptyList(),
-        val resolvedLabel: String? = null,
-    ) : TimelineItem
-}
-
-data class ServerAgentInfo(
-    val id: String,
-    val label: String,
-    val command: String,
-    val wsPath: String,
-    val running: Boolean,
-)
-
-enum class SessionFilter {
-    RECENT,
-    PINNED,
-    ARCHIVED,
-    ALL,
-}
-
-data class HostProfile(
-    val name: String,
-    val url: String,
-    val cwd: String,
-    val token: String? = null,
-)
-
-data class PairingConfirmationRequest(
-    val url: String,
-    val name: String,
-    val cwd: String,
-    val token: String?,
-)
-
 data class RedstartUiState(
     val hostName: String = "Redstart",
     val url: String = "",
@@ -141,6 +71,7 @@ data class RedstartUiState(
     val composerDraft: String = "",
     val pendingImages: List<PendingImageAttachment> = emptyList(),
     val pendingResources: List<PromptResourceAttachment> = emptyList(),
+    val queuedPrompts: List<QueuedFollowUp> = emptyList(),
     val sharedDraftText: String? = null,
     val pendingQuickVoice: Boolean = false,
     val pendingPhoneUrl: String? = null,
@@ -219,20 +150,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var suppressErrorDialog = false
     private val replayLock = Any()
     private var isBufferingReplay = false
-    private data class SessionDraft(
-        val text: String,
-        val images: List<PendingImageAttachment>,
-        val resources: List<PromptResourceAttachment>,
-    )
-
-    private data class QueuedPrompt(
-        val text: String,
-        val audioClip: RecordedAudioClip?,
-    )
-
     @Volatile
     private var pendingPromptAfterConnect: QueuedPrompt? = null
 
+    private val promptQueueStore = PromptQueueStore()
+    @Volatile
+    private var nextPromptInterrupt = false
+    @Volatile
+    private var nextPromptAttachments: Pair<List<PendingImageAttachment>, List<PromptResourceAttachment>>? = null
     private val draftsBySession = java.util.concurrent.ConcurrentHashMap<String, SessionDraft>()
     private var replayItems = mutableListOf<TimelineItem>()
     private var replayPlanSteps: List<PlanStep> = emptyList()
@@ -1825,6 +1750,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 composerDraft = restoredDraft.text,
                 pendingImages = restoredDraft.images,
                 pendingResources = restoredDraft.resources,
+                queuedPrompts = promptQueueStore.forSession(savedForAgent),
             )
         }
         connect(
@@ -1941,6 +1867,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 composerDraft = nextDraft.text,
                 pendingImages = nextDraft.images,
                 pendingResources = nextDraft.resources,
+                queuedPrompts = promptQueueStore.forSession(session.id),
                 sessionsAwaitingAttention = it.sessionsAwaitingAttention - session.id,
             )
         }
@@ -2132,11 +2059,79 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun removeQueuedPrompt(id: String) {
+        val sid = _state.value.sessionId ?: return
+        val (_, remaining) = promptQueueStore.takeById(sid, id)
+        _state.update { it.copy(queuedPrompts = remaining) }
+    }
+
+    fun editQueuedPrompt(id: String) {
+        val sid = _state.value.sessionId ?: return
+        val (item, remaining) = promptQueueStore.takeById(sid, id)
+        if (item == null) return
+        _state.update { cur ->
+            val merged = if (cur.composerDraft.isBlank()) item.text else "${item.text}\n${cur.composerDraft}"
+            cur.copy(
+                composerDraft = merged,
+                pendingImages = cur.pendingImages + item.images,
+                pendingResources = cur.pendingResources + item.resources,
+                queuedPrompts = remaining,
+            )
+        }
+    }
+
+    fun sendQueuedPromptNow(id: String) {
+        val sid = _state.value.sessionId ?: return
+        val (item, remaining) = promptQueueStore.takeById(sid, id)
+        _state.update { it.copy(queuedPrompts = remaining) }
+        if (item != null) {
+            nextPromptAttachments = item.images to item.resources
+            nextPromptInterrupt = true
+            sendPrompt(item.text, item.audioClip)
+        }
+    }
+
+    private fun drainNextQueuedPrompt(sessionId: String) {
+        if (_state.value.sessionId != sessionId || _state.value.isGenerating) return
+        val (next, remaining) = promptQueueStore.popNext(sessionId)
+        _state.update { it.copy(queuedPrompts = remaining) }
+        if (next != null) {
+            nextPromptAttachments = next.images to next.resources
+            nextPromptInterrupt = false
+            sendPrompt(next.text, next.audioClip)
+        }
+    }
+
+    private fun tryEnqueueActivePrompt(
+        trimmed: String,
+        imagesToSend: List<PendingImageAttachment>,
+        resourcesToSend: List<PromptResourceAttachment>,
+        audioClip: RecordedAudioClip?,
+        interrupt: Boolean,
+    ): Boolean {
+        val s = _state.value
+        if (interrupt || !s.isGenerating || !s.isConnected || s.sessionId == null) return false
+        val nextQueue = promptQueueStore.enqueue(s.sessionId, trimmed, imagesToSend, resourcesToSend, audioClip)
+        draftsBySession.remove(s.sessionId)
+        _state.update {
+            it.copy(
+                composerDraft = "",
+                pendingImages = emptyList(),
+                pendingResources = emptyList(),
+                queuedPrompts = nextQueue,
+            )
+        }
+        return true
+    }
+
     fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null) {
+        val interrupt = nextPromptInterrupt.also { nextPromptInterrupt = false }
+        val overrideAttachments = nextPromptAttachments.also { nextPromptAttachments = null }
         val trimmed = text.trim()
-        val imagesToSend = _state.value.pendingImages
-        val resourcesToSend = _state.value.pendingResources
+        val imagesToSend = overrideAttachments?.first ?: _state.value.pendingImages
+        val resourcesToSend = overrideAttachments?.second ?: _state.value.pendingResources
         if (trimmed.isEmpty() && imagesToSend.isEmpty() && resourcesToSend.isEmpty() && audioClip == null) return
+        if (tryEnqueueActivePrompt(trimmed, imagesToSend, resourcesToSend, audioClip, interrupt)) return
 
         val currentState = _state.value
         val activeClient = client
@@ -2161,7 +2156,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
         val sessionId = currentState.sessionId
 
-        val wasGenerating = _state.value.isGenerating
+        val wasGenerating = interrupt && _state.value.isGenerating
         val prevPromptJob = activePromptJob
         val myTurnGen = turnGeneration.incrementAndGet()
 
@@ -2369,6 +2364,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                 }
+            if (succeeded && _state.value.sessionId == sessionId) {
+                drainNextQueuedPrompt(sessionId)
+            }
         }
     }
 

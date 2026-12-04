@@ -243,7 +243,9 @@ async function syncActiveTurns() {
       if (match) {
         setLiveActivity(match.label || 'Working…');
       } else if (!state.localPromptSessions.has(state.sessionId)) {
+        const wasGen = state.isGenerating;
         setLiveActivity(null);
+        if (wasGen && typeof drainPromptQueue === 'function') drainPromptQueue(state.sessionId);
       }
     }
     scheduleActiveTurnsPoll();
@@ -271,6 +273,7 @@ function restoreDraft(sessionId) {
   state.pendingFiles = draft && Array.isArray(draft.files) ? draft.files.slice() : [];
   renderPendingAttachments();
   renderSlashPopup();
+  if (typeof renderPromptQueue === 'function') renderPromptQueue();
 }
 
 function saveSessionCache() {

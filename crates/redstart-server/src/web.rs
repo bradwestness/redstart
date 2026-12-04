@@ -175,6 +175,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 div class="rs-config-chips" id="rs-config-chips" {}
                                 span class="rs-usage-pill rs-mono" id="rs-usage-pill" hidden {}
                             }
+                            div class="rs-queue-tray" id="rs-queue-tray" hidden {}
                             div class="rs-pending-row" id="rs-pending-row" hidden {}
                             form class="rs-composer-row" id="rs-composer-form" {
                                 label class="rs-attach-btn" title="Attach image or file (or drop anywhere)" aria-label="Attach image or file" {

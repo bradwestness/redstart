@@ -11,6 +11,7 @@ use redstart_server::pairing::{
 use redstart_server::probe::probe_agent_spec;
 use redstart_server::registry::{AgentRegistry, AgentSpec, discover_local_agents};
 use redstart_server::server::{AppState, build_router};
+use redstart_server::setup::{read_saved_env_value, run_setup};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -20,6 +21,7 @@ async fn main() -> Result<()> {
     let config = ServerConfig::parse();
 
     match config.subcommand {
+        Some(ServerCommand::Setup(setup_args)) => return run_setup(&setup_args),
         Some(ServerCommand::Pair(pair_args)) => return run_pair(pair_args),
         Some(ServerCommand::Discover) => {
             run_discover(config.cwd.as_ref());
@@ -107,29 +109,36 @@ fn build_agent_specs(
 ) -> Vec<AgentSpec> {
     let mut specs = Vec::new();
 
-    // Primary agent from --command / trailing args
-    let raw_bin = std::path::Path::new(&config.command)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("agent")
-        .to_ascii_lowercase();
-    let (primary_id, primary_label) = match raw_bin.as_str() {
-        "agy" => ("agy".to_owned(), "Antigravity".to_owned()),
-        "qwen" => ("qwen".to_owned(), "Qwen Code".to_owned()),
-        "claude-code-acp" => ("claude".to_owned(), "Claude Code".to_owned()),
-        "codex-acp" => ("codex".to_owned(), "Codex".to_owned()),
-        "gemini" => ("gemini".to_owned(), "Gemini CLI".to_owned()),
-        "opencode" => ("opencode".to_owned(), "OpenCode".to_owned()),
-        "goose" => ("goose".to_owned(), "Goose".to_owned()),
-        other => (other.to_owned(), other.to_owned()),
-    };
-    specs.push(AgentSpec {
-        id: primary_id,
-        label: primary_label,
-        command: config.command.clone(),
-        args: effective_args.to_vec(),
-        cwd: config.cwd.clone(),
-    });
+    // Primary agent from explicit --command / trailing args (when provided).
+    if let Some(cmd) = config
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let raw_bin = std::path::Path::new(cmd)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("agent")
+            .to_ascii_lowercase();
+        let (primary_id, primary_label) = match raw_bin.as_str() {
+            "agy" => ("agy".to_owned(), "Antigravity".to_owned()),
+            "qwen" => ("qwen".to_owned(), "Qwen Code".to_owned()),
+            "claude-code-acp" => ("claude".to_owned(), "Claude Code".to_owned()),
+            "codex-acp" => ("codex".to_owned(), "Codex".to_owned()),
+            "gemini" => ("gemini".to_owned(), "Gemini CLI".to_owned()),
+            "opencode" => ("opencode".to_owned(), "OpenCode".to_owned()),
+            "goose" => ("goose".to_owned(), "Goose".to_owned()),
+            other => (other.to_owned(), other.to_owned()),
+        };
+        specs.push(AgentSpec {
+            id: primary_id,
+            label: primary_label,
+            command: cmd.to_owned(),
+            args: effective_args.to_vec(),
+            cwd: config.cwd.clone(),
+        });
+    }
 
     // Explicit --agent specs
     for raw in &config.agents {
@@ -149,6 +158,17 @@ fn build_agent_specs(
                 specs.push(discovered);
             }
         }
+    }
+
+    // Fallback when no --command was given and no ACP CLI was discovered on PATH yet.
+    if specs.is_empty() {
+        specs.push(AgentSpec {
+            id: "agy".to_owned(),
+            label: "Antigravity".to_owned(),
+            command: "agy".to_owned(),
+            args: vec!["acp".to_owned()],
+            cwd: config.cwd.clone(),
+        });
     }
 
     specs
@@ -229,7 +249,14 @@ async fn run_probe(args: &ProbeArgs, cwd: Option<&std::path::PathBuf>) -> Result
 }
 
 fn run_pair(args: PairArgs) -> Result<()> {
-    let pairing = resolve_pairing_uri(args.url, args.name, args.cwd, args.token, &args.path);
+    let url = args
+        .url
+        .or_else(|| read_saved_env_value("REDSTART_PUBLIC_URL"));
+    let cwd = args.cwd.or_else(|| read_saved_env_value("REDSTART_CWD"));
+    let token = args
+        .token
+        .or_else(|| read_saved_env_value("REDSTART_TOKEN"));
+    let pairing = resolve_pairing_uri(url, args.name, cwd, token.clone(), &args.path);
     let uri = pairing.to_uri_string();
 
     if let Some(svg_path) = args.svg {
@@ -246,6 +273,14 @@ fn run_pair(args: PairArgs) -> Result<()> {
     println!("Endpoint    : {}", pairing.url);
     if let Some(cwd) = &pairing.cwd {
         println!("Workspace   : {cwd}");
+    }
+    if let Some(tok) = token {
+        let web_url = pairing
+            .url
+            .replacen("wss://", "https://", 1)
+            .replacen("ws://", "http://", 1);
+        let base_web = web_url.strip_suffix("/acp").unwrap_or(&web_url);
+        println!("Web Unlock  : {base_web}/?token={tok}");
     }
     Ok(())
 }

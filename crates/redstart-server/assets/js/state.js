@@ -26,6 +26,7 @@ const state = {
   activityLabel: null,
   pendingImages: [],
   pendingFiles: [],
+  promptQueues: new Map(),
   drafts: new Map(),
   expandedDetails: new Set(),
   isPinnedToBottom: true,

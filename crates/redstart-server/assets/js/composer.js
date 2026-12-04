@@ -62,15 +62,38 @@ $('rs-composer-form').onsubmit = async (e) => {
   const input = $('rs-prompt-input');
   const text = input.value.trim();
   if (!text && !state.pendingImages.length && !state.pendingFiles.length) return;
+  const images = state.pendingImages.slice();
+  const files = state.pendingFiles.slice();
+  const activeTurn = state.sessionId && (state.isGenerating || state.activeTurns.has(state.sessionId));
+  if (activeTurn) {
+    enqueuePrompt(state.sessionId, { text, images, files });
+    input.value = '';
+    state.pendingImages = [];
+    state.pendingFiles = [];
+    state.drafts.delete(state.sessionId);
+    renderPendingAttachments();
+    if (typeof renderSlashPopup === 'function') renderSlashPopup();
+    return;
+  }
+  input.value = '';
+  state.pendingImages = [];
+  state.pendingFiles = [];
+  state.drafts.delete(state.sessionId);
+  renderPendingAttachments();
+  await dispatchPrompt({ text, images, files, interrupt: false });
+};
+
+async function dispatchPrompt({ text, images = [], files = [], interrupt = false }) {
+  const input = $('rs-prompt-input');
   const ready = await ensureSessionConnectedForSend();
   if (!ready || !state.sessionId) return;
-  if (state.isGenerating && state.ws) {
+  if (interrupt && state.isGenerating && state.ws) {
     state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: state.sessionId } }));
   }
-  const blocks = state.pendingImages.map((img) => ({ type: 'image', mimeType: img.mimeType, data: img.data }));
+  const blocks = images.map((img) => ({ type: 'image', mimeType: img.mimeType, data: img.data }));
   const fileLabels = [];
   const uploadedNotes = [];
-  for (const f of state.pendingFiles) {
+  for (const f of files) {
     if (f.uploading || f.error) continue;
     fileLabels.push(f.name);
     if (f.kind === 'audio') {
@@ -92,22 +115,17 @@ $('rs-composer-form').onsubmit = async (e) => {
   if (combinedText) blocks.push({ type: 'text', text: combinedText });
   const displayFallback = fileLabels.length
     ? `[Attached ${fileLabels.join(', ')}]`
-    : (state.pendingImages.length === 1 ? '[Image attached]' : `[${state.pendingImages.length} images attached]`);
+    : (images.length === 1 ? '[Image attached]' : `[${images.length} images attached]`);
   const displayText = text
     ? (fileLabels.length ? `${text}\n[Attached: ${fileLabels.join(', ')}]` : text)
     : displayFallback;
-  const pendingImagesSnapshot = state.pendingImages.slice();
-  const pendingFilesSnapshot = state.pendingFiles.slice();
+  const pendingImagesSnapshot = images.slice();
+  const pendingFilesSnapshot = files.slice();
   const optimisticUserItem = { type: 'user', body: displayText };
   state.items.push(optimisticUserItem);
-  input.value = '';
-  state.pendingImages = [];
-  state.pendingFiles = [];
-  state.drafts.delete(state.sessionId);
   state.isPinnedToBottom = true;
   state.unseenUpdates = 0;
   updateJumpLatestBtn();
-  renderPendingAttachments();
   const isTransientPromptBusyError = (rawMsg) => {
     const low = String(rawMsg || '').toLowerCase();
     return low.includes('being cancelled')
@@ -191,12 +209,15 @@ $('rs-composer-form').onsubmit = async (e) => {
     }
     if (state.sessionId === promptSessionId) {
       ttsFlush();
-      if (!switchedAway) setLiveActivity(null);
+      if (!switchedAway) {
+        setLiveActivity(null);
+        drainPromptQueue(promptSessionId);
+      }
     }
     refreshSessions();
     refreshInspector();
   }
-};
+}
 
 
 let promptShiftHeld = false;

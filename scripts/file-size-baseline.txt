@@ -1,7 +1,7 @@
 # Ratcheting file-size baseline for legacy files > 500 lines.
 # Format: <max_lines> <repo-relative-path>
 # New files MUST be <= 500 lines; these legacy caps may only go DOWN, never up.
-2310 android/app/src/main/java/cc/westness/redstart/MainActivity.kt
+2250 android/app/src/main/java/cc/westness/redstart/MainActivity.kt
 1104 android/app/src/main/java/cc/westness/redstart/MarkdownText.kt
 1417 android/app/src/main/java/cc/westness/redstart/MessageCards.kt
 3012 android/app/src/main/java/cc/westness/redstart/RedstartViewModel.kt
@@ -20,5 +20,5 @@
 1242 crates/redstart-server/src/mcp.rs
 542 crates/redstart-server/src/registry.rs
 655 crates/redstart-server/src/scheduler.rs
-1690 crates/redstart-server/src/server.rs
+1675 crates/redstart-server/src/server.rs
 1118 crates/redstart-server/src/workspace.rs

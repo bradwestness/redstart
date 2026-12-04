@@ -692,3 +692,26 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   color: #fff !important; font-weight: 600; padding: 0.4rem 0.95rem !important;
 }
 .rs-sched-save-btn:hover { filter: brightness(1.08); }
+.rs-queue-tray {
+  border: 1px solid var(--rs-border); border-radius: 0.65rem; background: var(--rs-bg);
+  padding: 0.45rem 0.65rem; display: flex; flex-direction: column; gap: 0.35rem;
+}
+.rs-queue-tray[hidden] { display: none !important; }
+.rs-queue-hdr { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+.rs-queue-title {
+  font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--rs-accent);
+}
+.rs-queue-row {
+  display: flex; align-items: center; gap: 0.45rem; padding: 0.3rem 0.45rem;
+  border-radius: 0.45rem; background: var(--rs-surface); border: 1px solid var(--rs-border);
+  min-width: 0;
+}
+.rs-queue-preview {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 0.8rem;
+}
+.rs-queue-attach {
+  font-size: 0.7rem; font-family: ui-monospace, monospace; color: var(--rs-accent); flex-shrink: 0;
+}
+.rs-queue-actions { display: flex; align-items: center; gap: 0.28rem; flex-shrink: 0; }
