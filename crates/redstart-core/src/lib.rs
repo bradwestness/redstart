@@ -191,7 +191,7 @@ pub struct PermissionOption {
 }
 
 /// High-level connection lifecycle state for UI binding.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum ConnectionState {
     Disconnected,
     Connecting,
@@ -200,7 +200,7 @@ pub enum ConnectionState {
 }
 
 /// Streaming events pushed from Rust into the Android Compose layer.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum RedstartEvent {
     ConnectionChanged {
         state: ConnectionState,
@@ -246,6 +246,8 @@ pub enum RedstartEvent {
     UsageUpdated {
         used_tokens: u64,
         max_tokens: u64,
+        cost_amount: Option<f64>,
+        cost_currency: Option<String>,
     },
     SessionInfoUpdated {
         session_id: String,
@@ -963,6 +965,8 @@ impl RedstartClient {
                 RedstartEvent::UsageUpdated {
                     used_tokens: usage.used_tokens,
                     max_tokens: usage.max_tokens,
+                    cost_amount: usage.cost_amount,
+                    cost_currency: usage.cost_currency,
                 },
             );
         }

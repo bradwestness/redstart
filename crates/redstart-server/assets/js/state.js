@@ -12,6 +12,7 @@ const state = {
   searchQuery: '',
   sessionId: null,
   configOptions: [],
+  usage: null,
   items: [],
   replayBuffer: null,
   replayPlanSteps: null,
@@ -130,6 +131,22 @@ function wsUrlForAgent(agentId) {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const path = agentId ? `${basePrefix}/acp/${encodeURIComponent(agentId)}` : `${basePrefix}/acp`;
   return withToken(`${proto}//${window.location.host}${path}`);
+}
+
+function rejectPendingRpcs(reason) {
+  for (const [, pending] of state.pendingRpc.entries()) {
+    pending.reject(new Error(reason));
+  }
+  state.pendingRpc.clear();
+}
+
+function canonicalAgentBrand(agentId) {
+  const raw = String(agentId || '').trim().toLowerCase();
+  return ['qwen', 'claude', 'codex', 'gemini', 'opencode', 'goose'].find((b) => raw.includes(b)) || 'agy';
+}
+
+function applyAgentAccentTheme(agentId) {
+  document.documentElement.setAttribute('data-agent', canonicalAgentBrand(agentId));
 }
 
 function rpcCall(method, params) {

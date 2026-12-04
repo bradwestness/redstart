@@ -29,6 +29,8 @@ data class RedstartUiState(
     val configOptions: List<ConfigOptionInfo> = emptyList(),
     val usedTokens: ULong? = null,
     val maxTokens: ULong? = null,
+    val sessionCostAmount: Double? = null,
+    val sessionCostCurrency: String? = null,
     val sessionId: String? = null,
     val sessions: List<SessionInfo> = emptyList(),
     val pinnedSessionIds: Set<String> = emptySet(),
@@ -87,4 +89,11 @@ data class RedstartUiState(
     val schedules: List<ScheduledTaskUi> = emptyList(),
     val scheduleError: String? = null,
     val workspaceLoading: Boolean = false,
-)
+) {
+    fun clearUsage(): RedstartUiState = copy(
+        usedTokens = null,
+        maxTokens = null,
+        sessionCostAmount = null,
+        sessionCostCurrency = null,
+    )
+}

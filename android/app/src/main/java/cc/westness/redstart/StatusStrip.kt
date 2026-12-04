@@ -86,6 +86,8 @@ fun TuiStatusStrip(
     maxTokens: ULong?,
     onSelectConfig: (ConfigOptionInfo) -> Unit,
     modifier: Modifier = Modifier,
+    sessionCostAmount: Double? = null,
+    sessionCostCurrency: String? = null,
     gitBranchLabel: String? = null,
     onOpenWorkspace: (() -> Unit)? = null,
     planBadgeLabel: String? = null,
@@ -144,130 +146,178 @@ fun TuiStatusStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (planBadgeLabel != null && onTogglePlan != null) {
-                val accentColor = if (planAllDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary
-                Surface(
-                    color = if (planVisible) accentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(
-                        1.dp,
-                        if (planVisible || planAllDone) accentColor.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
-                    ),
-                    modifier = Modifier.clickable(onClick = onTogglePlan),
-                ) {
-                    val contentColor = if (planVisible || planAllDone) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (planAllDone) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = null,
-                                tint = contentColor,
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                        Text(
-                            text = planBadgeLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = contentColor,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                PlanStatusChip(
+                    label = planBadgeLabel,
+                    planVisible = planVisible,
+                    planAllDone = planAllDone,
+                    onClick = onTogglePlan,
+                )
             }
             if (gitBranchLabel != null && onOpenWorkspace != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
-                    modifier = Modifier.clickable(onClick = onOpenWorkspace),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.CallSplit,
-                            contentDescription = "Open workspace",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = gitBranchLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                BranchStatusChip(label = gitBranchLabel, onClick = onOpenWorkspace)
             }
             configOptions.forEach { opt ->
-                val currentLabel = opt.options
-                    .firstOrNull { it.value == opt.currentValue }
-                    ?.name ?: opt.currentValue
-                val chipLabel = formatConfigChipLabel(opt.name, currentLabel)
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
-                    modifier = Modifier.clickable(enabled = opt.options.size > 1) {
-                        onSelectConfig(opt)
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(
-                            start = 8.dp,
-                            end = if (opt.options.size > 1) 4.dp else 8.dp,
-                            top = 4.dp,
-                            bottom = 4.dp,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = chipLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (opt.options.size > 1) {
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-                }
+                ConfigOptionChip(opt = opt, onSelect = { onSelectConfig(opt) })
             }
-
             if (usedTokens != null) {
-                val label = formatUsage(usedTokens, maxTokens)
-                val highUsage = maxTokens != null && maxTokens > 0u &&
-                    (usedTokens.toDouble() / maxTokens.toDouble()) >= 0.75
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(
-                        1.dp,
-                        if (highUsage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = if (highUsage) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
+                UsageStatusChip(
+                    usedTokens = usedTokens,
+                    maxTokens = maxTokens,
+                    costAmount = sessionCostAmount,
+                    costCurrency = sessionCostCurrency,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun PlanStatusChip(
+    label: String,
+    planVisible: Boolean,
+    planAllDone: Boolean,
+    onClick: () -> Unit,
+) {
+    val accentColor = if (planAllDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary
+    val contentColor = if (planVisible || planAllDone) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        color = if (planVisible) accentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(
+            1.dp,
+            if (planVisible || planAllDone) accentColor.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
+        ),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (planAllDone) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BranchStatusChip(
+    label: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.CallSplit,
+                contentDescription = "Open workspace",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConfigOptionChip(
+    opt: ConfigOptionInfo,
+    onSelect: () -> Unit,
+) {
+    val currentLabel = opt.options.firstOrNull { it.value == opt.currentValue }?.name ?: opt.currentValue
+    val chipLabel = formatConfigChipLabel(opt.name, currentLabel)
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+        modifier = Modifier.clickable(enabled = opt.options.size > 1, onClick = onSelect),
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                start = 8.dp,
+                end = if (opt.options.size > 1) 4.dp else 8.dp,
+                top = 4.dp,
+                bottom = 4.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = chipLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (opt.options.size > 1) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageStatusChip(
+    usedTokens: ULong,
+    maxTokens: ULong?,
+    costAmount: Double?,
+    costCurrency: String?,
+) {
+    val label = formatUsage(usedTokens, maxTokens, costAmount, costCurrency)
+    val pct = if (maxTokens != null && maxTokens > 0u) {
+        ((usedTokens.toDouble() / maxTokens.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+    } else {
+        0
+    }
+    val usageTint = when {
+        pct >= 95 -> Color(0xFFF87171)
+        pct >= 90 -> Color(0xFFFB923C)
+        pct >= 75 -> Color(0xFFF59E0B)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val usageBorder = if (pct >= 75) usageTint.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, usageBorder),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = usageTint,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
 }
 
@@ -1379,16 +1429,26 @@ private fun formatConfigChipLabel(optionName: String, currentValue: String): Str
     }
 }
 
-private fun formatUsage(used: ULong, max: ULong?): String {
+internal fun formatUsage(
+    used: ULong,
+    max: ULong?,
+    costAmount: Double? = null,
+    costCurrency: String? = null,
+): String {
     fun shortNum(v: ULong): String = when {
         v >= 1_000_000u -> String.format("%.1fM", v.toDouble() / 1_000_000.0)
         v >= 1_000u -> "${v / 1_000u}k"
         else -> v.toString()
     }
+    val costSuffix = costAmount?.takeIf { it.isFinite() && it >= 0.0 }?.let { amt ->
+        val cur = (costCurrency?.takeIf { it.isNotBlank() } ?: "USD").uppercase()
+        val formatted = if (amt >= 0.01) String.format("%.2f", amt) else String.format("%.4f", amt)
+        if (cur == "USD") " · \$$formatted" else " · $formatted $cur"
+    }.orEmpty()
     return if (max != null && max > 0u) {
-        val pct = ((used.toDouble() / max.toDouble()) * 100.0).toInt().coerceIn(0, 100)
-        "${shortNum(used)}/${shortNum(max)} ($pct%)"
+        val remaining = if (max > used) max - used else 0u
+        "${shortNum(used)}/${shortNum(max)} · ${shortNum(remaining)} left$costSuffix"
     } else {
-        "${shortNum(used)} tok"
+        "${shortNum(used)} tok$costSuffix"
     }
 }

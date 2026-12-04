@@ -523,14 +523,18 @@ async fn supervise_agent(
     indexer_tx: IndexerSlot,
 ) {
     let terminal_mgr = TerminalManager::default();
+    let mut is_restart = false;
     loop {
         if is_shutdown(&shutdown_rx) {
             break;
         }
 
-        drain_stale_stdin(&stdin_rx).await;
-        init_cache.reset();
-        let _ = active_turns.reset();
+        if is_restart {
+            drain_stale_stdin(&stdin_rx).await;
+            init_cache.reset();
+            let _ = active_turns.reset();
+        }
+        is_restart = true;
 
         match run_once(
             &command,
@@ -937,5 +941,20 @@ mod tests {
         tracker
             .observe_stdout_line(r#"{"jsonrpc":"2.0","id":10,"result":{"stopReason":"end_turn"}}"#);
         assert!(tracker.try_handle_active_session_load(load_req).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn initial_spawn_preserves_immediate_stdin_line() {
+        let handle = AgentHandle::spawn("cat".to_owned(), Vec::new(), None);
+        let mut rx = handle.subscribe();
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        handle.send_line(line.to_owned()).await.expect("send_line");
+        let frame = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("initial line must not be drained on first spawn")
+            .expect("broadcast frame");
+        assert_eq!(frame.line, line);
+        handle.shutdown();
     }
 }

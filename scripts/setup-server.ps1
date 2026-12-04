@@ -3,9 +3,13 @@
 .SYNOPSIS
   Interactive Redstart server bootstrap script for Windows (user-level, no Administrator required).
 .DESCRIPTION
+  Works both inside a local git clone AND standalone via:
+    irm https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.ps1 | iex
+
   - Offers to install Rust into user space (%USERPROFILE%\.cargo) via rustup-init.exe (no UAC)
     with a fallback to `winget --scope user`
-  - Builds & installs `redstart-server.exe` into user space if missing, outdated, or with -Rebuild
+  - Builds & installs `redstart-server.exe` into user space (from this clone if present, or
+    directly from GitHub via `cargo install --git ...` with zero leftover repo clone on disk)
   - Runs `redstart-server.exe setup` (agent discovery, 256-bit token, Tailscale HTTPS,
     least-privilege Windows logon task / Startup folder fallback, and QR pairing)
 #>
@@ -14,6 +18,8 @@ param(
     [switch]$Rebuild,
     [switch]$NonInteractive,
     [switch]$Help,
+    [string]$RepoUrl = "https://github.com/bradwestness/redstart.git",
+    [string]$Branch = "main",
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$SetupArgs
 )
@@ -22,13 +28,19 @@ $ErrorActionPreference = "Stop"
 
 function Show-Usage {
     Write-Host @"
-Usage: .\scripts\setup-server.ps1 [OPTIONS] [SETUP_ARGS...]
+Usage:
+  irm https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.ps1 | iex
+  .\scripts\setup-server.ps1 [OPTIONS] [SETUP_ARGS...]
 
 Installs everything at the user level (%USERPROFILE%\.cargo, %APPDATA%\redstart,
 LeastPrivilege Task Scheduler / Startup fallback) — no Administrator elevation required.
+When run outside a Redstart git clone, installs directly from GitHub via `cargo install --git`
+and leaves no temporary repository checkout behind.
 
 Bootstrap options:
   -Rebuild / --rebuild                Force rebuilding and reinstalling redstart-server
+  -RepoUrl <URL>                      Git repository URL for standalone installs
+  -Branch <NAME>                      Git branch/ref for standalone installs (default: main)
   -NonInteractive / --non-interactive Accept recommended defaults without prompts
   -Help / -h / --help                 Show this help message
 
@@ -40,12 +52,23 @@ Any additional flags (e.g. --port, --https-port, --cwd, --no-tailscale, --no-ser
 
 $filteredArgs = @()
 if ($SetupArgs) {
-    foreach ($arg in $SetupArgs) {
+    for ($i = 0; $i -lt $SetupArgs.Count; $i++) {
+        $arg = $SetupArgs[$i]
         switch ($arg) {
             "-h"                { $Help = $true }
             "--help"            { $Help = $true }
             "--rebuild"         { $Rebuild = $true }
             "--non-interactive" { $NonInteractive = $true }
+            "--repo" {
+                if ($i + 1 -ge $SetupArgs.Count) { Write-Error "--repo requires a URL."; exit 1 }
+                $i++
+                $RepoUrl = $SetupArgs[$i]
+            }
+            "--branch" {
+                if ($i + 1 -ge $SetupArgs.Count) { Write-Error "--branch requires a branch/ref."; exit 1 }
+                $i++
+                $Branch = $SetupArgs[$i]
+            }
             default             { $filteredArgs += $arg }
         }
     }
@@ -61,7 +84,21 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
     Write-Host "Note: Administrator elevation is not required; Redstart installs strictly at the user level." -ForegroundColor Yellow
 }
 
-$RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+# Detect whether we are executing from inside a local Redstart repo checkout (handles empty $PSScriptRoot under `iex`).
+$RootDir = $null
+if ($PSScriptRoot) {
+    $candidate = Resolve-Path (Join-Path $PSScriptRoot "..") -ErrorAction SilentlyContinue
+    if ($candidate -and (Test-Path (Join-Path $candidate.Path "crates\redstart-server\Cargo.toml"))) {
+        $RootDir = $candidate.Path
+    }
+}
+if (-not $RootDir) {
+    $cwdPath = (Get-Location).Path
+    if (Test-Path (Join-Path $cwdPath "crates\redstart-server\Cargo.toml")) {
+        $RootDir = $cwdPath
+    }
+}
+
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
 $RustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
 $env:CARGO_HOME = $CargoHome
@@ -143,6 +180,7 @@ function Ensure-Rust {
 }
 
 function Get-WorkspaceVersion {
+    if (-not $RootDir) { return $null }
     $cargoToml = Join-Path $RootDir "Cargo.toml"
     if (Test-Path $cargoToml) {
         $match = Select-String -Path $cargoToml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
@@ -188,9 +226,15 @@ function Test-NeedsBuild {
 
 if (Test-NeedsBuild) {
     Ensure-Rust
-    $cratePath = Join-Path $RootDir "crates\redstart-server"
-    Write-Host "Building and installing redstart-server (user-level into $CargoBin)..."
-    & cargo.exe install --root $CargoHome --path $cratePath --locked --force
+    if ($RootDir) {
+        $cratePath = Join-Path $RootDir "crates\redstart-server"
+        Write-Host "Building and installing redstart-server from local checkout ($RootDir) into $CargoBin..."
+        & cargo.exe install --root $CargoHome --path $cratePath --locked --force
+    } else {
+        Write-Host "Building and installing redstart-server from $RepoUrl ($Branch) into $CargoBin..."
+        Write-Host "(Cargo manages a temporary build checkout automatically — no local repo clone will be left behind.)"
+        & cargo.exe install --root $CargoHome --git $RepoUrl --branch $Branch --locked --force redstart-server
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Error "cargo install failed (exit code $LASTEXITCODE)."
         exit $LASTEXITCODE

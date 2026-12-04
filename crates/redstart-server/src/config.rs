@@ -87,6 +87,10 @@ pub struct ProbeArgs {
     /// Per-RPC timeout in seconds.
     #[arg(long, default_value_t = 15)]
     pub timeout_secs: u64,
+
+    /// Output structured JSON reports instead of human-readable text.
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
 }
 
 /// Arguments for `redstart-server pair`.

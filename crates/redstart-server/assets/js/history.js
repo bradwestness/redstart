@@ -280,6 +280,7 @@ async function selectSession(rawSession, persist = true) {
   state.replayBuffer = [];
   state.replayPlanSteps = null;
   state.replayConfigOptions = null;
+  state.replayUsage = null;
   state.planVisibleOverride = null;
   state.expandedDetails.clear();
   state.expandedTopLevelDetails.clear();
@@ -295,6 +296,8 @@ async function selectSession(rawSession, persist = true) {
   if (cached) {
     state.items = cached.items.map((it) => ({ ...it }));
     state.planSteps = cached.planSteps.map((st) => ({ ...st }));
+    state.usage = cached.usage ? { ...cached.usage } : null;
+    if (typeof renderUsagePill === 'function') renderUsagePill();
     state.isPinnedToBottom = cached.isPinnedToBottom;
     if (Array.isArray(cached.expandedDetails)) {
       cached.expandedDetails.forEach((k) => state.expandedDetails.add(k));
@@ -315,6 +318,8 @@ async function selectSession(rawSession, persist = true) {
   } else {
     state.items = [];
     state.planSteps = [];
+    state.usage = null;
+    if (typeof renderUsagePill === 'function') renderUsagePill();
     state.isPinnedToBottom = true;
     renderPlanBar();
     if (tl) {
@@ -376,6 +381,11 @@ async function selectSession(rawSession, persist = true) {
     }
   }
   state.planSteps = reconcilePlanSteps(replayedPlan, persistedPlan, Boolean(activeTurn));
+  if (state.replayUsage) {
+    state.usage = state.replayUsage;
+    state.replayUsage = null;
+  }
+  if (typeof renderUsagePill === 'function') renderUsagePill();
   if (tl) tl.classList.remove('is-loading');
   if (activeTurn) {
     setSessionActiveTurn(s.sessionId, activeTurn.label || 'Working…', state.activeAgentId);
@@ -410,7 +420,10 @@ async function startNewSession(targetCwd) {
   state.sessionId = newId;
   state.items = [];
   state.planSteps = [];
+  state.usage = null;
+  state.replayUsage = null;
   state.planVisibleOverride = null;
+  if (typeof renderUsagePill === 'function') renderUsagePill();
   state.expandedDetails.clear();
   state.expandedTopLevelDetails.clear();
   state.isPinnedToBottom = true;

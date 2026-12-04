@@ -398,6 +398,9 @@ html, body {
 .rs-status-strip::-webkit-scrollbar { display: none; }
 .rs-activity-pill { display: inline-flex; align-items: center; gap: 0.38rem; font-size: 0.75rem; padding: 0.15rem 0.55rem; border-radius: 999px; background: rgba(var(--rs-accent-rgb), 0.18); color: var(--rs-accent); font-weight: 500; flex-shrink: 0; white-space: nowrap; }
 .rs-branch-pill, .rs-usage-pill { font-size: 0.74rem; padding: 0.15rem 0.45rem; border-radius: 0.4rem; border: 1px solid var(--rs-border); color: var(--rs-muted); flex-shrink: 0; white-space: nowrap; }
+.rs-usage-pill.usage-warn { color: #f59e0b; border-color: rgba(245, 158, 11, 0.55); }
+.rs-usage-pill.usage-high { color: #fb923c; border-color: rgba(251, 146, 60, 0.6); }
+.rs-usage-pill.usage-crit { color: #f87171; border-color: rgba(248, 113, 113, 0.65); }
 .rs-config-chips { display: flex; gap: 0.35rem; flex-wrap: nowrap; flex-shrink: 0; }
 .rs-config-chips select { margin: 0; padding: 0.2rem 1.8rem 0.2rem 0.5rem; font-size: 0.76rem; height: auto; width: auto; flex-shrink: 0; }
 .rs-composer-row { display: flex; align-items: stretch; gap: 0.5rem; margin: 0; }

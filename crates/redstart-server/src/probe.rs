@@ -3,31 +3,37 @@ use std::path::Path;
 use std::time::Duration;
 
 use redstart_protocol::{
-    build_initialize_request, build_list_sessions_request, build_new_session_request,
+    ContextUsage, build_initialize_request, build_list_sessions_request, build_new_session_request,
     build_prompt_request, format_rpc_error, parse_agent_capabilities, parse_agent_info,
     parse_available_commands, parse_config_options, parse_context_usage, parse_permission_request,
     parse_plan_update, parse_session_info_update, parse_session_list, parse_session_text_delta,
     parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::agent::AgentHandle;
 use crate::registry::AgentSpec;
 
 /// Compatibility probe outcome for a single ACP agent CLI.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ProbeReport {
     pub agent_id: String,
     pub label: String,
     pub command: String,
+    pub passed: bool,
     pub initialized: bool,
     pub agent_info: Option<String>,
     pub load_session: bool,
     pub list_sessions_ok: Option<usize>,
     pub new_session_ok: bool,
     pub config_option_count: usize,
+    pub commands_count: usize,
+    pub usage: Option<ContextUsage>,
     pub prompt_ok: Option<bool>,
     pub unknown_updates: Vec<String>,
+    pub meta_keys: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -38,6 +44,40 @@ impl ProbeReport {
             && self.new_session_ok
             && self.prompt_ok != Some(false)
             && self.errors.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct ProbeObservations {
+    unknown_updates: BTreeSet<String>,
+    meta_keys: BTreeSet<String>,
+    commands_count: usize,
+    usage: Option<ContextUsage>,
+}
+
+fn collect_meta_keys(val: &Value, prefix: &str, out: &mut BTreeSet<String>) {
+    if let Some(obj) = val.get("_meta").and_then(Value::as_object) {
+        for key in obj.keys() {
+            out.insert(format!("{prefix}.{key}"));
+        }
+    }
+    if let Some(res) = val.get("result")
+        && let Some(obj) = res.get("_meta").and_then(Value::as_object)
+    {
+        for key in obj.keys() {
+            out.insert(format!("{prefix}.result.{key}"));
+        }
+    }
+    if let Some(update) = val.get("params").and_then(|p| p.get("update"))
+        && let Some(obj) = update.get("_meta").and_then(Value::as_object)
+    {
+        let kind = update
+            .get("sessionUpdate")
+            .and_then(Value::as_str)
+            .unwrap_or("update");
+        for key in obj.keys() {
+            out.insert(format!("{kind}.{key}"));
+        }
     }
 }
 
@@ -54,14 +94,18 @@ pub async fn probe_agent_spec(
         agent_id: spec.id.clone(),
         label: spec.label.clone(),
         command: spec.command_summary(),
+        passed: false,
         initialized: false,
         agent_info: None,
         load_session: false,
         list_sessions_ok: None,
         new_session_ok: false,
         config_option_count: 0,
+        commands_count: 0,
+        usage: None,
         prompt_ok: None,
         unknown_updates: Vec::new(),
+        meta_keys: Vec::new(),
         errors: Vec::new(),
     };
 
@@ -71,7 +115,7 @@ pub async fn probe_agent_spec(
         Some(cwd.to_path_buf()),
     );
     let mut rx = handle.subscribe();
-    let mut unknown = BTreeSet::new();
+    let mut obs = ProbeObservations::default();
 
     // 1. initialize
     let init_id = 101u64;
@@ -88,7 +132,7 @@ pub async fn probe_agent_spec(
         return report;
     }
 
-    let init_resp = match wait_for_response(&mut rx, init_id, timeout, &mut unknown).await {
+    let init_resp = match wait_for_response(&mut rx, init_id, timeout, &mut obs).await {
         Ok(v) => v,
         Err(msg) => {
             report.errors.push(format!("initialize: {msg}"));
@@ -96,6 +140,7 @@ pub async fn probe_agent_spec(
             return report;
         }
     };
+    collect_meta_keys(&init_resp, "initialize", &mut obs.meta_keys);
 
     if let Some(err) = init_resp.get("error").filter(|e| !e.is_null()) {
         report
@@ -118,7 +163,7 @@ pub async fn probe_agent_spec(
             .await
             .is_ok()
         {
-            match wait_for_response(&mut rx, list_id, timeout, &mut unknown).await {
+            match wait_for_response(&mut rx, list_id, timeout, &mut obs).await {
                 Ok(resp) if resp.get("error").is_none_or(Value::is_null) => {
                     report.list_sessions_ok = Some(parse_session_list(&resp).len());
                 }
@@ -147,7 +192,7 @@ pub async fn probe_agent_spec(
         return report;
     }
 
-    let new_resp = match wait_for_response(&mut rx, new_id, timeout, &mut unknown).await {
+    let new_resp = match wait_for_response(&mut rx, new_id, timeout, &mut obs).await {
         Ok(v) => v,
         Err(msg) => {
             report.errors.push(format!("session/new: {msg}"));
@@ -155,6 +200,7 @@ pub async fn probe_agent_spec(
             return report;
         }
     };
+    collect_meta_keys(&new_resp, "session/new", &mut obs.meta_keys);
     if let Some(err) = new_resp.get("error").filter(|e| !e.is_null()) {
         report
             .errors
@@ -183,8 +229,12 @@ pub async fn probe_agent_spec(
                 .await
                 .is_ok()
             {
-                match wait_for_response(&mut rx, prompt_id, timeout, &mut unknown).await {
+                match wait_for_response(&mut rx, prompt_id, timeout, &mut obs).await {
                     Ok(resp) if resp.get("error").is_none_or(Value::is_null) => {
+                        collect_meta_keys(&resp, "session/prompt", &mut obs.meta_keys);
+                        if let Some(u) = parse_context_usage(&resp) {
+                            obs.usage = Some(u);
+                        }
                         let _ = parse_stop_reason(&resp);
                         report.prompt_ok = Some(true);
                     }
@@ -208,7 +258,11 @@ pub async fn probe_agent_spec(
             .push("session/new response missing result.sessionId".to_owned());
     }
 
-    report.unknown_updates = unknown.into_iter().collect();
+    report.commands_count = obs.commands_count;
+    report.usage = obs.usage;
+    report.unknown_updates = obs.unknown_updates.into_iter().collect();
+    report.meta_keys = obs.meta_keys.into_iter().collect();
+    report.passed = report.passed();
     handle.shutdown();
     report
 }
@@ -217,7 +271,7 @@ async fn wait_for_response(
     rx: &mut tokio::sync::broadcast::Receiver<crate::agent::OutboundFrame>,
     expected_id: u64,
     timeout: Duration,
-    unknown_updates: &mut BTreeSet<String>,
+    obs: &mut ProbeObservations,
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
@@ -235,7 +289,7 @@ async fn wait_for_response(
                 {
                     return Ok(val);
                 }
-                inspect_notification(&val, unknown_updates);
+                inspect_notification(&val, obs);
             }
             Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
             Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
@@ -248,15 +302,22 @@ async fn wait_for_response(
     }
 }
 
-fn inspect_notification(val: &Value, unknown_updates: &mut BTreeSet<String>) {
+fn inspect_notification(val: &Value, obs: &mut ProbeObservations) {
+    collect_meta_keys(val, "notification", &mut obs.meta_keys);
+    if let Some((_, cmds)) = parse_available_commands(val) {
+        obs.commands_count = obs.commands_count.max(cmds.len());
+        return;
+    }
+    if let Some(usage) = parse_context_usage(val) {
+        obs.usage = Some(usage);
+        return;
+    }
     if parse_session_text_delta(val).is_some()
         || parse_user_text_delta(val).is_some()
         || parse_session_thought_delta(val).is_some()
         || parse_tool_call_update(val).is_some()
         || parse_plan_update(val).is_some()
-        || parse_available_commands(val).is_some()
         || parse_session_info_update(val).is_some()
-        || parse_context_usage(val).is_some()
         || parse_permission_request(val).is_some()
         || !parse_config_options(val).is_empty()
     {
@@ -268,8 +329,8 @@ fn inspect_notification(val: &Value, unknown_updates: &mut BTreeSet<String>) {
         .and_then(|u| u.get("sessionUpdate"))
         .and_then(Value::as_str)
     {
-        unknown_updates.insert(kind.to_owned());
+        obs.unknown_updates.insert(kind.to_owned());
     } else if let Some(method) = val.get("method").and_then(Value::as_str) {
-        unknown_updates.insert(method.to_owned());
+        obs.unknown_updates.insert(method.to_owned());
     }
 }

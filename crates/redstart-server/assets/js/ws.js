@@ -20,18 +20,22 @@ function handleWsMessage(raw) {
     const pending = state.pendingRpc.get(msg.id);
     if (pending) {
       state.pendingRpc.delete(msg.id);
+      if (typeof applyUsageFromResult === 'function') applyUsageFromResult(msg.result);
       if (msg.error) pending.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
       else pending.resolve(msg.result);
-    } else if (msg.result && msg.result.stopReason) {
-      const explicitSid = msg.result.sessionId || null;
-      if (explicitSid) {
-        finishTurnForSession(explicitSid, msg.result.stopReason);
-      } else if (state.sessionId && !state.localPromptSessions.has(state.sessionId) && state.activeTurns.size <= 1) {
-        finishTurnForSession(state.sessionId, msg.result.stopReason);
-      } else {
-        syncActiveTurns();
-        refreshSessions();
-        refreshInspector();
+    } else if (msg.result) {
+      if (typeof applyUsageFromResult === 'function') applyUsageFromResult(msg.result);
+      if (msg.result.stopReason) {
+        const explicitSid = msg.result.sessionId || null;
+        if (explicitSid) {
+          finishTurnForSession(explicitSid, msg.result.stopReason);
+        } else if (state.sessionId && !state.localPromptSessions.has(state.sessionId) && state.activeTurns.size <= 1) {
+          finishTurnForSession(state.sessionId, msg.result.stopReason);
+        } else {
+          syncActiveTurns();
+          refreshSessions();
+          refreshInspector();
+        }
       }
     }
     return;
@@ -280,6 +284,8 @@ function handleWsMessage(raw) {
         noteUnseenUpdate();
       }
       scheduleRenderTimeline();
+    } else if (kind === 'usage_update') {
+      if (typeof applyUsageUpdate === 'function') applyUsageUpdate(u);
     } else if (kind === 'config_option_update' && u.configOptions) {
       if (state.isReplaying) {
         state.replayConfigOptions = u.configOptions;
@@ -295,22 +301,6 @@ function handleWsMessage(raw) {
       renderSlashPopup();
     }
   }
-}
-
-function rejectPendingRpcs(reason) {
-  for (const [, pending] of state.pendingRpc.entries()) {
-    pending.reject(new Error(reason));
-  }
-  state.pendingRpc.clear();
-}
-
-function canonicalAgentBrand(agentId) {
-  const raw = String(agentId || '').trim().toLowerCase();
-  return ['qwen', 'claude', 'codex', 'gemini', 'opencode', 'goose'].find((b) => raw.includes(b)) || 'agy';
-}
-
-function applyAgentAccentTheme(agentId) {
-  document.documentElement.setAttribute('data-agent', canonicalAgentBrand(agentId));
 }
 
 async function connectAgent(agentId) {
@@ -338,9 +328,12 @@ async function connectAgent(agentId) {
   updateJumpLatestBtn();
   restoreDraft(null);
   state.configOptions = [];
+  state.usage = null;
+  state.replayUsage = null;
   state.isReplaying = false;
   setLiveActivity(null);
   renderConfigOptions();
+  if (typeof renderUsagePill === 'function') renderUsagePill();
   renderSessions();
   renderTimeline(true);
   const expectedSid = (state.savedState && state.savedState.last_sessions_by_agent && agentId && state.savedState.last_sessions_by_agent[agentId])

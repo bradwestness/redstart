@@ -337,7 +337,8 @@ async fn run_dialect_conformance(dialect: &str) {
                 e,
                 RedstartEvent::UsageUpdated {
                     used_tokens: 1200,
-                    max_tokens: 128_000
+                    max_tokens: 128_000,
+                    ..
                 }
             )));
         }
@@ -368,7 +369,8 @@ async fn run_dialect_conformance(dialect: &str) {
                 e,
                 RedstartEvent::UsageUpdated {
                     used_tokens: 350,
-                    max_tokens: 64_000
+                    max_tokens: 64_000,
+                    ..
                 }
             )));
         }

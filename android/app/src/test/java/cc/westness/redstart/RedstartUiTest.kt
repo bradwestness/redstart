@@ -50,6 +50,8 @@ class RedstartUiTest {
                     configOptions = listOf(modelOpt),
                     usedTokens = 16_000u,
                     maxTokens = 81_000u,
+                    sessionCostAmount = 0.04,
+                    sessionCostCurrency = "USD",
                     onSelectConfig = { clickedOption = it },
                 )
             }
@@ -57,7 +59,7 @@ class RedstartUiTest {
 
         val thinkingNode = composeRule.onNodeWithText("Thinking…").assertIsDisplayed()
         val modelChip = composeRule.onNodeWithText("llama-primary").assertIsDisplayed()
-        composeRule.onNodeWithText("16k/81k (19%)").assertIsDisplayed()
+        composeRule.onNodeWithText("16k/81k · 65k left · \$0.04").assertIsDisplayed()
 
         val thinkingBounds = thinkingNode.getUnclippedBoundsInRoot()
         val chipBounds = modelChip.getUnclippedBoundsInRoot()

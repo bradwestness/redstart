@@ -1,3 +1,7 @@
+mod usage;
+
+pub use usage::{ContextUsage, parse_context_usage};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -79,13 +83,6 @@ pub struct SessionConfigOption {
     pub category: Option<String>,
     pub current_value: String,
     pub options: Vec<ConfigChoice>,
-}
-
-/// Context window / token usage reported by an ACP agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContextUsage {
-    pub used_tokens: u64,
-    pub max_tokens: u64,
 }
 
 /// A selectable option inside an agent `AskUserQuestion` prompt.
@@ -1426,40 +1423,6 @@ fn parse_legacy_models_and_modes(container: &Value) -> Vec<SessionConfigOption> 
     synthesized
 }
 
-/// Extracts context token usage from a `usage_update` notification or `session/prompt` result.
-#[must_use]
-pub fn parse_context_usage(payload: &Value) -> Option<ContextUsage> {
-    // 1) `session/update` with `sessionUpdate == "usage_update"` (`used` / `size`)
-    if let Some(update) = payload.get("params").and_then(|p| p.get("update"))
-        && update.get("sessionUpdate").and_then(Value::as_str) == Some("usage_update")
-    {
-        let used = update.get("used").and_then(Value::as_u64)?;
-        let size = update.get("size").and_then(Value::as_u64)?;
-        if size > 0 {
-            return Some(ContextUsage {
-                used_tokens: used,
-                max_tokens: size,
-            });
-        }
-    }
-
-    // 2) `result.usage` on `session/prompt` response (`totalTokens` / `contextWindow` or `inputTokens`)
-    let usage = payload.get("result").and_then(|r| r.get("usage"))?;
-    let used = usage
-        .get("totalTokens")
-        .and_then(Value::as_u64)
-        .or_else(|| usage.get("inputTokens").and_then(Value::as_u64))?;
-    let max = usage
-        .get("contextWindow")
-        .and_then(Value::as_u64)
-        .or_else(|| usage.get("size").and_then(Value::as_u64))
-        .unwrap_or(0);
-    Some(ContextUsage {
-        used_tokens: used,
-        max_tokens: max,
-    })
-}
-
 /// Extracts session summaries from an ACP `session/list` JSON-RPC response.
 #[must_use]
 pub fn parse_session_list(response: &Value) -> Vec<SessionSummary> {
@@ -1810,13 +1773,6 @@ mod tests {
         assert_eq!(opts.len(), 1);
         assert_eq!(opts[0].options.len(), 1);
         assert_eq!(opts[0].options[0].value, "g3");
-
-        let usage = parse_context_usage(&json!({
-            "result": { "usage": { "totalTokens": null, "inputTokens": 420, "contextWindow": null, "size": 1000 } }
-        }))
-        .expect("usage");
-        assert_eq!(usage.used_tokens, 420);
-        assert_eq!(usage.max_tokens, 1000);
 
         let sessions = parse_session_list(&json!({
             "result": { "sessions": [{ "sessionId": null, "id": "s-42", "title": "T" }] }

@@ -63,6 +63,8 @@ fn handle_response_frame(value: Value, pending: &PendingMap, emit: &impl Fn(Reds
         emit(RedstartEvent::UsageUpdated {
             used_tokens: usage.used_tokens,
             max_tokens: usage.max_tokens,
+            cost_amount: usage.cost_amount,
+            cost_currency: usage.cost_currency,
         });
     }
     if let Some(stop_reason) = parse_stop_reason(&value) {
@@ -127,6 +129,8 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
         emit(RedstartEvent::UsageUpdated {
             used_tokens: usage.used_tokens,
             max_tokens: usage.max_tokens,
+            cost_amount: usage.cost_amount,
+            cost_currency: usage.cost_currency,
         });
     } else {
         let opts = map_config_options(value);

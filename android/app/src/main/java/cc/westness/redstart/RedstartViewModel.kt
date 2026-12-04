@@ -1176,13 +1176,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     if (!resumedOk) {
                         beginReplayBuffer(tid)
                         _state.update {
-                            it.copy(
+                            it.clearUsage().copy(
                                 sessionId = tid,
                                 isLoadingSession = true,
                                 items = if (it.sessionId == tid) it.items else emptyList(),
                                 planSteps = emptyList(),
-                                usedTokens = null,
-                                maxTokens = null,
                             )
                         }
                         val loadResult = runCatching {
@@ -1240,13 +1238,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     val freshId = nextClient.newSessionFull(effectiveCwd, extraDirs, mcpServers)
                     if (epoch != connectionEpoch.get()) throw CancellationException()
                     _state.update {
-                        it.copy(
+                        it.clearUsage().copy(
                             sessionId = freshId,
                             items = emptyList(),
                             sessionRenderRevision = it.sessionRenderRevision + 1,
                             planSteps = emptyList(),
-                            usedTokens = null,
-                            maxTokens = null,
                         )
                     }
                     freshId
@@ -1691,14 +1687,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
         val restoredDraft = draftFor(savedForAgent)
         _state.update {
-            it.copy(
+            it.clearUsage().copy(
                 activeAgentId = agent.id,
                 items = emptyList(),
                 planSteps = emptyList(),
                 configOptions = emptyList(),
                 slashCommands = emptyList(),
-                usedTokens = null,
-                maxTokens = null,
                 sessionId = null,
                 composerDraft = restoredDraft.text,
                 pendingImages = restoredDraft.images,
@@ -1812,14 +1806,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         RedstartNotifications.clearSessionNotification(getApplication(), session.id)
         beginReplayBuffer(session.id)
         _state.update {
-            SessionHistoryReconciler.clearSessionAttention(it, session.id).copy(
+            SessionHistoryReconciler.clearSessionAttention(it, session.id).clearUsage().copy(
                 sessionId = session.id,
                 cwd = targetCwd,
                 items = emptyList(),
                 isLoadingSession = true,
                 planSteps = emptyList(),
-                usedTokens = null,
-                maxTokens = null,
                 isGenerating = false,
                 activityLabel = "Loading session…",
                 composerDraft = nextDraft.text,
@@ -2758,6 +2750,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         usedTokens = event.usedTokens,
                         maxTokens = event.maxTokens.takeIf { m -> m > 0u },
+                        sessionCostAmount = event.costAmount ?: it.sessionCostAmount,
+                        sessionCostCurrency = event.costCurrency ?: it.sessionCostCurrency,
                     )
                 }
             }

@@ -2009,6 +2009,8 @@ fun RedstartApp(
                                         configOptions = state.configOptions,
                                         usedTokens = state.usedTokens,
                                         maxTokens = state.maxTokens,
+                                        sessionCostAmount = state.sessionCostAmount,
+                                        sessionCostCurrency = state.sessionCostCurrency,
                                         onSelectConfig = { activeConfigSheet = it },
                                         gitBranchLabel = gitBranchChip,
                                         onOpenWorkspace = {

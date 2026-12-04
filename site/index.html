@@ -51,8 +51,24 @@
           <strong>Agent Client Protocol (ACP)</strong> coding agent over private <code>wss://</code>.
         </p>
 
-        <div class="install-box">
-          <code>cargo install --git https://github.com/bradwestness/redstart redstart-server</code>
+        <div class="install-card" role="region" aria-label="Quick install commands">
+          <div class="install-tabs" role="tablist" aria-label="Operating system">
+            <button type="button" class="install-tab active" role="tab" aria-selected="true"
+                    data-cmd="curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash">Linux / macOS</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false"
+                    data-cmd="irm https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.ps1 | iex">Windows (PowerShell)</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false"
+                    data-cmd="cargo install --git https://github.com/bradwestness/redstart redstart-server --locked &amp;&amp; redstart-server setup">Cargo (Manual)</button>
+          </div>
+          <div class="install-cmd-row">
+            <code id="install-cmd-code">curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash</code>
+            <button type="button" id="install-copy-btn" class="install-copy-btn" aria-label="Copy install command" title="Copy command">
+              <svg class="icon-copy" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+              <svg class="icon-check" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              <span class="install-copy-label">Copy</span>
+            </button>
+          </div>
+          <p class="install-note">100% user-level (no sudo/Admin) · Installs Rust if needed · Leaves no repo clone behind</p>
         </div>
 
         <div class="cta-row">
@@ -695,6 +711,44 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
           if (root.getAttribute("data-theme") === getSystem()) {
             root.removeAttribute("data-theme");
             save(null);
+          }
+        });
+      }
+    })();
+
+    (function () {
+      var tabs = Array.prototype.slice.call(document.querySelectorAll(".install-tab"));
+      var codeEl = document.getElementById("install-cmd-code");
+      var copyBtn = document.getElementById("install-copy-btn");
+      var copyLabel = copyBtn ? copyBtn.querySelector(".install-copy-label") : null;
+      var resetTimer = null;
+      tabs.forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          tabs.forEach(function (t) {
+            var active = t === tab;
+            t.classList.toggle("active", active);
+            t.setAttribute("aria-selected", active ? "true" : "false");
+          });
+          if (codeEl) codeEl.textContent = tab.dataset.cmd || "";
+        });
+      });
+      if (copyBtn && codeEl) {
+        copyBtn.addEventListener("click", function () {
+          var text = codeEl.textContent || "";
+          if (!text) return;
+          var done = function () {
+            copyBtn.classList.add("copied");
+            if (copyLabel) copyLabel.textContent = "Copied";
+            if (resetTimer) clearTimeout(resetTimer);
+            resetTimer = setTimeout(function () {
+              copyBtn.classList.remove("copied");
+              if (copyLabel) copyLabel.textContent = "Copy";
+            }, 1600);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(done);
+          } else {
+            done();
           }
         });
       }

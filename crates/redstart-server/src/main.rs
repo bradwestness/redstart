@@ -213,42 +213,65 @@ async fn run_probe(args: &ProbeArgs, cwd: Option<&std::path::PathBuf>) -> Result
         specs.retain(|s| s.id.eq_ignore_ascii_case(filter_id));
     }
     if specs.is_empty() {
-        println!("No matching installed ACP-capable CLIs found on PATH.");
+        if args.json {
+            println!("[]");
+        } else {
+            println!("No matching installed ACP-capable CLIs found on PATH.");
+        }
         return Ok(());
     }
 
     let timeout = std::time::Duration::from_secs(args.timeout_secs.clamp(3, 120));
-    println!(
-        "Probing {} installed ACP agent(s) in {} (timeout={}s, prompt={})...\n",
-        specs.len(),
-        probe_cwd.display(),
-        timeout.as_secs(),
-        args.prompt
-    );
+    if !args.json {
+        println!(
+            "Probing {} installed ACP agent(s) in {} (timeout={}s, prompt={})...\n",
+            specs.len(),
+            probe_cwd.display(),
+            timeout.as_secs(),
+            args.prompt
+        );
+    }
 
+    let mut reports = Vec::with_capacity(specs.len());
     let mut all_ok = true;
     for spec in &specs {
         let rep = probe_agent_spec(spec, &probe_cwd, args.prompt, timeout).await;
-        let status = if rep.passed() { "PASS" } else { "FAIL" };
         if !rep.passed() {
             all_ok = false;
         }
-        println!(
-            "  [{status}] {:<10} {:<14} init={}  new={}  cfg={}  list={:?}  info={}",
-            rep.agent_id,
-            rep.label,
-            rep.initialized,
-            rep.new_session_ok,
-            rep.config_option_count,
-            rep.list_sessions_ok,
-            rep.agent_info.as_deref().unwrap_or("<none>"),
-        );
-        if !rep.unknown_updates.is_empty() {
-            println!("         unhandled updates: {:?}", rep.unknown_updates);
+        if !args.json {
+            let status = if rep.passed() { "PASS" } else { "FAIL" };
+            let usage_str = rep.usage.as_ref().map_or_else(
+                || "none".to_owned(),
+                |u| format!("{}/{}", u.used_tokens, u.max_tokens),
+            );
+            println!(
+                "  [{status}] {:<10} {:<14} init={}  new={}  cfg={}  cmds={}  usage={}  list={:?}  info={}",
+                rep.agent_id,
+                rep.label,
+                rep.initialized,
+                rep.new_session_ok,
+                rep.config_option_count,
+                rep.commands_count,
+                usage_str,
+                rep.list_sessions_ok,
+                rep.agent_info.as_deref().unwrap_or("<none>"),
+            );
+            if !rep.unknown_updates.is_empty() {
+                println!("         unhandled updates: {:?}", rep.unknown_updates);
+            }
+            if !rep.meta_keys.is_empty() {
+                println!("         _meta keys: {:?}", rep.meta_keys);
+            }
+            for err in &rep.errors {
+                println!("         error: {err}");
+            }
         }
-        for err in &rep.errors {
-            println!("         error: {err}");
-        }
+        reports.push(rep);
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&reports)?);
     }
 
     if !all_ok {
