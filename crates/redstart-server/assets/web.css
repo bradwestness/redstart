@@ -19,6 +19,7 @@
   --rs-dur-fast: 140ms;
   --rs-dur-med: 180ms;
   --rs-dur-panel: 220ms;
+  --rs-inspector-width: 340px;
 }
 [data-theme="light"] {
   --rs-accent: #d9481c;
@@ -56,12 +57,31 @@ html, body {
   -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums;
 }
 .rs-shell {
-  display: grid; grid-template-columns: 280px minmax(0, 1fr) 340px; height: 100vh; height: 100dvh;
+  display: grid; grid-template-columns: 280px minmax(0, 1fr) var(--rs-inspector-width, 340px); height: 100vh; height: 100dvh;
   transition: grid-template-columns var(--rs-dur-panel) var(--rs-ease);
 }
+.rs-shell.is-resizing { transition: none; user-select: none; cursor: col-resize; }
+.rs-shell.is-resizing * { cursor: col-resize !important; }
 .rs-shell.hide-inspector { grid-template-columns: 280px minmax(0, 1fr) 0px; }
 .rs-shell.hide-inspector .rs-inspector {
   opacity: 0; border-left-color: transparent; pointer-events: none; visibility: hidden;
+}
+.rs-shell.hide-inspector .rs-inspector-resizer { display: none; }
+.rs-inspector-resizer {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 7px; z-index: 12;
+  cursor: col-resize; touch-action: none; outline: none;
+}
+.rs-inspector-resizer::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 2px;
+  background: transparent; transition: background-color var(--rs-dur-fast) ease;
+}
+.rs-inspector-resizer:hover::after,
+.rs-inspector-resizer:focus-visible::after,
+.rs-inspector-resizer.is-dragging::after {
+  background: var(--rs-accent);
+}
+@media (min-width: 1025px) {
+  .rs-inspector { position: relative; }
 }
 .rs-mobile-only { display: none !important; }
 .rs-drawer-backdrop {
@@ -148,6 +168,7 @@ html, body {
 .rs-about-link-url { font-size: 0.76rem; color: var(--rs-accent); }
 @media (max-width: 1024px) {
   .rs-shell, .rs-shell.hide-inspector { grid-template-columns: 240px minmax(0, 1fr); }
+  .rs-inspector-resizer { display: none; }
   .rs-inspector {
     position: fixed; right: 0; top: 0; bottom: 0; width: 90vw; max-width: 380px; z-index: 30;
     transform: translateX(104%); opacity: 1; visibility: hidden; pointer-events: none;

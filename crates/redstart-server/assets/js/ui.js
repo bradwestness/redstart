@@ -125,6 +125,108 @@ $('rs-drawer-backdrop').onclick = () => {
 };
 window.addEventListener('resize', syncWorkspaceToggleIcon);
 syncWorkspaceToggleIcon();
+
+(function initInspectorResizer() {
+  const resizer = $('rs-inspector-resizer');
+  if (!resizer) return;
+  const DEFAULT_WIDTH = 340;
+  const MIN_WIDTH = 260;
+  const MAX_WIDTH_ABS = 680;
+  const SIDEBAR_WIDTH = 280;
+  const MIN_CHAT_WIDTH = 420;
+  const STORAGE_KEY = 'rs_inspector_width';
+
+  let preferredWidth = DEFAULT_WIDTH;
+  try {
+    const saved = Number(localStorage.getItem(STORAGE_KEY));
+    if (Number.isFinite(saved) && saved >= MIN_WIDTH && saved <= MAX_WIDTH_ABS) {
+      preferredWidth = Math.round(saved);
+    }
+  } catch {}
+
+  const computeBounds = () => {
+    const vw = window.innerWidth || 1280;
+    const maxW = Math.max(
+      MIN_WIDTH,
+      Math.min(MAX_WIDTH_ABS, Math.floor(vw * 0.5), vw - SIDEBAR_WIDTH - MIN_CHAT_WIDTH),
+    );
+    return { min: MIN_WIDTH, max: maxW };
+  };
+
+  const applyWidth = (rawPx, persist = false) => {
+    const { min, max } = computeBounds();
+    const clamped = Math.max(min, Math.min(max, Math.round(rawPx)));
+    shell.style.setProperty('--rs-inspector-width', `${clamped}px`);
+    resizer.setAttribute('aria-valuemin', String(min));
+    resizer.setAttribute('aria-valuemax', String(max));
+    resizer.setAttribute('aria-valuenow', String(clamped));
+    if (persist) {
+      preferredWidth = clamped;
+      try { localStorage.setItem(STORAGE_KEY, String(clamped)); } catch {}
+    }
+    return clamped;
+  };
+
+  applyWidth(preferredWidth, false);
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 1024) applyWidth(preferredWidth, false);
+  });
+
+  let activePointerId = null;
+  let lastWidth = preferredWidth;
+
+  const stopDrag = (commit) => {
+    if (activePointerId === null) return;
+    try { resizer.releasePointerCapture(activePointerId); } catch {}
+    activePointerId = null;
+    shell.classList.remove('is-resizing');
+    resizer.classList.remove('is-dragging');
+    if (commit) applyWidth(lastWidth, true);
+  };
+
+  resizer.addEventListener('pointerdown', (ev) => {
+    if (window.innerWidth <= 1024 || ev.button !== 0) return;
+    ev.preventDefault();
+    activePointerId = ev.pointerId;
+    resizer.setPointerCapture(ev.pointerId);
+    shell.classList.add('is-resizing');
+    resizer.classList.add('is-dragging');
+    lastWidth = applyWidth(window.innerWidth - ev.clientX, false);
+  });
+
+  resizer.addEventListener('pointermove', (ev) => {
+    if (ev.pointerId !== activePointerId) return;
+    lastWidth = applyWidth(window.innerWidth - ev.clientX, false);
+  });
+
+  resizer.addEventListener('pointerup', (ev) => {
+    if (ev.pointerId === activePointerId) stopDrag(true);
+  });
+  resizer.addEventListener('pointercancel', (ev) => {
+    if (ev.pointerId === activePointerId) stopDrag(false);
+  });
+
+  resizer.addEventListener('dblclick', () => {
+    if (window.innerWidth <= 1024) return;
+    applyWidth(DEFAULT_WIDTH, true);
+  });
+
+  resizer.addEventListener('keydown', (ev) => {
+    if (window.innerWidth <= 1024) return;
+    const step = ev.shiftKey ? 40 : 20;
+    const current = Number(resizer.getAttribute('aria-valuenow')) || preferredWidth;
+    if (ev.key === 'ArrowLeft') {
+      ev.preventDefault();
+      applyWidth(current + step, true);
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      applyWidth(current - step, true);
+    } else if (ev.key === 'Home' || ev.key === 'Enter') {
+      ev.preventDefault();
+      applyWidth(DEFAULT_WIDTH, true);
+    }
+  });
+})();
 const themeMq = window.matchMedia('(prefers-color-scheme: light)');
 function getStoredThemePref() {
   try {

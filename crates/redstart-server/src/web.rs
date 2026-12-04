@@ -178,6 +178,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
 
                     // Right Workspace Inspector Pane (Changes, History & Host rendered as HTMX Maud partials)
                     aside class="rs-inspector" id="rs-inspector" {
+                        div class="rs-inspector-resizer" id="rs-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize workspace panel" aria-valuemin="260" aria-valuemax="680" aria-valuenow="340" tabindex="0" title="Drag to resize workspace panel (double-click to reset)" {}
                         div class="rs-inspector-header" {
                             div style="min-width:0;flex:1;" {
                                 strong { "Workspace" }
