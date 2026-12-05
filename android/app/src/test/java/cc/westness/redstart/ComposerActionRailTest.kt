@@ -75,4 +75,40 @@ class ComposerActionRailTest {
         composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().performClick()
         assertEquals(1, sent)
     }
+
+    @Test
+    fun latchedListeningShowsStopAndSendIconAndHelpersMatchGestureSpec() {
+        composeRule.setContent {
+            RedstartTheme {
+                ComposerActionRail(
+                    hasDraftContent = false,
+                    isGenerating = false,
+                    isListening = true,
+                    isPttLatched = true,
+                    canSend = true,
+                    busySendMode = BusySendMode.QUEUE,
+                    pttScale = 1f,
+                    sessionKey = "s1",
+                    onSend = {},
+                    onStopTurn = {},
+                    onPttPress = { true },
+                    onPttRelease = {},
+                    onPttLatch = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Stop recording and send").assertIsDisplayed()
+
+        assertEquals(PttReleaseAction.LATCH_LISTENING, resolvePttRelease(false, true, 120L))
+        assertEquals(PttReleaseAction.STOP_AND_SEND, resolvePttRelease(false, true, 450L))
+        assertEquals(PttReleaseAction.CANCEL, resolvePttRelease(false, false, 120L))
+        assertEquals(PttReleaseAction.STOP_AND_SEND, resolvePttRelease(true, true, 80L))
+
+        val acc = ContinuousSpeechAccumulator()
+        acc.reset(continuous = true)
+        assertEquals(null, acc.onSegmentResult("first sentence"))
+        assertEquals("first sentence second", acc.updatePartial("second"))
+        acc.requestStop()
+        assertEquals("first sentence second part", acc.onSegmentResult("second part"))
+    }
 }

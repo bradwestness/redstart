@@ -346,7 +346,8 @@ async function connectAgent(agentId) {
   }
   syncActiveTurns();
   shell.classList.remove('show-mobile-sidebar');
-  $('rs-session-title').textContent = 'Redstart';
+  const expectedTitle = expectedSid && typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(expectedSid) : '';
+  $('rs-session-title').textContent = expectedTitle || 'Loading…';
   if (typeof syncTabStatus === 'function') syncTabStatus();
   $('rs-conn-status').textContent = 'Connecting…';
   const ws = new WebSocket(wsUrlForAgent(agentId));

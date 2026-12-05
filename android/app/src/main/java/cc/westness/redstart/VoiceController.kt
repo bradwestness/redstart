@@ -44,7 +44,9 @@ class VoiceController(
     private var speechRecognizer: SpeechRecognizer? = null
     private var onFinalCallback: ((String) -> Unit)? = null
     private var onErrorCallback: ((String) -> Unit)? = null
-    private var lastPartial: String = ""
+    private val speechAcc = ContinuousSpeechAccumulator()
+    private var restartPending = false
+    private var restartRunnable: Runnable? = null
     private var dispatchedResult = false
 
     private var tts: TextToSpeech? = null
@@ -270,9 +272,32 @@ class VoiceController(
         return filtered.lastOrNull()?.uppercase(Locale.US) ?: rawName
     }
 
+    private fun buildSpeechIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+    }
+
+    private fun scheduleContinuousRestart() {
+        if (dispatchedResult || speechAcc.stopRequested) return
+        restartRunnable?.let(mainHandler::removeCallbacks)
+        restartPending = true
+        val runnable = Runnable {
+            restartPending = false
+            if (dispatchedResult || speechAcc.stopRequested) return@Runnable
+            val rec = ensureRecognizer()
+            runCatching { rec.startListening(buildSpeechIntent()) }
+                .onFailure { finishListening(speechAcc.combinedText(), errorMessage = null) }
+        }
+        restartRunnable = runnable
+        mainHandler.postDelayed(runnable, 120L)
+    }
+
     fun startListening(
         onFinalResult: (String) -> Unit,
         onError: (String) -> Unit,
+        continuousUntilStopped: Boolean = false,
     ) {
         stopSpeaking()
         mainHandler.post {
@@ -280,32 +305,16 @@ class VoiceController(
                 onError("On-device speech recognition is not available on this device.")
                 return@post
             }
+            restartRunnable?.let(mainHandler::removeCallbacks)
+            restartPending = false
             onFinalCallback = onFinalResult
             onErrorCallback = onError
-            lastPartial = ""
+            speechAcc.reset(continuousUntilStopped)
             dispatchedResult = false
 
             val recognizer = ensureRecognizer()
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-                )
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            }
-
-            _state.update {
-                it.copy(
-                    isListening = true,
-                    partialTranscript = "",
-                    rmsDb = 0f,
-                )
-            }
-            runCatching {
-                recognizer.startListening(intent)
-            }.onFailure { err ->
+            _state.update { it.copy(isListening = true, partialTranscript = "", rmsDb = 0f) }
+            runCatching { recognizer.startListening(buildSpeechIntent()) }.onFailure { err ->
                 _state.update { it.copy(isListening = false, rmsDb = 0f) }
                 onError("Could not start microphone: ${err.message}")
             }
@@ -314,22 +323,26 @@ class VoiceController(
 
     fun stopListening() {
         mainHandler.post {
+            speechAcc.requestStop()
+            restartRunnable?.let(mainHandler::removeCallbacks)
+            if (restartPending) {
+                restartPending = false
+                finishListening(speechAcc.combinedText(), errorMessage = null)
+                return@post
+            }
             runCatching { speechRecognizer?.stopListening() }
         }
     }
 
     fun cancelListening() {
         mainHandler.post {
+            restartRunnable?.let(mainHandler::removeCallbacks)
+            restartPending = false
             dispatchedResult = true
             onFinalCallback = null
+            speechAcc.clear()
             runCatching { speechRecognizer?.cancel() }
-            _state.update {
-                it.copy(
-                    isListening = false,
-                    partialTranscript = "",
-                    rmsDb = 0f,
-                )
-            }
+            _state.update { it.copy(isListening = false, partialTranscript = "", rmsDb = 0f) }
         }
     }
 
@@ -401,52 +414,33 @@ class VoiceController(
             override fun onEndOfSpeech() {}
 
             override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    .orEmpty()
-                if (partial.isNotEmpty()) {
-                    lastPartial = partial
-                    _state.update { it.copy(partialTranscript = partial) }
-                }
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                if (partial.isNotEmpty()) _state.update { it.copy(partialTranscript = speechAcc.updatePartial(partial)) }
             }
 
             override fun onResults(results: Bundle?) {
-                val finalText = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: lastPartial.trim()
-
-                finishListening(finalText, errorMessage = null)
+                val segment = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                val finalToEmit = speechAcc.onSegmentResult(segment)
+                if (finalToEmit == null) {
+                    _state.update { it.copy(partialTranscript = speechAcc.combinedText()) }
+                    scheduleContinuousRestart()
+                } else {
+                    finishListening(finalToEmit, errorMessage = null)
+                }
             }
 
             override fun onError(error: Int) {
-                // If the user released push-to-talk with a partial transcript already captured,
-                // send it instead of dropping their utterance on NO_MATCH / SPEECH_TIMEOUT.
-                val fallback = lastPartial.trim()
-                if (fallback.isNotEmpty() &&
-                    (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                ) {
+                val isSilence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                if (isSilence && speechAcc.shouldRestartOnSilence()) {
+                    scheduleContinuousRestart()
+                    return
+                }
+                val fallback = speechAcc.combinedText()
+                if (fallback.isNotEmpty() && isSilence) {
                     finishListening(fallback, errorMessage = null)
                     return
                 }
-                val msg = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                    SpeechRecognizer.ERROR_CLIENT,
-                    -> null
-                    SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
-                    SpeechRecognizer.ERROR_NETWORK,
-                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-                    -> "Speech recognition network error"
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer busy"
-                    else -> "Voice input error ($error)"
-                }
-                finishListening("", errorMessage = msg)
+                finishListening("", errorMessage = mapSpeechRecognitionError(error))
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -456,20 +450,16 @@ class VoiceController(
     }
 
     private fun finishListening(finalText: String, errorMessage: String?) {
-        _state.update {
-            it.copy(
-                isListening = false,
-                partialTranscript = "",
-                rmsDb = 0f,
-            )
-        }
+        restartRunnable?.let(mainHandler::removeCallbacks)
+        restartPending = false
+        _state.update { it.copy(isListening = false, partialTranscript = "", rmsDb = 0f) }
         if (dispatchedResult) return
         dispatchedResult = true
         val cb = onFinalCallback
         val errCb = onErrorCallback
         onFinalCallback = null
         onErrorCallback = null
-        lastPartial = ""
+        speechAcc.clear()
 
         if (finalText.isNotBlank()) {
             cb?.invoke(finalText)

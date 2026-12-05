@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use redstart_core::{RedstartClient, RedstartEvent, RedstartEventListener};
 use redstart_server::agent::AgentHandle;
+use redstart_server::db::ServerDb;
 use redstart_server::registry::AgentRegistry;
-use redstart_server::server::{AppState, build_router};
+use redstart_server::server::{AppState, build_router_with_db};
 use tokio::net::TcpListener;
 
 struct CollectingListener {
@@ -301,8 +302,9 @@ async fn run_dialect_conformance(dialect: &str) {
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let db = ServerDb::open_in_memory().await.expect("test db");
     tokio::spawn(async move {
-        let _ = axum::serve(listener, build_router(state)).await;
+        let _ = axum::serve(listener, build_router_with_db(state, db)).await;
     });
 
     let events = Arc::new(Mutex::new(Vec::new()));

@@ -79,6 +79,7 @@ data class RedstartUiState(
     val busySendMode: BusySendMode = BusySendMode.QUEUE,
     val isListening: Boolean = false,
     val isRecordingAudioClip: Boolean = false,
+    val isPttLatched: Boolean = false,
     val partialTranscript: String = "",
     val voiceRmsDb: Float = 0f,
     val isSpeaking: Boolean = false,

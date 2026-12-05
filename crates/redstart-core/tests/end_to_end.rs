@@ -3,8 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use redstart_core::{RedstartClient, RedstartEvent, RedstartEventListener, parse_pairing_uri};
 use redstart_server::agent::AgentHandle;
+use redstart_server::db::ServerDb;
 use redstart_server::registry::AgentRegistry;
-use redstart_server::server::{AppState, build_router};
+use redstart_server::server::{AppState, build_router_with_db};
 use tokio::net::TcpListener;
 
 struct RecordingListener {
@@ -144,8 +145,9 @@ async fn client_handles_sessions_tools_plans_commands_and_permissions() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let db = ServerDb::open_in_memory().await.expect("test db");
     tokio::spawn(async move {
-        let _ = axum::serve(listener, build_router(state)).await;
+        let _ = axum::serve(listener, build_router_with_db(state, db)).await;
     });
 
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -282,8 +284,9 @@ async fn server_caches_initialize_for_strict_single_init_agents() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let db = ServerDb::open_in_memory().await.expect("test db");
     tokio::spawn(async move {
-        let _ = axum::serve(listener, build_router(state)).await;
+        let _ = axum::serve(listener, build_router_with_db(state, db)).await;
     });
 
     // First client initializes the strict agent.
@@ -354,8 +357,9 @@ async fn disconnect_unblocks_inflight_rpc_without_deadlock() {
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let db = ServerDb::open_in_memory().await.expect("test db");
     tokio::spawn(async move {
-        let _ = axum::serve(listener, build_router(state)).await;
+        let _ = axum::serve(listener, build_router_with_db(state, db)).await;
     });
 
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -454,8 +458,9 @@ async fn server_enforces_auth_on_pair_mcp_and_ws_origin() {
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let db = ServerDb::open_in_memory().await.expect("test db");
     tokio::spawn(async move {
-        let _ = axum::serve(listener, build_router(state)).await;
+        let _ = axum::serve(listener, build_router_with_db(state, db)).await;
     });
 
     // 1. /pair and /pair.svg MUST require auth when token is configured.
@@ -585,8 +590,9 @@ async fn server_serves_fingerprinted_assets_and_htmx_partials() {
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let db = ServerDb::open_in_memory().await.expect("test db");
     tokio::spawn(async move {
-        let _ = axum::serve(listener, build_router(state)).await;
+        let _ = axum::serve(listener, build_router_with_db(state, db)).await;
     });
 
     // 1. Unauthenticated /ui shows the Unlock screen (with fingerprinted CSS, no app scripts).

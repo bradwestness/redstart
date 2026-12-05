@@ -11,12 +11,14 @@ function syncComposerActionButton() {
   if (!btn) return;
   const canPtt = Boolean(SpeechRecognitionCtor || hasMediaRecorder);
   let mode = 'send';
-  if (pttState.active) mode = 'recording';
+  if (pttState.active) mode = pttState.toggleMode ? 'recording-latched' : 'recording-held';
   else if (!hasComposerDraftContent() && canPtt) mode = 'ptt';
 
   const prevMode = btn.dataset.mode;
+  const isRec = mode === 'recording-held' || mode === 'recording-latched';
   btn.dataset.mode = mode;
-  btn.classList.toggle('listening', mode === 'recording');
+  btn.classList.toggle('listening', isRec);
+  btn.classList.toggle('latched', mode === 'recording-latched');
 
   const awaitingElicit = typeof getActivePendingElicitation === 'function' && Boolean(getActivePendingElicitation());
   if (promptInputEl) {
@@ -28,14 +30,18 @@ function syncComposerActionButton() {
           ? 'Message, /command, or @file…'
           : 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)'));
   }
-  if (mode === 'recording') {
-    if (prevMode !== 'recording') btn.innerHTML = lucideSvg('square', 19);
-    btn.title = 'Listening… release or click to finish';
-    btn.setAttribute('aria-label', 'Stop recording');
+  if (mode === 'recording-latched') {
+    if (prevMode !== 'recording-latched') btn.innerHTML = lucideSvg('square', 19);
+    btn.title = 'Listening… tap to stop & send (Esc to cancel)';
+    btn.setAttribute('aria-label', 'Stop recording and send');
+  } else if (mode === 'recording-held') {
+    if (prevMode !== 'recording-held') btn.innerHTML = lucideSvg('mic', 20);
+    btn.title = 'Listening… release to send';
+    btn.setAttribute('aria-label', 'Release to send');
   } else if (mode === 'ptt') {
     if (prevMode !== 'ptt') btn.innerHTML = lucideSvg('mic', 20);
-    btn.title = `Push-to-Talk (${prefs.pttAutoSend ? 'auto-send' : 'fill composer'}) — hold or click`;
-    btn.setAttribute('aria-label', 'Push-to-Talk');
+    btn.title = `Tap to dictate · Hold for push-to-talk (${prefs.pttAutoSend ? 'auto-send' : 'fill composer'})`;
+    btn.setAttribute('aria-label', 'Tap to dictate or hold to talk');
   } else {
     if (prevMode !== 'send') btn.innerHTML = lucideSvg('send', 20);
     btn.title = awaitingElicit
@@ -170,28 +176,36 @@ if (actionBtnEl) {
   actionBtnEl.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0) return;
     const mode = actionBtnEl.dataset.mode;
-    if (mode !== 'ptt' && mode !== 'recording') return;
+    if (mode !== 'ptt' && mode !== 'recording-held' && mode !== 'recording-latched') return;
     ev.preventDefault();
     if (pttState.active) {
+      pttState.ignoreNextUp = true;
       stopPtt(false);
       return;
     }
     pttState.downAt = Date.now();
     pttState.toggleMode = false;
+    pttState.ignoreNextUp = false;
     try { actionBtnEl.setPointerCapture(ev.pointerId); } catch {}
     startPtt();
   });
   actionBtnEl.addEventListener('pointerup', (ev) => {
+    try { actionBtnEl.releasePointerCapture(ev.pointerId); } catch {}
+    if (pttState.ignoreNextUp) {
+      pttState.ignoreNextUp = false;
+      return;
+    }
     if (!pttState.active) return;
     const heldMs = Date.now() - pttState.downAt;
     if (heldMs >= 320) {
       stopPtt(false);
     } else {
       pttState.toggleMode = true;
+      setPttVisual(true, currentPttHint(pttState.mode, true));
     }
-    try { actionBtnEl.releasePointerCapture(ev.pointerId); } catch {}
   });
   actionBtnEl.addEventListener('pointercancel', () => {
+    pttState.ignoreNextUp = false;
     if (pttState.active && !pttState.toggleMode) stopPtt(true);
   });
   actionBtnEl.addEventListener('click', () => {
@@ -203,9 +217,15 @@ if (actionBtnEl) {
     if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();
       const mode = actionBtnEl.dataset.mode;
-      if (mode === 'recording') stopPtt(false);
+      if (mode === 'recording-held' || mode === 'recording-latched') stopPtt(false);
       else if (mode === 'ptt') { pttState.toggleMode = true; startPtt(); }
       else $('rs-composer-form').requestSubmit();
+    }
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && pttState.active) {
+      ev.preventDefault();
+      stopPtt(true);
     }
   });
 }

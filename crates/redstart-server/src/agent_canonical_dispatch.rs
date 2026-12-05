@@ -204,6 +204,7 @@ fn apply_init_response(
             guard.fast_model.observe_agent_name(name);
         }
         guard.supports_native_steering = crate::agent_elicitation::detect_native_steering(result);
+        guard.mcp_transport = crate::agent_mcp_inject::detect_mcp_transport(result);
         guard.phase2.observe_init_result(result);
         stamp_canonical_init_meta(result, negotiated);
         guard.phase3.observe_and_stamp_init_auth(result);

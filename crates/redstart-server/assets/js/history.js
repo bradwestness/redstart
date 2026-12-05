@@ -209,7 +209,8 @@ async function selectSession(rawSession, persist = true) {
   if (typeof fetchSessionQueue === 'function') fetchSessionQueue(s.sessionId);
   state.isReplaying = true;
   setLiveActivity(knownActiveTurn ? (knownActiveTurn.label || 'Working…') : null);
-  $('rs-session-title').textContent = s.title || s.sessionId.slice(0, 12);
+  const initialTitle = s.title || (typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(s.sessionId) : '');
+  $('rs-session-title').textContent = initialTitle || (cached ? s.sessionId.slice(0, 12) : 'Loading…');
   if (typeof syncTabStatus === 'function') syncTabStatus();
   renderSessions();
 
@@ -323,6 +324,10 @@ async function selectSession(rawSession, persist = true) {
     const bar = $('rs-live-progress');
     if (bar && !state.isGenerating) bar.hidden = true;
     syncActiveTurns();
+  }
+  const finalTitle = s.title || (typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(s.sessionId) : '');
+  if ($('rs-session-title').textContent === 'Loading…') {
+    $('rs-session-title').textContent = finalTitle || (state.items.length ? s.sessionId.slice(0, 12) : 'New session');
   }
   renderPlanBar();
   renderTimeline(!cached);

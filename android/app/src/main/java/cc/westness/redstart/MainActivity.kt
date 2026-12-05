@@ -1099,10 +1099,11 @@ fun RedstartApp(
                             .firstOrNull { it.id == state.sessionId }
                             ?.title
                             ?.takeIf { it.isNotBlank() }
-                        val primaryTitle = if (state.sessionId != null) {
-                            activeSessionTitle ?: "New session"
-                        } else {
-                            state.hostName
+                        val primaryTitle = when {
+                            state.sessionId != null -> activeSessionTitle
+                                ?: if (state.isLoadingSession || !state.isConnected) "Loading…" else "New session"
+                            state.isLoadingSession || (!state.isConnected && state.url.isNotBlank()) -> "Loading…"
+                            else -> state.hostName
                         }
                         val displayCwd = state.cwd
                             .trim()
@@ -1874,11 +1875,7 @@ fun RedstartApp(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = if (state.isRecordingAudioClip) {
-                                        "Recording audio clip… release to send"
-                                    } else {
-                                        "Listening… release to send"
-                                    },
+                                    text = voiceBannerLabel(state.isRecordingAudioClip, state.isPttLatched),
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontFamily = FontFamily.Monospace,
                                     ),
@@ -1890,6 +1887,11 @@ fun RedstartApp(
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(width = 48.dp, height = 4.dp),
                                 )
+                                if (state.isPttLatched) {
+                                    IconButton(onClick = vm::cancelPushToTalk, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "Cancel recording", tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
                             if (state.partialTranscript.isNotBlank()) {
                                 Text(
@@ -2203,7 +2205,7 @@ fun RedstartApp(
                             ComposerActionRail(
                                 hasDraftContent = promptInput.isNotBlank() || hasAttachments,
                                 isGenerating = state.isGenerating,
-                                isListening = state.isListening,
+                                isListening = state.isListening || state.isRecordingAudioClip,
                                 canSend = canSend,
                                 busySendMode = state.busySendMode,
                                 pttScale = pttScale,
@@ -2230,6 +2232,8 @@ fun RedstartApp(
                                 onPttRelease = { completed ->
                                     if (completed) vm.stopPushToTalk() else vm.cancelPushToTalk()
                                 },
+                                isPttLatched = state.isPttLatched,
+                                onPttLatch = vm::latchPushToTalk,
                             )
                         }
                     }

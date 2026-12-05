@@ -26,6 +26,8 @@ pub struct ProbeReport {
     pub initialized: bool,
     pub agent_info: Option<String>,
     pub load_session: bool,
+    pub mcp_http: Option<bool>,
+    pub mcp_sse: Option<bool>,
     pub list_sessions_ok: Option<usize>,
     pub new_session_ok: bool,
     pub config_option_count: usize,
@@ -98,6 +100,8 @@ pub async fn probe_agent_spec(
         initialized: false,
         agent_info: None,
         load_session: false,
+        mcp_http: None,
+        mcp_sse: None,
         list_sessions_ok: None,
         new_session_ok: false,
         config_option_count: 0,
@@ -154,6 +158,15 @@ pub async fn probe_agent_spec(
     report.agent_info = parse_agent_info(&init_resp).map(|i| format!("{} {}", i.name, i.version));
     let caps = parse_agent_capabilities(&init_resp);
     report.load_session = caps.load_session;
+    if let Some(mcp_caps) = init_resp
+        .get("result")
+        .and_then(|r| r.get("agentCapabilities"))
+        .and_then(|c| c.get("mcpCapabilities"))
+        .and_then(Value::as_object)
+    {
+        report.mcp_http = mcp_caps.get("http").and_then(Value::as_bool);
+        report.mcp_sse = mcp_caps.get("sse").and_then(Value::as_bool);
+    }
 
     // 2. session/list (when advertised)
     if caps.list_sessions {

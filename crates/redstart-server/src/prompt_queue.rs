@@ -17,6 +17,7 @@ use crate::prompt_queue_dispatch::{
     acquire_lock_unless_preempted, dispatch_single_attempt, early_to_outcome,
     load_session_for_queued_prompt, prepare_queue_dispatch, wait_queue_retry_delay,
 };
+use crate::prompt_queue_drain_guard::{is_queue_draining_paused, track_inflight_dispatch};
 use crate::prompt_queue_store::{
     MAX_QUEUE_SUMMARY_TEXT_CHARS, MAX_QUEUED_GLOBAL, MAX_QUEUED_PER_SESSION,
     list_queued_prompt_summaries, list_queued_session_ids, pop_next_queued_prompt, requeue_prompt,
@@ -32,7 +33,6 @@ const MAX_CONCURRENT_STEERS: usize = 64;
 const MAX_CONCURRENT_DRAINS: usize = 32;
 const MAX_PROMPT_REQUEUES: i64 = 3;
 
-/// Builds the Axum sub-router for host-side `SQLite` prompt queue APIs.
 pub(crate) fn routes() -> Router<RouterState> {
     crate::prompt_queue_routes::routes()
 }
@@ -54,15 +54,14 @@ impl PromptQueueHandle {
     /// Spawns the host-side background prompt queue watcher.
     #[must_use]
     pub fn spawn(
-        registry: AgentRegistry,
-        phone_action_tx: broadcast::Sender<String>,
-        db_cell: Arc<OnceCell<ServerDb>>,
+        reg: AgentRegistry,
+        tx: broadcast::Sender<String>,
+        db: Arc<OnceCell<ServerDb>>,
     ) -> Self {
-        Self::spawn_with_wake(registry, phone_action_tx, db_cell, Arc::new(Notify::new()))
+        Self::spawn_with_wake(reg, tx, db, Arc::new(Notify::new()))
     }
 
-    /// Spawns the host-side background prompt queue watcher sharing a `Notify` wake handle
-    /// (e.g. triggered immediately by `indexer` when an active turn finishes).
+    /// Spawns the background prompt queue watcher sharing a `Notify` wake handle.
     #[must_use]
     pub fn spawn_with_wake(
         registry: AgentRegistry,
@@ -115,6 +114,9 @@ impl PromptQueueHandle {
             tokio::select! {
                 _ = interval.tick() => {}
                 () = self.wake.notified() => {}
+            }
+            if is_queue_draining_paused() {
+                continue;
             }
             let Some(db) = self.get_db().await else {
                 continue;
@@ -290,6 +292,7 @@ impl PromptQueueHandle {
         session_guard: OwnedMutexGuard<()>,
         transition_guard: SteerTransitionGuard,
     ) {
+        let _inflight = track_inflight_dispatch();
         let sid = item.session_id.clone();
         let agent = self.resolve_agent(&item.agent_id);
         let outcome = self
@@ -304,10 +307,11 @@ impl PromptQueueHandle {
             .await;
         let mut requeued = false;
         if let DispatchOutcome::Requeue { count_failure } = outcome {
-            if count_failure {
+            let count = count_failure && !is_queue_draining_paused();
+            if count {
                 item.requeue_count += 1;
             }
-            if count_failure && item.requeue_count > MAX_PROMPT_REQUEUES {
+            if count && item.requeue_count > MAX_PROMPT_REQUEUES {
                 warn!(queue_id = %item.id, session_id = %sid, "Queued prompt exceeded max requeue attempts");
                 self.broadcast_steer_failed(
                     &item,
@@ -448,13 +452,14 @@ impl PromptQueueHandle {
                 requeue: !cancel_first,
             })
         };
+        let requeue = DispatchOutcome::Requeue {
+            count_failure: true,
+        };
         match res {
             AttemptResult::Done => Some(DispatchOutcome::Done),
             AttemptResult::Preempted => Some(DispatchOutcome::Preempted),
             AttemptResult::PreemptedBeforeSend => Some(preempt_outcome()),
-            AttemptResult::Requeue => Some(DispatchOutcome::Requeue {
-                count_failure: true,
-            }),
+            AttemptResult::Requeue => Some(requeue),
             AttemptResult::RetryBusy => None,
             AttemptResult::CancelSwept => {
                 *cancel_sweeps += 1;
@@ -487,9 +492,7 @@ impl PromptQueueHandle {
                 {
                     LoadSessionOutcome::Ready => None,
                     LoadSessionOutcome::Preempted => Some(preempt_outcome()),
-                    LoadSessionOutcome::ChildRestarted => Some(DispatchOutcome::Requeue {
-                        count_failure: true,
-                    }),
+                    LoadSessionOutcome::ChildRestarted => Some(requeue),
                 }
             }
         }

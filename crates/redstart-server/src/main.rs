@@ -34,6 +34,9 @@ async fn main() -> Result<()> {
         Some(ServerCommand::Probe(probe_args)) => {
             return run_probe(&probe_args, config.cwd.as_ref()).await;
         }
+        Some(ServerCommand::McpStdio(mcp_args)) => {
+            return redstart_server::mcp_stdio::run_mcp_stdio(&mcp_args.url).await;
+        }
         None => {}
     }
 
@@ -77,6 +80,7 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("failed to bind to {effective_bind}"))?;
     let bound_addr = listener.local_addr().unwrap_or(effective_bind);
+    redstart_server::agent_mcp_inject::set_local_mcp_port(bound_addr.port());
 
     let cwd_string = config.cwd.as_ref().map(|p| p.display().to_string());
     let pairing = resolve_pairing_uri_with_port(
@@ -119,11 +123,16 @@ async fn main() -> Result<()> {
         .await
         .context("HTTP server error")?;
 
+    redstart_server::prompt_queue_drain_guard::pause_queue_draining_for_shutdown();
     if let Some(advertiser) = mdns {
         advertiser.shutdown();
     }
     redstart_server::homelab::cleanup_all_tailscale_previews().await;
     registry.shutdown_all();
+    redstart_server::prompt_queue_drain_guard::wait_for_inflight_requeues(
+        std::time::Duration::from_secs(2),
+    )
+    .await;
     Ok(())
 }
 
@@ -257,12 +266,18 @@ async fn run_probe(args: &ProbeArgs, cwd: Option<&std::path::PathBuf>) -> Result
                 || "none".to_owned(),
                 |u| format!("{}/{}", u.used_tokens, u.max_tokens),
             );
+            let mcp_str = match rep.mcp_http {
+                Some(true) => "http",
+                Some(false) => "stdio",
+                None => "implicit-http",
+            };
             println!(
-                "  [{status}] {:<10} {:<14} init={}  new={}  cfg={}  cmds={}  usage={}  list={:?}  info={}",
+                "  [{status}] {:<10} {:<14} init={}  new={}  mcp={}  cfg={}  cmds={}  usage={}  list={:?}  info={}",
                 rep.agent_id,
                 rep.label,
                 rep.initialized,
                 rep.new_session_ok,
+                mcp_str,
                 rep.config_option_count,
                 rep.commands_count,
                 usage_str,

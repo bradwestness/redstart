@@ -120,7 +120,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     delay(350)
                     val cur = _state.value
                     if (cur.handsFreeEnabled && cur.isConnected && !cur.isGenerating && !cur.isListening && !cur.isSpeaking) {
-                        startPushToTalk(allowRawAudio = false)
+                        startPushToTalk(allowRawAudio = false, continuousUntilStopped = false)
                     }
                 }
             }
@@ -133,6 +133,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 _state.update {
                     it.copy(
                         isListening = v.isListening,
+                        isPttLatched = if (!v.isListening && !it.isRecordingAudioClip) false else it.isPttLatched,
                         partialTranscript = v.partialTranscript,
                         voiceRmsDb = v.rmsDb,
                         isSpeaking = v.isSpeaking,
@@ -405,10 +406,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun startPushToTalk(
         draftPrefix: String = "",
         allowRawAudio: Boolean = true,
+        continuousUntilStopped: Boolean = true,
         onSent: () -> Unit = {},
     ) {
         val s = _state.value
         if (s.sessionId == null || !s.isConnected) return
+        _state.update { it.copy(isPttLatched = false) }
         if (allowRawAudio && s.rawAudioPromptsEnabled && s.agentCapabilities?.audioPrompt == true) {
             voice.stopSpeaking()
             if (audioRecorder.start()) {
@@ -428,10 +431,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     updateComposerDraft(combined)
                 }
             },
-            onError = { errMsg ->
-                _state.update { it.copy(bannerMessage = errMsg) }
-            },
+            onError = { errMsg -> _state.update { it.copy(bannerMessage = errMsg, isPttLatched = false) } },
+            continuousUntilStopped = continuousUntilStopped,
         )
+    }
+
+    fun latchPushToTalk() = _state.update {
+        if (it.isListening || it.isRecordingAudioClip) it.copy(isPttLatched = true) else it
     }
 
     fun stopPushToTalk() {
@@ -440,18 +446,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val onSent = pttAudioOnSent
             pttAudioDraftPrefix = ""
             pttAudioOnSent = null
-            _state.update { it.copy(isRecordingAudioClip = false) }
+            _state.update { it.copy(isRecordingAudioClip = false, isPttLatched = false) }
             viewModelScope.launch(Dispatchers.IO) {
-                val clip = audioRecorder.stop()
-                if (clip != null) {
-                    withContext(Dispatchers.Main) {
-                        onSent?.invoke()
-                        sendPrompt(prefix, audioClip = clip)
-                    }
+                val clip = audioRecorder.stop() ?: return@launch
+                withContext(Dispatchers.Main) {
+                    onSent?.invoke()
+                    sendPrompt(prefix, audioClip = clip)
                 }
             }
             return
         }
+        _state.update { it.copy(isPttLatched = false) }
         voice.stopListening()
     }
 
@@ -460,9 +465,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             audioRecorder.cancel()
             pttAudioDraftPrefix = ""
             pttAudioOnSent = null
-            _state.update { it.copy(isRecordingAudioClip = false) }
+            _state.update { it.copy(isRecordingAudioClip = false, isPttLatched = false) }
             return
         }
+        _state.update { it.copy(isPttLatched = false) }
         voice.cancelListening()
     }
 

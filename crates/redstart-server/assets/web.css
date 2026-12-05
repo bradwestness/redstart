@@ -734,6 +734,9 @@ button.rs-primary-btn.listening {
   box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.32);
   animation: rs-pulse 1.1s ease-in-out infinite;
 }
+button.rs-primary-btn.listening.latched {
+  box-shadow: 0 0 0 3px #fff, 0 0 0 6px rgba(220, 38, 38, 0.55);
+}
 button.rs-icon-btn.active {
   border-color: var(--rs-accent); color: var(--rs-accent);
   background: rgba(var(--rs-accent-rgb), 0.14);

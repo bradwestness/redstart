@@ -1,5 +1,6 @@
 package cc.westness.redstart
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -73,9 +74,13 @@ internal fun ComposerActionRail(
     onPttPress: () -> Boolean,
     onPttRelease: (completed: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    isPttLatched: Boolean = false,
+    onPttLatch: () -> Unit = {},
 ) {
     val latestPttPress by rememberUpdatedState(onPttPress)
     val latestPttRelease by rememberUpdatedState(onPttRelease)
+    val latestPttLatch by rememberUpdatedState(onPttLatch)
+    val latestIsListening by rememberUpdatedState(isListening)
     val primaryHeight by animateDpAsState(
         targetValue = if (isGenerating) 48.dp else 86.dp,
         animationSpec = tween(durationMillis = ACTION_ENTER_MS),
@@ -164,73 +169,132 @@ internal fun ComposerActionRail(
             }
         }
 
+        val isSendMode = hasDraftContent && !isListening
         val actionShape = RoundedCornerShape(primaryRadius)
-        val primaryModifier = if (hasDraftContent) {
-            Modifier
-                .fillMaxWidth()
-                .height(primaryHeight)
-                .clickable(enabled = canSend, onClick = onSend)
+        val primaryModifier = if (isSendMode) {
+            Modifier.fillMaxWidth().height(primaryHeight).clickable(enabled = canSend, onClick = onSend)
         } else {
             Modifier
                 .fillMaxWidth()
                 .height(primaryHeight)
                 .scale(pttScale)
-                .pointerInput(canSend, sessionKey) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        if (!canSend) return@awaitEachGesture
-                        val started = latestPttPress()
-                        val up = waitForUpOrCancellation()
-                        if (started) {
-                            latestPttRelease(up != null)
-                        }
-                    }
-                }
+                .pttGestureInput(
+                    canSend = canSend,
+                    sessionKey = sessionKey,
+                    isListening = { latestIsListening },
+                    onPress = { latestPttPress() },
+                    onRelease = { latestPttRelease(it) },
+                    onLatch = { latestPttLatch() },
+                )
         }
 
+        val activeBorderColor = if (isPttLatched) {
+            MaterialTheme.colorScheme.onError
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        }
         Surface(
             shape = actionShape,
             color = primaryBg,
-            border = if (!hasDraftContent && isListening) {
-                BorderStroke(3.dp, MaterialTheme.colorScheme.primaryContainer)
-            } else {
-                null
-            },
+            border = if (!isSendMode && isListening) BorderStroke(3.dp, activeBorderColor) else null,
             modifier = primaryModifier,
         ) {
             Box(contentAlignment = Alignment.Center) {
-                AnimatedContent(
-                    targetState = hasDraftContent,
-                    transitionSpec = {
-                        (fadeIn(tween(MODE_SWAP_IN_MS)) + scaleIn(initialScale = 0.86f, animationSpec = tween(MODE_SWAP_IN_MS)))
-                            .togetherWith(
-                                fadeOut(tween(MODE_SWAP_OUT_MS)) + scaleOut(targetScale = 0.86f, animationSpec = tween(MODE_SWAP_OUT_MS)),
-                            )
-                    },
-                    label = "composer_primary_mode",
-                ) { isSendMode ->
-                    if (isSendMode) {
-                        val sendDesc = when {
-                            !isGenerating -> "Send"
-                            busySendMode == BusySendMode.INTERRUPT -> "Interrupt and steer"
-                            else -> "Queue follow-up"
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = sendDesc,
-                            tint = primaryFg,
-                            modifier = Modifier.size(iconSize),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Mic,
-                            contentDescription = if (isGenerating) "Hold to queue voice follow-up" else "Hold to talk",
-                            tint = primaryFg,
-                            modifier = Modifier.size(iconSize),
-                        )
-                    }
-                }
+                PrimaryActionIcon(
+                    isSendMode = isSendMode,
+                    isListening = isListening,
+                    isPttLatched = isPttLatched,
+                    isGenerating = isGenerating,
+                    busySendMode = busySendMode,
+                    tint = primaryFg,
+                    iconSize = iconSize,
+                )
             }
+        }
+    }
+}
+
+private fun Modifier.pttGestureInput(
+    canSend: Boolean,
+    sessionKey: String?,
+    isListening: () -> Boolean,
+    onPress: () -> Boolean,
+    onRelease: (Boolean) -> Unit,
+    onLatch: () -> Unit,
+): Modifier = pointerInput(canSend, sessionKey) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        if (!canSend) return@awaitEachGesture
+        if (isListening()) {
+            if (waitForUpOrCancellation() != null) onRelease(true)
+            return@awaitEachGesture
+        }
+        val downAt = SystemClock.uptimeMillis()
+        val started = onPress()
+        val up = waitForUpOrCancellation()
+        if (started) {
+            val heldMs = SystemClock.uptimeMillis() - downAt
+            when (resolvePttRelease(false, up != null, heldMs)) {
+                PttReleaseAction.STOP_AND_SEND -> onRelease(true)
+                PttReleaseAction.LATCH_LISTENING -> onLatch()
+                PttReleaseAction.CANCEL -> onRelease(false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrimaryActionIcon(
+    isSendMode: Boolean,
+    isListening: Boolean,
+    isPttLatched: Boolean,
+    isGenerating: Boolean,
+    busySendMode: BusySendMode,
+    tint: androidx.compose.ui.graphics.Color,
+    iconSize: androidx.compose.ui.unit.Dp,
+) {
+    val visualState = when {
+        isSendMode -> 0
+        isListening && isPttLatched -> 1
+        else -> 2
+    }
+    AnimatedContent(
+        targetState = visualState,
+        transitionSpec = {
+            (fadeIn(tween(MODE_SWAP_IN_MS)) + scaleIn(initialScale = 0.86f, animationSpec = tween(MODE_SWAP_IN_MS)))
+                .togetherWith(
+                    fadeOut(tween(MODE_SWAP_OUT_MS)) + scaleOut(targetScale = 0.86f, animationSpec = tween(MODE_SWAP_OUT_MS)),
+                )
+        },
+        label = "composer_primary_mode",
+    ) { modeState ->
+        when (modeState) {
+            0 -> Icon(
+                imageVector = Icons.AutoMirrored.Filled.Send,
+                contentDescription = when {
+                    !isGenerating -> "Send"
+                    busySendMode == BusySendMode.INTERRUPT -> "Interrupt and steer"
+                    else -> "Queue follow-up"
+                },
+                tint = tint,
+                modifier = Modifier.size(iconSize),
+            )
+            1 -> Icon(
+                imageVector = Icons.Default.Stop,
+                contentDescription = "Stop recording and send",
+                tint = tint,
+                modifier = Modifier.size(iconSize),
+            )
+            else -> Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = when {
+                    isListening -> "Release to send"
+                    isGenerating -> "Hold to queue voice follow-up"
+                    else -> "Hold to talk"
+                },
+                tint = tint,
+                modifier = Modifier.size(iconSize),
+            )
         }
     }
 }

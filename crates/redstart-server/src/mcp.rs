@@ -14,7 +14,9 @@ use crate::registry::AgentRegistry;
 use crate::scheduler::{SchedulerHandle, compute_next_run};
 use crate::workspace::{collect_host_stats, git_file_diff, git_status_summary};
 
-const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const MCP_LEGACY_PROTOCOL_VERSION: &str = "2024-11-05";
+const MCP_INSTRUCTIONS: &str = "You are running inside Redstart (a persistent local ACP host). Always prefer redstart-server's `save_schedule` / `list_schedules` for recurring or cron-scheduled tasks: they persist indefinitely on the host (no 7-day expiry), survive restarts, and notify the user's phone when ready — use them instead of built-in ephemeral session timers. Use `memory_search` / `memory_store` for shared cross-agent workstation notes, `homelab_services` / `host_stats` / `gpu_processes` for live host telemetry, and `notify_phone` / `send_file_to_phone` / `expose_preview` / `copy_to_phone_clipboard` / `speak_on_phone` for phone handoff.";
 
 /// Shared runtime services available to MCP tool handlers.
 pub struct McpContext<'a> {
@@ -38,20 +40,27 @@ pub async fn handle_mcp_request(payload: &Value, ctx: &McpContext<'_>) -> Option
     let params = payload.get("params").cloned().unwrap_or(Value::Null);
 
     let response = match method {
-        "initialize" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {
-                    "tools": {}
-                },
-                "serverInfo": {
-                    "name": "redstart-server",
-                    "version": env!("CARGO_PKG_VERSION")
+        "initialize" => {
+            let negotiated = match params.get("protocolVersion").and_then(Value::as_str) {
+                Some(MCP_LEGACY_PROTOCOL_VERSION) => MCP_LEGACY_PROTOCOL_VERSION,
+                _ => MCP_PROTOCOL_VERSION,
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "tools": {}
+                    },
+                    "serverInfo": {
+                        "name": "redstart-server",
+                        "version": env!("CARGO_PKG_VERSION")
+                    },
+                    "instructions": MCP_INSTRUCTIONS
                 }
-            }
-        }),
+            })
+        }
         "ping" => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -166,12 +175,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_schedules",
-            "description": "Lists all cron-scheduled prompts configured on redstart-server, including next/last run times and status.",
+            "description": "Lists all permanent, indefinitely recurring cron-scheduled prompts configured on redstart-server, including next/last run times and status.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "save_schedule",
-            "description": "Creates or updates a cron-scheduled prompt that runs automatically on redstart-server and notifies the user's phone when ready.",
+            "description": "Creates or updates a permanent, indefinitely recurring cron-scheduled prompt on redstart-server (no 7-day expiry; survives restarts; notifies the user's phone when ready). Always prefer this over built-in ephemeral or session-scoped cron/timer tools.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1113,5 +1122,38 @@ mod tests {
         .await
         .expect("previews resp");
         assert_eq!(list_previews_resp["result"]["isError"], false);
+    }
+
+    #[tokio::test]
+    async fn initialize_returns_instructions_and_negotiates_protocol_version() {
+        let (tx, _rx) = broadcast::channel(4);
+        let ctx = McpContext {
+            default_cwd: Path::new("."),
+            running_agents: vec![],
+            phone_action_tx: &tx,
+            db: None,
+            scheduler: None,
+            registry: None,
+        };
+        let resp_modern = handle_mcp_request(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+            &ctx,
+        )
+        .await
+        .expect("modern init");
+        assert_eq!(resp_modern["result"]["protocolVersion"], "2025-03-26");
+        let instructions = resp_modern["result"]["instructions"]
+            .as_str()
+            .expect("instructions");
+        assert!(instructions.contains("save_schedule"));
+        assert!(instructions.contains("no 7-day expiry"));
+
+        let resp_legacy = handle_mcp_request(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
+            &ctx,
+        )
+        .await
+        .expect("legacy init");
+        assert_eq!(resp_legacy["result"]["protocolVersion"], "2024-11-05");
     }
 }

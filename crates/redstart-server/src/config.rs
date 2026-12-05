@@ -71,6 +71,16 @@ pub enum ServerCommand {
     Discover,
     /// Probe installed ACP agents end-to-end to verify protocol & response parsing compatibility.
     Probe(ProbeArgs),
+    /// Stdio-to-HTTP MCP bridge forwarding stdin/stdout JSON-RPC to a local `redstart-server /mcp`.
+    McpStdio(McpStdioArgs),
+}
+
+/// Arguments for `redstart-server mcp-stdio`.
+#[derive(Debug, Clone, Args)]
+pub struct McpStdioArgs {
+    /// Loopback Streamable HTTP MCP endpoint URL (e.g. `http://127.0.0.1:9123/mcp`).
+    #[arg(long, default_value = "http://127.0.0.1:9123/mcp")]
+    pub url: String,
 }
 
 /// Arguments for `redstart-server probe`.

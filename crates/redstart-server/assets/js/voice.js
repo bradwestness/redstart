@@ -176,14 +176,26 @@ const pttState = {
   mode: null,
   downAt: 0,
   toggleMode: false,
+  stopRequested: false,
+  ignoreNextUp: false,
   recognition: null,
   mediaRecorder: null,
   mediaStream: null,
   audioChunks: [],
   baseText: '',
+  accumulatedText: '',
   finalText: '',
   cancelled: false,
 };
+
+function currentPttHint(mode, latched) {
+  const prefix = mode === 'media' ? 'Recording audio…' : 'Listening…';
+  return latched ? `${prefix} tap to send` : `${prefix} release to send`;
+}
+
+function combinedPttTranscript() {
+  return [pttState.accumulatedText, pttState.finalText].map((s) => (s || '').trim()).filter(Boolean).join(' ');
+}
 
 function setPttVisual(active, label) {
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
@@ -214,7 +226,9 @@ function startPtt() {
   if (pttState.active) return;
   ttsStop();
   pttState.cancelled = false;
+  pttState.stopRequested = false;
   pttState.baseText = promptInputEl.value;
+  pttState.accumulatedText = '';
   pttState.finalText = '';
   const useSpeech = Boolean(SpeechRecognitionCtor) && !prefs.pttRawAudio;
 
@@ -227,7 +241,7 @@ function startPtt() {
       pttState.active = true;
       pttState.mode = 'speech';
       pttState.recognition = rec;
-      setPttVisual(true, 'Listening…');
+      setPttVisual(true, currentPttHint('speech', pttState.toggleMode));
 
       rec.onresult = (ev) => {
         let finals = '';
@@ -239,14 +253,16 @@ function startPtt() {
           else interim += text;
         }
         pttState.finalText = (finals + interim).trim();
+        const spoken = combinedPttTranscript();
         const preview = pttState.baseText
-          ? (pttState.finalText ? `${pttState.baseText.trimEnd()} ${pttState.finalText}` : pttState.baseText)
-          : pttState.finalText;
+          ? (spoken ? `${pttState.baseText.trimEnd()} ${spoken}` : pttState.baseText)
+          : spoken;
         promptInputEl.value = preview;
       };
       rec.onerror = (ev) => {
         const err = ev && ev.error ? String(ev.error) : 'error';
         if (err !== 'no-speech' && err !== 'aborted') {
+          pttState.stopRequested = true;
           setPttVisual(false);
           const pill = $('rs-activity-pill');
           if (pill) {
@@ -257,12 +273,23 @@ function startPtt() {
         }
       };
       rec.onend = () => {
-        const spoken = pttState.finalText;
+        if (pttState.active && !pttState.cancelled && !pttState.stopRequested) {
+          pttState.accumulatedText = combinedPttTranscript();
+          pttState.finalText = '';
+          try {
+            rec.start();
+            return;
+          } catch {}
+        }
+        const spoken = combinedPttTranscript();
         const wasCancelled = pttState.cancelled;
         pttState.active = false;
         pttState.mode = null;
         pttState.recognition = null;
         pttState.toggleMode = false;
+        pttState.stopRequested = false;
+        pttState.accumulatedText = '';
+        pttState.finalText = '';
         setPttVisual(false);
         if (!wasCancelled) finalizePttText(spoken);
       };
@@ -288,7 +315,7 @@ function startPtt() {
   pttState.active = true;
   pttState.mode = 'media';
   pttState.audioChunks = [];
-  setPttVisual(true, 'Recording audio…');
+  setPttVisual(true, currentPttHint('media', pttState.toggleMode));
   navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
     if (!pttState.active || pttState.cancelled) {
       stream.getTracks().forEach((t) => t.stop());
@@ -352,6 +379,7 @@ function startPtt() {
 function stopPtt(cancel = false) {
   if (!pttState.active) return;
   pttState.cancelled = cancel;
+  pttState.stopRequested = true;
   if (pttState.mode === 'speech' && pttState.recognition) {
     try {
       if (cancel) pttState.recognition.abort();

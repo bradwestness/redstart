@@ -30,7 +30,7 @@ use redstart_server::registry::AgentRegistry;
 use redstart_server::render_svg::{
     MAX_SVG_OUTPUT_BYTES, render_svg_cached, render_svg_cached_with_width,
 };
-use redstart_server::server::{AppState, build_router};
+use redstart_server::server::{AppState, build_router_with_db};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
@@ -390,7 +390,8 @@ async fn make_test_router(workspace_dir: PathBuf) -> axum::Router {
             connected_clients: Arc::new(AtomicUsize::new(0)),
             pairing: None,
         };
-        build_router(state)
+        let db = ServerDb::open_in_memory().await.expect("test db");
+        build_router_with_db(state, db)
     })
     .await
 }

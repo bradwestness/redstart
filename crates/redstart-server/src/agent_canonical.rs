@@ -13,7 +13,8 @@ use crate::agent_dialect_config::{
     FastModelTracker, InboundConfigAction, PendingConfigChange, SessionConfigCache,
     parse_set_config_request,
 };
-use crate::agent_phase2::Phase2State;
+use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp, local_mcp_url};
+use crate::agent_phase2::{Phase2State, SystemPromptMode};
 use crate::agent_phase3::Phase3State;
 
 const MAX_PENDING_CONFIG_REQS: usize = 32;
@@ -33,6 +34,7 @@ pub(crate) struct CanonicalState {
     pub(crate) known_cwds: VecDeque<String>,
     pub(crate) is_per_cwd_lister: bool,
     pub(crate) supports_native_steering: bool,
+    pub(crate) mcp_transport: McpTransport,
     pub(crate) fast_model: FastModelTracker,
     pub(crate) phase2: Phase2State,
     pub(crate) phase3: Phase3State,
@@ -195,7 +197,18 @@ impl CanonicalSessionTracker {
 
     #[must_use]
     pub(crate) fn rewrite_inbound_phase2(&self, line: String) -> String {
-        self.lock().phase2.rewrite_inbound_line(line)
+        let mut guard = self.lock();
+        let allow_hint = guard.phase2.system_prompt_mode != SystemPromptMode::PromptFallback;
+        let url = local_mcp_url();
+        let exe = std::env::current_exe().ok();
+        let with_mcp = inject_redstart_mcp(
+            line,
+            guard.mcp_transport,
+            allow_hint,
+            url.as_deref(),
+            exe.as_deref(),
+        );
+        guard.phase2.rewrite_inbound_line(with_mcp)
     }
 
     #[must_use]
@@ -219,6 +232,7 @@ impl CanonicalSessionTracker {
     pub(crate) fn reset(&self) {
         let mut guard = self.lock();
         guard.supports_native_steering = false;
+        guard.mcp_transport = McpTransport::default();
         guard.fast_model.reset();
         guard.phase2.reset();
         guard.phase3.reset();
