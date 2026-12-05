@@ -420,23 +420,16 @@ pub(crate) async fn prepare_agent_session(
 
     // 1. Ensure ACP initialize has completed (reuses cached response if already initialized).
     let init_id = format!("{prefix}-init");
-    let init_req = json!({
-        "jsonrpc": "2.0",
-        "id": init_id,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": 1,
-            "clientCapabilities": {},
-            "clientInfo": { "name": "redstart-server", "version": env!("CARGO_PKG_VERSION") }
-        }
-    })
-    .to_string();
-    if agent.try_handle_initialize(&init_req).is_none() {
-        agent
-            .send_line(init_req)
+    let init_req = crate::agent_rpc_waiter::build_host_initialize_request(&init_id);
+    if agent
+        .try_handle_initialize_coalesced(&init_req)
+        .await
+        .is_none()
+    {
+        let _ = agent
+            .call_internal_rpc(&init_id, init_req, RPC_SETUP_TIMEOUT)
             .await
-            .map_err(|err| format!("failed sending initialize: {err}"))?;
-        let _ = wait_for_rpc_response(&mut rx, &init_id, None, RPC_SETUP_TIMEOUT).await?;
+            .map_err(|err| format!("failed initialize: {err}"))?;
     }
 
     // 2. Reuse previous session if requested, otherwise open a fresh session.

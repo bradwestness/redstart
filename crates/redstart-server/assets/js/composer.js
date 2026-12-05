@@ -91,7 +91,7 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
     : displayFallback;
   const pendingImagesSnapshot = images.slice();
   const pendingFilesSnapshot = files.slice();
-  const optimisticUserItem = { type: 'user', body: displayText };
+  const optimisticUserItem = { type: 'user', body: displayText, _steered: useSteerExt };
   state.planSteps = [];
   state.planVisibleOverride = null;
   renderPlanBar();
@@ -107,7 +107,10 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
       || low.includes('wait for it to finish')
       || low.includes('already running')
       || low.includes('prompt in progress')
-      || low.includes('session is busy');
+      || low.includes('in progress')
+      || low.includes('session is busy')
+      || low.includes('active turn')
+      || low.includes('concurrent');
   };
   const promptSessionId = state.sessionId;
   const promptCwd = state.cwd;
@@ -137,6 +140,19 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
     const asyncAccepted = promptRes && (promptRes.stopReason === 'queued' || promptRes.stopReason === 'steered');
     if (asyncAccepted) {
       switchedAway = true;
+      // For queued/v1-steered prompts, remove the optimistic bubble if queued_dispatched hasn't
+      // replaced it yet so the canonical chronological bubble appears once without duplication.
+      if (promptRes.stopReason === 'queued' && state.sessionId === promptSessionId) {
+        const optIdx = state.items.lastIndexOf(optimisticUserItem);
+        if (optIdx >= 0) {
+          state.items.splice(optIdx, 1);
+          renderTimeline();
+        }
+      }
+      if (promptRes.stopReason === 'steered' && state.sessionId === promptSessionId) {
+        setSessionActiveTurn(promptSessionId, 'Steering…', state.activeAgentId);
+        setLiveActivity('Steering…');
+      }
     }
     const isLatestDispatch = state.localPromptSessions.get(promptSessionId) === dispatchToken;
     if (!asyncAccepted && isLatestDispatch && state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
@@ -257,7 +273,9 @@ $('rs-stop-btn').onclick = () => {
   ttsStop();
   if (pttState.active) stopPtt(true);
   if (state.ws && state.sessionId) {
-    state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: state.sessionId } }));
+    const sid = state.sessionId;
+    state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: sid } }));
+    if (typeof clearSessionActiveTurn === 'function') clearSessionActiveTurn(sid);
     setLiveActivity(null);
   }
 };

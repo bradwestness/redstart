@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -30,10 +33,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,10 +50,10 @@ data class PendingAuthPrompt(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SubagentActivityCard(item: TimelineItem.Subagent) {
-    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
+    val (expanded, toggleExpanded) = rememberTimelineCardExpanded(item.id)
     val low = item.status.lowercase()
     val isDone = low == "completed" || low == "done"
-    val isErr = low == "failed" || low == "error" || low == "cancelled"
+    val isErr = low == "failed" || low == "error" || low == "cancelled" || low == "canceled"
     val statusTint = when {
         isErr -> MaterialTheme.colorScheme.error
         isDone -> Color(0xFF4ADE80)
@@ -67,7 +66,7 @@ fun SubagentActivityCard(item: TimelineItem.Subagent) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { expanded = !expanded },
+            .clickable { toggleExpanded() },
     ) {
         Column(
             modifier = Modifier
@@ -131,8 +130,13 @@ fun SubagentActivityCard(item: TimelineItem.Subagent) {
                         }
                     }
                 }
+                val fallbackText = when {
+                    isDone -> "Subagent finished."
+                    isErr -> "Subagent stopped (${item.status})."
+                    else -> "Working in child session…"
+                }
                 Text(
-                    text = item.summary?.takeIf { it.isNotBlank() } ?: "Working in child session…",
+                    text = item.summary?.takeIf { it.isNotBlank() } ?: fallbackText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -192,7 +196,12 @@ internal fun AuthLifecycleDialog(
         icon = { Icon(Icons.Default.Key, contentDescription = null) },
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 methods.forEach { method ->
                     OutlinedButton(

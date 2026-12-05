@@ -1,5 +1,9 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_QUEUED_PER_SESSION: usize = 50;
+static STEER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -77,7 +81,10 @@ pub(crate) fn parse_queue_mode_prompt(line: &str) -> Option<QueueModePrompt> {
     if val.get("method").and_then(Value::as_str) != Some("session/prompt") {
         return None;
     }
-    let req_id = val.get("id").filter(|v| !v.is_null())?.clone();
+    let req_id = val
+        .get("id")
+        .filter(|v| matches!(v, Value::Number(_) | Value::String(_)))?
+        .clone();
     let params = val.get("params")?;
     let raw_mode = params
         .get("_meta")
@@ -143,16 +150,32 @@ pub(crate) fn parse_queue_mode_prompt(line: &str) -> Option<QueueModePrompt> {
 /// Outcome of handling a Redstart `prompt_queue`/`steer` directive on `session/prompt`.
 #[derive(Debug)]
 pub(crate) enum QueuePromptIntercept {
-    /// Pass through to normal `session/prompt` execution (e.g. `auto` when session is idle).
-    PassThrough,
+    /// Pass through to normal `session/prompt` execution with private `_meta.redstart` stripped.
+    PassThrough(String),
     /// Forward a rewritten native steering RPC (`_session/steering`) to the upstream agent.
     ForwardLine(String),
     /// Reply directly to the WebSocket client with immediate ACP v2-style acceptance.
     DirectReply(String),
 }
 
+fn strip_redstart_prompt_meta(raw_line: &str) -> String {
+    let Ok(mut val) = serde_json::from_str::<Value>(raw_line) else {
+        return raw_line.to_owned();
+    };
+    if let Some(params) = val.get_mut("params").and_then(Value::as_object_mut)
+        && let Some(meta) = params.get_mut("_meta").and_then(Value::as_object_mut)
+    {
+        meta.remove("redstart");
+        if meta.is_empty() {
+            params.remove("_meta");
+        }
+    }
+    serde_json::to_string(&val).unwrap_or_else(|_| raw_line.to_owned())
+}
+
 /// Handles a `session/prompt` carrying `_meta.redstart.queueMode`.
 pub(crate) async fn handle_queue_mode_prompt(
+    raw_line: &str,
     req: QueueModePrompt,
     agent: &AgentHandle,
     agent_id: &str,
@@ -160,6 +183,10 @@ pub(crate) async fn handle_queue_mode_prompt(
     db_cell: &Arc<OnceCell<ServerDb>>,
 ) -> QueuePromptIntercept {
     match req.mode {
+        // Idle session always passes straight through to `session/prompt` (even for `steer`).
+        QueueMode::Auto | QueueMode::Steer if !agent.has_active_turn(&req.session_id) => {
+            return QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line));
+        }
         QueueMode::Steer if agent.supports_native_steering() => {
             let native_steer = json!({
                 "jsonrpc": "2.0",
@@ -173,20 +200,29 @@ pub(crate) async fn handle_queue_mode_prompt(
             .to_string();
             return QueuePromptIntercept::ForwardLine(native_steer);
         }
-        QueueMode::Auto | QueueMode::Steer if !agent.has_active_turn(&req.session_id) => {
-            return QueuePromptIntercept::PassThrough;
-        }
         _ => {}
     }
 
     let Some(db) = db_cell.get().cloned() else {
-        return QueuePromptIntercept::PassThrough;
+        return QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line));
     };
     let blocks_json = serde_json::to_string(&req.blocks).unwrap_or_else(|_| "[]".to_owned());
     let label = build_queue_label("", &req.text, req.attachment_count);
 
     if req.mode == QueueMode::Steer {
         return dispatch_v1_steer(req, agent_id, prompt_queue, db, blocks_json, label);
+    }
+
+    if let Ok(existing) = list_queued_prompts(db.pool(), Some(&req.session_id)).await
+        && existing.len() >= MAX_QUEUED_PER_SESSION
+    {
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": req.req_id,
+            "error": { "code": -32000, "message": "Prompt queue limit reached for this session (max 50)." }
+        })
+        .to_string();
+        return QueuePromptIntercept::DirectReply(reply);
     }
 
     let input = EnqueuePromptInput {
@@ -224,7 +260,7 @@ pub(crate) async fn handle_queue_mode_prompt(
         }
         Err(err) => {
             warn!(error = %err, "Failed enqueueing ACP prompt_queue request");
-            QueuePromptIntercept::PassThrough
+            QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line))
         }
     }
 }
@@ -240,7 +276,8 @@ fn dispatch_v1_steer(
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let steer_id = format!("steer-{now_ms}");
+    let seq = STEER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let steer_id = format!("steer-{now_ms}-{seq}");
     let rec = QueuedPromptRecord {
         id: steer_id.clone(),
         session_id: req.session_id,
@@ -286,7 +323,10 @@ pub(crate) async fn try_handle_redstart_queue_rpc(
     if val.get("method").and_then(Value::as_str) != Some("_redstart/prompt_queue") {
         return None;
     }
-    let req_id = val.get("id").filter(|v| !v.is_null())?.clone();
+    let req_id = val
+        .get("id")
+        .filter(|v| matches!(v, Value::Number(_) | Value::String(_)))?
+        .clone();
     let params = val.get("params").and_then(Value::as_object);
     let action = params
         .and_then(|p| p.get("action"))
@@ -303,18 +343,25 @@ pub(crate) async fn try_handle_redstart_queue_rpc(
         );
     };
 
+    Some(dispatch_queue_rpc_action(&req_id, action, params, prompt_queue, db).await)
+}
+
+async fn dispatch_queue_rpc_action(
+    req_id: &Value,
+    action: &str,
+    params: Option<&serde_json::Map<String, Value>>,
+    prompt_queue: &PromptQueueHandle,
+    db: ServerDb,
+) -> String {
     match action {
         "list" => {
-            let sid = params.and_then(|p| p.get("sessionId")).and_then(Value::as_str);
-            let items = list_queued_prompts(db.pool(), sid).await.unwrap_or_default();
-            Some(
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": { "items": items }
-                })
-                .to_string(),
-            )
+            let sid = params
+                .and_then(|p| p.get("sessionId"))
+                .and_then(Value::as_str);
+            let items = list_queued_prompts(db.pool(), sid)
+                .await
+                .unwrap_or_default();
+            json!({ "jsonrpc": "2.0", "id": req_id, "result": { "items": items } }).to_string()
         }
         "remove" => {
             let id = params
@@ -327,14 +374,8 @@ pub(crate) async fn try_handle_redstart_queue_rpc(
                     .broadcast_queue_update_with_db(&db, &rec.session_id)
                     .await;
             }
-            Some(
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": { "removed": removed.is_some() }
-                })
-                .to_string(),
-            )
+            json!({ "jsonrpc": "2.0", "id": req_id, "result": { "removed": removed.is_some() } })
+                .to_string()
         }
         "steer" | "send_now" => {
             let id = params
@@ -343,37 +384,24 @@ pub(crate) async fn try_handle_redstart_queue_rpc(
                 .unwrap_or("");
             if let Some(rec) = take_queued_prompt(db.pool(), id).await.ok().flatten() {
                 let sid = rec.session_id.clone();
-                prompt_queue
-                    .broadcast_queue_update_with_db(&db, &sid)
-                    .await;
+                prompt_queue.broadcast_queue_update_with_db(&db, &sid).await;
                 prompt_queue.spawn_send_now(db, rec);
-                Some(
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": { "accepted": true, "sessionId": sid }
-                    })
-                    .to_string(),
-                )
+                json!({ "jsonrpc": "2.0", "id": req_id, "result": { "accepted": true, "sessionId": sid } })
+                    .to_string()
             } else {
-                Some(
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": { "accepted": false }
-                    })
-                    .to_string(),
-                )
+                json!({ "jsonrpc": "2.0", "id": req_id, "result": { "accepted": false } })
+                    .to_string()
             }
         }
-        _ => Some(
+        _ => {
+            let short_action: String = action.chars().take(64).collect();
             json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "error": { "code": -32602, "message": format!("Unknown prompt_queue action: {action}") }
+                "error": { "code": -32602, "message": format!("Unknown prompt_queue action: {short_action}") }
             })
-            .to_string(),
-        ),
+            .to_string()
+        }
     }
 }
 

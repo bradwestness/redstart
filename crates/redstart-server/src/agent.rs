@@ -1,12 +1,10 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -17,13 +15,16 @@ use crate::agent_canonical::{CanonicalSessionTracker, CanonicalStdoutAction};
 use crate::agent_dialect::{
     OutboundAction, normalize_outbound_frame, try_handle_unsupported_agent_request,
 };
+use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
 use crate::agent_state::{
-    EventRingBuffer, InitCache, LiveEmptySessionCache, read_bounded_line_lossy,
+    EventRingBuffer, InitAttempt, InitCache, LiveEmptySessionCache, read_bounded_line_lossy,
 };
+use crate::agent_turn_coord::ActiveTurnTracker;
+pub use crate::agent_turn_coord::{ActiveTurnInfo, SteerTransitionGuard};
 use crate::terminal::TerminalManager;
 
 const STDIN_QUEUE_CAPACITY: usize = 256;
-const BROADCAST_CAPACITY: usize = 512;
+const BROADCAST_CAPACITY: usize = 4096;
 const MAX_AGENT_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_AGENT_STDERR_LINE_BYTES: usize = 64 * 1024;
 const STREAM_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
@@ -38,340 +39,6 @@ pub struct OutboundFrame {
     pub finished_session_id: Option<String>,
     pub is_loading: bool,
     pub loading_session_id: Option<String>,
-}
-
-/// Snapshot of an in-flight ACP prompt turn tracked on the server so reconnecting Web/Mobile
-/// clients immediately recover live working/thinking status after refresh or backgrounding.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct ActiveTurnInfo {
-    pub session_id: String,
-    pub label: String,
-    pub started_at: u64,
-}
-
-#[derive(Debug, Clone)]
-struct ActiveTurnEntry {
-    prompt_ids: Vec<Value>,
-    label: String,
-    started_at: u64,
-}
-
-#[derive(Clone, Default)]
-struct ActiveTurnTracker {
-    inner: Arc<Mutex<HashMap<String, ActiveTurnEntry>>>,
-    loading_sessions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
-}
-
-impl ActiveTurnTracker {
-    fn now_secs() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
-    }
-
-    fn observe_stdin_line(&self, line: &str) {
-        if !line.contains("\"session/prompt\"")
-            && !line.contains("\"session/cancel\"")
-            && !line.contains("\"session/load\"")
-        {
-            return;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        let Some(method) = value.get("method").and_then(Value::as_str) else {
-            return;
-        };
-        let Some(session_id) = value
-            .get("params")
-            .and_then(|p| p.get("sessionId"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-
-        if method == "session/load" {
-            let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
-                return;
-            };
-            let mut loads = self
-                .loading_sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let ids = loads.entry(session_id.to_owned()).or_default();
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-            return;
-        }
-
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match method {
-            "session/prompt" => {
-                let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
-                    return;
-                };
-                let entry = guard
-                    .entry(session_id.to_owned())
-                    .or_insert_with(|| ActiveTurnEntry {
-                        prompt_ids: Vec::new(),
-                        label: "Thinking…".to_owned(),
-                        started_at: Self::now_secs(),
-                    });
-                if !entry.prompt_ids.contains(&id) {
-                    entry.prompt_ids.push(id);
-                }
-                "Thinking…".clone_into(&mut entry.label);
-            }
-            "session/cancel" => {
-                if let Some(entry) = guard.get_mut(session_id) {
-                    "Stopping…".clone_into(&mut entry.label);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn observe_stdout_notification(&self, method: &str, value: &Value) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match method {
-            "session/update" => {
-                let Some(params) = value.get("params") else {
-                    return;
-                };
-                let Some(sid) = params.get("sessionId").and_then(Value::as_str) else {
-                    return;
-                };
-                let Some(entry) = guard.get_mut(sid) else {
-                    return;
-                };
-                let Some(update) = params.get("update") else {
-                    return;
-                };
-                let kind = update
-                    .get("sessionUpdate")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                match kind {
-                    "agent_thought_chunk" => {
-                        if update
-                            .get("content")
-                            .and_then(|c| c.get("text"))
-                            .and_then(Value::as_str)
-                            .is_some_and(|t| !t.is_empty())
-                        {
-                            "Thinking…".clone_into(&mut entry.label);
-                        }
-                    }
-                    "agent_message_chunk" => {
-                        if update
-                            .get("content")
-                            .and_then(|c| c.get("text"))
-                            .and_then(Value::as_str)
-                            .is_some_and(|t| !t.is_empty())
-                        {
-                            "Responding…".clone_into(&mut entry.label);
-                        }
-                    }
-                    "tool_call" | "tool_call_update" => {
-                        let raw_status = update.get("status").and_then(Value::as_str);
-                        let raw_title = update
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .filter(|t| !t.trim().is_empty());
-                        if kind == "tool_call_update" && raw_status.is_none() && raw_title.is_none()
-                        {
-                            return;
-                        }
-                        let status = raw_status.unwrap_or("in_progress");
-                        if matches!(status, "completed" | "failed" | "error") {
-                            "Working…".clone_into(&mut entry.label);
-                        } else if let Some(title) = raw_title {
-                            let short: String = title.chars().take(32).collect();
-                            entry.label = format!("Running {short}…");
-                        } else if !entry.label.starts_with("Running ") {
-                            "Running tool…".clone_into(&mut entry.label);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            "session/request_permission" | "elicitation/create" | "session/create_elicitation" => {
-                if let Some(sid) = value
-                    .get("params")
-                    .and_then(|p| p.get("sessionId"))
-                    .and_then(Value::as_str)
-                    && let Some(entry) = guard.get_mut(sid)
-                {
-                    "Waiting for input…".clone_into(&mut entry.label);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn observe_stdout_line(&self, line: &str) -> (Option<String>, Option<String>) {
-        let has_active = !self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty();
-        let has_loading = !self
-            .loading_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty();
-        if !has_active && !has_loading {
-            return (None, None);
-        }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return (None, None);
-        };
-        let loading_session_id = if has_loading
-            && value.get("method").and_then(Value::as_str) == Some("session/update")
-        {
-            value
-                .get("params")
-                .and_then(|p| p.get("sessionId"))
-                .and_then(Value::as_str)
-                .filter(|sid| self.is_loading_session(sid))
-                .map(str::to_owned)
-        } else {
-            None
-        };
-        if value.get("method").is_none()
-            && let Some(resp_id) = value.get("id")
-            && has_loading
-        {
-            let mut loads = self
-                .loading_sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            loads.retain(|_, ids| {
-                ids.retain(|id| id != resp_id);
-                !ids.is_empty()
-            });
-        }
-        if !has_active {
-            return (None, loading_session_id);
-        }
-        if let Some(method) = value.get("method").and_then(Value::as_str) {
-            self.observe_stdout_notification(method, &value);
-            return (None, loading_session_id);
-        }
-        // JSON-RPC response: only match prompt_ids on stopReason or JSON-RPC error responses.
-        let id = value.get("id");
-        let has_stop_reason = value
-            .get("result")
-            .and_then(|r| r.get("stopReason"))
-            .and_then(Value::as_str)
-            .is_some();
-        let has_error = value.get("error").is_some_and(|e| !e.is_null());
-        if !has_stop_reason && !has_error {
-            return (None, loading_session_id);
-        }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut finished_sid: Option<String> = None;
-        if let Some(resp_id) = id {
-            guard.retain(|sid, entry| {
-                if let Some(pos) = entry.prompt_ids.iter().position(|p| p == resp_id) {
-                    finished_sid = Some(sid.clone());
-                    entry.prompt_ids.remove(pos);
-                    return !entry.prompt_ids.is_empty();
-                }
-                true
-            });
-        }
-        if finished_sid.is_none() && has_stop_reason && guard.len() == 1 {
-            finished_sid = guard.keys().next().cloned();
-            guard.clear();
-        }
-        (finished_sid, loading_session_id)
-    }
-
-    fn snapshot(&self) -> Vec<ActiveTurnInfo> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .iter()
-            .map(|(session_id, entry)| ActiveTurnInfo {
-                session_id: session_id.clone(),
-                label: entry.label.clone(),
-                started_at: entry.started_at,
-            })
-            .collect()
-    }
-
-    fn is_loading_session(&self, session_id: &str) -> bool {
-        self.loading_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(session_id)
-    }
-
-    fn has_active_turn(&self, session_id: &str) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(session_id)
-    }
-
-    /// Prevents `session/load` from being forwarded to an ACP subprocess while that session
-    /// already has an in-flight `session/prompt` turn (some ACP agents such as `agy acp`
-    /// treat `session/load` on an active session as a force-cancel/reset). Returns a synthetic
-    /// JSON-RPC success response so clients can hydrate from cached/persisted history without
-    /// interrupting the running turn.
-    fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
-        if !line.contains("\"session/load\"") {
-            return None;
-        }
-        let value = serde_json::from_str::<Value>(line).ok()?;
-        if value.get("method").and_then(Value::as_str) != Some("session/load") {
-            return None;
-        }
-        let session_id = value
-            .get("params")
-            .and_then(|p| p.get("sessionId"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())?;
-        if !self.has_active_turn(session_id) {
-            return None;
-        }
-        let id = value.get("id")?.clone();
-        serde_json::to_string(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "_redstartActiveTurn": true }
-        }))
-        .ok()
-    }
-
-    fn reset(&self) -> Vec<String> {
-        let interrupted: Vec<String> = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain()
-            .map(|(sid, _)| sid)
-            .collect();
-        self.loading_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        interrupted
-    }
 }
 
 type IndexerSlot = Arc<Mutex<Option<mpsc::UnboundedSender<crate::indexer::IndexEvent>>>>;
@@ -399,6 +66,8 @@ pub struct AgentHandle {
     canonical: CanonicalSessionTracker,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
+    pending_rpcs: PendingRpcMap,
+    preempt: SessionPreemptTracker,
     indexer_tx: IndexerSlot,
 }
 
@@ -416,6 +85,8 @@ impl AgentHandle {
         let canonical = CanonicalSessionTracker::new(&command, cwd.as_deref());
         let replay_ring = EventRingBuffer::default();
         let active_turns = ActiveTurnTracker::default();
+        let pending_rpcs = PendingRpcMap::default();
+        let preempt = SessionPreemptTracker::default();
         let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
 
         let handle = Self {
@@ -429,6 +100,8 @@ impl AgentHandle {
             canonical: canonical.clone(),
             replay_ring: replay_ring.clone(),
             active_turns: active_turns.clone(),
+            pending_rpcs: pending_rpcs.clone(),
+            preempt,
             indexer_tx: Arc::clone(&indexer_tx),
         };
 
@@ -447,6 +120,7 @@ impl AgentHandle {
             canonical,
             replay_ring,
             active_turns,
+            pending_rpcs,
             indexer_tx,
         ));
 
@@ -467,10 +141,116 @@ impl AgentHandle {
         self.child_gen_tx.subscribe()
     }
 
+    /// Checks whether an inbound `initialize` request can be answered directly from cache,
+    /// waiting briefly if another `initialize` is already in flight (single-flight coalescing).
+    pub async fn try_handle_initialize_coalesced(&self, line: &str) -> Option<String> {
+        match self.init_cache.begin_initialize(line) {
+            InitAttempt::Cached(resp) => Some(resp),
+            InitAttempt::WaitInFlight => {
+                self.init_cache
+                    .wait_in_flight(Duration::from_secs(15))
+                    .await;
+                self.init_cache.cached_reply_for(line)
+            }
+            InitAttempt::SendToAgent => None,
+        }
+    }
+
     /// Checks whether an inbound `initialize` request can be answered directly from cache.
     #[must_use]
     pub fn try_handle_initialize(&self, line: &str) -> Option<String> {
         self.init_cache.try_handle_initialize(line)
+    }
+
+    /// Updates cached `configOptions` for a live empty session after host-intercepted changes.
+    pub fn update_live_empty_config_options(&self, session_id: &str, config_options: &Value) {
+        self.live_empty
+            .update_config_options(session_id, config_options);
+    }
+
+    /// Registers a lossless oneshot waiter for an internal JSON-RPC request ID, sends `line`,
+    /// and waits for the matching JSON-RPC response without being vulnerable to broadcast lag.
+    pub async fn call_internal_rpc(
+        &self,
+        req_id: &str,
+        line: String,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let rx = self.pending_rpcs.register(req_id);
+        if let Err(err) = self.send_line(line).await {
+            self.pending_rpcs.remove(req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(_)) => Err(anyhow!("agent child process restarted")),
+            Err(_) => {
+                self.pending_rpcs.remove(req_id);
+                Err(anyhow!("timed out waiting for internal RPC reply"))
+            }
+        }
+    }
+
+    /// Registers a lossless oneshot waiter for an internal JSON-RPC request ID.
+    pub(crate) fn register_internal_rpc(&self, req_id: &str) -> oneshot::Receiver<Value> {
+        self.pending_rpcs.register(req_id)
+    }
+
+    /// Removes an unfulfilled internal RPC waiter on timeout or preemption.
+    pub(crate) fn remove_internal_rpc(&self, req_id: &str) {
+        self.pending_rpcs.remove(req_id);
+    }
+
+    /// Increments the session's preemption generation, immediately interrupting sleeping
+    /// retry/wait loops for `session_id` (used on steer and manual `session/cancel`).
+    #[must_use]
+    pub fn preempt_session(&self, session_id: &str) -> u64 {
+        self.preempt.preempt(session_id)
+    }
+
+    /// Subscribes to preemption generation updates for `session_id`.
+    #[must_use]
+    pub fn subscribe_preempt(&self, session_id: &str) -> (u64, watch::Receiver<u64>) {
+        self.preempt.subscribe(session_id)
+    }
+
+    /// Holds `has_active_turn(session_id) == true` across a steer cancel -> dispatch transition.
+    #[must_use]
+    pub fn begin_steer_transition(&self, session_id: &str) -> SteerTransitionGuard {
+        self.active_turns.begin_steer_transition(session_id)
+    }
+
+    /// Pre-registers a pending prompt before spawning its async delivery task.
+    pub fn register_pending_prompt(&self, session_id: &str, id: Value) {
+        self.active_turns.register_pending_prompt(session_id, id);
+    }
+
+    /// Removes a pre-registered pending prompt if delivery never reached stdin.
+    pub fn unregister_pending_prompt(&self, session_id: &str, id: &Value) {
+        self.active_turns.unregister_pending_prompt(session_id, id);
+    }
+
+    /// Waits until all in-flight prompt IDs for `session_id` finish, or until `timeout` / restart /
+    /// preemption.
+    pub async fn wait_for_prompts_idle(
+        &self,
+        session_id: &str,
+        gen_rx: &mut watch::Receiver<u64>,
+        start_gen: u64,
+        preempt_rx: &mut watch::Receiver<u64>,
+        my_preempt_gen: u64,
+        timeout: Duration,
+    ) -> bool {
+        self.active_turns
+            .wait_for_prompts_idle(
+                session_id,
+                gen_rx,
+                start_gen,
+                preempt_rx,
+                my_preempt_gen,
+                timeout,
+            )
+            .await
     }
 
     /// Returns buffered `session/update` notifications emitted after `after_seq`.
@@ -573,14 +353,16 @@ impl AgentHandle {
                 "refusing to write multi-line payload to NDJSON ACP stdin"
             ));
         }
-        let line = self.canonical.rewrite_inbound_phase2(line);
-        self.active_turns.observe_stdin_line(&line);
-        self.live_empty.observe_stdin_line(&line);
-        self.canonical.observe_stdin_line(&line);
+        // Index original user prompts BEFORE Phase 2 rewriting so synthetic `/compact` turns and
+        // `[System instruction: ...]` prefixes never pollute SQLite/FTS5 chat history.
         emit_index(
             &self.indexer_tx,
             crate::indexer::IndexEvent::Inbound(line.clone()),
         );
+        let line = self.canonical.rewrite_inbound_phase2(line);
+        self.active_turns.observe_stdin_line(&line);
+        self.live_empty.observe_stdin_line(&line);
+        self.canonical.observe_stdin_line(&line);
         self.stdin_tx
             .send(line)
             .await
@@ -609,6 +391,21 @@ fn is_shutdown(rx: &watch::Receiver<bool>) -> bool {
     *rx.borrow() || rx.has_changed().is_err()
 }
 
+fn is_loading_session_update(line: &str, active_turns: &ActiveTurnTracker) -> Option<String> {
+    if !line.contains("\"session/update\"") {
+        return None;
+    }
+    let val = serde_json::from_str::<Value>(line).ok()?;
+    if val.get("method").and_then(Value::as_str) != Some("session/update") {
+        return None;
+    }
+    val.get("params")
+        .and_then(|p| p.get("sessionId"))
+        .and_then(Value::as_str)
+        .filter(|sid| active_turns.is_loading_session(sid))
+        .map(str::to_owned)
+}
+
 async fn drain_stale_stdin(stdin_rx: &Arc<AsyncMutex<mpsc::Receiver<String>>>) {
     let mut rx = stdin_rx.lock().await;
     while rx.try_recv().is_ok() {}
@@ -630,6 +427,7 @@ async fn supervise_agent(
     canonical: CanonicalSessionTracker,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
+    pending_rpcs: PendingRpcMap,
     indexer_tx: IndexerSlot,
 ) {
     let terminal_mgr = TerminalManager::default();
@@ -644,6 +442,7 @@ async fn supervise_agent(
             init_cache.reset();
             live_empty.reset();
             canonical.reset();
+            pending_rpcs.reset();
             let _ = active_turns.reset();
         }
         is_restart = true;
@@ -662,6 +461,7 @@ async fn supervise_agent(
             &canonical,
             &replay_ring,
             &active_turns,
+            &pending_rpcs,
             &terminal_mgr,
             &indexer_tx,
         )
@@ -677,6 +477,7 @@ async fn supervise_agent(
         init_cache.reset();
         live_empty.reset();
         canonical.reset();
+        pending_rpcs.reset();
         let interrupted = active_turns.reset();
         if !interrupted.is_empty() {
             emit_index(
@@ -722,6 +523,7 @@ async fn run_once(
     canonical: &CanonicalSessionTracker,
     replay_ring: &EventRingBuffer,
     active_turns: &ActiveTurnTracker,
+    pending_rpcs: &PendingRpcMap,
     terminal_mgr: &TerminalManager,
     indexer_tx: &IndexerSlot,
 ) -> Result<()> {
@@ -776,6 +578,7 @@ async fn run_once(
     let stdout_canonical = canonical.clone();
     let stdout_replay_ring = replay_ring.clone();
     let stdout_active_turns = active_turns.clone();
+    let stdout_pending_rpcs = pending_rpcs.clone();
     let stdout_term_mgr = terminal_mgr.clone();
     let stdout_stdin_tx = stdin_tx.clone();
     let stdout_indexer_tx = Arc::clone(indexer_tx);
@@ -799,35 +602,50 @@ async fn run_once(
                 continue;
             }
             if let Some(unsupported_reply) = try_handle_unsupported_agent_request(&line) {
-                let _ = stdout_stdin_tx.send(unsupported_reply).await;
+                let tx = stdout_stdin_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(unsupported_reply).await;
+                });
                 continue;
             }
             let OutboundAction::Forward(line) = normalize_outbound_frame(line) else {
                 continue;
             };
-            let line = match stdout_canonical.process_stdout_line(line) {
-                CanonicalStdoutAction::Forward(norm) => norm,
-                CanonicalStdoutAction::ForwardWithSidecar(norm, sidecar) => {
-                    let seq = stdout_replay_ring.record_if_session_update(&sidecar);
-                    let _ = stdout_sender.send(OutboundFrame {
-                        seq,
-                        line: sidecar,
-                        finished_session_id: None,
-                        is_loading: false,
-                        loading_session_id: None,
-                    });
-                    norm
-                }
+            let is_loading_update = is_loading_session_update(&line, &stdout_active_turns);
+            let (line, sidecar_opt) = match stdout_canonical
+                .process_stdout_line(line, is_loading_update.is_some())
+            {
+                CanonicalStdoutAction::Forward(norm) => (norm, None),
+                CanonicalStdoutAction::ForwardWithSidecar(norm, sidecar) => (norm, Some(sidecar)),
                 CanonicalStdoutAction::RetryStdin(retry_req) => {
-                    let _ = stdout_stdin_tx.send(retry_req).await;
+                    let tx = stdout_stdin_tx.clone();
+                    tokio::spawn(async move {
+                        let _ = tx.send(retry_req).await;
+                    });
                     continue;
                 }
+                CanonicalStdoutAction::Drop => continue,
             };
             stdout_init_cache.observe_stdout_line(&line);
             stdout_live_empty.observe_stdout_line(&line);
             let (finished_session_id, loading_session_id) =
                 stdout_active_turns.observe_stdout_line(&line);
-            let is_loading = loading_session_id.is_some();
+            let is_loading = is_loading_update.is_some() || loading_session_id.is_some();
+            let resolved_loading_sid = loading_session_id.or(is_loading_update);
+            if let Some(sidecar) = sidecar_opt
+                && !is_loading
+            {
+                let seq = stdout_replay_ring.record_if_session_update(&sidecar);
+                let _ = stdout_sender.send(OutboundFrame {
+                    seq,
+                    line: sidecar,
+                    finished_session_id: None,
+                    is_loading: false,
+                    loading_session_id: None,
+                });
+            }
+            // Resolve any internal host RPC waiter directly before broadcast (immune to lag).
+            stdout_pending_rpcs.try_resolve(&line);
             let seq = if is_loading {
                 None
             } else {
@@ -846,7 +664,7 @@ async fn run_once(
                 line,
                 finished_session_id,
                 is_loading,
-                loading_session_id,
+                loading_session_id: resolved_loading_sid,
             });
         }
     });

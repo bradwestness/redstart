@@ -1,5 +1,7 @@
 pub mod agent;
 pub mod agent_canonical;
+pub mod agent_canonical_dispatch;
+pub mod agent_config_norm;
 pub mod agent_dialect;
 pub mod agent_dialect_config;
 pub mod agent_discovery;
@@ -10,7 +12,9 @@ pub mod agent_phase2;
 pub mod agent_phase3;
 pub mod agent_prompt_queue_ext;
 pub mod agent_prompt_retry;
+pub mod agent_rpc_waiter;
 pub mod agent_state;
+pub mod agent_turn_coord;
 pub mod config;
 pub mod db;
 pub mod db_types;

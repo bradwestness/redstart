@@ -31,8 +31,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -43,11 +46,50 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.redstart_core.ElicitationFieldInfo
 
+private const val MAX_ELICIT_URL_LEN = 2048
+
+private fun isForbiddenElicitUrlChar(ch: Char): Boolean {
+    val cp = ch.code
+    return cp <= 0x20 ||
+        cp == 0x7F ||
+        cp in 0x80..0x9F ||
+        cp in 0x202A..0x202E ||
+        cp in 0x2066..0x2069 ||
+        ch == '\\'
+}
+
 internal fun isSafeElicitationUri(raw: String?): Boolean {
     if (raw.isNullOrBlank()) return false
-    val uri = runCatching { Uri.parse(raw.trim()) }.getOrNull() ?: return false
+    val trimmed = raw.trim()
+    if (trimmed.length > MAX_ELICIT_URL_LEN || trimmed.any(::isForbiddenElicitUrlChar)) return false
+    val afterScheme = when {
+        trimmed.startsWith("https://") -> trimmed.removePrefix("https://")
+        trimmed.startsWith("http://") -> trimmed.removePrefix("http://")
+        else -> return false
+    }
+    val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+    if (authority.isEmpty() || '@' in authority) return false
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase()
-    return (scheme == "https" || scheme == "http") && !uri.host.isNullOrBlank()
+    return (scheme == "https" || scheme == "http") &&
+        !uri.host.isNullOrBlank() &&
+        uri.userInfo == null &&
+        uri.authority?.contains('@') != true
+}
+
+internal fun isValidElicitationField(
+    field: ElicitationFieldInfo,
+    textValue: String?,
+    selectedMulti: Set<String>?,
+): Boolean {
+    val raw = textValue?.trim().orEmpty()
+    return when (field.fieldType) {
+        "boolean" -> true
+        "multi_enum" -> !field.required || !selectedMulti.isNullOrEmpty()
+        "integer" -> if (raw.isEmpty()) !field.required else raw.toLongOrNull() != null
+        "number" -> if (raw.isEmpty()) !field.required else raw.toDoubleOrNull()?.isFinite() == true
+        else -> !field.required || raw.isNotEmpty()
+    }
 }
 
 internal fun buildElicitationContentJson(
@@ -57,29 +99,29 @@ internal fun buildElicitationContentJson(
     multiValues: Map<String, Set<String>>,
 ): String {
     val obj = JSONObject()
-    for (field in fields) {
-        when (field.fieldType) {
-            "boolean" -> obj.put(field.name, boolValues[field.name] ?: (field.defaultValue == "true"))
-            "multi_enum" -> {
-                val arr = JSONArray()
-                multiValues[field.name].orEmpty().forEach { arr.put(it) }
-                obj.put(field.name, arr)
-            }
-            "integer" -> {
-                val parsed = textValues[field.name]?.trim()?.toLongOrNull()
-                if (parsed != null) obj.put(field.name, parsed)
-            }
-            "number" -> {
-                val parsed = textValues[field.name]?.trim()?.toDoubleOrNull()
-                if (parsed != null) obj.put(field.name, parsed)
-            }
-            else -> {
-                val raw = textValues[field.name]?.trim().orEmpty()
-                if (raw.isNotEmpty()) obj.put(field.name, raw)
+    fields.forEach { putElicitationField(obj, it, textValues, boolValues, multiValues) }
+    return obj.toString()
+}
+
+private fun putElicitationField(
+    obj: JSONObject,
+    field: ElicitationFieldInfo,
+    textValues: Map<String, String>,
+    boolValues: Map<String, Boolean>,
+    multiValues: Map<String, Set<String>>,
+) {
+    when (field.fieldType) {
+        "boolean" -> obj.put(field.name, boolValues[field.name] ?: field.defaultValue.equals("true", ignoreCase = true))
+        "multi_enum" -> {
+            val selected = multiValues[field.name].orEmpty()
+            if (selected.isNotEmpty() || field.required) {
+                obj.put(field.name, JSONArray(selected.toList()))
             }
         }
+        "integer" -> textValues[field.name]?.trim()?.toLongOrNull()?.let { obj.put(field.name, it) }
+        "number" -> textValues[field.name]?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { obj.put(field.name, it) }
+        else -> textValues[field.name]?.trim()?.takeIf { it.isNotEmpty() }?.let { obj.put(field.name, it) }
     }
-    return obj.toString()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -116,6 +158,7 @@ fun ElicitationRequestCard(
                     onOpenUrl = { safeUrl ->
                         runCatching {
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
+                                .addCategory(Intent.CATEGORY_BROWSABLE)
                             context.startActivity(intent)
                         }
                     },
@@ -157,34 +200,78 @@ private fun ElicitationUrlBody(
     }
 }
 
+private val stringMapSaver = listSaver<SnapshotStateMap<String, String>, String>(
+    save = { map -> map.entries.flatMap { listOf(it.key, it.value) } },
+    restore = { flat ->
+        mutableStateMapOf<String, String>().apply {
+            for (i in flat.indices step 2) if (i + 1 < flat.size) put(flat[i], flat[i + 1])
+        }
+    },
+)
+
+private val boolMapSaver = listSaver<SnapshotStateMap<String, Boolean>, Any>(
+    save = { map -> map.entries.flatMap { listOf(it.key, it.value) } },
+    restore = { flat ->
+        mutableStateMapOf<String, Boolean>().apply {
+            for (i in flat.indices step 2) {
+                val k = flat[i] as? String
+                val v = flat.getOrNull(i + 1) as? Boolean
+                if (k != null && v != null) put(k, v)
+            }
+        }
+    },
+)
+
+private val multiMapSaver = listSaver<SnapshotStateMap<String, Set<String>>, Any>(
+    save = { map -> map.entries.flatMap { listOf(it.key, ArrayList(it.value)) } },
+    restore = { flat ->
+        mutableStateMapOf<String, Set<String>>().apply {
+            for (i in flat.indices step 2) {
+                val k = flat[i] as? String
+                val v = (flat.getOrNull(i + 1) as? List<*>)?.filterIsInstance<String>()?.toSet()
+                if (k != null && v != null) put(k, v)
+            }
+        }
+    },
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ElicitationFormBody(
     item: TimelineItem.Elicitation,
     onRespond: (requestIdJson: String, action: String, contentJson: String?) -> Unit,
 ) {
-    val textValues = remember(item.id) {
+    val textValues = rememberSaveable(item.id, saver = stringMapSaver) {
         mutableStateMapOf<String, String>().apply {
             item.fields.forEach { f ->
-                val initial = f.defaultValue
-                    ?: if (f.fieldType == "enum") f.options.firstOrNull()?.value.orEmpty() else ""
+                val def = f.defaultValue?.takeIf { it.isNotBlank() }
+                val initial = def ?: if (f.fieldType == "enum" && f.required) {
+                    f.options.firstOrNull()?.value.orEmpty()
+                } else {
+                    ""
+                }
                 put(f.name, initial)
             }
         }
     }
-    val boolValues = remember(item.id) {
+    val boolValues = rememberSaveable(item.id, saver = boolMapSaver) {
         mutableStateMapOf<String, Boolean>().apply {
             item.fields.filter { it.fieldType == "boolean" }.forEach { f ->
                 put(f.name, f.defaultValue.equals("true", ignoreCase = true))
             }
         }
     }
-    val multiValues = remember(item.id) { mutableStateMapOf<String, Set<String>>() }
+    val multiValues = rememberSaveable(item.id, saver = multiMapSaver) {
+        mutableStateMapOf<String, Set<String>>()
+    }
 
     item.fields.forEach { field ->
+        val raw = textValues[field.name].orEmpty()
+        val showError = raw.isNotBlank() && !isValidElicitationField(field, raw, multiValues[field.name])
         ElicitationFieldInput(
             field = field,
-            textValue = textValues[field.name].orEmpty(),
+            textValue = raw,
+            isError = showError,
             onTextChange = { textValues[field.name] = it },
             boolValue = boolValues[field.name] ?: false,
             onBoolChange = { boolValues[field.name] = it },
@@ -196,17 +283,13 @@ private fun ElicitationFormBody(
         )
     }
 
-    val missingRequired = item.fields.any { f ->
-        f.required && when (f.fieldType) {
-            "boolean" -> false
-            "multi_enum" -> multiValues[f.name].isNullOrEmpty()
-            else -> textValues[f.name].isNullOrBlank()
-        }
+    val hasInvalidField = item.fields.any { f ->
+        !isValidElicitationField(f, textValues[f.name], multiValues[f.name])
     }
 
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
-            enabled = !missingRequired,
+            enabled = !hasInvalidField,
             onClick = {
                 val json = buildElicitationContentJson(item.fields, textValues, boolValues, multiValues)
                 onRespond(item.requestIdJson, "accept", json)
@@ -217,10 +300,12 @@ private fun ElicitationFormBody(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun ElicitationFieldInput(
     field: ElicitationFieldInfo,
     textValue: String,
+    isError: Boolean,
     onTextChange: (String) -> Unit,
     boolValue: Boolean,
     onBoolChange: (Boolean) -> Unit,
@@ -299,6 +384,7 @@ private fun ElicitationFieldInput(
             else -> OutlinedTextField(
                 value = textValue,
                 onValueChange = onTextChange,
+                isError = isError,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = when (field.fieldType) {

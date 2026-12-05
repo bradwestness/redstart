@@ -300,10 +300,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     private fun runAuthOp(successMsg: String, failPrefix: String, op: suspend (RedstartClient) -> Unit) {
         val activeClient = client ?: return
+        val myEpoch = connectionEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
-            val res = runCatching { op(activeClient) }
-            val msg = if (res.isSuccess) successMsg else "$failPrefix: ${formatError(res.exceptionOrNull()!!)}"
-            _state.update { it.copy(pendingAuthPrompt = null, bannerMessage = msg, bannerSessionId = null) }
+            val err = try { op(activeClient); null } catch (e: CancellationException) { throw e } catch (e: Throwable) { e }
+            if (myEpoch == connectionEpoch.get()) {
+                val msg = if (err == null) successMsg else "$failPrefix: ${formatError(err)}"
+                _state.update { SessionLifecycleReducers.applyAuthResult(it, err == null, msg) }
+            }
         }
     }
 
@@ -312,11 +315,22 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun compactCurrentSession() {
         val activeClient = client ?: return
-        val sid = _state.value.sessionId ?: return
+        val s = _state.value
+        val sid = s.sessionId ?: return
+        if (s.isGenerating || s.activeTurns.containsKey(sid) || activePromptJob?.isActive == true) {
+            _state.update { it.copy(bannerMessage = "Wait for the current turn to finish before compacting.", bannerSessionId = null) }
+            return
+        }
+        val myEpoch = connectionEpoch.get()
         _state.update { it.copy(isGenerating = true, activityLabel = "Compacting context…") }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { activeClient.compactSession(sid) }
-            _state.update { if (it.sessionId == sid) it.copy(isGenerating = false, activityLabel = null) else it }
+            val errMsg = try {
+                activeClient.compactSession(sid); null
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) { "Compaction failed: ${formatError(e)}" }
+            if (myEpoch == connectionEpoch.get()) {
+                _state.update { SessionLifecycleReducers.applyCompactionFinished(it, sid, errMsg) }
+                syncActiveTurns()
+            }
         }
     }
 
@@ -1109,6 +1123,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 queuedPrompts = if (switchingTarget) emptyList() else it.queuedPrompts,
                 activeTurns = if (switchingTarget) emptyMap() else it.activeTurns,
                 sessionsAwaitingAttention = if (switchingTarget) emptySet() else it.sessionsAwaitingAttention,
+                authSupportsLogout = if (!isAutoReconnect || switchingTarget) false else it.authSupportsLogout,
+                authMethods = if (!isAutoReconnect || switchingTarget) emptyList() else it.authMethods,
+                pendingAuthPrompt = if (!isAutoReconnect || switchingTarget) null else it.pendingAuthPrompt,
             )
         }
 
@@ -1678,6 +1695,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 pendingImages = restoredDraft.images,
                 pendingResources = restoredDraft.resources,
                 queuedPrompts = promptQueueStore.forSession(savedForAgent),
+                authSupportsLogout = false,
+                authMethods = emptyList(),
+                pendingAuthPrompt = null,
             )
         }
         connect(
@@ -2064,9 +2084,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             return
         }
         if (s.url.isNotBlank()) {
+            activePromptJob?.cancel()
+            _state.update { it.copy(isGenerating = true, activityLabel = "Steering…") }
             viewModelScope.launch(Dispatchers.IO) {
-                if (!PromptQueueApi.sendQueuedPromptNow(s.url, s.token, id) && item != null && _state.value.sessionId == sid) {
-                    dispatchPromptInternal(item.text, item.audioClip, true, item.images, item.resources)
+                if (!PromptQueueApi.sendQueuedPromptNow(s.url, s.token, id)) {
+                    // 404 usually means host drain_loop already dispatched it — sync instead of double-sending!
+                    refreshQueueForSession(sid)
+                    syncActiveTurns()
                 }
             }
         }
@@ -2080,8 +2104,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         interrupt: Boolean,
     ): Boolean {
         val s = _state.value
-        if (interrupt || !s.isGenerating || !s.isConnected || s.sessionId == null) return false
-        val sid = s.sessionId
+        val sid = s.sessionId ?: return false
+        val isBusy = s.isGenerating || s.activeTurns.containsKey(sid)
+        if (interrupt || !isBusy || !s.isConnected) return false
         val (entry, nextQueue) = promptQueueStore.enqueue(sid, trimmed, imagesToSend, resourcesToSend, audioClip)
         draftsBySession.remove(sid)
         _state.update {
@@ -2148,18 +2173,29 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             stagePromptForReconnect(currentState, text, audioClip)
             return
         }
-        val sessionCwd = currentState.cwd
-        val myEpoch = connectionEpoch.get()
-        val wasGenerating = interrupt && currentState.isGenerating
-        val prevPromptJob = activePromptJob
-        val myTurnGen = turnGeneration.incrementAndGet()
+        val wasGenerating = interrupt && (currentState.isGenerating || currentState.activeTurns.containsKey(sessionId))
+        if (wasGenerating) activePromptJob?.cancel()
         activePromptSessionId = sessionId
         val msgId = "u-${nextLocalId.getAndIncrement()}"
         prepareOptimisticPromptTurn(sessionId, msgId, trimmed, audioClip, imagesToSend, resourcesToSend, wasGenerating)
-        activePromptJob = viewModelScope.launch(Dispatchers.IO) {
-            if (wasGenerating) {
-                prevPromptJob?.cancel()
-            }
+        activePromptJob = launchPromptTurn(activeClient, sessionId, currentState.cwd, msgId, trimmed, imagesToSend, audioClip, resourcesToSend, wasGenerating)
+    }
+
+    @Suppress("LongParameterList")
+    private fun launchPromptTurn(
+        activeClient: RedstartClient,
+        sessionId: String,
+        sessionCwd: String,
+        msgId: String,
+        trimmed: String,
+        imagesToSend: List<PendingImageAttachment>,
+        audioClip: RecordedAudioClip?,
+        resourcesToSend: List<PromptResourceAttachment>,
+        wasGenerating: Boolean,
+    ): Job {
+        val myTurnGen = turnGeneration.incrementAndGet()
+        val myEpoch = connectionEpoch.get()
+        return viewModelScope.launch(Dispatchers.IO) {
             val queueMode = if (wasGenerating) "steer" else null
             val (lastError, acceptedAsync) = executePromptWithRetries(
                 activeClient, sessionId, sessionCwd, trimmed, imagesToSend, audioClip, resourcesToSend, myTurnGen, myEpoch, queueMode,
@@ -2216,7 +2252,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private suspend fun executePromptWithRetries(
         activeClient: RedstartClient,
         sessionId: String,
-        @Suppress("UnusedParameter") sessionCwd: String,
+        sessionCwd: String,
         trimmed: String,
         imagesToSend: List<PendingImageAttachment>,
         audioClip: RecordedAudioClip?,
@@ -2228,7 +2264,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val wireImages = imagesToSend.map { PromptImageAttachment(it.mimeType, it.dataBase64) }
         val wireAudio = listOfNotNull(audioClip?.attachment)
         val res = runCatching {
-            activeClient.sendPromptWithQueueMode(sessionId, trimmed, wireImages, wireAudio, resourcesToSend, queueMode)
+            activeClient.sendPromptWithQueueModeAndCwd(
+                sessionId, trimmed, wireImages, wireAudio, resourcesToSend, queueMode, sessionCwd.takeIf { it.isNotBlank() },
+            )
         }
         if (isStaleTurn(myTurnGen, myEpoch)) return null to false
         if (res.isSuccess) {
@@ -2344,6 +2382,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 it.copy(
                     isGenerating = false,
                     activityLabel = null,
+                    activeTurns = it.activeTurns - sessionId,
                     planSteps = SessionHistoryReconciler.finalizePlanSteps(it.planSteps, "cancelled"),
                 )
             }
@@ -2354,6 +2393,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val activeClient = client ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { activeClient.respondElicitation(requestIdJson, action, contentJson) }
+                .onFailure { err ->
+                    _state.update { it.copy(bannerMessage = "Failed sending response: ${formatError(err)}", bannerSessionId = null) }
+                }
         }
         _state.update { ElicitationStateReducers.resolveElicitation(it, requestIdJson, action) }
     }
@@ -2651,35 +2693,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 mutateTimeline(
                     eventSessionId = event.sessionId,
-                    mutator = { list ->
-                        val idx = list.indexOfFirst {
-                            it is TimelineItem.Tool && it.toolCallId == event.toolCallId
-                        }
-                        val existing = list.getOrNull(idx) as? TimelineItem.Tool
-                        val mergedDetail = event.detail ?: existing?.detail
-                        val mergedTitle = event.title.ifBlank { existing?.title ?: "Tool call" }
-                        val mergedKind = event.kind ?: existing?.kind
-                        val mergedStatus = event.status.ifBlank { existing?.status ?: "in_progress" }
-                        val toolItem = TimelineItem.Tool(
-                            id = "t-${event.toolCallId}",
-                            toolCallId = event.toolCallId,
-                            title = mergedTitle,
-                            kind = mergedKind,
-                            status = mergedStatus,
-                            detail = mergedDetail,
-                        )
-                        if (idx >= 0) {
-                            list[idx] = toolItem
-                        } else {
-                            list.add(toolItem)
-                        }
-                    },
+                    mutator = { ElicitationStateReducers.upsertToolCallItem(it, event) },
                     uiUpdater = { current, list ->
-                        current.copy(
-                            items = list,
-                            isGenerating = true,
-                            activityLabel = nextToolActivity ?: current.activityLabel,
-                        )
+                        current.copy(items = list, isGenerating = true, activityLabel = nextToolActivity ?: current.activityLabel)
                     },
                 )
             }
@@ -2698,18 +2714,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.AvailableCommands -> {
-                val curSid = _state.value.sessionId
-                if (curSid != null && !matchesActiveSession(event.sessionId)) return
-                val normalized = event.commands.mapNotNull { cmd ->
-                    val trimmed = cmd.name.trim()
-                    if (trimmed.isEmpty()) {
-                        null
-                    } else {
-                        val withSlash = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
-                        cmd.copy(name = withSlash)
-                    }
-                }
-                _state.update { it.copy(slashCommands = normalized) }
+                if (bgIndexSessionId != null) return
+                _state.update { it.copy(slashCommands = ElicitationStateReducers.normalizeSlashCommands(event.commands)) }
             }
             is RedstartEvent.ConfigOptionsUpdated -> {
                 if (bgIndexSessionId != null) return
@@ -2717,16 +2723,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             is RedstartEvent.UsageUpdated -> {
                 if (bgIndexSessionId != null) return
-                _state.update {
-                    val merged = (it.sessionUsage ?: SessionUsageUi()).merge(event)
-                    it.copy(
-                        usedTokens = merged.usedTokens,
-                        maxTokens = merged.maxTokens,
-                        sessionCostAmount = merged.costAmount,
-                        sessionCostCurrency = merged.costCurrency,
-                        sessionUsage = merged,
-                    )
-                }
+                _state.update { SessionLifecycleReducers.applyUsageEvent(it, event) }
             }
             is RedstartEvent.SessionInfoUpdated -> {
                 _state.update { cur ->
@@ -2825,18 +2822,29 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             is RedstartEvent.ElicitationRequest -> handleElicitationRequest(event)
-            is RedstartEvent.ElicitationCompleted -> _state.update { ElicitationStateReducers.markElicitationCompleted(it, event.elicitationId) }
+            is RedstartEvent.ElicitationCompleted -> {
+                if ((event.sessionId.isNotBlank() && event.sessionId == bgIndexSessionId) || !matchesActiveSession(event.sessionId)) return
+                mutateTimeline(eventSessionId = event.sessionId, mutator = { ElicitationStateReducers.markElicitationCompletedInList(it, event.elicitationId) }, uiUpdater = { cur, list -> cur.copy(items = list) })
+            }
             is RedstartEvent.PromptQueueUpdated -> handlePushQueueUpdate(event)
             is RedstartEvent.SessionCompacted -> {
-                val div = TimelineItem.SystemDivider("cmp-${nextLocalId.getAndIncrement()}", ElicitationStateReducers.formatCompactionLabel(event.summary, event.freedTokens))
-                mutateTimeline(eventSessionId = event.sessionId, mutator = { it.add(div) }, uiUpdater = { cur, list -> cur.copy(items = list) })
+                if ((event.sessionId.isNotBlank() && event.sessionId == bgIndexSessionId) || !matchesActiveSession(event.sessionId)) return
+                val cmpId = "cmp-${nextLocalId.getAndIncrement()}"
+                mutateTimeline(eventSessionId = event.sessionId, mutator = { ElicitationStateReducers.appendCompactionDivider(it, cmpId, event.summary, event.freedTokens) }, uiUpdater = { cur, list -> cur.copy(items = list) })
             }
             is RedstartEvent.SubagentUpdated -> {
+                if ((event.sessionId.isNotBlank() && event.sessionId == bgIndexSessionId) || !matchesActiveSession(event.sessionId)) return
                 val saId = "sa-${event.subagentId}-${nextLocalId.getAndIncrement()}"
                 mutateTimeline(eventSessionId = event.sessionId, mutator = { ElicitationStateReducers.upsertSubagentItem(it, saId, event) }, uiUpdater = { cur, list -> cur.copy(items = list) })
             }
             is RedstartEvent.AuthCapabilitiesUpdated -> _state.update { it.copy(authSupportsLogout = event.supportsLogout, authMethods = event.methods) }
-            is RedstartEvent.AuthRequired -> _state.update { it.copy(pendingAuthPrompt = PendingAuthPrompt(event.message, event.methods.ifEmpty { it.authMethods })) }
+            is RedstartEvent.AuthRequired -> {
+                if (bgIndexSessionId != null) return
+                _state.update { it.copy(pendingAuthPrompt = PendingAuthPrompt(event.message, event.methods.ifEmpty { it.authMethods }), hapticEventSeq = it.hapticEventSeq + 1) }
+                if (!TurnActionBridge.isAppInForeground) {
+                    RedstartNotifications.notifyTurnCompleted(getApplication(), "Authentication required", event.message)
+                }
+            }
             is RedstartEvent.ProtocolError -> {
                 if (bgIndexSessionId != null) return
                 val peId = "pe-${nextLocalId.getAndIncrement()}"
@@ -2909,6 +2917,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             "refresh_schedules" -> refreshSchedules()
             "refresh_queue" -> refreshQueueForSession(params.optString("sessionId").ifBlank { _state.value.sessionId })
             "queued_dispatched" -> onQueuedPromptDispatched(params)
+            "steer_failed" -> {
+                _state.update { SessionLifecycleReducers.applySteerFailed(it, params.optString("sessionId"), params.optString("error", "Prompt could not be delivered.")) }
+                syncActiveTurns()
+            }
             "refresh_state" -> viewModelScope.launch(Dispatchers.IO) {
                 val s = _state.value
                 if (s.url.isNotBlank()) {
@@ -2951,14 +2963,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val body = params.optString("text").ifBlank { params.optString("displayLabel") }
         if (body.isNotBlank()) {
             val msgId = "u-${nextLocalId.getAndIncrement()}"
-            _state.update {
-                it.copy(
-                    isGenerating = true,
-                    activityLabel = "Thinking…",
-                    planSteps = emptyList(),
-                    items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = body),
-                )
-            }
+            mutateTimeline(
+                eventSessionId = sid,
+                mutator = { ElicitationStateReducers.dedupeAndAppendQueuedPrompt(it, msgId, body) },
+                uiUpdater = { cur, list -> cur.copy(isGenerating = true, activityLabel = "Thinking…", planSteps = emptyList(), items = list) },
+            )
         }
         refreshQueueForSession(sid)
     }

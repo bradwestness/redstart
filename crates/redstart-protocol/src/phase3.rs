@@ -56,6 +56,41 @@ pub fn build_logout_request(id: u64) -> String {
     .to_string()
 }
 
+const MAX_AUTH_METHODS: usize = 16;
+const MAX_AUTH_TEXT_LEN: usize = 256;
+const MAX_SUBAGENT_LABEL_LEN: usize = 128;
+const MAX_SUBAGENT_SUMMARY_LEN: usize = 512;
+
+fn clamp_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in s.chars().enumerate() {
+        if idx >= max_chars {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Parses raw `AuthCapabilities` directly from an upstream ACP `initialize` response
+/// (`authMethods` + `agentCapabilities.auth`), ignoring any untrusted `_meta.redstart.auth`.
+#[must_use]
+pub fn parse_raw_auth_capabilities(init_response: &Value) -> AuthCapabilities {
+    let Some(res) = init_response.get("result") else {
+        return AuthCapabilities::default();
+    };
+    let supports_logout = res
+        .get("agentCapabilities")
+        .and_then(|c| c.get("auth"))
+        .and_then(|a| a.get("logout"))
+        .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+    let methods = parse_auth_methods_array(res.get("authMethods"));
+    AuthCapabilities {
+        supports_logout,
+        methods,
+    }
+}
+
 /// Parses canonical `AuthCapabilities` from an ACP `initialize` response (preferring
 /// `result._meta.redstart.auth` and falling back to raw `authMethods` + `agentCapabilities.auth`).
 #[must_use]
@@ -78,16 +113,7 @@ pub fn parse_auth_capabilities(init_response: &Value) -> AuthCapabilities {
             methods,
         };
     }
-    let supports_logout = res
-        .get("agentCapabilities")
-        .and_then(|c| c.get("auth"))
-        .and_then(|a| a.get("logout"))
-        .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
-    let methods = parse_auth_methods_array(res.get("authMethods"));
-    AuthCapabilities {
-        supports_logout,
-        methods,
-    }
+    parse_raw_auth_capabilities(init_response)
 }
 
 /// Parses a list of ACP `authMethods` entries.
@@ -97,32 +123,36 @@ pub fn parse_auth_methods_array(val: Option<&Value>) -> Vec<AuthMethod> {
         return Vec::new();
     };
     arr.iter()
+        .take(MAX_AUTH_METHODS)
         .filter_map(|item| {
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_owned();
-            let name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| id.clone(), ToOwned::to_owned);
+            let id = clamp_chars(
+                item.get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?,
+                MAX_AUTH_TEXT_LEN,
+            );
+            let name = clamp_chars(
+                item.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&id),
+                MAX_AUTH_TEXT_LEN,
+            );
             let description = item
                 .get("description")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
+                .map(|s| clamp_chars(s, MAX_AUTH_TEXT_LEN));
             let auth_type = item
                 .get("authType")
                 .or_else(|| item.get("_meta").and_then(|m| m.get("type")))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
+                .map(|s| clamp_chars(s, 64));
             Some(AuthMethod {
                 id,
                 name,
@@ -146,50 +176,56 @@ pub fn parse_subagent_update(notification: &Value) -> Option<SubagentActivity> {
     if kind != "subagent_update" && kind != "_redstart_subagent_update" {
         return None;
     }
-    let subagent_id = update
-        .get("subagentId")
-        .or_else(|| update.get("childSessionId"))
-        .or_else(|| update.get("id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let role = update
-        .get("role")
-        .or_else(|| update.get("title"))
-        .or_else(|| update.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Subagent")
-        .to_owned();
+    let subagent_id = clamp_chars(
+        update
+            .get("subagentId")
+            .or_else(|| update.get("childSessionId"))
+            .or_else(|| update.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?,
+        MAX_SUBAGENT_LABEL_LEN,
+    );
+    let role = clamp_chars(
+        update
+            .get("role")
+            .or_else(|| update.get("title"))
+            .or_else(|| update.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Subagent"),
+        MAX_SUBAGENT_LABEL_LEN,
+    );
     let agent_type = update
         .get("agentType")
         .or_else(|| update.get("typeName"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+        .map(|s| clamp_chars(s, MAX_SUBAGENT_LABEL_LEN));
     let model = update
         .get("model")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let status = update
-        .get("status")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("running")
-        .to_owned();
+        .map(|s| clamp_chars(s, MAX_SUBAGENT_LABEL_LEN));
+    let status = clamp_chars(
+        update
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("running"),
+        64,
+    );
     let summary = update
         .get("summary")
         .or_else(|| update.get("prompt"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+        .map(|s| clamp_chars(s, MAX_SUBAGENT_SUMMARY_LEN));
     let tool_count = update
         .get("toolCount")
         .or_else(|| update.get("stepCount"))
@@ -232,21 +268,26 @@ pub fn parse_auth_required_update(notification: &Value) -> Option<(String, Vec<A
 /// Detects whether a JSON-RPC error object signals expired or missing authentication.
 #[must_use]
 pub fn is_auth_required_error(error: &Value) -> bool {
-    let code = error.get("code").and_then(Value::as_i64);
-    if code == Some(-32000) {
-        let msg = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if msg.contains("auth")
-            || msg.contains("login")
-            || msg.contains("credential")
-            || msg.contains("token")
-        {
-            return true;
-        }
-    }
+    const AUTH_PHRASES: &[&str] = &[
+        "authentication required",
+        "auth required",
+        "not authenticated",
+        "unauthenticated",
+        "invalid credentials",
+        "expired credentials",
+        "missing credentials",
+        "oauth token",
+        "access token expired",
+        "refresh token expired",
+        "invalid token",
+        "expired token",
+        "api token",
+        "bearer token",
+        "login required",
+        "please log in",
+        "re-authenticate",
+        "unauthorized",
+    ];
     let combined = format!(
         "{} {}",
         error.get("message").and_then(Value::as_str).unwrap_or(""),
@@ -258,12 +299,7 @@ pub fn is_auth_required_error(error: &Value) -> bool {
             .unwrap_or("")
     )
     .to_ascii_lowercase();
-    combined.contains("authentication required")
-        || combined.contains("not authenticated")
-        || combined.contains("unauthenticated")
-        || combined.contains("oauth token expired")
-        || combined.contains("please log in")
-        || combined.contains("re-authenticate")
+    AUTH_PHRASES.iter().any(|p| combined.contains(p))
 }
 
 #[cfg(test)]

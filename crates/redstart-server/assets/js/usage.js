@@ -266,7 +266,7 @@ function renderUsagePopover() {
     ${rlHtml}
     ${state.sessionId ? `
       <div style="display:flex;justify-content:flex-end;margin-top:0.55rem;padding-top:0.5rem;border-top:1px solid var(--rs-border);">
-        <button type="button" class="outline secondary rs-sm-btn" id="rs-usage-compact-btn" style="display:inline-flex;align-items:center;gap:0.35rem;">
+        <button type="button" class="outline secondary rs-sm-btn" id="rs-usage-compact-btn" ${(state.isGenerating || state.activeTurns.has(state.sessionId)) ? 'disabled title="Wait for the current turn to finish before compacting"' : ''} style="display:inline-flex;align-items:center;gap:0.35rem;">
           ${lucideSvg('minimize2', 13)}<span>Compact Context</span>
         </button>
       </div>` : ''}

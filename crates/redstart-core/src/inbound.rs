@@ -84,12 +84,23 @@ fn handle_response_frame(value: Value, pending: &PendingMap, emit: &impl Fn(Reds
         emit(usage_to_event(usage));
     }
     if let Some(stop_reason) = parse_stop_reason(&value) {
+        if matches!(stop_reason.as_str(), "queued" | "steered") {
+            return;
+        }
         let session_id = value
             .get("result")
             .and_then(|r| r.get("sessionId"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
+        // Do not emit an unscoped TurnFinished for an unmatched cancelled turn (e.g. a prior
+        // prompt whose client RPC waiter was dropped when a steer interrupted it).
+        if session_id.is_empty()
+            && (stop_reason.eq_ignore_ascii_case("cancelled")
+                || stop_reason.eq_ignore_ascii_case("canceled"))
+        {
+            return;
+        }
         emit(RedstartEvent::TurnFinished {
             session_id,
             stop_reason: Some(stop_reason),
@@ -165,14 +176,24 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
     } else if let Some((session_id, text)) = parse_session_thought_delta(value) {
         emit(RedstartEvent::ThoughtDelta { session_id, text });
     } else if let Some(tool) = parse_tool_call_update(value) {
-        emit(RedstartEvent::ToolCall {
-            session_id: tool.session_id,
-            tool_call_id: tool.tool_call_id,
-            title: tool.title,
-            kind: tool.kind,
-            status: tool.status,
-            detail: tool.detail,
-        });
+        let is_subagent_tool = value
+            .get("params")
+            .and_then(|p| p.get("update"))
+            .and_then(|u| u.get("_meta"))
+            .and_then(|m| m.get("redstart"))
+            .and_then(|r| r.get("subagentToolCall"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !is_subagent_tool {
+            emit(RedstartEvent::ToolCall {
+                session_id: tool.session_id,
+                tool_call_id: tool.tool_call_id,
+                title: tool.title,
+                kind: tool.kind,
+                status: tool.status,
+                detail: tool.detail,
+            });
+        }
     } else if let Some((session_id, entries)) = parse_plan_update(value) {
         emit(RedstartEvent::PlanUpdate {
             session_id,

@@ -1,6 +1,25 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value, json};
+
+const MAX_FAST_MODEL_VALUE_LEN: usize = 256;
+const MAX_CONFIG_FILE_BYTES: u64 = 256 * 1024;
+const MAX_CHOICE_DEPTH: usize = 8;
+static OPENCODE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Validates a user-supplied fast-model value (`<= 256` chars, no ASCII control characters).
+pub(crate) fn validate_fast_model_value(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_FAST_MODEL_VALUE_LEN {
+        return Err("fast_model value exceeds maximum length (256)".to_owned());
+    }
+    if trimmed.bytes().any(|b| b <= 0x1f || b == 0x7f) {
+        return Err("fast_model value contains invalid control characters".to_owned());
+    }
+    Ok(())
+}
 
 /// Canonical ACP v1 option ID for the Redstart `fast_model` extension.
 pub const FAST_MODEL_CONFIG_ID: &str = "fast_model";
@@ -106,6 +125,7 @@ impl FastModelBackend {
     /// Directly persists a fast-model change for config-file-backed agents (`OpenCode`) without
     /// requiring a vendor RPC.
     pub(crate) fn apply_local_config_mutation(self, raw_value: &str) -> Result<bool, String> {
+        validate_fast_model_value(raw_value)?;
         match self {
             Self::OpenCode => {
                 let effective = decode_fast_model_value(raw_value);
@@ -244,14 +264,21 @@ fn extract_model_choices(opts: &[Value]) -> Vec<(String, String, Option<String>)
         return Vec::new();
     };
     let mut out = Vec::new();
-    collect_select_choices(arr, &mut out);
+    collect_select_choices(arr, &mut out, 0);
     out
 }
 
-fn collect_select_choices(arr: &[Value], out: &mut Vec<(String, String, Option<String>)>) {
+fn collect_select_choices(
+    arr: &[Value],
+    out: &mut Vec<(String, String, Option<String>)>,
+    depth: usize,
+) {
+    if depth >= MAX_CHOICE_DEPTH {
+        return;
+    }
     for item in arr {
         if let Some(sub) = item.get("options").and_then(Value::as_array) {
-            collect_select_choices(sub, out);
+            collect_select_choices(sub, out, depth + 1);
             continue;
         }
         let Some(val) = item
@@ -286,8 +313,27 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+fn read_bounded_regular_file(path: &Path) -> Result<String, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("stat: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("refusing to read non-regular config file".to_owned());
+    }
+    if meta.len() > MAX_CONFIG_FILE_BYTES {
+        return Err("config file exceeds 256 KiB safety limit".to_owned());
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("open: {e}"))?;
+    let mut raw = String::new();
+    file.take(MAX_CONFIG_FILE_BYTES.saturating_add(1))
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("read: {e}"))?;
+    if (raw.len() as u64) > MAX_CONFIG_FILE_BYTES {
+        return Err("config file exceeds 256 KiB safety limit".to_owned());
+    }
+    Ok(raw)
+}
+
 fn read_json_string_field(path: &Path, key: &str) -> Option<String> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = read_bounded_regular_file(path).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
     val.get(key)
         .and_then(Value::as_str)
@@ -332,18 +378,38 @@ fn read_opencode_small_model(session_cwd: Option<&str>) -> Option<String> {
 
 fn write_opencode_small_model(value: &str) -> Result<(), String> {
     let path = opencode_config_path().ok_or_else(|| "cannot locate opencode.json".to_owned())?;
-    let mut obj: Map<String, Value> = if path.is_file() {
-        let raw = std::fs::read_to_string(&path).map_err(|e| format!("read opencode.json: {e}"))?;
-        serde_json::from_str::<Value>(&raw)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default()
-    } else {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create opencode config dir: {e}"))?;
+    let mut existing_mode: Option<u32> = None;
+    let mut obj: Map<String, Value> = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err("refusing to overwrite symlink or non-regular opencode.json".to_owned());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                existing_mode = Some(meta.permissions().mode() & 0o777);
+            }
+            let raw = read_bounded_regular_file(&path)?;
+            if raw.trim().is_empty() {
+                Map::new()
+            } else {
+                serde_json::from_str::<Value>(&raw)
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .ok_or_else(|| {
+                        "opencode.json is not a plain JSON object (e.g. JSONC comments); refusing to overwrite"
+                            .to_owned()
+                    })?
+            }
         }
-        Map::new()
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create opencode config dir: {e}"))?;
+            }
+            Map::new()
+        }
+        Err(err) => return Err(format!("stat opencode.json: {err}")),
     };
     if value.is_empty() {
         obj.remove("small_model");
@@ -352,10 +418,29 @@ fn write_opencode_small_model(value: &str) -> Result<(), String> {
     }
     let serialized =
         serde_json::to_string_pretty(&Value::Object(obj)).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serialized).map_err(|e| format!("write opencode.json: {e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("rename opencode.json: {e}"))?;
-    Ok(())
+    atomic_write_config(&path, serialized.as_bytes(), existing_mode)
+}
+
+fn atomic_write_config(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), String> {
+    use std::io::Write;
+    let seq = OPENCODE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".opencode.{}.{seq}.tmp", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode.unwrap_or(0o600));
+    }
+    let res = opts
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("write opencode.json: {e}"));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 #[cfg(test)]

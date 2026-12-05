@@ -61,17 +61,20 @@ async function enqueuePrompt(sid, entry) {
     || (attachCount === 1 ? '[1 attachment]' : `[${attachCount} attachments]`);
   const optimisticId = `pending-${Date.now()}`;
   const q = getSessionQueue(sid);
-  q.push({
+  const optimisticItem = {
     id: optimisticId,
     text: entry.text || '',
     displayLabel,
     attachmentCount: attachCount,
     images: (entry.images || []).slice(),
     files: (entry.files || []).slice(),
-  });
+    _enqueueing: true,
+    _cancelled: false,
+  };
+  q.push(optimisticItem);
   renderPromptQueue();
   try {
-    await apiPost('/api/queue', {
+    const created = await apiPost('/api/queue', {
       session_id: sid,
       agent_id: state.activeAgentId || '',
       cwd: state.cwd || '.',
@@ -80,8 +83,18 @@ async function enqueuePrompt(sid, entry) {
       display_label: displayLabel,
       attachment_count: attachCount,
     });
+    optimisticItem._enqueueing = false;
+    if (optimisticItem._cancelled && created && created.id) {
+      fetch(withToken(`${basePrefix}/api/queue/${encodeURIComponent(created.id)}`), {
+        method: 'DELETE',
+        headers: authHeaders(),
+      }).catch(() => {});
+    } else if (optimisticItem._sendNowRequested && created && created.id) {
+      apiPost(`/api/queue/${encodeURIComponent(created.id)}/send-now`, {}).catch(() => {});
+    }
     await fetchSessionQueue(sid);
   } catch {
+    optimisticItem._enqueueing = false;
     // Keep optimistic item visible on transient error; user can retry or Send now.
   }
 }
@@ -89,7 +102,10 @@ async function enqueuePrompt(sid, entry) {
 async function removeQueuedPrompt(sid, id) {
   const q = getSessionQueue(sid);
   const idx = q.findIndex((item) => item.id === id);
-  if (idx >= 0) q.splice(idx, 1);
+  if (idx >= 0) {
+    q[idx]._cancelled = true;
+    q.splice(idx, 1);
+  }
   renderPromptQueue();
   if (!String(id).startsWith('pending-')) {
     try {
@@ -159,16 +175,26 @@ async function sendQueuedPromptNow(sid, id) {
   if (!String(id).startsWith('pending-')) {
     try {
       await apiPost(`/api/queue/${encodeURIComponent(id)}/send-now`, {});
+      if (state.sessionId === sid) {
+        setSessionActiveTurn(sid, 'Steering…', state.activeAgentId);
+        setLiveActivity('Steering…');
+      }
       return;
     } catch (err) {
-      // Only fall back to local dispatch if item is no longer queued (404) or network failed on active session.
-      const status = String((err && err.message) || '');
-      if (status !== '404' && state.sessionId !== sid) {
-        fetchSessionQueue(sid);
-        return;
-      }
-      if (state.sessionId !== sid) return;
+      // A 404 usually means the host drain_loop already popped & started dispatching this item;
+      // never cancel and double-send it locally!
+      fetchSessionQueue(sid);
+      syncActiveTurns();
+      return;
     }
+  }
+  if (item && item._enqueueing) {
+    item._sendNowRequested = true;
+    if (state.sessionId === sid) {
+      setSessionActiveTurn(sid, 'Steering…', state.activeAgentId);
+      setLiveActivity('Steering…');
+    }
+    return;
   }
   if (item && state.sessionId === sid) {
     dispatchPrompt({
@@ -183,6 +209,66 @@ async function sendQueuedPromptNow(sid, id) {
 // Host drains the SQLite queue automatically; clients just sync UI state.
 function drainPromptQueue(sid) {
   if (sid) fetchSessionQueue(sid);
+}
+
+function dedupeSteeredUserBubble(list, body) {
+  if (!Array.isArray(list)) return false;
+  const trimmed = String(body || '').trim();
+  const tailStart = Math.max(0, list.length - 4);
+  for (let i = list.length - 1; i >= tailStart; i--) {
+    const it = list[i];
+    if (it && it.type === 'user' && (it._steered || String(it.body || '').trim() === trimmed)) {
+      it._steered = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+function handleQueuedDispatchedAction(params) {
+  const targetSid = params.sessionId;
+  const body = params.text || params.displayLabel || '';
+  if (targetSid) setSessionActiveTurn(targetSid, 'Thinking…', state.activeAgentId);
+  if (targetSid && targetSid === state.sessionId) {
+    const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
+    if (state.isReplaying) {
+      state.replayPlanSteps = null;
+    } else {
+      state.planSteps = [];
+      state.planVisibleOverride = null;
+      renderPlanBar();
+      setLiveActivity('Thinking…');
+    }
+    if (body && !dedupeSteeredUserBubble(targetItems, body)) {
+      targetItems.push({ type: 'user', body });
+      if (!state.isReplaying && state.isPinnedToBottom) {
+        state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
+      }
+      scheduleRenderTimeline();
+    }
+    if (typeof fetchSessionQueue === 'function') fetchSessionQueue(targetSid);
+  } else if (targetSid) {
+    state.promptQueues.delete(targetSid);
+    const bgCache = state.sessionCache.get(targetSid);
+    if (bgCache) {
+      bgCache.planSteps = [];
+      if (body && !dedupeSteeredUserBubble(bgCache.items, body)) {
+        bgCache.items.push({ type: 'user', body });
+      }
+    }
+  }
+}
+
+function handleSteerFailedAction(params) {
+  const sid = params.sessionId;
+  const errMsg = String(params.error || 'Prompt could not be delivered.');
+  if (sid && typeof clearSessionActiveTurn === 'function') clearSessionActiveTurn(sid);
+  if (sid && sid === state.sessionId) {
+    setLiveActivity(null);
+    showTransientNotice(`Interrupt prompt failed: ${errMsg}`, 5500);
+    state.items.push({ type: 'agent', thought: '', body: `Error sending prompt: ${errMsg}` });
+    scheduleRenderTimeline();
+  }
 }
 
 function renderPromptQueue() {

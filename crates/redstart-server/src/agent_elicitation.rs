@@ -40,10 +40,49 @@ pub(crate) fn inject_client_elicitation_capability(line: String) -> String {
     line
 }
 
+/// Auto-declines an outbound `elicitation/create` (or `session/create_elicitation`) request when
+/// it uses `mode: "url"` (or omits `mode` while supplying `url`) with an unsafe/malformed URL so
+/// malicious URLs are rejected at the host and never forwarded to clients.
+#[must_use]
+pub(crate) fn try_reject_unsafe_url_elicitation(
+    value: &Value,
+    method: &str,
+    id: &Value,
+) -> Option<String> {
+    if method != "elicitation/create" && method != "session/create_elicitation" {
+        return None;
+    }
+    let params = value.get("params")?;
+    let raw_mode = params
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_url_field = params.get("url").is_some();
+    let is_url_mode = raw_mode.is_some_and(|m| m.eq_ignore_ascii_case("url"))
+        || (raw_mode.is_none() && has_url_field);
+    if !is_url_mode {
+        return None;
+    }
+    let is_safe = params
+        .get("url")
+        .and_then(Value::as_str)
+        .is_some_and(is_safe_elicitation_url);
+    if is_safe {
+        return None;
+    }
+    serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "action": "decline" }
+    }))
+    .ok()
+}
+
 /// Normalizes outbound ACP `elicitation/create` and legacy `session/create_elicitation`
 /// requests into canonical Redstart-namespaced ACP v1 elicitation frames:
 /// - Rewrites `session/create_elicitation` -> `elicitation/create`
-/// - Validates URL-mode targets against `http://` / `https://` (`is_safe_elicitation_url`)
+/// - Trims and validates URL-mode targets against `http://` / `https://` (`is_safe_elicitation_url`)
 /// - Stamps `params._meta.redstart = { "extension": "elicitation" }`
 #[must_use]
 pub(crate) fn normalize_elicitation_frame(value: &mut Value) -> bool {
@@ -68,11 +107,15 @@ pub(crate) fn normalize_elicitation_frame(value: &mut Value) -> bool {
         modified = true;
     }
     if let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) {
-        if let Some(raw_url) = params.get("url").and_then(Value::as_str)
-            && !is_safe_elicitation_url(raw_url)
-        {
-            params.remove("url");
-            modified = true;
+        if let Some(raw_url) = params.get("url").and_then(Value::as_str).map(str::to_owned) {
+            let trimmed = raw_url.trim();
+            if !is_safe_elicitation_url(trimmed) {
+                params.remove("url");
+                modified = true;
+            } else if trimmed != raw_url {
+                params.insert("url".to_owned(), Value::String(trimmed.to_owned()));
+                modified = true;
+            }
         }
         let meta = params
             .entry("_meta".to_owned())
@@ -108,17 +151,10 @@ pub(crate) fn build_config_option_update_frame(
     .ok()
 }
 
-/// Inspects an upstream ACP `initialize` response to detect whether the agent supports native
-/// mid-turn steering (`protocolVersion >= 2` or explicit `steering` capability markers).
+/// Inspects an upstream ACP `initialize` response to detect whether the agent explicitly
+/// advertises native mid-turn steering (`_session/steering`).
 #[must_use]
 pub(crate) fn detect_native_steering(init_result: &Value) -> bool {
-    if init_result
-        .get("protocolVersion")
-        .and_then(Value::as_u64)
-        .is_some_and(|v| v >= 2)
-    {
-        return true;
-    }
     let caps = init_result.get("agentCapabilities");
     let has_session_steer = caps
         .and_then(|c| c.get("sessionCapabilities"))
@@ -167,9 +203,9 @@ mod tests {
     }
 
     #[test]
-    fn detects_native_steering_on_v2_or_capability() {
+    fn detects_native_steering_only_with_explicit_capability() {
         assert!(!detect_native_steering(&json!({"protocolVersion": 1})));
-        assert!(detect_native_steering(&json!({"protocolVersion": 2})));
+        assert!(!detect_native_steering(&json!({"protocolVersion": 2})));
         assert!(detect_native_steering(&json!({
             "protocolVersion": 1,
             "agentCapabilities": { "sessionCapabilities": { "steering": {} } }

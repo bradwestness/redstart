@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
-use redstart_protocol::{AuthCapabilities, is_auth_required_error, parse_auth_capabilities};
+use redstart_protocol::{AuthCapabilities, is_auth_required_error, parse_raw_auth_capabilities};
 use serde_json::{Map, Value, json};
 
 const MAX_TRACKED_SUBAGENTS: usize = 64;
+const MAX_SUBAGENT_FIELD_CHARS: usize = 128;
 
 #[derive(Debug, Clone)]
 struct TrackedSubagent {
@@ -21,15 +22,17 @@ struct TrackedSubagent {
 #[derive(Default)]
 pub(crate) struct Phase3State {
     auth_caps: AuthCapabilities,
-    subagents: HashMap<String, TrackedSubagent>,
+    subagents: HashMap<(String, String), TrackedSubagent>,
+    subagent_order: VecDeque<(String, String)>,
 }
 
 impl Phase3State {
     /// Captures upstream `authMethods` & `agentCapabilities.auth.logout` from `initialize`
-    /// and stamps canonical `result._meta.redstart.auth`.
+    /// (ignoring any untrusted upstream `_meta.redstart.auth`) and stamps canonical
+    /// `result._meta.redstart.auth`.
     pub(crate) fn observe_and_stamp_init_auth(&mut self, init_result: &mut Value) {
         let synthetic = json!({ "result": init_result });
-        self.auth_caps = parse_auth_capabilities(&synthetic);
+        self.auth_caps = parse_raw_auth_capabilities(&synthetic);
         if !self.auth_caps.supports_logout && self.auth_caps.methods.is_empty() {
             return;
         }
@@ -108,7 +111,9 @@ impl Phase3State {
                     .or_else(|| m.get("parent_tool_use_id"))
             })
             .and_then(Value::as_str)
-            && let Some(parent) = self.subagents.get_mut(parent_id)
+            && let Some(parent) = self
+                .subagents
+                .get_mut(&(sid.to_owned(), parent_id.to_owned()))
         {
             if kind == "tool_call" {
                 parent.tool_count = parent.tool_count.saturating_add(1);
@@ -118,7 +123,8 @@ impl Phase3State {
         }
 
         // 2. Updates to an already-tracked subagent tool call.
-        if let Some(existing) = self.subagents.get_mut(tool_call_id) {
+        let sa_key = (sid.to_owned(), tool_call_id.to_owned());
+        if let Some(existing) = self.subagents.get_mut(&sa_key) {
             let mut changed = false;
             if let Some(raw_status) = upd.get("status").and_then(Value::as_str) {
                 let norm = normalize_subagent_status(raw_status);
@@ -133,11 +139,15 @@ impl Phase3State {
                 existing.summary = Some(extra_summary);
                 changed = true;
             }
-            return changed.then(|| build_subagent_update_frame(existing));
+            let sidecar = changed.then(|| build_subagent_update_frame(existing));
+            stamp_hide_tool_card(value);
+            return sidecar;
         }
 
         // 3. Newly launched v1 vendor subagent tool call.
-        self.track_new_v1_subagent(sid, tool_call_id, upd)
+        let sidecar = self.track_new_v1_subagent(sid, tool_call_id, upd)?;
+        stamp_hide_tool_card(value);
+        Some(sidecar)
     }
 
     fn track_new_v1_subagent(
@@ -147,11 +157,11 @@ impl Phase3State {
         upd: &Value,
     ) -> Option<String> {
         let title = upd.get("title").and_then(Value::as_str).unwrap_or("");
-        if !is_subagent_tool_title(title) {
+        let raw_in = upd.get("rawInput").and_then(Value::as_object);
+        if !is_subagent_tool_call(title, raw_in) {
             return None;
         }
-        let raw_in = upd.get("rawInput").and_then(Value::as_object);
-        let role = raw_in
+        let role: String = raw_in
             .and_then(|m| {
                 m.get("Role")
                     .or_else(|| m.get("role"))
@@ -161,7 +171,9 @@ impl Phase3State {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("Subagent")
-            .to_owned();
+            .chars()
+            .take(MAX_SUBAGENT_FIELD_CHARS)
+            .collect();
         let agent_type = raw_in
             .and_then(|m| {
                 m.get("TypeName")
@@ -171,7 +183,7 @@ impl Phase3State {
             })
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+            .map(|s| s.chars().take(MAX_SUBAGENT_FIELD_CHARS).collect());
         let model = raw_in
             .and_then(|m| {
                 m.get("Model")
@@ -180,7 +192,7 @@ impl Phase3State {
             })
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+            .map(|s| s.chars().take(MAX_SUBAGENT_FIELD_CHARS).collect());
         let summary = raw_in
             .and_then(|m| {
                 m.get("Prompt")
@@ -195,8 +207,16 @@ impl Phase3State {
                 .and_then(Value::as_str)
                 .unwrap_or("in_progress"),
         );
-        if self.subagents.len() >= MAX_TRACKED_SUBAGENTS {
-            self.subagents.clear();
+        let key = (sid.to_owned(), tool_call_id.to_owned());
+        if !self.subagents.contains_key(&key) {
+            while self.subagents.len() >= MAX_TRACKED_SUBAGENTS {
+                if let Some(evicted) = self.subagent_order.pop_front() {
+                    self.subagents.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
+            self.subagent_order.push_back(key.clone());
         }
         let entry = TrackedSubagent {
             session_id: sid.to_owned(),
@@ -209,7 +229,7 @@ impl Phase3State {
             tool_count: 0,
         };
         let frame = build_subagent_update_frame(&entry);
-        self.subagents.insert(tool_call_id.to_owned(), entry);
+        self.subagents.insert(key, entry);
         Some(frame)
     }
 
@@ -263,17 +283,69 @@ impl Phase3State {
     pub(crate) fn reset(&mut self) {
         self.auth_caps = AuthCapabilities::default();
         self.subagents.clear();
+        self.subagent_order.clear();
     }
 }
 
-fn is_subagent_tool_title(title: &str) -> bool {
+fn stamp_hide_tool_card(value: &mut Value) {
+    let Some(upd) = value
+        .get_mut("params")
+        .and_then(|p| p.get_mut("update"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let meta = upd
+        .entry("_meta".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !meta.is_object() {
+        *meta = Value::Object(Map::new());
+    }
+    if let Some(meta_obj) = meta.as_object_mut() {
+        let rs = meta_obj
+            .entry("redstart".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !rs.is_object() {
+            *rs = Value::Object(Map::new());
+        }
+        if let Some(rs_obj) = rs.as_object_mut() {
+            rs_obj.insert("subagentToolCall".to_owned(), Value::Bool(true));
+            let tc = rs_obj
+                .entry("toolCard".to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if !tc.is_object() {
+                *tc = Value::Object(Map::new());
+            }
+            if let Some(tc_obj) = tc.as_object_mut() {
+                tc_obj.insert("hideFromTimeline".to_owned(), Value::Bool(true));
+            }
+        }
+    }
+}
+
+fn is_subagent_tool_call(title: &str, raw_in: Option<&Map<String, Value>>) -> bool {
     let low = title.trim().to_ascii_lowercase();
-    low.contains("invoke_subagent")
-        || low.contains("subagent")
+    let exact_or_prefix = low == "invoke_subagent"
+        || low.starts_with("invoke_subagent:")
+        || low.starts_with("invoke_subagent ")
+        || low == "subagent"
+        || low == "run subagent"
         || low == "run agent"
         || low == "run task"
         || low == "agent"
-        || low == "task"
+        || low == "task";
+    if exact_or_prefix {
+        return true;
+    }
+    let has_subagent_input = raw_in.is_some_and(|m| {
+        m.contains_key("Role")
+            || m.contains_key("role")
+            || m.contains_key("TypeName")
+            || m.contains_key("typeName")
+            || m.contains_key("subagent_type")
+    });
+    has_subagent_input
+        && (low.contains("subagent") || low.contains("agent") || low.contains("task"))
 }
 
 fn normalize_subagent_status(raw: &str) -> String {

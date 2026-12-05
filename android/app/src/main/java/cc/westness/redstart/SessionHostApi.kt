@@ -28,6 +28,7 @@ data class SessionSnapshotUi(
     val configOptions: List<ConfigOptionInfo>,
     val availableCommands: List<SlashCommandInfo> = emptyList(),
     val activeTurn: ActiveTurnUi?,
+    val usage: SessionUsageUi? = null,
 )
 
 /**
@@ -137,6 +138,7 @@ object SessionHostApi {
         val configOptions = parseConfigOptions(obj.optJSONArray("config_options"))
         val availableCommands = parseSlashCommands(obj.optJSONArray("available_commands"))
         val activeTurn = obj.optJSONObject("active_turn")?.let { parseActiveTurn(it, sessionId) }
+        val usage = obj.optJSONObject("usage")?.let(::parseSnapshotUsage)
         return SessionSnapshotUi(
             sessionId = sessionId,
             loadedFromAgent = obj.optBoolean("loaded_from_agent", false),
@@ -147,7 +149,54 @@ object SessionHostApi {
             configOptions = configOptions,
             availableCommands = availableCommands,
             activeTurn = activeTurn,
+            usage = usage,
         )
+    }
+
+    private fun JSONObject.firstULong(vararg keys: String): ULong? {
+        for (key in keys) {
+            if (has(key) && !isNull(key)) {
+                val v = optLong(key, -1L)
+                if (v >= 0L) return v.toULong()
+            }
+        }
+        return null
+    }
+
+    private fun JSONObject.firstDouble(vararg keys: String): Double? {
+        for (key in keys) {
+            if (has(key) && !isNull(key)) {
+                val v = optDouble(key)
+                if (v.isFinite()) return v
+            }
+        }
+        return null
+    }
+
+    private fun JSONObject.firstCleanString(vararg keys: String): String? {
+        for (key in keys) {
+            optCleanString(key)?.let { return it }
+        }
+        return null
+    }
+
+    private fun parseSnapshotUsage(u: JSONObject): SessionUsageUi? {
+        val parsed = SessionUsageUi(
+            usedTokens = u.firstULong("used_tokens", "usedTokens", "used"),
+            maxTokens = u.firstULong("max_tokens", "maxTokens", "size"),
+            inputTokens = u.firstULong("input_tokens", "inputTokens"),
+            outputTokens = u.firstULong("output_tokens", "outputTokens"),
+            thoughtTokens = u.firstULong("thought_tokens", "thoughtTokens"),
+            cachedReadTokens = u.firstULong("cached_read_tokens", "cachedReadTokens"),
+            cachedWriteTokens = u.firstULong("cached_write_tokens", "cachedWriteTokens"),
+            costAmount = u.firstDouble("cost_amount", "costAmount"),
+            costCurrency = u.firstCleanString("cost_currency", "costCurrency"),
+            rateLimitLabel = u.firstCleanString("rate_limit_label", "rateLimitLabel"),
+            rateLimitStatus = u.firstCleanString("rate_limit_status", "rateLimitStatus"),
+            rateLimitUtilization = u.firstDouble("rate_limit_utilization", "rateLimitUtilization"),
+            rateLimitResetsAt = u.firstCleanString("rate_limit_resets_at", "rateLimitResetsAt"),
+        )
+        return parsed.takeIf { it.usedTokens != null || it.rateLimitUtilization != null || it.rateLimitStatus != null }
     }
 
     private fun parseSlashCommands(arr: JSONArray?): List<SlashCommandInfo> {
@@ -173,23 +222,92 @@ object SessionHostApi {
         activeTurns = catalog.activeTurns,
     )
 
+    fun appendLiveDeltas(
+        base: List<TimelineItem>,
+        deltas: List<TimelineItem>,
+    ): List<TimelineItem> {
+        if (deltas.isEmpty()) return base
+        val out = base.toMutableList()
+        deltas.forEach { mergeLiveDelta(out, it) }
+        return out
+    }
+
+    private fun mergeLiveDelta(out: MutableList<TimelineItem>, d: TimelineItem) {
+        when (d) {
+            is TimelineItem.Tool -> mergeLiveTool(out, d)
+            is TimelineItem.Subagent -> mergeLiveSubagent(out, d)
+            is TimelineItem.Permission -> if (out.none { it is TimelineItem.Permission && it.requestId == d.requestId }) out.add(d)
+            is TimelineItem.Elicitation -> mergeLiveElicitation(out, d)
+            is TimelineItem.Chat -> mergeLiveChat(out, d)
+            is TimelineItem.SystemDivider -> out.add(d)
+        }
+    }
+
+    private fun mergeLiveTool(out: MutableList<TimelineItem>, d: TimelineItem.Tool) {
+        if (out.any { it is TimelineItem.Subagent && it.subagentId == d.toolCallId }) return
+        val idx = out.indexOfFirst { it is TimelineItem.Tool && it.toolCallId == d.toolCallId }
+        if (idx < 0) {
+            out.add(d)
+            return
+        }
+        val cur = out[idx] as TimelineItem.Tool
+        out[idx] = cur.copy(
+            title = d.title.ifBlank { cur.title },
+            kind = d.kind ?: cur.kind,
+            status = d.status.ifBlank { cur.status },
+            detail = d.detail ?: cur.detail,
+        )
+    }
+
+    private fun mergeLiveSubagent(out: MutableList<TimelineItem>, d: TimelineItem.Subagent) {
+        val idx = out.indexOfFirst { it is TimelineItem.Subagent && it.subagentId == d.subagentId }
+        if (idx >= 0) {
+            out[idx] = d
+            return
+        }
+        val toolIdx = out.indexOfFirst { it is TimelineItem.Tool && it.toolCallId == d.subagentId }
+        if (toolIdx >= 0) out[toolIdx] = d else out.add(d)
+    }
+
+    private fun mergeLiveElicitation(out: MutableList<TimelineItem>, d: TimelineItem.Elicitation) {
+        val idx = out.indexOfFirst { it is TimelineItem.Elicitation && it.requestIdJson == d.requestIdJson }
+        if (idx >= 0) out[idx] = d else out.add(d)
+    }
+
+    private fun mergeLiveChat(out: MutableList<TimelineItem>, d: TimelineItem.Chat) {
+        val last = out.lastOrNull() as? TimelineItem.Chat
+        if (d.sender == "You") {
+            if (last?.sender != "You" || last.body.trim() != d.body.trim()) out.add(d)
+            return
+        }
+        if (last?.sender == d.sender) {
+            val mergedBody = if (d.body.isNotEmpty() && !last.body.endsWith(d.body)) last.body + d.body else last.body
+            val mergedThought = if (d.thought.isNotEmpty() && !last.thought.endsWith(d.thought)) last.thought + d.thought else last.thought
+            out[out.lastIndex] = last.copy(body = mergedBody, thought = mergedThought)
+        } else {
+            out.add(d)
+        }
+    }
+
     fun applySnapshotToState(
         current: RedstartUiState,
         snapshot: SessionSnapshotUi,
         liveDeltas: List<TimelineItem>,
         livePlan: List<PlanStep>,
     ): RedstartUiState {
-        val items = if (liveDeltas.isNotEmpty()) {
-            SessionHistoryReconciler.reconcile(snapshot.items, null, liveDeltas)
-        } else {
-            snapshot.items
-        }
+        val items = appendLiveDeltas(snapshot.items, liveDeltas)
+        val nextUsage = current.sessionUsage ?: snapshot.usage
         return current.copy(
             items = items,
             isLoadingSession = false,
             planSteps = if (livePlan.isNotEmpty()) livePlan else snapshot.plan,
             configOptions = snapshot.configOptions.ifEmpty { current.configOptions },
             slashCommands = snapshot.availableCommands.ifEmpty { current.slashCommands },
+            usedTokens = nextUsage?.usedTokens ?: current.usedTokens,
+            maxTokens = nextUsage?.maxTokens ?: current.maxTokens,
+            sessionCostAmount = nextUsage?.costAmount ?: current.sessionCostAmount,
+            sessionCostCurrency = nextUsage?.costCurrency ?: current.sessionCostCurrency,
+            sessionUsage = nextUsage,
             isGenerating = snapshot.activeTurn != null,
             activityLabel = snapshot.activeTurn?.label,
             sessionRenderRevision = current.sessionRenderRevision + 1,

@@ -61,36 +61,18 @@ pub(crate) fn next_catalog_seq() -> u64 {
 pub(crate) async fn ensure_agent_initialized(agent: &AgentHandle, id_prefix: &str) -> bool {
     let seq = next_catalog_seq();
     let init_id = format!("{id_prefix}-init-{seq}");
-    let init_req = json!({
-        "jsonrpc": "2.0",
-        "id": init_id,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": 1,
-            "clientCapabilities": {},
-            "clientInfo": { "name": "redstart-server", "version": env!("CARGO_PKG_VERSION") },
-            "_meta": { "redstart": { "supportedCanonicalVersions": [1] } }
-        }
-    })
-    .to_string();
-    if agent.try_handle_initialize(&init_req).is_some() {
+    let init_req = crate::agent_rpc_waiter::build_host_initialize_request(&init_id);
+    if agent
+        .try_handle_initialize_coalesced(&init_req)
+        .await
+        .is_some()
+    {
         return true;
     }
-    let mut rx = agent.subscribe();
-    let mut gen_rx = agent.child_generation();
-    let start_gen = *gen_rx.borrow_and_update();
-    if agent.send_line(init_req).await.is_err() {
-        return false;
-    }
-    await_rpc_response(
-        &mut rx,
-        &mut gen_rx,
-        &init_id,
-        start_gen,
-        CATALOG_RPC_TIMEOUT,
-    )
-    .await
-    .is_some_and(|v| v.get("error").is_none_or(Value::is_null))
+    agent
+        .call_internal_rpc(&init_id, init_req, CATALOG_RPC_TIMEOUT)
+        .await
+        .is_ok_and(|v| v.get("error").is_none_or(Value::is_null))
 }
 
 /// Waits for a JSON-RPC response matching `req_id` on an `AgentHandle` broadcast stream.

@@ -235,6 +235,12 @@ impl AgentRegistry {
         }
     }
 
+    /// Returns the default agent ID.
+    #[must_use]
+    pub fn default_id(&self) -> &str {
+        &self.default_id
+    }
+
     /// Returns the default agent handle.
     #[must_use]
     pub fn default_agent(&self) -> AgentHandle {

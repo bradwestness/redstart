@@ -3,15 +3,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
-use tracing::debug;
 
+use crate::agent_canonical_dispatch::{handle_session_update, handle_stdout_response};
 use crate::agent_dialect::{
     CANONICAL_ACP_V1, extract_client_canonical_versions, negotiate_canonical_version,
-    resolve_abs_cwd, stamp_canonical_init_meta,
+    resolve_abs_cwd,
 };
 use crate::agent_dialect_config::{
     FastModelTracker, InboundConfigAction, PendingConfigChange, SessionConfigCache,
-    parse_set_config_request, resolve_set_config_response,
+    parse_set_config_request,
 };
 use crate::agent_phase2::Phase2State;
 use crate::agent_phase3::Phase3State;
@@ -24,23 +24,27 @@ pub(crate) enum CanonicalStdoutAction {
     Forward(String),
     ForwardWithSidecar(String, String),
     RetryStdin(String),
+    Drop,
 }
 
 #[derive(Default)]
-struct CanonicalState {
-    default_cwd: Option<String>,
-    known_cwds: VecDeque<String>,
-    is_per_cwd_lister: bool,
-    supports_native_steering: bool,
-    fast_model: FastModelTracker,
-    phase2: Phase2State,
-    phase3: Phase3State,
-    negotiated_version: u32,
-    pending_init_ids: Vec<(Value, u32)>,
-    pending_new_ids: Vec<(Value, Option<String>)>,
-    pending_load_ids: Vec<(Value, String, Option<String>)>,
-    pending_config_reqs: Vec<PendingConfigChange>,
-    configs: SessionConfigCache,
+pub(crate) struct CanonicalState {
+    pub(crate) default_cwd: Option<String>,
+    pub(crate) known_cwds: VecDeque<String>,
+    pub(crate) is_per_cwd_lister: bool,
+    pub(crate) supports_native_steering: bool,
+    pub(crate) fast_model: FastModelTracker,
+    pub(crate) phase2: Phase2State,
+    pub(crate) phase3: Phase3State,
+    pub(crate) negotiated_version: u32,
+    pub(crate) pending_init_ids: Vec<(Value, u32)>,
+    pub(crate) pending_new_ids: Vec<(Value, Option<String>)>,
+    pub(crate) pending_load_ids: Vec<(Value, String, Option<String>)>,
+    pub(crate) pending_config_reqs: Vec<PendingConfigChange>,
+    pub(crate) pending_auth_ids: Vec<Value>,
+    pub(crate) pending_steer_ids: Vec<Value>,
+    pub(crate) pending_prompt_ids: Vec<(Value, String)>,
+    pub(crate) configs: SessionConfigCache,
 }
 
 /// Stateful host-side ACP canonicalizer attached to each [`AgentHandle`].
@@ -93,62 +97,11 @@ impl CanonicalSessionTracker {
             crate::agent_list_fanout::record_known_cwd(&mut guard.known_cwds, raw_cwd.clone());
         }
 
-        let id = value.get("id").filter(|v| !v.is_null()).cloned();
-        match method {
-            "initialize" => {
-                if let Some(req_id) = id {
-                    let versions = extract_client_canonical_versions(line);
-                    let negotiated = negotiate_canonical_version(&versions);
-                    guard.negotiated_version = negotiated;
-                    push_bounded(
-                        &mut guard.pending_init_ids,
-                        (req_id, negotiated),
-                        MAX_PENDING_CONFIG_REQS,
-                    );
-                }
-            }
-            "session/new" => {
-                if let Some(req_id) = id {
-                    push_bounded(
-                        &mut guard.pending_new_ids,
-                        (req_id, resolved_cwd),
-                        MAX_PENDING_CONFIG_REQS,
-                    );
-                }
-            }
-            "session/load" | "session/resume" => {
-                if let Some(req_id) = id
-                    && let Some(sid) = value
-                        .get("params")
-                        .and_then(|p| p.get("sessionId"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                {
-                    push_bounded(
-                        &mut guard.pending_load_ids,
-                        (req_id, sid.to_owned(), resolved_cwd),
-                        MAX_PENDING_CONFIG_REQS,
-                    );
-                }
-            }
-            "session/set_config_option" => {
-                if let Some(req) = parse_set_config_request(line) {
-                    push_bounded(
-                        &mut guard.pending_config_reqs,
-                        PendingConfigChange {
-                            req_id: req.req_id,
-                            session_id: req.session_id,
-                            config_id: req.config_id,
-                            value: req.value,
-                            fallback_sent: false,
-                            is_fast_model_rpc: false,
-                        },
-                        MAX_PENDING_CONFIG_REQS,
-                    );
-                }
-            }
-            _ => {}
-        }
+        let id = value
+            .get("id")
+            .filter(|v| matches!(v, Value::Number(_) | Value::String(_)))
+            .cloned();
+        track_inbound_rpc(&mut guard, method, id, &value, resolved_cwd, line);
     }
 
     /// Intercepts inbound `session/set_config_option` for host-managed extensions (`fast_model`).
@@ -174,195 +127,26 @@ impl CanonicalSessionTracker {
         )
     }
 
-    pub(crate) fn process_stdout_line(&self, line: String) -> CanonicalStdoutAction {
+    pub(crate) fn process_stdout_line(
+        &self,
+        line: String,
+        is_loading: bool,
+    ) -> CanonicalStdoutAction {
         let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
             return CanonicalStdoutAction::Forward(line);
         };
-
         if value.get("method").and_then(Value::as_str) == Some("session/update") {
-            return self.process_session_update(line, &mut value);
+            let mut guard = self.lock();
+            return handle_session_update(&mut guard, line, &mut value, is_loading);
         }
-
         if value.get("method").is_some() {
             return CanonicalStdoutAction::Forward(line);
         }
         let Some(resp_id) = value.get("id").cloned() else {
             return CanonicalStdoutAction::Forward(line);
         };
-
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if let Some(pos) = guard
-            .pending_init_ids
-            .iter()
-            .position(|(p, _)| p == &resp_id)
-        {
-            let (_, negotiated) = guard.pending_init_ids.remove(pos);
-            return apply_init_response(&mut guard, negotiated, line, &mut value);
-        }
-
-        if let Some(pos) = guard
-            .pending_new_ids
-            .iter()
-            .position(|(p, _)| p == &resp_id)
-        {
-            let (_, req_cwd) = guard.pending_new_ids.remove(pos);
-            let sid = value
-                .get("result")
-                .and_then(|r| r.get("sessionId"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let mut changed = guard.phase2.augment_session_response(&mut value, false);
-            if let Some(sid) = sid {
-                guard.fast_model.record_session_cwd(&sid, req_cwd);
-                guard.phase2.bind_new_session_id(&resp_id, &sid);
-                changed |= augment_result_config_options(&mut guard, &sid, &mut value);
-            }
-            if changed && let Ok(rewritten) = serde_json::to_string(&value) {
-                return CanonicalStdoutAction::Forward(rewritten);
-            }
-            return CanonicalStdoutAction::Forward(line);
-        }
-
-        if let Some(pos) = guard
-            .pending_load_ids
-            .iter()
-            .position(|(p, _, _)| p == &resp_id)
-        {
-            let (_, sid, req_cwd) = guard.pending_load_ids.remove(pos);
-            guard.fast_model.record_session_cwd(&sid, req_cwd);
-            let mut changed = guard.phase2.augment_session_response(&mut value, true);
-            changed |= augment_result_config_options(&mut guard, &sid, &mut value);
-            if changed && let Ok(rewritten) = serde_json::to_string(&value) {
-                return CanonicalStdoutAction::Forward(rewritten);
-            }
-            return CanonicalStdoutAction::Forward(line);
-        }
-
-        if let Some(sidecar) = guard
-            .phase2
-            .take_completed_compact_notification(&resp_id, &value)
-        {
-            return CanonicalStdoutAction::ForwardWithSidecar(line, sidecar);
-        }
-
-        if let Some(pos) = guard
-            .pending_config_reqs
-            .iter()
-            .position(|p| p.req_id == resp_id)
-        {
-            let default_cwd = guard.default_cwd.clone();
-            let CanonicalState {
-                pending_config_reqs,
-                configs,
-                fast_model,
-                ..
-            } = &mut *guard;
-            let (retry, out_line) = resolve_set_config_response(
-                pending_config_reqs,
-                pos,
-                configs,
-                fast_model,
-                default_cwd.as_deref(),
-                line,
-                &mut value,
-            );
-            if let Some(req_line) = retry {
-                debug!("Translating -32601 set_config_option into legacy fallback RPC on host");
-                return CanonicalStdoutAction::RetryStdin(req_line);
-            }
-            return CanonicalStdoutAction::Forward(out_line);
-        }
-
-        if let Some(sidecar) = guard.phase3.maybe_build_auth_required_sidecar(&value) {
-            return CanonicalStdoutAction::ForwardWithSidecar(line, sidecar);
-        }
-
-        CanonicalStdoutAction::Forward(line)
-    }
-
-    fn process_session_update(&self, line: String, value: &mut Value) -> CanonicalStdoutAction {
-        let Some(sid) = value
-            .get("params")
-            .and_then(|p| p.get("sessionId"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
-            return CanonicalStdoutAction::Forward(line);
-        };
-        let kind = value
-            .get("params")
-            .and_then(|p| p.get("update"))
-            .and_then(|u| u.get("sessionUpdate"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match kind.as_str() {
-            "config_option_update" => {
-                if let Some(opts) = value
-                    .get_mut("params")
-                    .and_then(|p| p.get_mut("update"))
-                    .and_then(|u| u.get_mut("configOptions"))
-                    .and_then(Value::as_array_mut)
-                {
-                    let default_cwd = guard.default_cwd.clone();
-                    let injected =
-                        guard
-                            .fast_model
-                            .sync_and_inject(&sid, opts, default_cwd.as_deref());
-                    guard.configs.store(&sid, opts.clone());
-                    if injected && let Ok(rewritten) = serde_json::to_string(value) {
-                        return CanonicalStdoutAction::Forward(rewritten);
-                    }
-                }
-            }
-            "current_mode_update" => {
-                if let Some(next_mode) = value
-                    .get("params")
-                    .and_then(|p| p.get("update"))
-                    .and_then(|u| u.get("currentModeId").or_else(|| u.get("modeId")))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    && let Some(updated_opts) = guard.configs.apply_value(&sid, "mode", next_mode)
-                    && let Some(rewritten) =
-                        crate::agent_elicitation::build_config_option_update_frame(
-                            &sid,
-                            &updated_opts,
-                        )
-                {
-                    return CanonicalStdoutAction::Forward(rewritten);
-                }
-            }
-            "available_commands_update" => {
-                if let Some(cmds) = value
-                    .get("params")
-                    .and_then(|p| p.get("update"))
-                    .and_then(|u| u.get("availableCommands"))
-                    .and_then(Value::as_array)
-                {
-                    guard.phase2.observe_available_commands(cmds);
-                }
-            }
-            _ => {}
-        }
-        if let Some(sidecar) = guard.phase3.observe_session_update(&sid, &kind, value) {
-            let out_line = serde_json::to_string(value).unwrap_or(line);
-            return CanonicalStdoutAction::ForwardWithSidecar(out_line, sidecar);
-        }
-        if kind == "subagent_update"
-            && let Ok(rewritten) = serde_json::to_string(value)
-        {
-            return CanonicalStdoutAction::Forward(rewritten);
-        }
-        CanonicalStdoutAction::Forward(line)
+        let mut guard = self.lock();
+        handle_stdout_response(&mut guard, &resp_id, line, &mut value)
     }
 
     /// Returns `(req_id, extra_cwds)` when an inbound `session/list {}` (no `cwd`) should be
@@ -435,58 +219,108 @@ impl CanonicalSessionTracker {
     pub(crate) fn reset(&self) {
         let mut guard = self.lock();
         guard.supports_native_steering = false;
+        guard.fast_model.reset();
         guard.phase2.reset();
         guard.phase3.reset();
         guard.pending_init_ids.clear();
         guard.pending_new_ids.clear();
         guard.pending_load_ids.clear();
         guard.pending_config_reqs.clear();
+        guard.pending_auth_ids.clear();
+        guard.pending_steer_ids.clear();
+        guard.pending_prompt_ids.clear();
         guard.configs.clear();
     }
 }
 
-fn apply_init_response(
+fn track_inbound_rpc(
     guard: &mut CanonicalState,
-    negotiated: u32,
-    line: String,
-    value: &mut Value,
-) -> CanonicalStdoutAction {
-    if let Some(result) = value.get_mut("result") {
-        if let Some(name) = result
-            .get("agentInfo")
-            .and_then(|a| a.get("name"))
+    method: &str,
+    id: Option<Value>,
+    value: &Value,
+    resolved_cwd: Option<String>,
+    line: &str,
+) {
+    let extract_sid = || {
+        value
+            .get("params")
+            .and_then(|p| p.get("sessionId"))
             .and_then(Value::as_str)
-        {
-            if name.to_ascii_lowercase().contains("qwen") {
-                guard.is_per_cwd_lister = true;
-            }
-            guard.fast_model.observe_agent_name(name);
-        }
-        guard.supports_native_steering = crate::agent_elicitation::detect_native_steering(result);
-        guard.phase2.observe_init_result(result);
-        stamp_canonical_init_meta(result, negotiated);
-        guard.phase3.observe_and_stamp_init_auth(result);
-        if let Ok(rewritten) = serde_json::to_string(value) {
-            return CanonicalStdoutAction::Forward(rewritten);
-        }
-    }
-    CanonicalStdoutAction::Forward(line)
-}
-
-fn augment_result_config_options(guard: &mut CanonicalState, sid: &str, value: &mut Value) -> bool {
-    let Some(opts) = value
-        .get_mut("result")
-        .and_then(|r| r.get_mut("configOptions"))
-        .and_then(Value::as_array_mut)
-    else {
-        return false;
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     };
-    let default_cwd = guard.default_cwd.clone();
-    let injected = guard
-        .fast_model
-        .sync_and_inject(sid, opts, default_cwd.as_deref());
-    guard.configs.store(sid, opts.clone());
-    injected
+    match method {
+        "initialize" => {
+            if let Some(req_id) = id {
+                let negotiated =
+                    negotiate_canonical_version(&extract_client_canonical_versions(line));
+                guard.negotiated_version = negotiated;
+                push_bounded(
+                    &mut guard.pending_init_ids,
+                    (req_id, negotiated),
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        "session/new" | "session/fork" => {
+            if let Some(req_id) = id {
+                push_bounded(
+                    &mut guard.pending_new_ids,
+                    (req_id, resolved_cwd),
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        "session/load" | "session/resume" => {
+            if let (Some(req_id), Some(sid)) = (id, extract_sid()) {
+                push_bounded(
+                    &mut guard.pending_load_ids,
+                    (req_id, sid, resolved_cwd),
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        "session/prompt" => {
+            if let (Some(req_id), Some(sid)) = (id, extract_sid()) {
+                push_bounded(
+                    &mut guard.pending_prompt_ids,
+                    (req_id, sid),
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        "authenticate" => {
+            if let Some(req_id) = id {
+                push_bounded(&mut guard.pending_auth_ids, req_id, MAX_PENDING_CONFIG_REQS);
+            }
+        }
+        "_session/steering" => {
+            if let Some(req_id) = id {
+                push_bounded(
+                    &mut guard.pending_steer_ids,
+                    req_id,
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        "session/set_config_option" => {
+            if let Some(req) = parse_set_config_request(line) {
+                push_bounded(
+                    &mut guard.pending_config_reqs,
+                    PendingConfigChange {
+                        req_id: req.req_id,
+                        session_id: req.session_id,
+                        config_id: req.config_id,
+                        value: req.value,
+                        fallback_sent: false,
+                        is_fast_model_rpc: false,
+                    },
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 fn push_bounded<T>(vec: &mut Vec<T>, item: T, max: usize) {
@@ -494,4 +328,46 @@ fn push_bounded<T>(vec: &mut Vec<T>, item: T, max: usize) {
         vec.remove(0);
     }
     vec.push(item);
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use crate::agent_state::LiveEmptySessionCache;
+
+    #[test]
+    fn live_empty_session_cache_updates_config_and_evicts_on_prompt() {
+        let cache = LiveEmptySessionCache::default();
+        cache.observe_stdin_line(
+            r#"{"jsonrpc":"2.0","id":10,"method":"session/new","params":{"cwd":"/tmp"}}"#,
+        );
+        cache.observe_stdout_line(
+            r#"{"jsonrpc":"2.0","id":10,"result":{"sessionId":"qwen-1","configOptions":[{"id":"mode","name":"Mode","currentValue":"auto","options":[{"value":"auto","name":"Auto"}]}]}}"#,
+        );
+        cache.update_config_options(
+            "qwen-1",
+            &json!([{"id":"fast_model","name":"Fast Model","currentValue":"llama-fast","options":[]}]),
+        );
+        let load = cache
+            .try_handle_load_or_resume(
+                r#"{"jsonrpc":"2.0","id":11,"method":"session/load","params":{"sessionId":"qwen-1","cwd":"/tmp"}}"#,
+            )
+            .expect("cached");
+        let parsed: Value = serde_json::from_str(&load).expect("json");
+        assert_eq!(
+            parsed["result"]["configOptions"][0]["currentValue"],
+            "llama-fast"
+        );
+        cache.observe_stdin_line(
+            r#"{"jsonrpc":"2.0","id":12,"method":"session/prompt","params":{"sessionId":"qwen-1","prompt":[]}}"#,
+        );
+        assert!(
+            cache
+                .try_handle_load_or_resume(
+                    r#"{"jsonrpc":"2.0","id":13,"method":"session/load","params":{"sessionId":"qwen-1","cwd":"/tmp"}}"#,
+                )
+                .is_none()
+        );
+    }
 }

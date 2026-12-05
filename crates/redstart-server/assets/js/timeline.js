@@ -14,8 +14,8 @@ function timelineItemKeyAndSig(item, idx, lastUserIdx) {
   }
   if (item.type === 'elicitation') return [`e:${item.requestId ?? idx}`, `${item.resolved || ''}:${item.mode || ''}:${(item.fields || []).length}`];
   if (item.type === 'divider') return [`d:${idx}`, item.label || ''];
-  if (item.type === 'subagent') return [`sa:${item.subagentId || idx}`, `${item.status || ''}:${item.toolCount || 0}:${(item.summary || '').length}`];
-  if (item.type === 'auth_required') return [`au:${item.id || idx}`, item.resolved || ''];
+  if (item.type === 'subagent') return [`sa:${item.subagentId || idx}`, `${item.status || ''}:${item.toolCount || 0}:${item.role || ''}:${item.agentType || ''}:${item.model || ''}:${(item.summary || '').length}:${String(item.summary || '').slice(-24)}`];
+  if (item.type === 'auth_required') return [`au:${item.id || idx}`, `${item.resolved || ''}:${item.errorNote || ''}:${(item.methods || []).length}`];
   const th = item.thought || '';
   const bd = item.body || '';
   return [`a:${idx}`, `${th.length}:${bd.length}:${bd.slice(-24)}`];
@@ -254,7 +254,7 @@ function renderTimeline(forceReset = false) {
       return d;
     }
     if (item.type === 'divider' && typeof buildDividerNode === 'function') return buildDividerNode(item);
-    if (item.type === 'subagent' && typeof buildSubagentCardNode === 'function') return buildSubagentCardNode(item);
+    if (item.type === 'subagent' && typeof buildSubagentCardNode === 'function') return buildSubagentCardNode(item, idx);
     if (item.type === 'auth_required' && typeof buildAuthRequiredCardNode === 'function') return buildAuthRequiredCardNode(item);
     if (item.type === 'elicitation' && typeof buildElicitationCardNode === 'function') return buildElicitationCardNode(item, idx);
     if (item.type === 'permission') {

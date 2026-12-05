@@ -18,8 +18,104 @@ class ElicitationCardTest {
         assertTrue(isSafeElicitationUri("http://127.0.0.1:8080/callback"))
         assertFalse(isSafeElicitationUri("javascript:alert(1)"))
         assertFalse(isSafeElicitationUri("file:///etc/passwd"))
+        assertFalse(isSafeElicitationUri("https://evil.com:443\\@github.com"))
+        assertFalse(isSafeElicitationUri("https://github.com:443@evil.com/login"))
+        assertFalse(isSafeElicitationUri("https://example.com/\u202Emoc.buhtig"))
         assertFalse(isSafeElicitationUri("  "))
         assertFalse(isSafeElicitationUri(null))
+    }
+
+    @Test
+    fun rejectsNonFiniteNumbersAndInvalidRequiredFieldsWithoutCrashing() {
+        val numField = ElicitationFieldInfo(
+            name = "threshold",
+            title = "Threshold",
+            description = null,
+            fieldType = "number",
+            required = true,
+            options = emptyList(),
+            defaultValue = null,
+        )
+        val intField = ElicitationFieldInfo(
+            name = "count",
+            title = "Count",
+            description = null,
+            fieldType = "integer",
+            required = true,
+            options = emptyList(),
+            defaultValue = null,
+        )
+        assertFalse(isValidElicitationField(numField, "NaN", null))
+        assertFalse(isValidElicitationField(numField, "Infinity", null))
+        assertFalse(isValidElicitationField(numField, "1e999", null))
+        assertTrue(isValidElicitationField(numField, "0.75", null))
+        assertFalse(isValidElicitationField(intField, "12.5", null))
+        assertFalse(isValidElicitationField(intField, "abc", null))
+        assertTrue(isValidElicitationField(intField, "42", null))
+
+        // Must NOT throw JSONException on NaN/Infinity!
+        val json = buildElicitationContentJson(
+            fields = listOf(numField, intField),
+            textValues = mapOf("threshold" to "NaN", "count" to "abc"),
+            boolValues = emptyMap(),
+            multiValues = emptyMap(),
+        )
+        assertEquals("{}", json)
+    }
+
+    @Test
+    fun snapshotAppendLiveDeltasPreservesElicitationAndRunningTools() {
+        val liveTool = TimelineItem.Tool(
+            id = "t-1",
+            toolCallId = "tc-1",
+            title = "cargo test",
+            kind = "execute",
+            status = "in_progress",
+            detail = null,
+        )
+        val liveElicit = TimelineItem.Elicitation(
+            id = "el-1",
+            requestIdJson = "43",
+            mode = "form",
+            message = "Pick option",
+            elicitationId = null,
+            url = null,
+            fields = emptyList(),
+        )
+        val merged = SessionHostApi.appendLiveDeltas(
+            base = listOf(TimelineItem.Chat("u-1", "You", "Run checks")),
+            deltas = listOf(liveTool, liveElicit),
+        )
+        assertEquals(3, merged.size)
+        assertEquals("in_progress", (merged[1] as TimelineItem.Tool).status)
+        assertTrue(merged[2] is TimelineItem.Elicitation)
+    }
+
+    @Test
+    fun dedupesQueuedPromptAndReplacesDuplicateSubagentToolCard() {
+        val list = mutableListOf<TimelineItem>(
+            TimelineItem.Chat("u-1", "You", "Pivot to tests"),
+            TimelineItem.Tool("t-sa", "tc-sa", "invoke_subagent", null, "in_progress", null),
+        )
+        ElicitationStateReducers.dedupeAndAppendQueuedPrompt(list, "u-2", "Pivot to tests")
+        assertEquals(2, list.size)
+
+        ElicitationStateReducers.upsertSubagentItem(
+            list,
+            "sa-1",
+            uniffi.redstart_core.RedstartEvent.SubagentUpdated(
+                sessionId = "s-1",
+                subagentId = "tc-sa",
+                role = "Auditor",
+                agentType = "research",
+                model = "pro",
+                status = "running",
+                summary = "Checking",
+                toolCount = 1u,
+            ),
+        )
+        assertEquals(2, list.size)
+        assertTrue(list[1] is TimelineItem.Subagent)
     }
 
     @Test

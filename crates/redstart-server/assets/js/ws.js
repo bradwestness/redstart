@@ -22,7 +22,7 @@ function handleWsMessage(raw) {
       else pending.resolve(msg.result);
     } else if (msg.result) {
       if (typeof applyUsageFromResult === 'function') applyUsageFromResult(msg.result);
-      if (msg.result.stopReason) {
+      if (msg.result.stopReason && msg.result.stopReason !== 'queued' && msg.result.stopReason !== 'steered') {
         const explicitSid = msg.result.sessionId || null;
         if (explicitSid) {
           finishTurnForSession(explicitSid, msg.result.stopReason);
@@ -65,43 +65,9 @@ function handleWsMessage(raw) {
         state.promptQueues.delete(targetSid);
       }
     } else if (action === 'queued_dispatched') {
-      const targetSid = msg.params.sessionId;
-      const body = msg.params.text || msg.params.displayLabel || '';
-      if (targetSid) setSessionActiveTurn(targetSid, 'Thinking…', state.activeAgentId);
-      if (targetSid && targetSid === state.sessionId) {
-        const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
-        if (state.isReplaying) {
-          state.replayPlanSteps = null;
-        } else {
-          state.planSteps = [];
-          state.planVisibleOverride = null;
-          renderPlanBar();
-          setLiveActivity('Thinking…');
-        }
-        if (body) {
-          const last = targetItems[targetItems.length - 1];
-          if (!last || last.type !== 'user' || String(last.body || '').trim() !== body.trim()) {
-            targetItems.push({ type: 'user', body });
-            if (!state.isReplaying && state.isPinnedToBottom) {
-              state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
-            }
-            scheduleRenderTimeline();
-          }
-        }
-        if (typeof fetchSessionQueue === 'function') fetchSessionQueue(targetSid);
-      } else if (targetSid) {
-        state.promptQueues.delete(targetSid);
-        const bgCache = state.sessionCache.get(targetSid);
-        if (bgCache) {
-          bgCache.planSteps = [];
-          if (body) {
-            const last = bgCache.items[bgCache.items.length - 1];
-            if (!last || last.type !== 'user' || String(last.body || '').trim() !== body.trim()) {
-              bgCache.items.push({ type: 'user', body });
-            }
-          }
-        }
-      }
+      if (typeof handleQueuedDispatchedAction === 'function') handleQueuedDispatchedAction(msg.params);
+    } else if (action === 'steer_failed') {
+      if (typeof handleSteerFailedAction === 'function') handleSteerFailedAction(msg.params);
     } else if (action === 'refresh_state') {
       apiGet('/api/state')
         .then((st) => {
@@ -217,8 +183,9 @@ function handleWsMessage(raw) {
         }
         if (planFromTool && bgCache) {
           bgCache.planSteps = planFromTool;
-          if (hideChecklist) return;
         }
+        if (hideChecklist || (uiCard && uiCard.hideFromTimeline)) return;
+        if (bgCache && bgCache.items.some((i) => i.type === 'subagent' && i.subagentId === u.toolCallId)) return;
         if (bgCache) {
           if (bgExisting) Object.assign(bgExisting, { ...(u.title ? { title: u.title } : {}), ...(u.kind ? { kind: u.kind } : {}), ...(u.status ? { status: u.status } : {}), ...(detail ? { detail } : {}), ...(rawObj ? { rawObj } : {}), ...(uiCard ? { uiCard } : {}) });
           else bgCache.items.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', kind: u.kind || '', status: u.status || 'in_progress', detail, rawObj, uiCard });
@@ -275,8 +242,12 @@ function handleWsMessage(raw) {
       if (planFromTool) {
         if (state.isReplaying) state.replayPlanSteps = planFromTool;
         else applyPlanSteps(planFromTool);
-        if (hideChecklist) { if (!state.isReplaying) setLiveActivity('Working…'); return; }
       }
+      if (hideChecklist || (uiCard && uiCard.hideFromTimeline)) {
+        if (!state.isReplaying && planFromTool) setLiveActivity('Working…');
+        return;
+      }
+      if (targetItems.some((i) => i.type === 'subagent' && i.subagentId === u.toolCallId)) return;
       const existing = targetItems.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId);
       if (!state.isReplaying && (u.status || u.title)) {
         const st = (u.status || 'in_progress').toLowerCase();
@@ -293,11 +264,12 @@ function handleWsMessage(raw) {
       scheduleRenderTimeline();
     } else if (kind === 'usage_update') {
       if (typeof applyUsageUpdate === 'function') applyUsageUpdate(u);
-    } else if (kind === 'config_option_update' && u.configOptions) {
+    } else if (kind === 'config_option_update' && Array.isArray(u.configOptions)) {
+      const normalizedCfg = u.configOptions.map(normalizeConfigOption).filter(Boolean);
       if (state.isReplaying) {
-        state.replayConfigOptions = u.configOptions;
+        state.replayConfigOptions = normalizedCfg;
       } else {
-        state.configOptions = u.configOptions;
+        state.configOptions = normalizedCfg;
         renderConfigOptions();
       }
     } else if (kind === 'current_mode_update' && (u.currentModeId || u.modeId)) {
@@ -337,6 +309,10 @@ async function connectAgent(agentId) {
   updateJumpLatestBtn();
   restoreDraft(null);
   state.configOptions = [];
+  state.authCaps = null;
+  state.slashCommands = [];
+  if (typeof renderPrefsAuthSection === 'function') renderPrefsAuthSection();
+  if (typeof renderSlashPopup === 'function') renderSlashPopup();
   state.usage = null;
   state.replayUsage = null;
   state.agentTier = null;
@@ -383,8 +359,9 @@ async function connectAgent(agentId) {
     if (state.ws !== ws) return;
     $('rs-continue-banner').hidden = true;
     try {
-      const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true, elicitation: { form: {}, url: {} } }, clientInfo: { name: 'redstart-web', version: '0.1.0' }, _meta: { redstart: { supportedCanonicalVersions: [1] } } }); if (typeof applyAuthCapabilitiesFromInit === 'function') applyAuthCapabilitiesFromInit(init);
+      const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true, elicitation: { form: {}, url: {} } }, clientInfo: { name: 'redstart-web', version: '0.1.0' }, _meta: { redstart: { supportedCanonicalVersions: [1] } } });
       if (state.ws !== ws) return;
+      if (typeof applyAuthCapabilitiesFromInit === 'function') applyAuthCapabilitiesFromInit(init);
       const info = init.agentInfo || {};
       $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
       await Promise.all([refreshSessions(), syncActiveTurns()]);
@@ -433,8 +410,9 @@ async function ensureSessionConnectedForSend() {
       if (state.ws !== ws) { finish(false); return; }
       $('rs-continue-banner').hidden = true;
       try {
-        const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true, elicitation: { form: {}, url: {} } }, clientInfo: { name: 'redstart-web', version: '0.1.0' }, _meta: { redstart: { supportedCanonicalVersions: [1] } } }); if (typeof applyAuthCapabilitiesFromInit === 'function') applyAuthCapabilitiesFromInit(init);
+        const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true, elicitation: { form: {}, url: {} } }, clientInfo: { name: 'redstart-web', version: '0.1.0' }, _meta: { redstart: { supportedCanonicalVersions: [1] } } });
         if (state.ws !== ws) { finish(false); return; }
+        if (typeof applyAuthCapabilitiesFromInit === 'function') applyAuthCapabilitiesFromInit(init);
         const info = init.agentInfo || {};
         $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
         await refreshSessions();

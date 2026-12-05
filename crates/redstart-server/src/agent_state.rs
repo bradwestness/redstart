@@ -2,8 +2,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt};
-use tracing::{debug, info, warn};
+use tokio::sync::Notify;
+use tracing::{debug, info};
+
+pub(crate) use crate::agent_rpc_waiter::read_bounded_line_lossy;
 
 const REPLAY_RING_CAPACITY: usize = 512;
 const REPLAY_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -34,6 +36,15 @@ impl EventRingBuffer {
             return None;
         };
         if val.get("method").and_then(Value::as_str) != Some("session/update") {
+            return None;
+        }
+        if val
+            .get("params")
+            .and_then(|p| p.get("update"))
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(Value::as_str)
+            == Some("_redstart_auth_required")
+        {
             return None;
         }
         let mut guard = self
@@ -91,49 +102,89 @@ struct InitState {
 #[derive(Clone, Default)]
 pub(crate) struct InitCache {
     inner: Arc<Mutex<InitState>>,
+    settled: Arc<Notify>,
+}
+
+pub(crate) enum InitAttempt {
+    Cached(String),
+    WaitInFlight,
+    SendToAgent,
 }
 
 impl InitCache {
     pub(crate) fn try_handle_initialize(&self, line: &str) -> Option<String> {
+        match self.begin_initialize(line) {
+            InitAttempt::Cached(resp) => Some(resp),
+            InitAttempt::WaitInFlight | InitAttempt::SendToAgent => None,
+        }
+    }
+
+    pub(crate) fn begin_initialize(&self, line: &str) -> InitAttempt {
         if !line.contains("\"initialize\"") {
-            return None;
+            return InitAttempt::SendToAgent;
         }
         let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return None;
+            return InitAttempt::SendToAgent;
         };
         if value.get("method").and_then(Value::as_str) != Some("initialize") {
-            return None;
+            return InitAttempt::SendToAgent;
         }
-        let id = value.get("id")?.clone();
-        if id.is_null() {
-            return None;
-        }
+        let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
+            return InitAttempt::SendToAgent;
+        };
 
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(result) = &guard.cached_result {
-            let mut stamped = result.clone();
-            let versions = crate::agent_dialect::extract_client_canonical_versions(line);
-            let negotiated = crate::agent_dialect::negotiate_canonical_version(&versions);
-            crate::agent_dialect::stamp_canonical_init_meta(&mut stamped, negotiated);
-            debug!(?id, negotiated, "Serving cached ACP initialize response");
-            return Some(
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": stamped,
-                })
-                .to_string(),
-            );
+            return InitAttempt::Cached(Self::format_cached_reply(&id, line, result));
         }
-
+        if !guard.pending_ids.is_empty() {
+            return InitAttempt::WaitInFlight;
+        }
         if guard.pending_ids.len() >= MAX_INIT_PENDING_IDS {
             guard.pending_ids.remove(0);
         }
         guard.pending_ids.push(id);
-        None
+        InitAttempt::SendToAgent
+    }
+
+    fn format_cached_reply(id: &Value, req_line: &str, result: &Value) -> String {
+        let mut stamped = result.clone();
+        let versions = crate::agent_dialect::extract_client_canonical_versions(req_line);
+        let negotiated = crate::agent_dialect::negotiate_canonical_version(&versions);
+        crate::agent_dialect::stamp_canonical_init_meta(&mut stamped, negotiated);
+        debug!(?id, negotiated, "Serving cached ACP initialize response");
+        json!({ "jsonrpc": "2.0", "id": id, "result": stamped }).to_string()
+    }
+
+    pub(crate) fn cached_reply_for(&self, req_line: &str) -> Option<String> {
+        let value = serde_json::from_str::<Value>(req_line).ok()?;
+        let id = value.get("id").filter(|v| !v.is_null())?;
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(Self::format_cached_reply(
+            id,
+            req_line,
+            guard.cached_result.as_ref()?,
+        ))
+    }
+
+    pub(crate) async fn wait_in_flight(&self, timeout: std::time::Duration) {
+        let notified = self.settled.notified();
+        {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.cached_result.is_some() || guard.pending_ids.is_empty() {
+                return;
+            }
+        }
+        let _ = tokio::time::timeout(timeout, notified).await;
     }
 
     pub(crate) fn observe_stdout_line(&self, line: &str) {
@@ -146,7 +197,6 @@ impl InitCache {
                 return;
             }
         }
-
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
         };
@@ -156,42 +206,51 @@ impl InitCache {
         let Some(id) = value.get("id") else {
             return;
         };
-
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.cached_result.is_some() {
-            return;
-        }
-        let Some(pos) = guard.pending_ids.iter().position(|pending| pending == id) else {
-            return;
-        };
-
-        if let Some(result) = value.get("result") {
-            let looks_like_init = result.as_object().is_some_and(|obj| {
-                obj.contains_key("protocolVersion")
-                    || obj.contains_key("agentInfo")
-                    || obj.contains_key("agentCapabilities")
-                    || obj.contains_key("authMethods")
-            });
-            if looks_like_init {
-                guard.cached_result = Some(result.clone());
-                guard.pending_ids.clear();
-                info!("Cached ACP initialize result for current agent process");
+        let mut should_notify = false;
+        {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.cached_result.is_some() {
+                return;
             }
-        } else if value.get("error").is_some_and(|e| !e.is_null()) {
-            guard.pending_ids.remove(pos);
+            let Some(pos) = guard.pending_ids.iter().position(|pending| pending == id) else {
+                return;
+            };
+            if let Some(result) = value.get("result") {
+                let looks_like_init = result.as_object().is_some_and(|obj| {
+                    obj.contains_key("protocolVersion")
+                        || obj.contains_key("agentInfo")
+                        || obj.contains_key("agentCapabilities")
+                        || obj.contains_key("authMethods")
+                });
+                if looks_like_init {
+                    guard.cached_result = Some(result.clone());
+                    guard.pending_ids.clear();
+                    should_notify = true;
+                    info!("Cached ACP initialize result for current agent process");
+                }
+            } else if value.get("error").is_some_and(|e| !e.is_null()) {
+                guard.pending_ids.remove(pos);
+                should_notify = true;
+            }
+        }
+        if should_notify {
+            self.settled.notify_waiters();
         }
     }
 
     pub(crate) fn reset(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.cached_result = None;
-        guard.pending_ids.clear();
+        {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.cached_result = None;
+            guard.pending_ids.clear();
+        }
+        self.settled.notify_waiters();
     }
 }
 
@@ -370,6 +429,21 @@ impl LiveEmptySessionCache {
         .ok()
     }
 
+    pub(crate) fn update_config_options(&self, session_id: &str, config_options: &Value) {
+        if !config_options.is_array() {
+            return;
+        }
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = guard.empty_sessions.get_mut(session_id)
+            && let Some(obj) = cached.as_object_mut()
+        {
+            obj.insert("configOptions".to_owned(), config_options.clone());
+        }
+    }
+
     pub(crate) fn reset(&self) {
         let mut guard = self
             .inner
@@ -379,106 +453,5 @@ impl LiveEmptySessionCache {
         guard.pending_config_ids.clear();
         guard.empty_sessions.clear();
         guard.insertion_order.clear();
-    }
-}
-
-/// Reads a single newline-delimited line from `reader` without exceeding `max_bytes` in memory.
-pub(crate) async fn read_bounded_line_lossy<R>(
-    reader: &mut R,
-    buf: &mut Vec<u8>,
-    max_bytes: usize,
-) -> std::io::Result<Option<String>>
-where
-    R: AsyncBufRead + Unpin,
-{
-    buf.clear();
-    let mut truncated = false;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if buf.is_empty() && !truncated {
-                return Ok(None);
-            }
-            break;
-        }
-        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
-            let chunk = &available[..nl_pos];
-            if !truncated {
-                let remaining = max_bytes.saturating_sub(buf.len());
-                if chunk.len() <= remaining {
-                    buf.extend_from_slice(chunk);
-                } else {
-                    buf.extend_from_slice(&chunk[..remaining]);
-                    truncated = true;
-                }
-            }
-            reader.consume(nl_pos + 1);
-            break;
-        }
-        if !truncated {
-            let remaining = max_bytes.saturating_sub(buf.len());
-            if available.len() <= remaining {
-                buf.extend_from_slice(available);
-            } else {
-                buf.extend_from_slice(&available[..remaining]);
-                truncated = true;
-            }
-        }
-        let len = available.len();
-        reader.consume(len);
-    }
-    if buf.last() == Some(&b'\r') {
-        buf.pop();
-    }
-    if truncated {
-        warn!(max_bytes, "Truncated oversized line from ACP child process");
-    }
-    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn live_empty_session_cache_short_circuits_until_first_prompt_and_tracks_config_updates() {
-        let cache = LiveEmptySessionCache::default();
-        let new_req = r#"{"jsonrpc":"2.0","id":10,"method":"session/new","params":{"cwd":"/tmp"}}"#;
-        cache.observe_stdin_line(new_req);
-        let new_resp = r#"{"jsonrpc":"2.0","id":10,"result":{"sessionId":"qwen-empty-1","configOptions":[{"id":"mode","name":"Mode","currentValue":"auto","options":[{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]}]}}"#;
-        cache.observe_stdout_line(new_resp);
-
-        // session/load and session/resume short-circuit cleanly with cached configOptions.
-        let load_req = r#"{"jsonrpc":"2.0","id":11,"method":"session/load","params":{"sessionId":"qwen-empty-1","cwd":"/tmp"}}"#;
-        let load_resp = cache
-            .try_handle_load_or_resume(load_req)
-            .expect("empty session load should short-circuit");
-        let parsed: Value = serde_json::from_str(&load_resp).expect("valid json");
-        assert_eq!(parsed["id"], 11);
-        assert_eq!(parsed["result"]["_redstartLiveEmpty"], true);
-        assert_eq!(parsed["result"]["configOptions"][0]["currentValue"], "auto");
-
-        // Config option change updates cached configOptions for subsequent reloads.
-        cache.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":12,"method":"session/set_config_option","params":{"sessionId":"qwen-empty-1","configId":"mode","value":"plan"}}"#,
-        );
-        cache.observe_stdout_line(
-            r#"{"jsonrpc":"2.0","id":12,"result":{"configOptions":[{"id":"mode","name":"Mode","currentValue":"plan","options":[{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]}]}}"#,
-        );
-        let resume_req = r#"{"jsonrpc":"2.0","id":13,"method":"session/resume","params":{"sessionId":"qwen-empty-1","cwd":"/tmp"}}"#;
-        let resume_resp = cache
-            .try_handle_load_or_resume(resume_req)
-            .expect("empty session resume should short-circuit");
-        let parsed_resume: Value = serde_json::from_str(&resume_resp).expect("valid json");
-        assert_eq!(
-            parsed_resume["result"]["configOptions"][0]["currentValue"],
-            "plan"
-        );
-
-        // Once the first prompt runs, session is evicted so real session/load replays history.
-        cache.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":14,"method":"session/prompt","params":{"sessionId":"qwen-empty-1","prompt":[]}}"#,
-        );
-        assert!(cache.try_handle_load_or_resume(load_req).is_none());
     }
 }

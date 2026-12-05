@@ -3,6 +3,7 @@ package cc.westness.redstart
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.QueuedPromptSnapshot
 import uniffi.redstart_core.RedstartEvent
+import uniffi.redstart_core.SlashCommandInfo
 
 internal object ElicitationStateReducers {
     const val CONCISE_MODE_SYSTEM_PROMPT =
@@ -21,17 +22,48 @@ internal object ElicitationStateReducers {
         event: RedstartEvent.SubagentUpdated,
     ) {
         val idx = list.indexOfFirst { it is TimelineItem.Subagent && it.subagentId == event.subagentId }
-        val updated = TimelineItem.Subagent(
-            id = if (idx >= 0) list[idx].id else fallbackId,
-            subagentId = event.subagentId,
-            role = event.role,
-            agentType = event.agentType,
-            model = event.model,
-            status = event.status,
-            summary = event.summary,
-            toolCount = event.toolCount.toInt(),
-        )
-        if (idx >= 0) list[idx] = updated else list.add(updated)
+        val updated = mergeSubagentFields(list.getOrNull(idx) as? TimelineItem.Subagent, fallbackId, event)
+        if (idx >= 0) {
+            list[idx] = updated
+            list.removeAll { it is TimelineItem.Tool && it.toolCallId == event.subagentId }
+        } else {
+            val toolIdx = list.indexOfFirst { it is TimelineItem.Tool && it.toolCallId == event.subagentId }
+            if (toolIdx >= 0) list[toolIdx] = updated else list.add(updated)
+        }
+    }
+
+    fun appendCompactionDivider(
+        list: MutableList<TimelineItem>,
+        id: String,
+        summary: String,
+        freedTokens: ULong?,
+    ) {
+        val label = formatCompactionLabel(summary, freedTokens)
+        val last = list.lastOrNull()
+        if (last is TimelineItem.SystemDivider) {
+            if (freedTokens != null && freedTokens > 0u || !last.label.contains("freed")) {
+                list[list.lastIndex] = last.copy(label = label)
+            }
+        } else {
+            list.add(TimelineItem.SystemDivider(id = id, label = label))
+        }
+    }
+
+    fun dedupeAndAppendQueuedPrompt(
+        list: MutableList<TimelineItem>,
+        id: String,
+        body: String,
+    ) {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return
+        val tailStart = (list.size - 4).coerceAtLeast(0)
+        for (i in list.lastIndex downTo tailStart) {
+            val cur = list[i]
+            if (cur is TimelineItem.Chat && cur.sender == "You" && cur.body.trim() == trimmed) {
+                return
+            }
+        }
+        list.add(TimelineItem.Chat(id = id, sender = "You", body = body))
     }
 
     fun resolveElicitation(
@@ -51,27 +83,27 @@ internal object ElicitationStateReducers {
                 item
             }
         }
-        return current.copy(
-            items = updated,
-            activityLabel = if (action.equals("accept", ignoreCase = true)) "Working…" else current.activityLabel,
-        )
+        val nextActivity = when {
+            action.equals("accept", ignoreCase = true) -> "Working…"
+            current.isGenerating -> "Working…"
+            else -> null
+        }
+        return current.copy(items = updated, activityLabel = nextActivity)
     }
 
-    fun markElicitationCompleted(
-        current: RedstartUiState,
+    fun markElicitationCompletedInList(
+        list: MutableList<TimelineItem>,
         elicitationId: String,
-    ): RedstartUiState {
-        val updated = current.items.map { item ->
+    ) {
+        for (i in list.indices) {
+            val item = list[i]
             if (item is TimelineItem.Elicitation &&
                 item.elicitationId == elicitationId &&
                 item.resolvedLabel == null
             ) {
-                item.copy(resolvedLabel = "Completed")
-            } else {
-                item
+                list[i] = item.copy(resolvedLabel = "Completed")
             }
         }
-        return current.copy(items = updated)
     }
 
     fun buildElicitationItem(
@@ -164,5 +196,103 @@ internal object ElicitationStateReducers {
         bannerMessage = "$sessionTitle $verb: ${preview.take(60)}",
         bannerSessionId = sessionId,
         hapticEventSeq = current.hapticEventSeq + 1,
+    )
+
+    fun normalizeSlashCommands(raw: List<SlashCommandInfo>): List<SlashCommandInfo> =
+        raw.mapNotNull { cmd ->
+            val trimmed = cmd.name.trim()
+            if (trimmed.isEmpty()) null else cmd.copy(name = if (trimmed.startsWith("/")) trimmed else "/$trimmed")
+        }
+
+    fun upsertToolCallItem(
+        list: MutableList<TimelineItem>,
+        event: RedstartEvent.ToolCall,
+    ) {
+        if (list.any { it is TimelineItem.Subagent && it.subagentId == event.toolCallId }) return
+        val idx = list.indexOfFirst { it is TimelineItem.Tool && it.toolCallId == event.toolCallId }
+        val existing = list.getOrNull(idx) as? TimelineItem.Tool
+        val toolItem = TimelineItem.Tool(
+            id = "t-${event.toolCallId}",
+            toolCallId = event.toolCallId,
+            title = event.title.ifBlank { existing?.title ?: "Tool call" },
+            kind = event.kind ?: existing?.kind,
+            status = event.status.ifBlank { existing?.status ?: "in_progress" },
+            detail = event.detail ?: existing?.detail,
+        )
+        if (idx >= 0) list[idx] = toolItem else list.add(toolItem)
+    }
+}
+
+internal object SessionLifecycleReducers {
+    fun applyAuthResult(
+        current: RedstartUiState,
+        success: Boolean,
+        message: String,
+    ): RedstartUiState = current.copy(
+        pendingAuthPrompt = if (success) null else current.pendingAuthPrompt,
+        bannerMessage = message,
+        bannerSessionId = null,
+    )
+
+    fun applyCompactionFinished(
+        current: RedstartUiState,
+        sessionId: String,
+        errorMessage: String?,
+    ): RedstartUiState = if (current.sessionId == sessionId) {
+        current.copy(
+            isGenerating = false,
+            activityLabel = null,
+            bannerMessage = errorMessage ?: current.bannerMessage,
+            bannerSessionId = null,
+        )
+    } else {
+        current
+    }
+
+    fun applySteerFailed(
+        current: RedstartUiState,
+        sessionId: String,
+        errorMessage: String,
+    ): RedstartUiState = if (sessionId.isBlank() || sessionId == current.sessionId) {
+        current.copy(
+            isGenerating = false,
+            activityLabel = null,
+            bannerMessage = "Interrupt prompt failed: $errorMessage",
+            bannerSessionId = null,
+        )
+    } else {
+        current
+    }
+
+    fun applyUsageEvent(
+        current: RedstartUiState,
+        event: RedstartEvent.UsageUpdated,
+    ): RedstartUiState {
+        val merged = (current.sessionUsage ?: SessionUsageUi()).merge(event)
+        return current.copy(
+            usedTokens = merged.usedTokens,
+            maxTokens = merged.maxTokens,
+            sessionCostAmount = merged.costAmount,
+            sessionCostCurrency = merged.costCurrency,
+            sessionUsage = merged,
+        )
+    }
+}
+
+private fun mergeSubagentFields(
+    existing: TimelineItem.Subagent?,
+    fallbackId: String,
+    event: RedstartEvent.SubagentUpdated,
+): TimelineItem.Subagent {
+    fun pick(next: String?, fallback: String?): String? = next?.takeIf { it.isNotBlank() } ?: fallback
+    return TimelineItem.Subagent(
+        id = existing?.id ?: fallbackId,
+        subagentId = event.subagentId,
+        role = pick(event.role, existing?.role) ?: "Subagent",
+        agentType = pick(event.agentType, existing?.agentType),
+        model = pick(event.model, existing?.model),
+        status = pick(event.status, existing?.status) ?: "running",
+        summary = pick(event.summary, existing?.summary),
+        toolCount = maxOf(existing?.toolCount ?: 0, event.toolCount.toInt()),
     )
 }

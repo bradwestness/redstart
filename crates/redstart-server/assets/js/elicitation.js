@@ -1,10 +1,20 @@
-function isSafeElicitationUrl(raw) {
-  if (!raw || typeof raw !== 'string') return false;
+const ELICIT_FORBIDDEN_URL_RE = /[\u0000-\u0020\u007F-\u009F\u202A-\u202E\u2066-\u2069\\]/;
+const ELICIT_UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeSafeElicitationUrl(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048 || ELICIT_FORBIDDEN_URL_RE.test(trimmed)) return null;
   try {
-    const parsed = new URL(raw.trim());
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
+    const afterScheme = trimmed.slice(trimmed.indexOf('://') + 3);
+    const authority = afterScheme.split(/[/?#]/)[0] || '';
+    if (!authority || authority.includes('@')) return null;
+    return parsed.href;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -13,27 +23,31 @@ function parseElicitationSchemaFields(schema) {
     return [];
   }
   const reqSet = new Set(Array.isArray(schema.required) ? schema.required : []);
-  return Object.entries(schema.properties).map(([name, prop]) => {
+  return Object.entries(schema.properties).slice(0, 32).map(([name, prop]) => {
     const obj = (prop && typeof prop === 'object') ? prop : {};
     const title = (typeof obj.title === 'string' && obj.title.trim())
-      ? obj.title.trim()
-      : name.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-    const description = (typeof obj.description === 'string' && obj.description.trim()) ? obj.description.trim() : '';
+      ? obj.title.trim().slice(0, 512)
+      : name.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 512);
+    const description = (typeof obj.description === 'string' && obj.description.trim())
+      ? obj.description.trim().slice(0, 512) : '';
     const extractOpts = (s) => {
       const variants = Array.isArray(s.oneOf) ? s.oneOf : (Array.isArray(s.anyOf) ? s.anyOf : null);
       if (variants) {
         const mapped = variants
+          .slice(0, 64)
           .filter((v) => v && typeof v === 'object' && v.const !== undefined)
-          .map((v) => ({ value: String(v.const), label: String(v.title || v.const), description: v.description || '' }));
+          .map((v) => ({ value: String(v.const), rawValue: v.const, label: String(v.title || v.const).slice(0, 512), description: String(v.description || '').slice(0, 512) }));
         if (mapped.length) return mapped;
       }
       if (Array.isArray(s.enum)) {
         const names = Array.isArray(s.enumNames) ? s.enumNames : [];
-        return s.enum.map((v, i) => ({ value: String(v), label: String(names[i] || v), description: '' }));
+        return s.enum.slice(0, 64).map((v, i) => ({ value: String(v), rawValue: v, label: String(names[i] || v).slice(0, 512), description: '' }));
       }
       return [];
     };
-    let fieldType = obj.type || 'string';
+    let fieldType = Array.isArray(obj.type)
+      ? (obj.type.find((t) => typeof t === 'string' && t !== 'null') || 'string')
+      : (typeof obj.type === 'string' ? obj.type : 'string');
     let options = [];
     if (fieldType === 'array' && obj.items && typeof obj.items === 'object') {
       options = extractOpts(obj.items);
@@ -43,7 +57,7 @@ function parseElicitationSchemaFields(schema) {
       if (options.length) fieldType = 'enum';
     }
     return {
-      name,
+      name: String(name).slice(0, 512),
       title,
       description,
       fieldType,
@@ -54,13 +68,45 @@ function parseElicitationSchemaFields(schema) {
   });
 }
 
+function trackPendingElicitation(sid, item) {
+  if (!sid || !state.pendingElicitations) return;
+  const list = state.pendingElicitations.get(sid) || [];
+  if (!list.some((e) => e.requestId === item.requestId)) {
+    list.push(item);
+    state.pendingElicitations.set(sid, list);
+  }
+}
+
+function removePendingElicitation(sid, predicate) {
+  if (!sid || !state.pendingElicitations) return;
+  const list = state.pendingElicitations.get(sid);
+  if (!Array.isArray(list)) return;
+  const next = list.filter((e) => !predicate(e));
+  if (next.length) state.pendingElicitations.set(sid, next);
+  else state.pendingElicitations.delete(sid);
+}
+
+function attachPendingElicitations(items, sessionId) {
+  const pending = sessionId && state.pendingElicitations && state.pendingElicitations.get(sessionId);
+  if (Array.isArray(pending) && pending.length) {
+    for (const e of pending) {
+      if (!e.resolved && !items.some((i) => i.type === 'elicitation' && i.requestId === e.requestId)) {
+        items.push(e);
+      }
+    }
+  }
+  return items;
+}
+
 function handleElicitationMessage(msg) {
   if (msg.method === 'elicitation/create' || msg.method === 'session/create_elicitation') {
+    if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return true;
     const p = msg.params || {};
     const sid = p.sessionId || state.sessionId;
     const mode = String(p.mode || (p.url ? 'url' : 'form')).toLowerCase() === 'url' ? 'url' : 'form';
-    const message = (typeof p.message === 'string' && p.message.trim()) ? p.message.trim() : 'Input requested';
-    const url = isSafeElicitationUrl(p.url) ? p.url.trim() : null;
+    const message = (typeof p.message === 'string' && p.message.trim())
+      ? p.message.trim().slice(0, 2048) : 'Input requested';
+    const url = normalizeSafeElicitationUrl(p.url);
     const fields = mode === 'form' ? parseElicitationSchemaFields(p.requestedSchema) : [];
     const item = {
       type: 'elicitation',
@@ -73,18 +119,25 @@ function handleElicitationMessage(msg) {
       fields,
       resolved: null,
     };
-    if (sid) setSessionActiveTurn(sid, 'Waiting for input…', state.activeAgentId);
+    if (sid) {
+      trackPendingElicitation(sid, item);
+      setSessionActiveTurn(sid, 'Waiting for input…', state.activeAgentId);
+    }
     const title = typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(sid) : '';
     const heading = title ? `Input needed · ${title}` : 'Redstart · Input requested';
     notifyBrowserAttention(heading, message, sid, { kind: 'attention' });
     if (!sid || sid === state.sessionId) {
       const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
-      targetItems.push(item);
+      if (!targetItems.some((i) => i.type === 'elicitation' && i.requestId === item.requestId)) {
+        targetItems.push(item);
+      }
       if (!state.isReplaying) setLiveActivity('Waiting for input…');
       scheduleRenderTimeline();
     } else {
       const bgCache = state.sessionCache.get(sid);
-      if (bgCache) bgCache.items.push(item);
+      if (bgCache && !bgCache.items.some((i) => i.type === 'elicitation' && i.requestId === item.requestId)) {
+        bgCache.items.push(item);
+      }
     }
     return true;
   }
@@ -102,6 +155,10 @@ function handleElicitationMessage(msg) {
       }
       return changed;
     };
+    if (sid) {
+      removePendingElicitation(sid, (e) => e.elicitationId === targetId);
+      if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid);
+    }
     const changed = markList(state.items) || (state.isReplaying && markList(state.replayBuffer));
     if (sid && sid !== state.sessionId) {
       const bg = state.sessionCache.get(sid);
@@ -114,6 +171,7 @@ function handleElicitationMessage(msg) {
 }
 
 function respondElicitation(item, action, content = null) {
+  if (!item || item.resolved) return;
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
   const result = { action };
   if (action === 'accept' && content && typeof content === 'object') {
@@ -121,7 +179,13 @@ function respondElicitation(item, action, content = null) {
   }
   state.ws.send(JSON.stringify({ jsonrpc: '2.0', id: item.requestId, result }));
   item.resolved = action === 'accept' ? 'Submitted' : (action === 'decline' ? 'Declined' : 'Cancelled');
-  setLiveActivity('Working…');
+  const sid = item.sessionId || state.sessionId;
+  if (sid) {
+    removePendingElicitation(sid, (e) => e.requestId === item.requestId);
+    if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid);
+  }
+  setLiveActivity(action === 'accept' ? 'Working…' : (state.isGenerating ? 'Working…' : null));
+  if (typeof syncTabStatus === 'function') syncTabStatus();
   renderTimeline();
 }
 
@@ -149,6 +213,12 @@ function buildElicitationCardNode(item, idx) {
       a.innerHTML = `${lucideSvg('externalLink', 13)}<span>Open ${escapeHtml(hostLabel)}</span>`;
       linkRow.appendChild(a);
       div.appendChild(linkRow);
+    } else {
+      const warn = document.createElement('div');
+      warn.className = 'rs-muted';
+      warn.style.fontSize = '0.8rem';
+      warn.textContent = 'Link unavailable or blocked for safety.';
+      div.appendChild(warn);
     }
     const row = document.createElement('div');
     row.className = 'rs-chips';
@@ -167,7 +237,11 @@ function buildElicitationCardNode(item, idx) {
   }
 
   const form = document.createElement('form');
+  form.noValidate = true;
   form.style.cssText = 'display:flex;flex-direction:column;gap:0.65rem;margin:0;';
+  const errEl = document.createElement('div');
+  errEl.style.cssText = 'color:#f87171;font-size:0.8rem;';
+  errEl.hidden = true;
   const getters = [];
   (item.fields || []).forEach((f, fIdx) => {
     const fs = document.createElement('div');
@@ -179,19 +253,23 @@ function buildElicitationCardNode(item, idx) {
       lbl.style.cssText = 'display:flex;align-items:center;gap:0.5rem;margin:0;cursor:pointer;';
       const cb = document.createElement('input');
       cb.type = 'checkbox';
-      cb.checked = f.defaultValue === true || f.defaultValue === 'true';
+      cb.checked = f.defaultValue === true || String(f.defaultValue || '').toLowerCase() === 'true';
       cb.style.margin = '0';
       lbl.append(cb, document.createTextNode('Enabled'));
       fs.appendChild(lbl);
-      getters.push(() => [f.name, cb.checked]);
+      getters.push(() => ({ name: f.name, hasValue: true, value: cb.checked }));
     } else if (f.fieldType === 'enum') {
       const grp = `rs-el-${idx}-${fIdx}`;
+      const optMap = new Map();
       f.options.forEach((opt, oIdx) => {
+        const key = String(oIdx);
+        optMap.set(key, opt.rawValue !== undefined ? opt.rawValue : opt.value);
         const lbl = document.createElement('label');
         lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.45rem;padding:0.35rem 0.5rem;border:1px solid var(--rs-border);border-radius:8px;cursor:pointer;margin:0;';
         const r = document.createElement('input');
-        r.type = 'radio'; r.name = grp; r.value = opt.value; r.style.marginTop = '0.2rem';
-        if ((f.defaultValue != null && String(f.defaultValue) === opt.value) || (f.defaultValue == null && oIdx === 0)) r.checked = true;
+        r.type = 'radio'; r.name = grp; r.value = key; r.style.marginTop = '0.2rem';
+        if (f.required) r.required = true;
+        if ((f.defaultValue != null && String(f.defaultValue) === opt.value) || (f.required && f.defaultValue == null && oIdx === 0)) r.checked = true;
         const txt = document.createElement('span');
         txt.innerHTML = `<span>${escapeHtml(opt.label)}</span>${opt.description ? `<div class="rs-muted" style="font-size:0.78rem">${escapeHtml(opt.description)}</div>` : ''}`;
         lbl.append(r, txt);
@@ -199,36 +277,58 @@ function buildElicitationCardNode(item, idx) {
       });
       getters.push(() => {
         const sel = form.querySelector(`input[name="${grp}"]:checked`);
-        return [f.name, sel ? sel.value : ''];
+        if (!sel) return f.required ? { error: `Please select ${f.title}.` } : { name: f.name, hasValue: false };
+        return { name: f.name, hasValue: true, value: optMap.get(sel.value) };
       });
     } else if (f.fieldType === 'multi_enum') {
       const grp = `rs-elm-${idx}-${fIdx}`;
-      f.options.forEach((opt) => {
+      const optMap = new Map();
+      const defArr = Array.isArray(f.defaultValue) ? new Set(f.defaultValue.map(String)) : new Set();
+      f.options.forEach((opt, oIdx) => {
+        const key = String(oIdx);
+        optMap.set(key, opt.rawValue !== undefined ? opt.rawValue : opt.value);
         const lbl = document.createElement('label');
         lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.45rem;padding:0.35rem 0.5rem;border:1px solid var(--rs-border);border-radius:8px;cursor:pointer;margin:0;';
         const cb = document.createElement('input');
-        cb.type = 'checkbox'; cb.name = grp; cb.value = opt.value; cb.style.marginTop = '0.2rem';
+        cb.type = 'checkbox'; cb.name = grp; cb.value = key; cb.style.marginTop = '0.2rem';
+        if (defArr.has(opt.value)) cb.checked = true;
         lbl.append(cb, document.createTextNode(opt.label));
         fs.appendChild(lbl);
       });
-      getters.push(() => [f.name, Array.from(form.querySelectorAll(`input[name="${grp}"]:checked`)).map((el) => el.value)]);
+      getters.push(() => {
+        const vals = Array.from(form.querySelectorAll(`input[name="${grp}"]:checked`)).map((el) => optMap.get(el.value));
+        if (f.required && !vals.length) return { error: `Please select at least one option for ${f.title}.` };
+        return { name: f.name, hasValue: vals.length > 0, value: vals };
+      });
     } else {
       const inp = document.createElement('input');
       inp.type = (f.fieldType === 'number' || f.fieldType === 'integer') ? 'number' : 'text';
       if (f.fieldType === 'integer') inp.step = '1';
+      else if (f.fieldType === 'number') inp.step = 'any';
       if (f.required) inp.required = true;
       if (f.defaultValue != null) inp.value = String(f.defaultValue);
       inp.style.cssText = 'margin:0;padding:0.35rem 0.55rem;font-size:0.86rem;';
       fs.appendChild(inp);
       getters.push(() => {
         const raw = inp.value.trim();
-        if (f.fieldType === 'integer') return [f.name, raw === '' ? null : parseInt(raw, 10)];
-        if (f.fieldType === 'number') return [f.name, raw === '' ? null : Number(raw)];
-        return [f.name, raw];
+        if (raw === '') return f.required ? { error: `${f.title} is required.` } : { name: f.name, hasValue: false };
+        if (f.fieldType === 'integer') {
+          if (!/^-?\d+$/.test(raw)) return { error: `${f.title} must be a whole number.` };
+          const n = Number(raw);
+          if (!Number.isSafeInteger(n)) return { error: `${f.title} is out of range.` };
+          return { name: f.name, hasValue: true, value: n };
+        }
+        if (f.fieldType === 'number') {
+          const n = Number(raw);
+          if (!Number.isFinite(n)) return { error: `${f.title} must be a valid number.` };
+          return { name: f.name, hasValue: true, value: n };
+        }
+        return { name: f.name, hasValue: true, value: raw };
       });
     }
     form.appendChild(fs);
   });
+  form.appendChild(errEl);
   const row = document.createElement('div');
   row.className = 'rs-chips';
   const sub = document.createElement('button');
@@ -243,10 +343,18 @@ function buildElicitationCardNode(item, idx) {
   form.appendChild(row);
   form.onsubmit = (ev) => {
     ev.preventDefault();
-    const content = {};
+    errEl.hidden = true;
+    const content = Object.create(null);
     for (const getVal of getters) {
-      const [k, v] = getVal();
-      if (v !== null && v !== '') content[k] = v;
+      const res = getVal();
+      if (res.error) {
+        errEl.textContent = res.error;
+        errEl.hidden = false;
+        return;
+      }
+      if (res.hasValue && res.name && !ELICIT_UNSAFE_KEYS.has(res.name)) {
+        content[res.name] = res.value;
+      }
     }
     respondElicitation(item, 'accept', content);
   };
@@ -256,6 +364,9 @@ function buildElicitationCardNode(item, idx) {
 
 function applyPushQueueUpdate(sid, items) {
   if (!sid || !Array.isArray(items)) return;
+  if (state.queueFetchSeq) {
+    state.queueFetchSeq.set(sid, (state.queueFetchSeq.get(sid) || 0) + 1);
+  }
   state.promptQueues.set(sid, items.map((r) => ({
     id: r.id,
     text: r.text || '',
@@ -284,17 +395,29 @@ function applyInlineAvailableCommands(rawCommands) {
 function handleCompactionUpdate(sid, u) {
   const summary = (u && (u.summary || u.message)) || 'Context compacted';
   const freed = u && (u.freedTokens ?? u.tokensFreed ?? u.freed_tokens);
-  const label = (typeof freed === 'number' && freed > 0)
+  const hasFreed = typeof freed === 'number' && Number.isFinite(freed) && freed > 0;
+  const label = hasFreed
     ? `${summary} · freed ${typeof formatShortTokens === 'function' ? formatShortTokens(freed) : freed} tok`
     : summary;
-  const divider = { type: 'divider', label };
+  const pushOrMerge = (list) => {
+    const last = list[list.length - 1];
+    if (last && last.type === 'divider') {
+      if (hasFreed || !String(last.label || '').includes('freed')) last.label = label;
+    } else {
+      list.push({ type: 'divider', label });
+    }
+  };
   if (!sid || sid === state.sessionId) {
     const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
-    targetItems.push(divider);
+    pushOrMerge(targetItems);
+    if (hasFreed && state.usage && state.usage.hasUsed) {
+      state.usage.used = Math.max(0, state.usage.used - freed);
+      if (typeof renderUsagePill === 'function') renderUsagePill();
+    }
     scheduleRenderTimeline();
   } else {
     const bgCache = state.sessionCache.get(sid);
-    if (bgCache) bgCache.items.push(divider);
+    if (bgCache) pushOrMerge(bgCache.items);
   }
 }
 
@@ -309,16 +432,24 @@ function buildDividerNode(item) {
 async function compactCurrentSession() {
   if (!state.sessionId || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
   const sid = state.sessionId;
+  if (state.isGenerating || state.activeTurns.has(sid)) {
+    showTransientNotice('Wait for the current turn to finish before compacting.');
+    return;
+  }
   setSessionActiveTurn(sid, 'Compacting context…', state.activeAgentId);
   setLiveActivity('Compacting context…');
   try {
     await rpcCall('session/compact', { sessionId: sid });
   } catch (err) {
     const msg = String((err && err.message) || 'Compaction failed');
-    state.items.push({ type: 'agent', thought: '', body: `Error compacting context: ${msg}` });
-    scheduleRenderTimeline();
+    if (msg !== 'Connection switched' && msg !== 'Disconnected' && state.sessionId === sid) {
+      state.items.push({ type: 'agent', thought: '', body: `Error compacting context: ${msg}` });
+      scheduleRenderTimeline();
+    }
   } finally {
+    if (typeof clearSessionActiveTurn === 'function') clearSessionActiveTurn(sid);
     if (state.sessionId === sid) setLiveActivity(null);
+    if (typeof saveSessionCache === 'function') saveSessionCache();
     syncActiveTurns();
   }
 }

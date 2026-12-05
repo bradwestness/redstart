@@ -3,55 +3,52 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::{OnceCell, broadcast, watch};
+use tokio::sync::{OnceCell, watch};
 use tracing::{debug, warn};
 
 use crate::agent::AgentHandle;
+use crate::agent_rpc_waiter::extract_error_detail;
+pub use crate::agent_rpc_waiter::{is_session_not_found_error, is_transient_busy_error};
 use crate::db::ServerDb;
 
-const BUSY_RETRY_DELAYS_MS: [u64; 8] = [350, 500, 750, 1000, 1300, 1600, 2000, 2500];
+const BUSY_RETRY_DELAYS_MS: [u64; 8] = [250, 400, 650, 1000, 1300, 1600, 2000, 2500];
 const PROMPT_REPLY_TIMEOUT: Duration = Duration::from_mins(15);
 const RELOAD_REPLY_TIMEOUT: Duration = Duration::from_secs(20);
+const CANCEL_SWEEP_RETRY_WINDOW: Duration = Duration::from_millis(2500);
 static PROMPT_BATCH_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Returns `true` when an ACP `session/prompt` error indicates a transient busy/cancelling
-/// previous turn that is safe to retry with backoff on the host.
-#[must_use]
-pub fn is_transient_busy_error(raw_message: &str) -> bool {
-    let low = raw_message.to_ascii_lowercase();
-    low.contains("being cancelled")
-        || low.contains("being canceled")
-        || low.contains("wait for it to finish")
-        || low.contains("already running")
-        || low.contains("prompt in progress")
-        || low.contains("session is busy")
-}
-
-/// Returns `true` when an ACP `session/prompt` error indicates the agent process lost or has not
-/// yet loaded the target session into memory.
-#[must_use]
-pub fn is_session_not_found_error(raw_message: &str) -> bool {
-    let low = raw_message.to_ascii_lowercase();
-    low.contains("session not found")
-        || low.contains("unknown session")
-        || low.contains("not loaded")
-}
-
-/// Returns `true` if `id` is a retry attempt (`attempt > 0`) of a host-managed client prompt.
+/// Returns `true` if `id` is a retry attempt (`attempt > 0`) of a host-managed client or queued
+/// prompt so the SQLite indexer never persists duplicate user bubbles on busy retries.
 #[must_use]
 pub fn is_internal_prompt_retry_id(id: Option<&Value>) -> bool {
-    id.and_then(Value::as_str)
-        .is_some_and(|s| s.starts_with("rs-prompt-") && !s.ends_with("-0"))
+    id.and_then(Value::as_str).is_some_and(|s| {
+        (s.starts_with("rs-prompt-") || s.starts_with("qprompt-")) && !s.ends_with("-0")
+    })
 }
 
-/// Returns `true` if `line` is an internal host prompt/load/catalog response frame that must not
-/// be forwarded raw to WebSocket clients.
+/// Returns `true` if `line` is an internal host JSON-RPC response frame that must not be
+/// forwarded raw to WebSocket clients.
 #[must_use]
 pub fn is_internal_host_rpc_frame(line: &str) -> bool {
-    line.contains("\"rs-list-")
-        || line.contains("\"rs-prompt-")
-        || line.contains("\"rs-cat-")
-        || line.contains("\"rs-open-")
+    if !line.contains("\"id\"") {
+        return false;
+    }
+    let Ok(val) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    if val.get("method").is_some() {
+        return false;
+    }
+    let Some(id_str) = val.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    id_str.starts_with("rs-list-")
+        || id_str.starts_with("rs-prompt-")
+        || id_str.starts_with("rs-cat-")
+        || id_str.starts_with("rs-open-")
+        || id_str.starts_with("qinit-")
+        || id_str.starts_with("qload-")
+        || id_str.starts_with("qprompt-")
 }
 
 /// Parses an inbound client `session/prompt` JSON-RPC request for host-managed retry/recovery.
@@ -74,84 +71,91 @@ pub fn parse_client_prompt_request(line: &str) -> Option<(Value, String, Value)>
     Some((req_id, sid, val))
 }
 
+struct PendingPromptCleanup {
+    agent: AgentHandle,
+    session_id: String,
+    placeholder_id: Value,
+}
+
+impl Drop for PendingPromptCleanup {
+    fn drop(&mut self) {
+        self.agent
+            .unregister_pending_prompt(&self.session_id, &self.placeholder_id);
+    }
+}
+
 /// Executes a client's `session/prompt` request on the host with automatic `"session not found"`
-/// silent reload recovery and transient busy-turn backoff, returning the final JSON-RPC response
-/// rewritten to the client's original `req_id`.
+/// silent reload recovery, lossless oneshot waiting, and transient busy-turn backoff.
+///
+/// Crucially, transient WebSocket disconnects do NOT abort in-flight retry delivery to the
+/// persistent agent; only explicit session preemption (`session/cancel` / steer) or agent restart
+/// cancels pending retries.
 pub(crate) async fn execute_client_prompt_with_recovery(
     agent: AgentHandle,
     db_cell: Arc<OnceCell<ServerDb>>,
     req_id: Value,
     session_id: String,
     orig_req: Value,
-    mut cancel_rx: watch::Receiver<bool>,
+    disconnect_rx: watch::Receiver<bool>,
+    placeholder_id: Value,
 ) -> Option<String> {
+    let _cleanup = PendingPromptCleanup {
+        agent: agent.clone(),
+        session_id: session_id.clone(),
+        placeholder_id,
+    };
     let batch = PROMPT_BATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut rx = agent.subscribe();
     let mut gen_rx = agent.child_generation();
     let start_gen = *gen_rx.borrow_and_update();
+    let (my_preempt_gen, mut preempt_rx) = agent.subscribe_preempt(&session_id);
 
     let mut reloaded_missing_session = false;
     let mut busy_attempt = 0usize;
     let mut dispatch_idx = 0usize;
+    let mut cancel_sweep_retries = 0u8;
 
     loop {
-        if *cancel_rx.borrow() {
-            return None;
+        if *preempt_rx.borrow() != my_preempt_gen {
+            return format_if_connected(&disconnect_rx, || {
+                serde_json::to_string(&json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": { "stopReason": "cancelled" }
+                }))
+                .ok()
+            });
         }
         let internal_id = format!("rs-prompt-{batch}-{dispatch_idx}");
         dispatch_idx += 1;
-
-        let mut req_val = orig_req.clone();
-        if let Some(obj) = req_val.as_object_mut() {
-            obj.insert("id".to_owned(), Value::String(internal_id.clone()));
-        }
-        let Ok(req_line) = serde_json::to_string(&req_val) else {
-            return None;
-        };
-        if let Err(err) = agent.send_line(req_line).await {
-            return build_error_response(&req_id, -32000, &err.to_string());
-        }
-
-        let Some(mut resp) = await_internal_reply(
-            &mut rx,
-            &mut gen_rx,
-            &mut cancel_rx,
+        let dispatch_started = tokio::time::Instant::now();
+        let mut resp = match dispatch_client_prompt_once(
+            &agent,
+            &orig_req,
             &internal_id,
+            &mut gen_rx,
             start_gen,
-            PROMPT_REPLY_TIMEOUT,
         )
         .await
-        else {
-            if *cancel_rx.borrow() {
-                return None;
+        {
+            Ok(resp) => resp,
+            Err(Some(msg)) => {
+                return format_if_connected(&disconnect_rx, || {
+                    build_error_response(&req_id, -32000, &msg)
+                });
             }
-            return build_error_response(&req_id, -32000, "Agent connection interrupted");
+            Err(None) => return None,
         };
 
-        let err_msg = resp
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-
-        if let Some(msg) = err_msg {
-            if !reloaded_missing_session && is_session_not_found_error(&msg) {
+        if let Some(err) = resp.get("error").filter(|e| !e.is_null()) {
+            let detail = extract_error_detail(err);
+            if !reloaded_missing_session && is_session_not_found_error(&detail) {
                 reloaded_missing_session = true;
-                reload_missing_session(
-                    &agent,
-                    &db_cell,
-                    &mut rx,
-                    &mut gen_rx,
-                    &mut cancel_rx,
-                    &session_id,
-                    batch,
-                    start_gen,
-                )
-                .await;
-                if *gen_rx.borrow() == start_gen && !*cancel_rx.borrow() {
+                reload_missing_session(&agent, &db_cell, &session_id, batch).await;
+                if *gen_rx.borrow() == start_gen && *preempt_rx.borrow() == my_preempt_gen {
                     continue;
                 }
-            } else if is_transient_busy_error(&msg) && busy_attempt < BUSY_RETRY_DELAYS_MS.len() {
+            } else if is_transient_busy_error(&detail) && busy_attempt < BUSY_RETRY_DELAYS_MS.len()
+            {
                 let delay_ms = BUSY_RETRY_DELAYS_MS[busy_attempt];
                 busy_attempt += 1;
                 debug!(
@@ -160,36 +164,114 @@ pub(crate) async fn execute_client_prompt_with_recovery(
                     delay_ms,
                     "Host backing off transient busy prompt error before retry"
                 );
-                let cancelled = tokio::select! {
-                    () = tokio::time::sleep(Duration::from_millis(delay_ms)) => false,
-                    _ = cancel_rx.changed() => *cancel_rx.borrow(),
-                };
-                if cancelled {
-                    return None;
-                }
-                if *gen_rx.borrow() == start_gen {
+                if sleep_unless_preempted(
+                    delay_ms,
+                    &mut preempt_rx,
+                    my_preempt_gen,
+                    &mut gen_rx,
+                    start_gen,
+                )
+                .await
+                {
                     continue;
                 }
             }
+        } else if is_cancel_swept_response(&resp, dispatch_started)
+            && *preempt_rx.borrow() == my_preempt_gen
+            && cancel_sweep_retries < 2
+        {
+            cancel_sweep_retries += 1;
+            debug!(
+                session_id = %session_id,
+                cancel_sweep_retries,
+                "Prompt was immediately swept up by a prior session/cancel; retrying"
+            );
+            if sleep_unless_preempted(300, &mut preempt_rx, my_preempt_gen, &mut gen_rx, start_gen)
+                .await
+            {
+                continue;
+            }
         }
 
-        if let Some(obj) = resp.as_object_mut() {
-            obj.insert("id".to_owned(), req_id);
-        }
-        return serde_json::to_string(&resp).ok();
+        return format_if_connected(&disconnect_rx, || {
+            if let Some(obj) = resp.as_object_mut() {
+                obj.insert("id".to_owned(), req_id);
+            }
+            serde_json::to_string(&resp).ok()
+        });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+async fn dispatch_client_prompt_once(
+    agent: &AgentHandle,
+    orig_req: &Value,
+    internal_id: &str,
+    gen_rx: &mut watch::Receiver<u64>,
+    start_gen: u64,
+) -> Result<Value, Option<String>> {
+    let mut req_val = orig_req.clone();
+    if let Some(obj) = req_val.as_object_mut() {
+        obj.insert("id".to_owned(), Value::String(internal_id.to_owned()));
+    }
+    let req_line = serde_json::to_string(&req_val).map_err(|_| None)?;
+    let rpc_rx = agent.register_internal_rpc(internal_id);
+    if let Err(err) = agent.send_line(req_line).await {
+        agent.remove_internal_rpc(internal_id);
+        return Err(Some(err.to_string()));
+    }
+    await_internal_reply(
+        agent,
+        rpc_rx,
+        gen_rx,
+        internal_id,
+        start_gen,
+        PROMPT_REPLY_TIMEOUT,
+    )
+    .await
+    .ok_or_else(|| Some("Agent connection interrupted".to_owned()))
+}
+
+fn format_if_connected(
+    disconnect_rx: &watch::Receiver<bool>,
+    build: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if *disconnect_rx.borrow() {
+        None
+    } else {
+        build()
+    }
+}
+
+fn is_cancel_swept_response(resp: &Value, dispatch_started: tokio::time::Instant) -> bool {
+    let stop_reason = resp
+        .get("result")
+        .and_then(|r| r.get("stopReason"))
+        .and_then(Value::as_str);
+    stop_reason
+        .is_some_and(|r| r.eq_ignore_ascii_case("cancelled") || r.eq_ignore_ascii_case("canceled"))
+        && dispatch_started.elapsed() < CANCEL_SWEEP_RETRY_WINDOW
+}
+
+async fn sleep_unless_preempted(
+    delay_ms: u64,
+    preempt_rx: &mut watch::Receiver<u64>,
+    my_preempt_gen: u64,
+    gen_rx: &mut watch::Receiver<u64>,
+    start_gen: u64,
+) -> bool {
+    let preempted = tokio::select! {
+        () = tokio::time::sleep(Duration::from_millis(delay_ms)) => false,
+        _ = preempt_rx.changed() => *preempt_rx.borrow() != my_preempt_gen,
+        _ = gen_rx.changed() => false,
+    };
+    !preempted && *gen_rx.borrow() == start_gen
+}
+
 async fn reload_missing_session(
     agent: &AgentHandle,
     db_cell: &Arc<OnceCell<ServerDb>>,
-    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
-    gen_rx: &mut watch::Receiver<u64>,
-    cancel_rx: &mut watch::Receiver<bool>,
     session_id: &str,
     batch: u64,
-    start_gen: u64,
 ) {
     debug!(
         session_id = %session_id,
@@ -208,21 +290,14 @@ async fn reload_missing_session(
         }
     })
     .to_string();
-    if agent.try_handle_active_session_load(&load_req).is_none()
-        && agent
-            .try_handle_live_empty_session_load(&load_req)
-            .is_none()
-        && agent.send_line(load_req).await.is_ok()
+    // Do NOT short-circuit via active_session_load when explicitly recovering SessionNotFound.
+    if agent
+        .try_handle_live_empty_session_load(&load_req)
+        .is_none()
     {
-        let _ = await_internal_reply(
-            rx,
-            gen_rx,
-            cancel_rx,
-            &load_id,
-            start_gen,
-            RELOAD_REPLY_TIMEOUT,
-        )
-        .await;
+        let _ = agent
+            .call_internal_rpc(&load_id, load_req, RELOAD_REPLY_TIMEOUT)
+            .await;
     }
 }
 
@@ -245,54 +320,30 @@ async fn resolve_session_cwd(
 }
 
 async fn await_internal_reply(
-    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
+    agent: &AgentHandle,
+    rpc_rx: tokio::sync::oneshot::Receiver<Value>,
     gen_rx: &mut watch::Receiver<u64>,
-    cancel_rx: &mut watch::Receiver<bool>,
     internal_id: &str,
     start_gen: u64,
     timeout: Duration,
 ) -> Option<Value> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if *gen_rx.borrow() != start_gen || *cancel_rx.borrow() {
-            return None;
-        }
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if rem.is_zero() {
-            warn!(
-                internal_id,
-                "Timed out waiting for host-managed prompt reply"
-            );
-            return None;
-        }
-        tokio::select! {
-            res = tokio::time::timeout(rem, rx.recv()) => match res {
-                Ok(Ok(frame)) => {
-                    if !frame.line.contains(internal_id) {
-                        continue;
-                    }
-                    let Ok(val) = serde_json::from_str::<Value>(&frame.line) else {
-                        continue;
-                    };
-                    if val.get("method").is_none()
-                        && val.get("id").and_then(Value::as_str) == Some(internal_id)
-                    {
-                        return Some(val);
-                    }
-                }
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
-                Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => return None,
-            },
-            changed = gen_rx.changed() => {
-                if changed.is_err() || *gen_rx.borrow() != start_gen {
-                    return None;
-                }
+    if *gen_rx.borrow() != start_gen {
+        agent.remove_internal_rpc(internal_id);
+        return None;
+    }
+    tokio::select! {
+        res = tokio::time::timeout(timeout, rpc_rx) => match res {
+            Ok(Ok(val)) => Some(val),
+            Ok(Err(_)) => None,
+            Err(_) => {
+                agent.remove_internal_rpc(internal_id);
+                warn!(internal_id, "Timed out waiting for host-managed prompt reply");
+                None
             }
-            changed = cancel_rx.changed() => {
-                if changed.is_err() || *cancel_rx.borrow() {
-                    return None;
-                }
-            }
+        },
+        _ = gen_rx.changed() => {
+            agent.remove_internal_rpc(internal_id);
+            None
         }
     }
 }
@@ -375,6 +426,7 @@ mod tests {
             "Session is busy, wait for it to finish"
         ));
         assert!(is_transient_busy_error("Turn is being cancelled"));
+        assert!(is_transient_busy_error("Active turn is running"));
         assert!(!is_transient_busy_error("Permission denied"));
 
         assert!(is_session_not_found_error("Session not found: abc"));
@@ -383,8 +435,17 @@ mod tests {
 
         assert!(!is_internal_prompt_retry_id(Some(&json!("rs-prompt-1-0"))));
         assert!(is_internal_prompt_retry_id(Some(&json!("rs-prompt-1-1"))));
+        assert!(!is_internal_prompt_retry_id(Some(&json!("qprompt-1-0"))));
+        assert!(is_internal_prompt_retry_id(Some(&json!("qprompt-1-1"))));
         assert!(is_internal_host_rpc_frame(
             r#"{"jsonrpc":"2.0","id":"rs-prompt-1-0","result":{}}"#
+        ));
+        assert!(is_internal_host_rpc_frame(
+            r#"{"jsonrpc":"2.0","id":"qinit-1","result":{}}"#
+        ));
+        // Must NOT drop an elicitation/create request that mentions "rs-prompt-" in text.
+        assert!(!is_internal_host_rpc_frame(
+            r#"{"jsonrpc":"2.0","id":"e-1","method":"elicitation/create","params":{"message":"rs-prompt-test"}}"#
         ));
     }
 }

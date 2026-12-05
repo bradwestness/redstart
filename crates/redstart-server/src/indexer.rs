@@ -5,7 +5,7 @@ use redstart_protocol::{
     parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::{Value, json};
-use tokio::sync::{OnceCell, broadcast, mpsc};
+use tokio::sync::{Notify, OnceCell, broadcast, mpsc};
 
 use crate::db::ServerDb;
 
@@ -28,10 +28,21 @@ pub fn spawn_indexer(
     db_cell: Arc<OnceCell<ServerDb>>,
     phone_action_tx: broadcast::Sender<String>,
 ) -> mpsc::UnboundedSender<IndexEvent> {
+    spawn_indexer_with_wake(db_cell, phone_action_tx, None)
+}
+
+/// Spawns the sequential FIFO indexer task, optionally waking `on_turn_finished` (e.g.
+/// `PromptQueueHandle`'s drainer) immediately whenever an active turn finishes.
+#[must_use]
+pub fn spawn_indexer_with_wake(
+    db_cell: Arc<OnceCell<ServerDb>>,
+    phone_action_tx: broadcast::Sender<String>,
+    on_turn_finished: Option<Arc<Notify>>,
+) -> mpsc::UnboundedSender<IndexEvent> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
-            process_event(&db_cell, &phone_action_tx, ev).await;
+            process_event(&db_cell, &phone_action_tx, on_turn_finished.as_deref(), ev).await;
         }
     });
     tx
@@ -73,6 +84,7 @@ fn broadcast_turn_finished(
 async fn process_event(
     db_cell: &Arc<OnceCell<ServerDb>>,
     phone_action_tx: &broadcast::Sender<String>,
+    on_turn_finished: Option<&Notify>,
     ev: IndexEvent,
 ) {
     let Some(db) = get_or_init_db(db_cell).await else {
@@ -88,6 +100,7 @@ async fn process_event(
             index_outbound_frame(
                 db,
                 phone_action_tx,
+                on_turn_finished,
                 &line,
                 finished_session_id.as_deref(),
                 is_loading,
@@ -99,6 +112,9 @@ async fn process_event(
                 let _ = db.finalize_in_progress_tools(&sid, "cancelled").await;
                 let _ = db.finalize_plan_event(&sid, "cancelled").await;
                 broadcast_turn_finished(phone_action_tx, &sid, "cancelled");
+            }
+            if let Some(wake) = on_turn_finished {
+                wake.notify_one();
             }
         }
     }
@@ -166,7 +182,7 @@ async fn index_inbound_frame(db: &ServerDb, raw: &str) {
         return;
     };
     match method {
-        "session/prompt" => {
+        "session/prompt" | "_session/steering" => {
             if crate::agent_prompt_retry::is_internal_prompt_retry_id(val.get("id")) {
                 return;
             }
@@ -192,6 +208,7 @@ async fn index_inbound_frame(db: &ServerDb, raw: &str) {
 async fn index_outbound_frame(
     db: &ServerDb,
     phone_action_tx: &broadcast::Sender<String>,
+    on_turn_finished: Option<&Notify>,
     raw: &str,
     finished_sid: Option<&str>,
     is_loading: bool,
@@ -210,17 +227,28 @@ async fn index_outbound_frame(
         && val
             .get("id")
             .and_then(Value::as_str)
-            .is_some_and(|id| id.starts_with("rs-prompt-"))
-        && let Some(err_msg) = val
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(Value::as_str)
-        && (crate::agent_prompt_retry::is_transient_busy_error(err_msg)
-            || crate::agent_prompt_retry::is_session_not_found_error(err_msg))
+            .is_some_and(|id| id.starts_with("rs-prompt-") || id.starts_with("qprompt-"))
+        && let Some(err_obj) = val.get("error")
     {
+        let detail = crate::agent_rpc_waiter::extract_error_detail(err_obj);
+        if crate::agent_rpc_waiter::is_transient_busy_error(&detail)
+            || crate::agent_rpc_waiter::is_session_not_found_error(&detail)
+        {
+            return;
+        }
+    }
+    let is_async_queue_ack = stop_reason
+        .as_deref()
+        .is_some_and(|r| r.eq_ignore_ascii_case("queued") || r.eq_ignore_ascii_case("steered"));
+    if is_async_queue_ack {
         return;
     }
-    if stop_reason.is_some() || (finished_sid.is_some() && is_error_resp) {
+    // Only finalize tools/plans and broadcast `turn_finished` when ActiveTurnTracker confirms
+    // the session actually transitioned to idle (finished_sid.is_some()), so a cancelled Turn 1
+    // finishing mid-steer never kills Turn 2's UI or tools.
+    if let Some(sid) = finished_sid
+        && (stop_reason.is_some() || is_error_resp)
+    {
         let reason_str = stop_reason.as_deref().unwrap_or("error");
         let tool_status = if reason_str.eq_ignore_ascii_case("cancelled")
             || reason_str.eq_ignore_ascii_case("canceled")
@@ -231,15 +259,11 @@ async fn index_outbound_frame(
         } else {
             "completed"
         };
-        let resolved_sid = val
-            .get("result")
-            .and_then(|r| r.get("sessionId"))
-            .and_then(Value::as_str)
-            .or(finished_sid);
-        if let Some(sid) = resolved_sid {
-            let _ = db.finalize_in_progress_tools(sid, tool_status).await;
-            let _ = db.finalize_plan_event(sid, reason_str).await;
-            broadcast_turn_finished(phone_action_tx, sid, reason_str);
+        let _ = db.finalize_in_progress_tools(sid, tool_status).await;
+        let _ = db.finalize_plan_event(sid, reason_str).await;
+        broadcast_turn_finished(phone_action_tx, sid, reason_str);
+        if let Some(wake) = on_turn_finished {
+            wake.notify_one();
         }
         return;
     }
@@ -336,6 +360,7 @@ mod tests {
         process_event(
             &db_cell,
             &phone_tx,
+            None,
             IndexEvent::Inbound(
                 json!({
                     "jsonrpc": "2.0",
@@ -353,6 +378,7 @@ mod tests {
         process_event(
             &db_cell,
             &phone_tx,
+            None,
             IndexEvent::Outbound {
                 line: json!({
                     "jsonrpc": "2.0",
@@ -377,6 +403,7 @@ mod tests {
         process_event(
             &db_cell,
             &phone_tx,
+            None,
             IndexEvent::Outbound {
                 line: json!({
                     "jsonrpc": "2.0",
@@ -399,6 +426,7 @@ mod tests {
         process_event(
             &db_cell,
             &phone_tx,
+            None,
             IndexEvent::Outbound {
                 line: json!({
                     "jsonrpc": "2.0",

@@ -158,13 +158,20 @@ function hasPendingInputForSession(sid) {
   if (!sid) return false;
   if (tabStatusState.needsInputSessions.has(sid)) return true;
   const perms = state.pendingPermissions && state.pendingPermissions.get(sid);
-  return Boolean(perms && perms.length > 0);
+  if (perms && perms.length > 0) return true;
+  const elicits = state.pendingElicitations && state.pendingElicitations.get(sid);
+  return Boolean(elicits && elicits.length > 0);
 }
 
 function findFirstSessionNeedingInput() {
   if (state.sessionId && hasPendingInputForSession(state.sessionId)) return state.sessionId;
   if (state.pendingPermissions) {
     for (const [sid, list] of state.pendingPermissions.entries()) {
+      if (list && list.length > 0) return sid;
+    }
+  }
+  if (state.pendingElicitations) {
+    for (const [sid, list] of state.pendingElicitations.entries()) {
       if (list && list.length > 0) return sid;
     }
   }

@@ -22,7 +22,7 @@ use redstart_protocol::{
     build_list_sessions_request, build_list_sessions_request_for_cwd, build_logout_request,
     build_new_session_request_with_system_prompt, build_permission_response,
     build_permission_response_with_answers, build_ping_request,
-    build_prompt_request_with_queue_mode, build_resume_session_request,
+    build_prompt_request_with_queue_mode_and_cwd, build_resume_session_request,
     build_session_lifecycle_request, build_set_config_option_request, build_set_mode_request,
     build_set_model_request, format_rpc_error, parse_agent_capabilities, parse_agent_info,
     parse_auth_capabilities, parse_context_usage, parse_inline_available_commands,
@@ -446,15 +446,13 @@ impl RedstartClient {
             },
         );
         let auth_caps = parse_auth_capabilities(&resp);
-        if auth_caps.supports_logout || !auth_caps.methods.is_empty() {
-            self.emit(
-                Some(ep),
-                RedstartEvent::AuthCapabilitiesUpdated {
-                    supports_logout: auth_caps.supports_logout,
-                    methods: map_auth_methods(auth_caps.methods),
-                },
-            );
-        }
+        self.emit(
+            Some(ep),
+            RedstartEvent::AuthCapabilitiesUpdated {
+                supports_logout: auth_caps.supports_logout,
+                methods: map_auth_methods(auth_caps.methods),
+            },
+        );
         self.flush_events().await;
         Ok(resp.to_string())
     }
@@ -573,6 +571,7 @@ impl RedstartClient {
                 ),
             })?;
         self.emit_inline_commands(ep, &sid, &resp);
+        self.flush_events().await;
         Ok(sid)
     }
 
@@ -683,7 +682,8 @@ impl RedstartClient {
                 RedstartEvent::ConfigOptionsUpdated { options: opts },
             );
         }
-        resp.get("result")
+        let sid = resp
+            .get("result")
             .and_then(|r| r.get("sessionId"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
@@ -692,7 +692,10 @@ impl RedstartClient {
                     "missing sessionId in fork response: {}",
                     truncate_chars(&resp.to_string(), MAX_FFI_ERROR_CHARS)
                 ),
-            })
+            })?;
+        self.emit_inline_commands(ep, &sid, &resp);
+        self.flush_events().await;
+        Ok(sid)
     }
 
     /// Closes an ACP session by ID (`session/close`).
@@ -818,6 +821,25 @@ impl RedstartClient {
         resources: Vec<PromptResourceAttachment>,
         queue_mode: Option<String>,
     ) -> Result<String, RedstartError> {
+        self.send_prompt_with_queue_mode_and_cwd(
+            session_id, prompt, images, audio, resources, queue_mode, None,
+        )
+        .await
+    }
+
+    /// Sends a multimodal prompt with an optional Redstart `prompt_queue`/`steer` directive and
+    /// session `cwd` metadata so host-side steer/queue recovery preserves the workspace directory.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_prompt_with_queue_mode_and_cwd(
+        &self,
+        session_id: String,
+        prompt: String,
+        images: Vec<PromptImageAttachment>,
+        audio: Vec<PromptAudioAttachment>,
+        resources: Vec<PromptResourceAttachment>,
+        queue_mode: Option<String>,
+        cwd: Option<String>,
+    ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_images: Vec<PromptImage> = images
             .into_iter()
@@ -845,7 +867,7 @@ impl RedstartClient {
         let (resp, ep) = self
             .call_rpc(
                 id,
-                build_prompt_request_with_queue_mode(
+                build_prompt_request_with_queue_mode_and_cwd(
                     id,
                     &session_id,
                     &prompt,
@@ -853,6 +875,7 @@ impl RedstartClient {
                     &mapped_audio,
                     &mapped_resources,
                     queue_mode.as_deref(),
+                    cwd.as_deref(),
                 ),
             )
             .await?;
@@ -882,10 +905,27 @@ impl RedstartClient {
         action: String,
         content_json: Option<String>,
     ) -> Result<(), RedstartError> {
-        let content = content_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-            .and_then(|v| v.as_object().cloned());
+        let content =
+            match content_json
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => {
+                    let parsed = serde_json::from_str::<Value>(raw).map_err(|err| {
+                        RedstartError::RequestFailed {
+                            reason: format!("invalid elicitation content JSON: {err}"),
+                        }
+                    })?;
+                    let obj = parsed.as_object().cloned().ok_or_else(|| {
+                        RedstartError::RequestFailed {
+                            reason: "elicitation content JSON must be an object".to_owned(),
+                        }
+                    })?;
+                    Some(obj)
+                }
+                None => None,
+            };
         self.send_raw(build_elicitation_response(
             &request_id_json,
             &action,

@@ -18,7 +18,8 @@ pub use phase2::{
 pub use phase3::{
     AuthCapabilities, AuthMethod, SubagentActivity, build_authenticate_request,
     build_logout_request, is_auth_required_error, parse_auth_capabilities,
-    parse_auth_methods_array, parse_auth_required_update, parse_subagent_update,
+    parse_auth_methods_array, parse_auth_required_update, parse_raw_auth_capabilities,
+    parse_subagent_update,
 };
 use tool_detail::extract_tool_detail;
 pub use usage::{ContextUsage, parse_context_usage};
@@ -428,6 +429,25 @@ pub fn build_prompt_request_with_queue_mode(
     resources: &[PromptResource],
     queue_mode: Option<&str>,
 ) -> String {
+    build_prompt_request_with_queue_mode_and_cwd(
+        id, session_id, text, images, audio, resources, queue_mode, None,
+    )
+}
+
+/// Builds a `session/prompt` request carrying an optional Redstart `queueMode` (`"queue"`,
+/// `"steer"`, or `"auto"`) and optional session `cwd` inside `params._meta.redstart`.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn build_prompt_request_with_queue_mode_and_cwd(
+    id: u64,
+    session_id: &str,
+    text: &str,
+    images: &[PromptImage],
+    audio: &[PromptAudio],
+    resources: &[PromptResource],
+    queue_mode: Option<&str>,
+    cwd: Option<&str>,
+) -> String {
     let mut blocks = Vec::with_capacity(images.len() + audio.len() + resources.len() + 1);
     for img in images {
         blocks.push(json!({
@@ -485,14 +505,12 @@ pub fn build_prompt_request_with_queue_mode(
     if let Some(mode) = queue_mode.map(str::trim).filter(|m| !m.is_empty())
         && let Some(obj) = params.as_object_mut()
     {
-        obj.insert(
-            "_meta".to_owned(),
-            json!({
-                "redstart": {
-                    "queueMode": mode
-                }
-            }),
-        );
+        let mut rs = serde_json::Map::new();
+        rs.insert("queueMode".to_owned(), json!(mode));
+        if let Some(dir) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
+            rs.insert("cwd".to_owned(), json!(dir));
+        }
+        obj.insert("_meta".to_owned(), json!({ "redstart": rs }));
     }
     json!({
         "jsonrpc": "2.0",

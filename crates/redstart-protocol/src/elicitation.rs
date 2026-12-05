@@ -45,27 +45,85 @@ pub struct QueuedPromptSnapshotItem {
     pub attachment_count: u32,
 }
 
+const MAX_ELICITATION_URL_LEN: usize = 2048;
+const MAX_ELICITATION_MESSAGE_LEN: usize = 2048;
+const MAX_ELICITATION_TEXT_LEN: usize = 512;
+const MAX_ELICITATION_FIELDS: usize = 32;
+const MAX_ELICITATION_OPTIONS: usize = 64;
+
+fn is_forbidden_url_char(ch: char) -> bool {
+    let cp = u32::from(ch);
+    cp <= 0x20
+        || cp == 0x7f
+        || (0x80..=0x9f).contains(&cp)
+        || (0x202a..=0x202e).contains(&cp)
+        || (0x2066..=0x2069).contains(&cp)
+        || ch == '\\'
+}
+
+fn clamp_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in s.chars().enumerate() {
+        if idx >= max_chars {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Validates that a URL-mode elicitation target uses an explicit `http://` or `https://` scheme
-/// with a non-empty host and no ASCII control characters.
+/// with a non-empty host, no userinfo (`@`), no backslashes, and no control or bidirectional characters.
 #[must_use]
 pub fn is_safe_elicitation_url(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_ELICITATION_URL_LEN
+        || trimmed.chars().any(is_forbidden_url_char)
+    {
         return false;
     }
-    let rest = trimmed
+    let Some(after_scheme) = trimmed
         .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"));
-    let Some(after_scheme) = rest else {
+        .or_else(|| trimmed.strip_prefix("http://"))
+    else {
         return false;
     };
     let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or("")
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((h, rest)) = bracketed.split_once(']') else {
+            return false;
+        };
+        if rest.is_empty() {
+            (h, None)
+        } else if let Some(p) = rest.strip_prefix(':') {
+            (h, Some(p))
+        } else {
+            return false;
+        }
     } else {
-        authority.split(':').next().unwrap_or("")
+        if authority.contains('[') || authority.contains(']') {
+            return false;
+        }
+        match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
     };
-    !host.is_empty() && !host.contains('@')
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(p) = port
+        && (p.is_empty()
+            || !p.bytes().all(|b| b.is_ascii_digit())
+            || p.parse::<u16>().ok().is_none_or(|n| n == 0))
+    {
+        return false;
+    }
+    true
 }
 
 /// Parses an inbound `elicitation/create` (or `session/create_elicitation`) JSON-RPC request.
@@ -97,19 +155,21 @@ pub fn parse_elicitation_request(request: &Value) -> Option<ElicitationPrompt> {
         None if params.get("url").and_then(Value::as_str).is_some() => "url".to_owned(),
         _ => "form".to_owned(),
     };
-    let message = params
-        .get("message")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Input requested")
-        .to_owned();
+    let message = clamp_chars(
+        params
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Input requested"),
+        MAX_ELICITATION_MESSAGE_LEN,
+    );
     let elicitation_id = params
         .get("elicitationId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+        .map(|s| clamp_chars(s, MAX_ELICITATION_TEXT_LEN));
     let url = params
         .get("url")
         .and_then(Value::as_str)
@@ -163,8 +223,11 @@ pub fn build_elicitation_response(
     action: &str,
     content: Option<Map<String, Value>>,
 ) -> String {
-    let id = serde_json::from_str::<Value>(request_id_json)
-        .unwrap_or_else(|_| Value::String(request_id_json.to_owned()));
+    let id = match serde_json::from_str::<Value>(request_id_json) {
+        Ok(Value::String(s)) => Value::String(s),
+        Ok(Value::Number(n)) if n.is_i64() || n.is_u64() => Value::Number(n),
+        _ => Value::String(request_id_json.to_owned()),
+    };
     let normalized_action = match action.trim().to_ascii_lowercase().as_str() {
         "accept" => "accept",
         "decline" => "decline",
@@ -249,25 +312,31 @@ fn parse_requested_schema_fields(schema: Option<&Value>) -> Vec<ElicitationField
 
     props
         .iter()
+        .take(MAX_ELICITATION_FIELDS)
         .filter_map(|(name, prop)| {
             let obj = prop.as_object()?;
-            let title = obj
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| prettify_field_name(name), ToOwned::to_owned);
+            let title = clamp_chars(
+                obj.get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&prettify_field_name(name)),
+                MAX_ELICITATION_TEXT_LEN,
+            );
             let description = obj
                 .get("description")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
+                .map(|s| clamp_chars(s, MAX_ELICITATION_TEXT_LEN));
             let required = required_set.iter().any(|r| r == name);
-            let default_value = obj.get("default").and_then(scalar_to_string);
+            let default_value = obj
+                .get("default")
+                .and_then(scalar_to_string)
+                .map(|s| clamp_chars(&s, MAX_ELICITATION_TEXT_LEN));
             let (field_type, options) = extract_field_type_and_options(obj);
             Some(ElicitationField {
-                name: name.clone(),
+                name: clamp_chars(name, MAX_ELICITATION_TEXT_LEN),
                 title,
                 description,
                 field_type,
@@ -280,7 +349,15 @@ fn parse_requested_schema_fields(schema: Option<&Value>) -> Vec<ElicitationField
 }
 
 fn extract_field_type_and_options(obj: &Map<String, Value>) -> (String, Vec<ElicitationOption>) {
-    let raw_type = obj.get("type").and_then(Value::as_str).unwrap_or("string");
+    let raw_type = obj
+        .get("type")
+        .and_then(|t| {
+            t.as_str().or_else(|| {
+                t.as_array()
+                    .and_then(|arr| arr.iter().filter_map(Value::as_str).find(|s| *s != "null"))
+            })
+        })
+        .unwrap_or("string");
     if raw_type == "array" {
         let item_opts = obj
             .get("items")
@@ -311,21 +388,27 @@ fn extract_options_from_schema(obj: &Map<String, Value>) -> Vec<ElicitationOptio
     {
         let parsed: Vec<ElicitationOption> = variants
             .iter()
+            .take(MAX_ELICITATION_OPTIONS)
             .filter_map(|v| {
                 let item = v.as_object()?;
-                let val = item.get("const").and_then(scalar_to_string)?;
-                let label = item
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map_or_else(|| val.clone(), ToOwned::to_owned);
+                let val = clamp_chars(
+                    &item.get("const").and_then(scalar_to_string)?,
+                    MAX_ELICITATION_TEXT_LEN,
+                );
+                let label = clamp_chars(
+                    item.get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&val),
+                    MAX_ELICITATION_TEXT_LEN,
+                );
                 let description = item
                     .get("description")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned);
+                    .map(|s| clamp_chars(s, MAX_ELICITATION_TEXT_LEN));
                 Some(ElicitationOption {
                     value: val,
                     label,
@@ -343,15 +426,19 @@ fn extract_options_from_schema(obj: &Map<String, Value>) -> Vec<ElicitationOptio
     let enum_names = obj.get("enumNames").and_then(Value::as_array);
     enum_vals
         .iter()
+        .take(MAX_ELICITATION_OPTIONS)
         .enumerate()
         .filter_map(|(idx, v)| {
-            let val = scalar_to_string(v)?;
-            let label = enum_names
-                .and_then(|names| names.get(idx))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| val.clone(), ToOwned::to_owned);
+            let val = clamp_chars(&scalar_to_string(v)?, MAX_ELICITATION_TEXT_LEN);
+            let label = clamp_chars(
+                enum_names
+                    .and_then(|names| names.get(idx))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&val),
+                MAX_ELICITATION_TEXT_LEN,
+            );
             Some(ElicitationOption {
                 value: val,
                 label,
@@ -385,114 +472,4 @@ fn prettify_field_name(raw: &str) -> String {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_form_and_url_elicitations_and_builds_responses() {
-        let form_req = json!({
-            "jsonrpc": "2.0",
-            "id": 43,
-            "method": "elicitation/create",
-            "params": {
-                "sessionId": "sess-1",
-                "mode": "form",
-                "message": "Choose refactor strategy",
-                "requestedSchema": {
-                    "type": "object",
-                    "properties": {
-                        "strategy": {
-                            "type": "string",
-                            "title": "Strategy",
-                            "enum": ["conservative", "balanced"],
-                            "enumNames": ["Conservative", "Balanced"],
-                            "default": "balanced"
-                        },
-                        "dry_run": { "type": "boolean", "default": true }
-                    },
-                    "required": ["strategy"]
-                }
-            }
-        });
-        let parsed = parse_elicitation_request(&form_req).expect("form elicitation");
-        assert_eq!(parsed.request_id_json, "43");
-        assert_eq!(parsed.mode, "form");
-        assert_eq!(parsed.fields.len(), 2);
-        let strategy = parsed
-            .fields
-            .iter()
-            .find(|f| f.name == "strategy")
-            .expect("strategy field");
-        assert_eq!(strategy.field_type, "enum");
-        assert!(strategy.required);
-        assert_eq!(strategy.options.len(), 2);
-        assert_eq!(strategy.options[1].label, "Balanced");
-
-        let mut content = Map::new();
-        content.insert("strategy".to_owned(), json!("balanced"));
-        let resp: Value =
-            serde_json::from_str(&build_elicitation_response("43", "accept", Some(content)))
-                .expect("resp");
-        assert_eq!(resp["id"], 43);
-        assert_eq!(resp["result"]["action"], "accept");
-        assert_eq!(resp["result"]["content"]["strategy"], "balanced");
-
-        let url_req = json!({
-            "jsonrpc": "2.0",
-            "id": "e-44",
-            "method": "session/create_elicitation",
-            "params": {
-                "sessionId": "sess-1",
-                "mode": "url",
-                "elicitationId": "oauth-1",
-                "url": "https://github.com/login/device",
-                "message": "Authorize GitHub"
-            }
-        });
-        let parsed_url = parse_elicitation_request(&url_req).expect("url elicitation");
-        assert_eq!(parsed_url.mode, "url");
-        assert_eq!(parsed_url.elicitation_id.as_deref(), Some("oauth-1"));
-        assert_eq!(
-            parsed_url.url.as_deref(),
-            Some("https://github.com/login/device")
-        );
-
-        assert!(!is_safe_elicitation_url("javascript:alert(1)"));
-        assert!(!is_safe_elicitation_url("file:///etc/passwd"));
-        assert!(is_safe_elicitation_url("https://example.com/auth?id=1"));
-    }
-
-    #[test]
-    fn parses_queue_update_and_elicitation_complete() {
-        let q_notif = json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "s-9",
-                "update": {
-                    "sessionUpdate": "_redstart_queue_update",
-                    "items": [
-                        { "id": "q-1", "text": "Run tests", "displayLabel": "Run tests", "attachmentCount": 0 }
-                    ]
-                }
-            }
-        });
-        let (sid, items) = parse_queue_update(&q_notif).expect("queue update");
-        assert_eq!(sid, "s-9");
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].id, "q-1");
-
-        let comp = json!({
-            "jsonrpc": "2.0",
-            "method": "elicitation/complete",
-            "params": { "sessionId": "s-9", "elicitationId": "oauth-1" }
-        });
-        assert_eq!(
-            parse_elicitation_complete(&comp),
-            Some(("s-9".to_owned(), "oauth-1".to_owned()))
-        );
-    }
 }

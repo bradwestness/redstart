@@ -85,6 +85,20 @@ import androidx.compose.ui.unit.dp
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.SessionInfo
 
+private fun hasStatusStripContent(
+    activityLabel: String?,
+    configOptions: List<ConfigOptionInfo>,
+    usedTokens: ULong?,
+    hasRateLimitOnly: Boolean,
+    gitBranchLabel: String?,
+    planBadgeLabel: String?,
+): Boolean = activityLabel != null ||
+    configOptions.isNotEmpty() ||
+    usedTokens != null ||
+    hasRateLimitOnly ||
+    gitBranchLabel != null ||
+    planBadgeLabel != null
+
 @Composable
 fun TuiStatusStrip(
     activityLabel: String?,
@@ -93,6 +107,7 @@ fun TuiStatusStrip(
     maxTokens: ULong?,
     onSelectConfig: (ConfigOptionInfo) -> Unit,
     modifier: Modifier = Modifier,
+    hasRateLimitOnly: Boolean = false,
     sessionCostAmount: Double? = null,
     sessionCostCurrency: String? = null,
     onOpenUsage: (() -> Unit)? = null,
@@ -103,12 +118,7 @@ fun TuiStatusStrip(
     planAllDone: Boolean = false,
     onTogglePlan: (() -> Unit)? = null,
 ) {
-    if (activityLabel == null &&
-        configOptions.isEmpty() &&
-        usedTokens == null &&
-        gitBranchLabel == null &&
-        planBadgeLabel == null
-    ) {
+    if (!hasStatusStripContent(activityLabel, configOptions, usedTokens, hasRateLimitOnly, gitBranchLabel, planBadgeLabel)) {
         return
     }
 
@@ -181,9 +191,9 @@ fun TuiStatusStrip(
             configOptions.forEach { opt ->
                 ConfigOptionChip(opt = opt, onSelect = { onSelectConfig(opt) })
             }
-            if (usedTokens != null) {
+            if (usedTokens != null || hasRateLimitOnly) {
                 UsageStatusChip(
-                    usedTokens = usedTokens,
+                    usedTokens = usedTokens ?: 0uL,
                     maxTokens = maxTokens,
                     costAmount = sessionCostAmount,
                     costCurrency = sessionCostCurrency,
@@ -273,7 +283,7 @@ private fun ConfigOptionChip(
     onSelect: () -> Unit,
 ) {
     val currentLabel = opt.options.firstOrNull { it.value == opt.currentValue }?.name ?: opt.currentValue
-    val chipLabel = formatConfigChipLabel(opt.name, currentLabel, opt.category)
+    val chipLabel = formatConfigChipLabel(opt.name, currentLabel, opt.category, opt.id)
     Surface(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
         shape = MaterialTheme.shapes.small,
@@ -1509,9 +1519,13 @@ private fun formatConfigChipLabel(
     optionName: String,
     currentValue: String,
     category: String? = null,
+    optionId: String? = null,
 ): String {
     val trimmedVal = currentValue.trim()
-    if (category == "_redstart_fast_model" || optionName.trim().equals("Fast Model", ignoreCase = true)) {
+    if (category == "_redstart_fast_model" ||
+        optionId == "fast_model" ||
+        optionName.trim().equals("Fast Model", ignoreCase = true)
+    ) {
         return if (trimmedVal.isNotEmpty() && !trimmedVal.startsWith("Fast:", ignoreCase = true)) {
             "Fast: $trimmedVal"
         } else {

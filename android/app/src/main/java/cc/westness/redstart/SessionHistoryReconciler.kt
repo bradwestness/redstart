@@ -81,6 +81,10 @@ object SessionHistoryReconciler {
 
     private fun itemMatchKey(item: TimelineItem): String = when (item) {
         is TimelineItem.Tool -> if (item.toolCallId.isNotBlank()) "tool:${item.toolCallId}" else ""
+        is TimelineItem.Subagent -> if (item.subagentId.isNotBlank()) "subagent:${item.subagentId}" else ""
+        is TimelineItem.Elicitation -> "elicitation:${item.requestIdJson}"
+        is TimelineItem.Permission -> "perm:${item.requestId}"
+        is TimelineItem.SystemDivider -> "divider:${item.label}"
         is TimelineItem.Chat -> if (item.sender == "You") {
             "user:${item.body.trim().take(160)}"
         } else {
@@ -88,7 +92,6 @@ object SessionHistoryReconciler {
             val thoughtKey = item.thought.trim().take(80)
             "agent:${bodyKey.ifEmpty { thoughtKey }}"
         }
-        else -> ""
     }
 
     private fun sameOrExtendedChat(baseItem: TimelineItem, extraItem: TimelineItem): Boolean {
@@ -479,13 +482,18 @@ object SessionHistoryReconciler {
         }
 
         if (!hasActiveTurn) {
-            for (i in merged.indices) {
-                val item = merged[i]
-                if (item is TimelineItem.Tool && !isTerminalToolStatus(item.status)) {
-                    merged[i] = item.copy(status = "cancelled")
-                }
-            }
+            cancelOpenTimelineItems(merged)
         }
         return ensureUniqueIds(merged)
+    }
+
+    private fun cancelOpenTimelineItems(items: MutableList<TimelineItem>) {
+        for (i in items.indices) {
+            items[i] = when (val item = items[i]) {
+                is TimelineItem.Tool -> if (isTerminalToolStatus(item.status)) item else item.copy(status = "cancelled")
+                is TimelineItem.Subagent -> if (isTerminalToolStatus(item.status)) item else item.copy(status = "cancelled")
+                else -> item
+            }
+        }
     }
 }

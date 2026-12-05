@@ -55,6 +55,8 @@ const state = {
   promptDispatchSeq: 0,
   loadingSessions: new Map(),
   pendingPermissions: new Map(),
+  pendingElicitations: new Map(),
+  authCaps: null,
   queueFetchSeq: new Map(),
   refreshSessionsSeq: 0,
   activeTurnsTimer: null,

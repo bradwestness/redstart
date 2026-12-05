@@ -61,6 +61,7 @@ function appendLiveDeltaItems(base, deltas) {
   for (const d of deltas) {
     if (!d) continue;
     if (d.type === 'tool' && d.toolCallId) {
+      if (out.some((i) => i.type === 'subagent' && i.subagentId === d.toolCallId)) continue;
       const existing = out.find((i) => i.type === 'tool' && i.toolCallId === d.toolCallId);
       if (existing) {
         if (d.title) existing.title = d.title;
@@ -71,6 +72,15 @@ function appendLiveDeltaItems(base, deltas) {
         if (d.uiCard) existing.uiCard = d.uiCard;
       } else {
         out.push({ ...d });
+      }
+    } else if (d.type === 'subagent' && d.subagentId) {
+      const existing = out.find((i) => i.type === 'subagent' && i.subagentId === d.subagentId);
+      if (existing) {
+        Object.assign(existing, d);
+      } else {
+        const toolIdx = out.findIndex((i) => i.type === 'tool' && i.toolCallId === d.subagentId);
+        if (toolIdx >= 0) out.splice(toolIdx, 1, { ...d });
+        else out.push({ ...d });
       }
     } else if (d.type === 'user') {
       const last = out[out.length - 1];
@@ -87,6 +97,12 @@ function appendLiveDeltaItems(base, deltas) {
       }
     } else if (d.type === 'permission') {
       if (!out.some((i) => i.type === 'permission' && i.requestId === d.requestId)) out.push({ ...d });
+    } else if (d.type === 'elicitation') {
+      const idx = out.findIndex((i) => i.type === 'elicitation' && i.requestId === d.requestId);
+      if (idx >= 0) out[idx] = { ...out[idx], ...d };
+      else out.push({ ...d });
+    } else if (d.type === 'auth_required') {
+      if (!out.some((i) => i.type === 'auth_required' && i.id === d.id)) out.push({ ...d });
     } else {
       out.push({ ...d });
     }
@@ -258,7 +274,7 @@ async function selectSession(rawSession, persist = true) {
     state.configOptions = snapCfg;
     renderConfigOptions();
   } else if (liveCfg && liveCfg.length) {
-    state.configOptions = liveCfg;
+    state.configOptions = liveCfg.map(normalizeConfigOption).filter(Boolean);
     renderConfigOptions();
   }
 
@@ -270,7 +286,19 @@ async function selectSession(rawSession, persist = true) {
     ? snapshot.items.map(snapshotItemToTimelineItem).filter(Boolean)
     : [];
   const baseItems = snapItems.length ? snapItems : cachedItemsSnapshot;
-  state.items = attachPendingPermissions(appendLiveDeltaItems(baseItems, liveDeltas), s.sessionId);
+  const cachedEphemerals = snapItems.length
+    ? cachedItemsSnapshot.filter((it) => it && (
+      it.type === 'divider'
+      || it.type === 'subagent'
+      || (it.type === 'auth_required' && !it.resolved)
+    ))
+    : [];
+  let merged = appendLiveDeltaItems(baseItems, cachedEphemerals.concat(liveDeltas));
+  merged = attachPendingPermissions(merged, s.sessionId);
+  if (typeof attachPendingElicitations === 'function') {
+    merged = attachPendingElicitations(merged, s.sessionId);
+  }
+  state.items = merged;
 
   const snapPlan = (snapshot && Array.isArray(snapshot.plan) && snapshot.plan.length)
     ? snapshot.plan.map((st) => ({ title: st.content || st.title || '', status: st.status || 'pending' })).filter((st) => st.title)
@@ -313,7 +341,7 @@ async function startNewSession(targetCwd) {
   updateTopbarCwd();
   setLiveActivity(null);
   const newParams = { cwd: state.cwd, mcpServers: DEFAULT_MCP };
-  if (prefs.conciseMode && typeof CONCISE_MODE_SYSTEM_PROMPT === 'string') {
+  if (typeof prefs !== 'undefined' && prefs.conciseMode && typeof CONCISE_MODE_SYSTEM_PROMPT === 'string') {
     newParams._meta = { redstart: { systemPromptAppend: CONCISE_MODE_SYSTEM_PROMPT } };
   }
   const res = await rpcCall('session/new', newParams);

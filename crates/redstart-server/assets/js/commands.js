@@ -117,8 +117,8 @@ async function handleModelCommand(arg) {
       configId: modelOpt.id,
       value: match.value,
     });
-    if (r && r.configOptions) {
-      state.configOptions = r.configOptions;
+    if (r && Array.isArray(r.configOptions)) {
+      state.configOptions = r.configOptions.map(normalizeConfigOption).filter(Boolean);
       renderConfigOptions();
     }
     showLocalCommandNote(`Switched model to ${match.name || match.value}`);

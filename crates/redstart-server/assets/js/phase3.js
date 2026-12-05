@@ -1,8 +1,23 @@
+let authCardSeq = 1;
+
+function sanitizeAuthMethods(rawMethods) {
+  if (!Array.isArray(rawMethods)) return [];
+  return rawMethods
+    .filter((m) => m && typeof m === 'object' && typeof m.id === 'string' && m.id.trim())
+    .slice(0, 16)
+    .map((m) => ({
+      id: m.id.trim(),
+      name: (typeof m.name === 'string' && m.name.trim()) ? m.name.trim() : m.id.trim(),
+      description: typeof m.description === 'string' ? m.description.trim() : '',
+    }));
+}
+
 function applyAuthCapabilitiesFromInit(initResult) {
   const rsAuth = initResult && initResult._meta && initResult._meta.redstart && initResult._meta.redstart.auth;
-  const methods = (rsAuth && Array.isArray(rsAuth.methods))
+  const rawMethods = (rsAuth && Array.isArray(rsAuth.methods))
     ? rsAuth.methods
     : (Array.isArray(initResult && initResult.authMethods) ? initResult.authMethods : []);
+  const methods = sanitizeAuthMethods(rawMethods);
   const supportsLogout = Boolean(
     (rsAuth && rsAuth.supportsLogout)
     || (initResult && initResult.agentCapabilities && initResult.agentCapabilities.auth && initResult.agentCapabilities.auth.logout)
@@ -44,12 +59,15 @@ function renderPrefsAuthSection() {
   const logoutBtn = $('rs-auth-logout-btn');
   if (logoutBtn) {
     logoutBtn.onclick = async () => {
+      logoutBtn.disabled = true;
       setNote('Signing out…');
       try {
         await rpcCall('auth/logout', {});
         setNote('Signed out of agent session.');
       } catch (err) {
         setNote(`Sign out failed: ${(err && err.message) || err}`);
+      } finally {
+        logoutBtn.disabled = false;
       }
     };
   }
@@ -57,12 +75,15 @@ function renderPrefsAuthSection() {
     btn.onclick = async () => {
       const mid = btn.dataset.methodId;
       if (!mid) return;
+      sec.querySelectorAll('button').forEach((b) => { b.disabled = true; });
       setNote(`Starting ${mid}…`);
       try {
         await rpcCall('authenticate', { methodId: mid });
         setNote(`Authenticated via ${mid}.`);
       } catch (err) {
         setNote(`Authentication failed: ${(err && err.message) || err}`);
+      } finally {
+        sec.querySelectorAll('button').forEach((b) => { b.disabled = false; });
       }
     };
   });
@@ -71,20 +92,36 @@ function renderPrefsAuthSection() {
 function handleSubagentUpdate(sid, u) {
   const subagentId = u.subagentId || u.childSessionId || u.id;
   if (!subagentId) return;
-  const patch = {
-    type: 'subagent',
-    subagentId,
-    role: u.role || u.title || u.name || 'Subagent',
-    agentType: u.agentType || u.typeName || '',
-    model: u.model || '',
-    status: u.status || 'running',
-    summary: u.summary || u.prompt || '',
-    toolCount: Number(u.toolCount ?? u.stepCount ?? 0),
-  };
+  const rawRole = u.role || u.title || u.name;
+  const rawType = u.agentType || u.typeName;
+  const rawSummary = u.summary || u.prompt;
+  const rawTools = u.toolCount ?? u.stepCount;
+  const parsedCount = (rawTools !== undefined && rawTools !== null && Number.isFinite(Number(rawTools)))
+    ? Math.max(0, Math.floor(Number(rawTools))) : null;
   const upsert = (list) => {
     const existing = list.find((it) => it.type === 'subagent' && it.subagentId === subagentId);
-    if (existing) Object.assign(existing, patch);
-    else list.push(patch);
+    if (existing) {
+      if (rawRole) existing.role = String(rawRole);
+      if (rawType) existing.agentType = String(rawType);
+      if (u.model) existing.model = String(u.model);
+      if (u.status) existing.status = String(u.status);
+      if (rawSummary) existing.summary = String(rawSummary);
+      if (parsedCount !== null) existing.toolCount = Math.max(existing.toolCount || 0, parsedCount);
+      return;
+    }
+    const item = {
+      type: 'subagent',
+      subagentId,
+      role: rawRole ? String(rawRole) : 'Subagent',
+      agentType: rawType ? String(rawType) : '',
+      model: u.model ? String(u.model) : '',
+      status: u.status ? String(u.status) : 'running',
+      summary: rawSummary ? String(rawSummary) : '',
+      toolCount: parsedCount ?? 0,
+    };
+    const toolIdx = list.findIndex((it) => it.type === 'tool' && it.toolCallId === subagentId);
+    if (toolIdx >= 0) list.splice(toolIdx, 1, item);
+    else list.push(item);
   };
   if (!sid || sid === state.sessionId) {
     const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
@@ -96,14 +133,14 @@ function handleSubagentUpdate(sid, u) {
   }
 }
 
-function buildSubagentCardNode(item) {
+function buildSubagentCardNode(item, idx = 0) {
   const d = document.createElement('details');
   d.className = 'rs-tool-card';
   const st = String(item.status || 'running').toLowerCase();
   const isDone = st === 'completed' || st === 'done';
-  const isErr = st === 'failed' || st === 'error' || st === 'cancelled';
+  const isErr = st === 'failed' || st === 'error' || st === 'cancelled' || st === 'canceled';
   const statusColor = isErr ? '#f87171' : (isDone ? '#4ade80' : 'var(--rs-accent)');
-  const statusText = isErr ? 'Failed' : (isDone ? 'Done' : 'Running…');
+  const statusText = isErr ? (st.startsWith('cancel') ? 'Cancelled' : 'Failed') : (isDone ? 'Done' : 'Running…');
   const stepsPill = item.toolCount > 0 ? `<span class="rs-branch-pill rs-mono">${item.toolCount} ${item.toolCount === 1 ? 'step' : 'steps'}</span>` : '';
   const typePill = item.agentType ? `<span class="rs-branch-pill rs-mono">${escapeHtml(item.agentType)}</span>` : '';
   const modelPill = item.model ? `<span class="rs-branch-pill rs-mono">${escapeHtml(item.model)}</span>` : '';
@@ -114,20 +151,40 @@ function buildSubagentCardNode(item) {
   const body = document.createElement('div');
   body.style.cssText = 'padding:0.45rem 0.65rem;display:flex;flex-direction:column;gap:0.35rem;font-size:0.82rem;';
   const pillsHtml = [typePill, modelPill].filter(Boolean).join(' ');
-  body.innerHTML = `${pillsHtml ? `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${pillsHtml}</div>` : ''}${item.summary ? `<div class="rs-muted" style="white-space:pre-wrap;">${escapeHtml(item.summary)}</div>` : '<div class="rs-muted">Working in child session…</div>'}`;
+  const fallbackText = isDone ? 'Subagent finished.' : (isErr ? `Subagent stopped (${item.status || 'error'}).` : 'Working in child session…');
+  body.innerHTML = `${pillsHtml ? `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${pillsHtml}</div>` : ''}${item.summary ? `<div class="rs-muted" style="white-space:pre-wrap;">${escapeHtml(item.summary)}</div>` : `<div class="rs-muted">${escapeHtml(fallbackText)}</div>`}`;
   d.appendChild(body);
+  if (typeof bindDetailsToggle === 'function') {
+    bindDetailsToggle(d, `subagent:${item.subagentId || idx}`, true);
+  }
   return d;
 }
 
 function handleAuthRequiredUpdate(u) {
   const message = (u && u.message) || 'Authentication required for this agent.';
-  const methods = (u && Array.isArray(u.methods) && u.methods.length)
-    ? u.methods
-    : ((state.authCaps && state.authCaps.methods) || []);
-  const item = { type: 'auth_required', id: `auth-${Date.now()}`, message, methods, resolved: null };
+  const capMethods = (state.authCaps && Array.isArray(state.authCaps.methods)) ? state.authCaps.methods : [];
+  const capIds = new Set(capMethods.map((m) => m.id));
+  const rawMethods = sanitizeAuthMethods(u && u.methods);
+  const methods = rawMethods.length
+    ? (capIds.size ? rawMethods.filter((m) => capIds.has(m.id)) : rawMethods)
+    : capMethods;
+  const finalMethods = methods.length ? methods : capMethods;
   notifyBrowserAttention('Redstart · Authentication required', message, state.sessionId, { kind: 'attention' });
   const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
-  targetItems.push(item);
+  const existing = targetItems.find((it) => it.type === 'auth_required' && !it.resolved);
+  if (existing) {
+    existing.message = message;
+    existing.methods = finalMethods;
+  } else {
+    targetItems.push({
+      type: 'auth_required',
+      id: `auth-${Date.now()}-${authCardSeq++}`,
+      message,
+      methods: finalMethods,
+      errorNote: '',
+      resolved: null,
+    });
+  }
   scheduleRenderTimeline();
 }
 
@@ -139,8 +196,17 @@ function buildAuthRequiredCardNode(item) {
     div.innerHTML += `<div class="rs-muted">${escapeHtml(item.resolved)}</div>`;
     return div;
   }
+  if (item.errorNote) {
+    const errDiv = document.createElement('div');
+    errDiv.style.cssText = 'color:#f87171;font-size:0.8rem;';
+    errDiv.textContent = item.errorNote;
+    div.appendChild(errDiv);
+  }
   const row = document.createElement('div');
   row.className = 'rs-chips';
+  const setRowDisabled = (disabled) => {
+    row.querySelectorAll('button').forEach((btn) => { btn.disabled = disabled; });
+  };
   for (const m of (item.methods || [])) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -148,14 +214,19 @@ function buildAuthRequiredCardNode(item) {
     b.textContent = m.name || m.id;
     b.title = m.description || '';
     b.onclick = async () => {
-      b.disabled = true;
+      setRowDisabled(true);
       try {
         await rpcCall('authenticate', { methodId: m.id });
+        item.errorNote = '';
         item.resolved = `Authenticated (${m.name || m.id})`;
+        if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(state.sessionId);
+        if (typeof syncTabStatus === 'function') syncTabStatus();
+        renderTimeline();
       } catch (err) {
-        item.resolved = `Auth failed: ${(err && err.message) || err}`;
+        item.errorNote = `Auth failed: ${(err && err.message) || err}`;
+        setRowDisabled(false);
+        renderTimeline();
       }
-      renderTimeline();
     };
     row.appendChild(b);
   }
@@ -163,7 +234,12 @@ function buildAuthRequiredCardNode(item) {
   dismiss.type = 'button';
   dismiss.className = 'outline secondary rs-sm-btn';
   dismiss.textContent = 'Dismiss';
-  dismiss.onclick = () => { item.resolved = 'Dismissed'; renderTimeline(); };
+  dismiss.onclick = () => {
+    item.resolved = 'Dismissed';
+    if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(state.sessionId);
+    if (typeof syncTabStatus === 'function') syncTabStatus();
+    renderTimeline();
+  };
   row.appendChild(dismiss);
   div.appendChild(row);
   return div;

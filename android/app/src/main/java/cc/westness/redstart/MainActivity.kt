@@ -1429,7 +1429,11 @@ fun RedstartApp(
                 val lastItemTail = when (val last = visibleItems.lastOrNull()) {
                     is TimelineItem.Chat -> last.body.length + last.thought.length
                     is TimelineItem.Tool -> (last.detail?.length ?: 0) + last.status.length
-                    else -> 0
+                    is TimelineItem.Subagent -> (last.summary?.length ?: 0) + last.toolCount * 31 + last.status.hashCode()
+                    is TimelineItem.Elicitation -> (last.resolvedLabel?.length ?: 0) + last.fields.size
+                    is TimelineItem.Permission -> last.resolvedLabel?.length ?: 0
+                    is TimelineItem.SystemDivider -> last.label.length
+                    null -> 0
                 }
                 val currentLastUserId = visibleItems.getOrNull(lastUserIdx)?.id
                 LaunchedEffect(displayEntries.size, state.items.size, lastItemTail, state.isGenerating, currentLastUserId) {
@@ -1646,7 +1650,7 @@ fun RedstartApp(
                     )
                     UsageInspectorBottomSheet(
                         usage = usageSnapshot,
-                        onCompactContext = if (state.sessionId != null && state.isConnected) vm::compactCurrentSession else null,
+                        onCompactContext = if (state.sessionId != null && state.isConnected && !state.isGenerating) vm::compactCurrentSession else null,
                         onDismiss = { showUsageSheet = false },
                     )
                 }
@@ -1919,10 +1923,13 @@ fun RedstartApp(
                 } else {
                     null
                 }
+                val hasUsageTelemetry = state.usedTokens != null ||
+                    state.sessionUsage?.rateLimitUtilization != null ||
+                    state.sessionUsage?.rateLimitStatus != null
                 val hasStatusStrip = statusActivity != null ||
                     planBadgeLabel != null ||
                     state.configOptions.isNotEmpty() ||
-                    state.usedTokens != null ||
+                    hasUsageTelemetry ||
                     gitBranchChip != null
                 val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
 
@@ -2107,6 +2114,7 @@ fun RedstartApp(
                                         configOptions = state.configOptions,
                                         usedTokens = state.usedTokens,
                                         maxTokens = state.maxTokens,
+                                        hasRateLimitOnly = state.usedTokens == null && hasUsageTelemetry,
                                         sessionCostAmount = state.sessionCostAmount,
                                         sessionCostCurrency = state.sessionCostCurrency,
                                         onOpenUsage = { showUsageSheet = true },
@@ -2161,7 +2169,11 @@ fun RedstartApp(
                                         placeholder = {
                                             Text(
                                                 if (state.isGenerating) {
-                                                    "Queue follow-up…"
+                                                    if (state.busySendMode == BusySendMode.INTERRUPT) {
+                                                        "Interrupt & steer…"
+                                                    } else {
+                                                        "Queue follow-up…"
+                                                    }
                                                 } else {
                                                     "Ask, /cmd, or @file…"
                                                 },

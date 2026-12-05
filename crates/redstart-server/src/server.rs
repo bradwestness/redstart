@@ -122,14 +122,23 @@ struct UpsertScheduleRequest {
 }
 
 fn init_router_state(state: AppState, db_override: Option<ServerDb>) -> RouterState {
-    let (phone_action_tx, _) = broadcast::channel::<String>(32);
+    let (phone_action_tx, _) = broadcast::channel::<String>(256);
     let db = Arc::new(OnceCell::new_with(db_override));
-    let indexer_tx = crate::indexer::spawn_indexer(Arc::clone(&db), phone_action_tx.clone());
+    let queue_wake = Arc::new(tokio::sync::Notify::new());
+    let indexer_tx = crate::indexer::spawn_indexer_with_wake(
+        Arc::clone(&db),
+        phone_action_tx.clone(),
+        Some(Arc::clone(&queue_wake)),
+    );
     state.registry.attach_indexer(&indexer_tx);
     let scheduler =
         SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
-    let prompt_queue =
-        PromptQueueHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
+    let prompt_queue = PromptQueueHandle::spawn_with_wake(
+        state.registry.clone(),
+        phone_action_tx.clone(),
+        db.clone(),
+        queue_wake,
+    );
     RouterState {
         app: state,
         phone_action_tx,
@@ -930,7 +939,8 @@ async fn root_or_ws_handler(
 ) -> impl IntoResponse {
     if let Ok(upgrade) = ws {
         let agent = state.app.registry.default_agent();
-        return upgrade_for_agent(upgrade, state, agent, "default", &headers, &query);
+        let default_id = state.app.registry.default_id().to_owned();
+        return upgrade_for_agent(upgrade, state, agent, &default_id, &headers, &query);
     }
     web_ui_root_handler(State(state), headers, Query(query))
         .await
@@ -945,7 +955,8 @@ async fn acp_root_or_ws_handler(
 ) -> impl IntoResponse {
     if let Ok(upgrade) = ws {
         let agent = state.app.registry.default_agent();
-        return upgrade_for_agent(upgrade, state, agent, "default", &headers, &query);
+        let default_id = state.app.registry.default_id().to_owned();
+        return upgrade_for_agent(upgrade, state, agent, &default_id, &headers, &query);
     }
     web_ui_acp_handler(State(state), headers, Query(query))
         .await
@@ -959,7 +970,8 @@ async fn ws_default_handler(
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let agent = state.app.registry.default_agent();
-    upgrade_for_agent(ws, state, agent, "default", &headers, &query)
+    let default_id = state.app.registry.default_id().to_owned();
+    upgrade_for_agent(ws, state, agent, &default_id, &headers, &query)
 }
 
 async fn ws_named_handler(
@@ -1243,7 +1255,9 @@ async fn handle_socket(
                             }
                             continue;
                         }
-                        if let Some(cached_init) = agent.try_handle_initialize(&line) {
+                        if let Some(cached_init) =
+                            agent.try_handle_initialize_coalesced(&line).await
+                        {
                             debug!("Served cached ACP initialize response locally");
                             if ws_tx.send(Message::Text(cached_init.into())).await.is_err() {
                                 break;
@@ -1283,16 +1297,16 @@ async fn handle_socket(
                             let hints = collect_cwd_hints(&db_cell).await;
                             if let Some((req_id, extra_cwds)) =
                                 agent.plan_session_list_fanout(&line, &hints)
-                                && let Some(merged_resp) =
-                                    execute_session_list_fanout(&agent, req_id, extra_cwds).await
                             {
-                                if ws_tx
-                                    .send(Message::Text(merged_resp.into()))
-                                    .await
-                                    .is_err()
-                                {
-                                    break;
-                                }
+                                let a = agent.clone();
+                                let reply_tx = host_reply_tx.clone();
+                                tokio::spawn(async move {
+                                    if let Some(merged_resp) =
+                                        execute_session_list_fanout(&a, req_id, extra_cwds).await
+                                    {
+                                        let _ = reply_tx.send(merged_resp).await;
+                                    }
+                                });
                                 continue;
                             }
                         }
@@ -1307,9 +1321,10 @@ async fn handle_socket(
                                 continue;
                             }
                         }
-                        if let Some(q_prompt) = parse_queue_mode_prompt(&line) {
+                        let line = if let Some(q_prompt) = parse_queue_mode_prompt(&line) {
                             let _ = get_or_init_db(&db_cell).await;
                             match handle_queue_mode_prompt(
+                                &line,
                                 q_prompt,
                                 &agent,
                                 &agent_id,
@@ -1331,17 +1346,31 @@ async fn handle_socket(
                                     }
                                     continue;
                                 }
-                                QueuePromptIntercept::PassThrough => {}
+                                QueuePromptIntercept::PassThrough(cleaned) => cleaned,
                             }
-                        }
+                        } else {
+                            line
+                        };
                         if let Some((req_id, sid, req_val)) = parse_client_prompt_request(&line) {
+                            let placeholder_id = serde_json::json!(format!(
+                                "rs-pending-{}-{}",
+                                sid,
+                                req_id
+                            ));
+                            agent.register_pending_prompt(&sid, placeholder_id.clone());
                             let a = agent.clone();
                             let db = Arc::clone(&db_cell);
                             let reply_tx = host_reply_tx.clone();
                             let disc_rx = disconnect_rx.clone();
                             tokio::spawn(async move {
                                 if let Some(resp) = execute_client_prompt_with_recovery(
-                                    a, db, req_id, sid, req_val, disc_rx,
+                                    a,
+                                    db,
+                                    req_id,
+                                    sid,
+                                    req_val,
+                                    disc_rx,
+                                    placeholder_id,
                                 )
                                 .await
                                 {
@@ -1350,10 +1379,18 @@ async fn handle_socket(
                             });
                             continue;
                         }
+                        if let Some(sid) =
+                            crate::agent_rpc_waiter::extract_cancel_session_id(&line)
+                        {
+                            let _ = agent.preempt_session(&sid);
+                        }
                         let line = match agent.try_intercept_inbound_set_config(line) {
                             crate::agent_dialect_config::InboundConfigAction::PassThrough(l)
                             | crate::agent_dialect_config::InboundConfigAction::RewriteToAgent(l) => l,
                             crate::agent_dialect_config::InboundConfigAction::DirectReply(resp) => {
+                                crate::agent_rpc_waiter::sync_live_empty_from_direct_config_reply(
+                                    &agent, &resp,
+                                );
                                 if ws_tx.send(Message::Text(resp.into())).await.is_err() {
                                     break;
                                 }

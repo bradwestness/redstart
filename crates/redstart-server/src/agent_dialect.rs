@@ -66,13 +66,25 @@ pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: 
         *meta = Value::Object(Map::new());
     }
     if let Some(meta_obj) = meta.as_object_mut() {
-        meta_obj.insert(
-            "redstart".to_owned(),
-            json!({
-                "canonicalVersion": negotiated_version,
-                "supportedCanonicalVersions": SUPPORTED_CANONICAL_VERSIONS,
-                "normalized": true,
-                "extensions": [
+        let rs = meta_obj
+            .entry("redstart".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !rs.is_object() {
+            *rs = Value::Object(Map::new());
+        }
+        if let Some(rs_obj) = rs.as_object_mut() {
+            rs_obj.insert(
+                "canonicalVersion".to_owned(),
+                Value::from(negotiated_version),
+            );
+            rs_obj.insert(
+                "supportedCanonicalVersions".to_owned(),
+                json!(SUPPORTED_CANONICAL_VERSIONS),
+            );
+            rs_obj.insert("normalized".to_owned(), Value::Bool(true));
+            rs_obj.insert(
+                "extensions".to_owned(),
+                json!([
                     "fast_model",
                     "prompt_queue",
                     "steer",
@@ -82,9 +94,9 @@ pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: 
                     "inline_commands",
                     "subagents",
                     "auth_lifecycle",
-                ],
-            }),
-        );
+                ]),
+            );
+        }
     }
 }
 
@@ -148,7 +160,8 @@ pub(crate) fn resolve_abs_cwd(raw_cwd: &str) -> Option<String> {
 }
 
 /// Replies immediately with JSON-RPC `-32601` (`Method not found`) to unsupported agent-initiated
-/// JSON-RPC requests (`craft/*`, `qwen/control/*`, `fs/*`, `elicitation/*`, `_vendor/*`).
+/// JSON-RPC requests (`craft/*`, `qwen/control/*`, `fs/*`, `_vendor/*`).
+/// Also auto-declines `elicitation/create` (`mode: "url"`) requests carrying an unsafe URL.
 #[must_use]
 pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String> {
     if !line.contains("\"method\"") || !line.contains("\"id\"") {
@@ -161,12 +174,12 @@ pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String>
         return None;
     }
     if method == "$/ping" {
-        return serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {}
-        }))
-        .ok();
+        return serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": id, "result": {} })).ok();
+    }
+    if let Some(decline) =
+        crate::agent_elicitation::try_reject_unsafe_url_elicitation(&value, method, id)
+    {
+        return Some(decline);
     }
     let is_unsupported_client_surface = method.starts_with("craft/")
         || method.starts_with("qwen/control/")
@@ -183,10 +196,7 @@ pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String>
     serde_json::to_string(&json!({
         "jsonrpc": "2.0",
         "id": id,
-        "error": {
-            "code": -32601,
-            "message": format!("Method not found: {method}")
-        }
+        "error": { "code": -32601, "message": format!("Method not found: {method}") }
     }))
     .ok()
 }
