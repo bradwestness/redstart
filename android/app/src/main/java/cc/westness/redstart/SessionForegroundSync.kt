@@ -122,13 +122,16 @@ object SessionForegroundSync {
         sessionId: String?,
         isActiveSession: Boolean,
         isAppInForeground: Boolean,
+        systemNotificationsEnabled: Boolean = false,
     ): RedstartUiState {
         val awaiting = if (sessionId != null && !isActiveSession) {
             current.sessionsAwaitingAttention + sessionId
         } else {
             current.sessionsAwaitingAttention
         }
-        val showBanner = isAppInForeground && (sessionId == null || !isActiveSession)
+        val showBanner = isAppInForeground && (
+            sessionId == null || (!isActiveSession && !systemNotificationsEnabled)
+        )
         return if (showBanner) {
             current.copy(
                 sessionsAwaitingAttention = awaiting,

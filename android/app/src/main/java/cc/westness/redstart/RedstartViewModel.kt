@@ -2645,13 +2645,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             isActiveSession = isActive,
                         )
                         if (!isActive) {
-                            _state.update {
-                                it.copy(
-                                    sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
-                                    bannerMessage = "$titleForSession needs your answer",
-                                    bannerSessionId = event.sessionId,
-                                )
-                            }
+                            _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, titleForSession, "needs your answer", "", showBgBanner()) }
                         } else if (_state.value.isGenerating) {
                             updateTurnServiceStatus("Waiting for your answer…")
                         }
@@ -2740,14 +2734,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (!matchesActiveSession(event.sessionId)) {
                     if (!isBufferingReplay && event.sessionId.isNotBlank()) {
                         val titleForSession = sessionTitleFor(event.sessionId)
-                        val inFg = TurnActionBridge.isAppInForeground
-                        _state.update {
-                            it.copy(
-                                sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
-                                bannerMessage = if (inFg) "$titleForSession is waiting for your response" else it.bannerMessage,
-                                bannerSessionId = if (inFg) event.sessionId else it.bannerSessionId,
-                            )
-                        }
+                        val showBanner = TurnActionBridge.isAppInForeground && showBgBanner()
+                        _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, titleForSession, "is waiting for your response", "", showBanner) }
                         RedstartNotifications.notifyAwaitingResponse(
                             context = getApplication(),
                             sessionId = event.sessionId,
@@ -2790,11 +2778,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     isActiveSession = isActive,
                 )
                 if (!isActive && event.sessionId.isNotBlank()) {
-                    _state.update {
-                        ElicitationStateReducers.applyBackgroundAttention(
-                            it, event.sessionId, titleForSession ?: "Session", "needs approval", event.title,
-                        )
-                    }
+                    _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, titleForSession ?: "Session", "needs approval", event.title, showBgBanner()) }
                     return
                 }
                 if (_state.value.isGenerating) {
@@ -2878,7 +2862,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val sid = params.optString("sessionId").takeIf { it.isNotBlank() }
                 val isActive = sid != null && matchesActiveSession(sid)
                 val fg = TurnActionBridge.isAppInForeground
-                _state.update { SessionForegroundSync.applyNotifyBanner(it, title, body, sid, isActive, fg) }
+                _state.update { SessionForegroundSync.applyNotifyBanner(it, title, body, sid, isActive, fg, !showBgBanner()) }
                 when {
                     sid != null -> {
                         RedstartNotifications.notifyAwaitingResponse(getApplication(), sid, title, body, false, isActive)
@@ -2975,7 +2959,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val title = sid.takeIf { it.isNotBlank() }?.let(::sessionTitleFor) ?: "Redstart"
         if (sid.isNotBlank()) RedstartNotifications.notifyAwaitingResponse(getApplication(), sid, title, event.message, true, isActive)
         if (!isActive && event.sessionId.isNotBlank()) {
-            _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, title, "needs input", event.message) }
+            _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, title, "needs input", event.message, showBgBanner()) }
             return
         }
         if (_state.value.isGenerating) updateTurnServiceStatus("Waiting for input…")
@@ -3006,6 +2990,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             ComposerQuestionReply.Blocked -> Unit
         }
     }
+
+    private fun showBgBanner(): Boolean = !RedstartNotifications.areAlertNotificationsEnabled(getApplication())
 
     private fun formatError(err: Throwable): String = formatRedstartError(err)
 }

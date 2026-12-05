@@ -191,12 +191,17 @@ internal object ElicitationStateReducers {
         sessionTitle: String,
         verb: String,
         preview: String,
-    ): RedstartUiState = current.copy(
-        sessionsAwaitingAttention = current.sessionsAwaitingAttention + sessionId,
-        bannerMessage = "$sessionTitle $verb: ${preview.take(60)}",
-        bannerSessionId = sessionId,
-        hapticEventSeq = current.hapticEventSeq + 1,
-    )
+        showBanner: Boolean = true,
+    ): RedstartUiState = if (showBanner) {
+        current.copy(
+            sessionsAwaitingAttention = current.sessionsAwaitingAttention + sessionId,
+            bannerMessage = if (preview.isNotBlank()) "$sessionTitle $verb: ${preview.take(60)}" else "$sessionTitle $verb",
+            bannerSessionId = sessionId,
+            hapticEventSeq = current.hapticEventSeq + 1,
+        )
+    } else {
+        current.copy(sessionsAwaitingAttention = current.sessionsAwaitingAttention + sessionId)
+    }
 
     fun normalizeSlashCommands(raw: List<SlashCommandInfo>): List<SlashCommandInfo> =
         raw.mapNotNull { cmd ->

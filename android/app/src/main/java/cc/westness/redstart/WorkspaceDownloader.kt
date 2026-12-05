@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.compose.runtime.compositionLocalOf
 import androidx.core.content.FileProvider
@@ -38,6 +39,7 @@ internal data class DownloadedFileResult(
     val displayName: String,
     val uri: Uri,
     val sizeBytes: Long,
+    val mimeType: String = "application/octet-stream",
 )
 
 private val DOWNLOADABLE_ARTIFACT_EXTENSIONS = setOf(
@@ -48,6 +50,7 @@ private val DOWNLOADABLE_ARTIFACT_EXTENSIONS = setOf(
 )
 
 private const val STREAM_BUFFER_BYTES = 64 * 1024
+private const val PROGRESS_EMIT_INTERVAL_MS = 250L
 private const val CONNECT_TIMEOUT_MS = 8_000
 private const val READ_TIMEOUT_MS = 120_000
 private const val MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L
@@ -128,9 +131,30 @@ internal fun formatDownloadSize(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
+internal fun inferDownloadMimeType(filename: String): String = when (
+    filename.substringAfterLast('.', "").lowercase(Locale.US)
+) {
+    "apk" -> "application/vnd.android.package-archive"
+    "pdf" -> "application/pdf"
+    "png" -> "image/png"
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "svg" -> "image/svg+xml"
+    "zip" -> "application/zip"
+    "json" -> "application/json"
+    "txt", "md", "log", "csv" -> "text/plain"
+    "mp3" -> "audio/mpeg"
+    "mp4" -> "video/mp4"
+    else -> "application/octet-stream"
+}
+
 internal object WorkspaceDownloadCoordinator {
     private val lock = Any()
     private val inFlightKeys = LinkedHashSet<String>()
+
+    fun releaseKey(key: String) {
+        synchronized(lock) { inFlightKeys.remove(key) }
+    }
 
     fun enqueue(vm: RedstartViewModel, targetPath: String, overrideCwd: String? = null) {
         val snapshot = vm.state.value
@@ -148,8 +172,35 @@ internal object WorkspaceDownloadCoordinator {
             }
             inFlightKeys.add(key)
         }
-        vm.showBannerNotice("Downloading $fileName…")
         val appContext = vm.getApplication<Application>().applicationContext
+        val hasNotif = RedstartNotifications.hasNotificationPermission(appContext)
+        if (!hasNotif) vm.showBannerNotice("Downloading $fileName…")
+        val req = DownloadTaskRequest(
+            id = WorkspaceDownloadService.allocateId(),
+            dedupKey = key,
+            fileName = fileName,
+            wsUrl = snapshot.url,
+            token = snapshot.token,
+            cwd = effectiveCwd,
+            path = targetPath,
+            onFinished = { res ->
+                vm.viewModelScope.launch(Dispatchers.Main) {
+                    res.onSuccess { saved ->
+                        if (!hasNotif) {
+                            vm.showBannerNotice(
+                                "Saved ${saved.displayName} (${formatDownloadSize(saved.sizeBytes)}) to Downloads",
+                            )
+                        }
+                    }.onFailure { err ->
+                        if (err !is CancellationException) {
+                            vm.showBannerNotice("Download failed: ${err.message ?: "unknown error"}")
+                        }
+                    }
+                }
+            },
+        )
+        if (WorkspaceDownloadService.start(appContext, req)) return
+        // Fallback in-process download if the OS rejects starting a foreground service.
         vm.viewModelScope.launch(Dispatchers.IO) {
             try {
                 val res = WorkspaceDownloader.downloadToDevice(
@@ -169,7 +220,7 @@ internal object WorkspaceDownloadCoordinator {
                     }
                 }
             } finally {
-                synchronized(lock) { inFlightKeys.remove(key) }
+                releaseKey(key)
             }
         }
     }
@@ -182,13 +233,14 @@ internal object WorkspaceDownloader {
         token: String?,
         cwd: String,
         path: String,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Result<DownloadedFileResult> {
         val qs = "cwd=${URLEncoder.encode(cwd, "UTF-8")}&path=${URLEncoder.encode(path, "UTF-8")}"
         val endpoints = ServerUrlResolver.candidateHttpEndpoints(wsUrl, "/workspace/download")
         var lastError: String? = null
         for (base in endpoints) {
             coroutineContext.ensureActive()
-            val connResult = attemptEndpointDownload(context, "$base?$qs", token, path)
+            val connResult = attemptEndpointDownload(context, "$base?$qs", token, path, onProgress)
             if (connResult.isSuccess) return connResult
             val err = connResult.exceptionOrNull()
             if (err is CancellationException) throw err
@@ -203,6 +255,7 @@ internal object WorkspaceDownloader {
         fullUrl: String,
         token: String?,
         fallbackPath: String,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): Result<DownloadedFileResult> = runCatching {
         val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -234,8 +287,9 @@ internal object WorkspaceDownloader {
                 conn.getHeaderField("Content-Disposition"),
                 fallbackPath,
             )
+            onProgress(0L, declaredLen)
             conn.inputStream.use { input ->
-                saveStreamToDownloads(context, filename, input)
+                saveStreamToDownloads(context, filename, declaredLen, input, onProgress)
             }
         } finally {
             conn.disconnect()
@@ -261,13 +315,16 @@ internal object WorkspaceDownloader {
     private suspend fun saveStreamToDownloads(
         context: Context,
         filename: String,
+        declaredLen: Long,
         input: InputStream,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): DownloadedFileResult {
+        val mimeType = inferDownloadMimeType(filename)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, filename)
-                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
@@ -275,11 +332,11 @@ internal object WorkspaceDownloader {
                 ?: error("Could not create download entry")
             return try {
                 val written = resolver.openOutputStream(uri)?.use { out ->
-                    copyStreamBounded(input, out)
+                    copyStreamBounded(input, out, declaredLen, onProgress)
                 } ?: error("Could not open download output stream")
                 val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
-                DownloadedFileResult(displayName = filename, uri = uri, sizeBytes = written)
+                DownloadedFileResult(displayName = filename, uri = uri, sizeBytes = written, mimeType = mimeType)
             } catch (e: Throwable) {
                 resolver.delete(uri, null, null)
                 throw e
@@ -290,9 +347,9 @@ internal object WorkspaceDownloader {
         pruneLegacyDownloadCache(dir)
         val outFile = allocateUniqueFile(dir, filename)
         return try {
-            val written = outFile.outputStream().use { out -> copyStreamBounded(input, out) }
+            val written = outFile.outputStream().use { out -> copyStreamBounded(input, out, declaredLen, onProgress) }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-            DownloadedFileResult(displayName = outFile.name, uri = uri, sizeBytes = written)
+            DownloadedFileResult(displayName = outFile.name, uri = uri, sizeBytes = written, mimeType = mimeType)
         } catch (e: Throwable) {
             outFile.delete()
             throw e
@@ -322,9 +379,15 @@ internal object WorkspaceDownloader {
         return File(dir, "${System.currentTimeMillis()}-$filename")
     }
 
-    private suspend fun copyStreamBounded(input: InputStream, output: OutputStream): Long {
+    private suspend fun copyStreamBounded(
+        input: InputStream,
+        output: OutputStream,
+        declaredLen: Long,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
+    ): Long {
         val buf = ByteArray(STREAM_BUFFER_BYTES)
         var total = 0L
+        var lastEmitAt = 0L
         while (true) {
             coroutineContext.ensureActive()
             val n = input.read(buf)
@@ -334,8 +397,14 @@ internal object WorkspaceDownloader {
                 throw NonRetryableDownloadException("File exceeds maximum download size (512 MB)")
             }
             output.write(buf, 0, n)
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastEmitAt >= PROGRESS_EMIT_INTERVAL_MS) {
+                lastEmitAt = now
+                onProgress(total, declaredLen)
+            }
         }
         output.flush()
+        onProgress(total, declaredLen)
         return total
     }
 }

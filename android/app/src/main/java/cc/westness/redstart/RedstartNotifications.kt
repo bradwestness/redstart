@@ -150,6 +150,17 @@ object RedstartNotifications {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun areAlertNotificationsEnabled(context: Context): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val ch = nm?.getNotificationChannel(CHANNEL_ALERTS)
+            if (ch != null && ch.importance == NotificationManager.IMPORTANCE_NONE) return false
+        }
+        return true
+    }
+
     fun buildOngoingTurnNotification(
         context: Context,
         sessionTitle: String,

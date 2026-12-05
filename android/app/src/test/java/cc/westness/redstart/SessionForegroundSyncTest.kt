@@ -111,4 +111,52 @@ class SessionForegroundSyncTest {
         val updated = SessionForegroundSync.applySilentSnapshot(initial, shorterSnap, hasLocalPrompt = false)
         assertEquals(3, updated.items.size)
     }
+
+    @Test
+    fun backgroundBannersSuppressedWhenSystemNotificationsEnabled() {
+        val base = RedstartUiState(sessionId = "s-active")
+        val suppressed = SessionForegroundSync.applyNotifyBanner(
+            current = base,
+            title = "Weekly Roundup",
+            body = "Ready to review",
+            sessionId = "s-other",
+            isActiveSession = false,
+            isAppInForeground = true,
+            systemNotificationsEnabled = true,
+        )
+        assertTrue("s-other" in suppressed.sessionsAwaitingAttention)
+        assertNull(suppressed.bannerMessage)
+
+        val fallback = SessionForegroundSync.applyNotifyBanner(
+            current = base,
+            title = "Weekly Roundup",
+            body = "Ready to review",
+            sessionId = "s-other",
+            isActiveSession = false,
+            isAppInForeground = true,
+            systemNotificationsEnabled = false,
+        )
+        assertTrue("s-other" in fallback.sessionsAwaitingAttention)
+        assertEquals("Weekly Roundup: Ready to review", fallback.bannerMessage)
+
+        val bgSuppressed = ElicitationStateReducers.applyBackgroundAttention(
+            current = base,
+            sessionId = "s-other",
+            sessionTitle = "Other",
+            verb = "needs approval",
+            preview = "Run command",
+            showBanner = false,
+        )
+        assertTrue("s-other" in bgSuppressed.sessionsAwaitingAttention)
+        assertNull(bgSuppressed.bannerMessage)
+    }
+
+    @Test
+    fun downloadProgressHelpersFormatPercentagesAndMimeTypes() {
+        assertEquals(50, computeDownloadPercent(50L, 100L))
+        assertNull(computeDownloadPercent(1024L, -1L))
+        assertEquals("5.0 MB / 10.0 MB · 50%", formatDownloadProgressText(5L * 1024 * 1024, 10L * 1024 * 1024))
+        assertEquals("application/vnd.android.package-archive", inferDownloadMimeType("app-debug.apk"))
+        assertEquals("application/pdf", inferDownloadMimeType("report.PDF"))
+    }
 }
