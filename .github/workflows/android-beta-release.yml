@@ -1,0 +1,438 @@
+name: Android Beta & Play Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      track:
+        description: 'Google Play track (alpha = Closed testing, internal = Internal testing, beta = Open testing, production)'
+        required: true
+        default: 'alpha'
+        type: choice
+        options:
+          - alpha
+          - internal
+          - beta
+          - production
+      play_status:
+        description: 'Google Play release status'
+        required: true
+        default: 'completed'
+        type: choice
+        options:
+          - completed
+          - draft
+      changes_not_sent_for_review:
+        description: 'Stage Google Play edit without automatically sending changes for review'
+        required: false
+        default: false
+        type: boolean
+      version_name:
+        description: 'Optional versionName override (default: tag without leading v, or <base>-beta.<run_number>)'
+        required: false
+        default: ''
+        type: string
+      version_code:
+        description: 'Optional positive integer versionCode override (default: base + run_number + 10)'
+        required: false
+        default: ''
+        type: string
+      upload_to_play:
+        description: 'Upload signed .aab to Google Play Console'
+        required: false
+        default: true
+        type: boolean
+      publish_github_release:
+        description: 'Create/update GitHub Release with signed APK, AAB, and SHA-256 checksums'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-beta-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build, Verify & Sign Android Release
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      play_track: ${{ steps.meta.outputs.play_track }}
+      play_status: ${{ steps.meta.outputs.play_status }}
+      changes_not_sent_for_review: ${{ steps.meta.outputs.changes_not_sent_for_review }}
+      upload_to_play: ${{ steps.meta.outputs.upload_to_play }}
+      publish_github_release: ${{ steps.meta.outputs.publish_github_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_TRACK: ${{ inputs.track }}
+          INPUT_PLAY_STATUS: ${{ inputs.play_status }}
+          INPUT_CHANGES_NOT_SENT: ${{ inputs.changes_not_sent_for_review }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_UPLOAD_TO_PLAY: ${{ inputs.upload_to_play }}
+          INPUT_PUBLISH_GH: ${{ inputs.publish_github_release }}
+        run: |
+          set -euo pipefail
+
+          # Read fallback versionCode / versionName defaults from android/app/build.gradle.kts
+          read -r BASE_VERSION_CODE BASE_VERSION_NAME < <(python3 - <<'PY'
+          import re
+          with open("android/app/build.gradle.kts", "r", encoding="utf-8") as f:
+              text = f.read()
+          m_code = re.search(r"resolvedVersionCode\s*=.*?else\s*\{\s*(\d+)\s*\}", text, re.S)
+          m_name = re.search(r'resolvedVersionName\s*=.*?else\s*\{\s*"([^"]+)"\s*\}', text, re.S)
+          code = m_code.group(1) if m_code else "2"
+          name = m_name.group(1) if m_name else "0.1.0"
+          print(code, name)
+          PY
+          )
+
+          if [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then
+            RELEASE_TAG="$REF_NAME"
+            VERSION_NAME="${RELEASE_TAG#v}"
+            VERSION_CODE="$((BASE_VERSION_CODE + RUN_NUMBER + 10))"
+            PLAY_TRACK="alpha"
+            PLAY_STATUS="completed"
+            CHANGES_NOT_SENT="false"
+            UPLOAD_TO_PLAY="true"
+            PUBLISH_GH="true"
+            if [[ "$VERSION_NAME" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+          else
+            if [[ -n "$INPUT_VERSION_NAME" ]]; then
+              VERSION_NAME="$INPUT_VERSION_NAME"
+            else
+              VERSION_NAME="${BASE_VERSION_NAME}-beta.${RUN_NUMBER}"
+            fi
+            RELEASE_TAG="v${VERSION_NAME}"
+            if [[ -n "$INPUT_VERSION_CODE" ]]; then
+              VERSION_CODE="$INPUT_VERSION_CODE"
+            else
+              VERSION_CODE="$((BASE_VERSION_CODE + RUN_NUMBER + 10))"
+            fi
+            PLAY_TRACK="${INPUT_TRACK:-alpha}"
+            PLAY_STATUS="${INPUT_PLAY_STATUS:-completed}"
+            CHANGES_NOT_SENT="${INPUT_CHANGES_NOT_SENT:-false}"
+            UPLOAD_TO_PLAY="${INPUT_UPLOAD_TO_PLAY:-true}"
+            PUBLISH_GH="${INPUT_PUBLISH_GH:-true}"
+            if [[ "$PLAY_TRACK" != "production" || "$VERSION_NAME" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+          fi
+
+          if [[ ! "$VERSION_NAME" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "::error::Invalid version_name '$VERSION_NAME'. Use only letters, digits, '.', '_', '+', '-'."
+            exit 1
+          fi
+          if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid version_code '$VERSION_CODE'. Must be a positive integer."
+            exit 1
+          fi
+
+          {
+            echo "version_name=${VERSION_NAME}"
+            echo "version_code=${VERSION_CODE}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "play_track=${PLAY_TRACK}"
+            echo "play_status=${PLAY_STATUS}"
+            echo "changes_not_sent_for_review=${CHANGES_NOT_SENT}"
+            echo "upload_to_play=${UPLOAD_TO_PLAY}"
+            echo "publish_github_release=${PUBLISH_GH}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Android Release Plan"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| **Version Name** | \`${VERSION_NAME}\` |"
+            echo "| **Version Code** | \`${VERSION_CODE}\` |"
+            echo "| **Release Tag** | \`${RELEASE_TAG}\` |"
+            echo "| **GitHub Pre-release** | \`${IS_PRERELEASE}\` |"
+            echo "| **Play Track** | \`${PLAY_TRACK}\` (\`${PLAY_STATUS}\`) |"
+            echo "| **Upload to Play** | \`${UPLOAD_TO_PLAY}\` |"
+            echo "| **Publish GitHub Release** | \`${PUBLISH_GH}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Validate Android signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -z "$ANDROID_KEYSTORE_BASE64" ]] && missing+=("ANDROID_KEYSTORE_BASE64")
+          [[ -z "$ANDROID_KEYSTORE_PASSWORD" ]] && missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [[ -z "$ANDROID_KEY_ALIAS" ]] && missing+=("ANDROID_KEY_ALIAS")
+          [[ -z "$ANDROID_KEY_PASSWORD" ]] && missing+=("ANDROID_KEY_PASSWORD")
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing required Android signing GitHub secret(s): ${missing[*]}. Configure them in Settings -> Secrets and variables -> Actions (see docs/Play-Store-Release.md)."
+            exit 1
+          fi
+
+      - name: Install Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-ndk-release
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Gradle & Maven dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ runner.os }}-gradle-robolectric-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-robolectric-
+
+      - name: Install cargo-ndk and Android SDK 36
+        run: |
+          set -euo pipefail
+          cargo install cargo-ndk --locked
+          SDKMANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager | head -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Run Rust protocol and client core tests
+        run: cargo test -p redstart-protocol -p redstart-core
+
+      - name: Build Rust UniFFI bindings and 16 KB-aligned native libraries
+        run: |
+          set -euo pipefail
+          cargo build -p redstart-core --release
+          cargo run -p redstart-core --bin uniffi-bindgen -- generate \
+            --library target/release/libredstart_core.so \
+            --language kotlin \
+            --out-dir android/app/src/main/java
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build -p redstart-core --release
+
+      - name: Verify 16 KB ELF page-size alignment
+        run: |
+          ./scripts/verify-16kb-alignment.sh \
+            android/app/src/main/jniLibs/arm64-v8a/libredstart_core.so \
+            android/app/src/main/jniLibs/x86_64/libredstart_core.so
+
+      - name: Decode upload keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/redstart-upload.jks"
+          if [[ ! -s "${RUNNER_TEMP}/redstart-upload.jks" ]]; then
+            echo "::error::Decoded keystore at ${RUNNER_TEMP}/redstart-upload.jks is empty."
+            exit 1
+          fi
+
+      - name: Run Detekt, tests, and build signed release AAB and APK
+        working-directory: android
+        env:
+          REDSTART_KEYSTORE_PATH: ${{ runner.temp }}/redstart-upload.jks
+          REDSTART_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          REDSTART_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          REDSTART_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REDSTART_REQUIRE_SIGNING: "true"
+          REDSTART_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          REDSTART_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          ./gradlew detekt testDebugUnitTest || ./gradlew detekt testDebugUnitTest
+          ./gradlew bundleRelease assembleRelease
+
+      - name: Verify release AAB and APK signatures
+        run: |
+          set -euo pipefail
+          AAB="android/app/build/outputs/bundle/release/app-release.aab"
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          MAPPING="android/app/build/outputs/mapping/release/mapping.txt"
+
+          test -s "$AAB"
+          test -s "$APK"
+          test -s "$MAPPING"
+
+          jarsigner -verify "$AAB"
+          APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0/apksigner"
+          CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK")"
+          echo "$CERT_INFO"
+          {
+            echo ""
+            echo "#### Verified Upload Signing Certificate"
+            echo '```text'
+            echo "$CERT_INFO"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/redstart-upload.jks"
+
+      - name: Stage release artifacts, checksums, and release notes
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          PLAY_TRACK: ${{ steps.meta.outputs.play_track }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-dist
+          cp "android/app/build/outputs/bundle/release/app-release.aab" "release-dist/redstart-${VERSION_NAME}.aab"
+          cp "android/app/build/outputs/apk/release/app-release.apk" "release-dist/redstart-${VERSION_NAME}.apk"
+          cp "android/app/build/outputs/mapping/release/mapping.txt" "release-dist/mapping.txt"
+
+          (
+            cd release-dist
+            sha256sum "redstart-${VERSION_NAME}.apk" "redstart-${VERSION_NAME}.aab" > SHA256SUMS.txt
+          )
+
+          ./scripts/prepare-android-release-notes.sh \
+            --version-name "$VERSION_NAME" \
+            --version-code "$VERSION_CODE" \
+            --tag "$RELEASE_TAG" \
+            --track "$PLAY_TRACK" \
+            --out-dir release-dist
+
+      - name: Upload staged release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: redstart-android-release
+          path: release-dist/
+          retention-days: 30
+
+  publish-github-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ needs.build.outputs.publish_github_release == 'true' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Download staged release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: redstart-android-release
+          path: release-dist
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          APK="release-dist/redstart-${VERSION_NAME}.apk"
+          AAB="release-dist/redstart-${VERSION_NAME}.aab"
+          SUMS="release-dist/SHA256SUMS.txt"
+          NOTES="release-dist/release-notes.md"
+
+          PRERELEASE_ARGS=()
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            PRERELEASE_ARGS+=(--prerelease)
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" \
+              --title "Redstart Android ${VERSION_NAME}" \
+              --notes-file "$NOTES" \
+              --prerelease="$IS_PRERELEASE"
+            gh release upload "$RELEASE_TAG" "$APK" "$AAB" "$SUMS" --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              "$APK" "$AAB" "$SUMS" \
+              --target "$TARGET_SHA" \
+              --title "Redstart Android ${VERSION_NAME}" \
+              --notes-file "$NOTES" \
+              "${PRERELEASE_ARGS[@]}"
+          fi
+
+          RELEASE_URL="$(gh release view "$RELEASE_TAG" --json url --jq .url)"
+          echo "Published GitHub Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-google-play:
+    name: Upload to Google Play Console
+    runs-on: ubuntu-latest
+    needs: build
+    if: ${{ needs.build.outputs.upload_to_play == 'true' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Download staged release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: redstart-android-release
+          path: release-dist
+
+      - name: Validate Google Play service account secret
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" ]]; then
+            echo "::error::Missing GOOGLE_PLAY_SERVICE_ACCOUNT_JSON secret. Add your Play Console service account JSON key in Settings -> Secrets and variables -> Actions (see docs/Play-Store-Release.md), then re-run this job."
+            exit 1
+          fi
+
+      - name: Upload signed AAB to Google Play
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: cc.westness.redstart
+          releaseFiles: release-dist/redstart-${{ needs.build.outputs.version_name }}.aab
+          releaseName: ${{ needs.build.outputs.version_name }} (${{ needs.build.outputs.version_code }})
+          tracks: ${{ needs.build.outputs.play_track }}
+          status: ${{ needs.build.outputs.play_status }}
+          changesNotSentForReview: ${{ needs.build.outputs.changes_not_sent_for_review }}
+          whatsNewDirectory: release-dist/whatsnew
+          mappingFile: release-dist/mapping.txt
+
+      - name: Record Play deployment summary
+        env:
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          PLAY_TRACK: ${{ needs.build.outputs.play_track }}
+          PLAY_STATUS: ${{ needs.build.outputs.play_status }}
+        run: |
+          echo "Uploaded Redstart \`${VERSION_NAME}\` (\`${VERSION_CODE}\`) to Google Play track \`${PLAY_TRACK}\` with status \`${PLAY_STATUS}\`." >> "$GITHUB_STEP_SUMMARY"

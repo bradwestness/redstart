@@ -95,3 +95,53 @@ Bump `versionCode` (integer) and `versionName` in `android/app/build.gradle.kts`
 - **App Access:** Explain that Redstart connects to a user's self-hosted `redstart-server` over Tailscale or LAN (open-source setup instructions at `https://redstart.westness.cc`).
 - **Foreground Service (`FOREGROUND_SERVICE_DATA_SYNC`):** Explain that the foreground service runs only while an AI coding agent turn is actively streaming, keeping the WebSocket session alive while backgrounded and displaying a live notification with completion and tool-approval alerts.
 - **Closed Testing (Personal Accounts):** Upload the signed `.aab` to **Closed testing**, add a Google Group with **12+ testers** (15–18 recommended as a buffer), and keep at least 12 testers opted in continuously for **14 consecutive days** before applying for Production access.
+
+---
+
+## 6. Automated Beta & Play Releases (GitHub Actions)
+
+[`.github/workflows/android-beta-release.yml`](../.github/workflows/android-beta-release.yml) builds, verifies, signs, and deploys release `.aab` + `.apk` artifacts to both **Google Play Console** (Closed Testing `alpha` by default) and **GitHub Pre-releases**.
+
+### One-Time GitHub Secrets Setup
+
+Add these five repository secrets under **Settings → Secrets and variables → Actions** (or via `gh secret set`):
+
+| Secret Name | Purpose |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | Base64-encoded upload keystore (`base64 -w0 ~/.config/redstart/redstart-upload.jks`) |
+| `ANDROID_KEYSTORE_PASSWORD` | Upload keystore password |
+| `ANDROID_KEY_ALIAS` | Upload key alias (e.g. `redstart-upload`) |
+| `ANDROID_KEY_PASSWORD` | Upload key password |
+| `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | Raw JSON key for a Google Cloud service account granted **Release Manager** (or **Release to testing tracks**) permission in Play Console |
+
+Quick CLI upload from your workstation:
+
+```bash
+base64 -w0 ~/.config/redstart/redstart-upload.jks | gh secret set ANDROID_KEYSTORE_BASE64
+gh secret set ANDROID_KEYSTORE_PASSWORD
+gh secret set ANDROID_KEY_ALIAS --body "redstart-upload"
+gh secret set ANDROID_KEY_PASSWORD
+gh secret set GOOGLE_PLAY_SERVICE_ACCOUNT_JSON < /path/to/play-service-account.json
+```
+
+> **Google Play Service Account Setup:**
+> 1. In Google Cloud Console, create a project (or use your existing one), enable the **Google Play Android Developer API**, and create a Service Account + JSON key.
+> 2. In **Google Play Console → Users and permissions → Invite new users** (at the top-level **All apps** account view, or directly at `https://play.google.com/console/u/0/developers/<DEVELOPER_ID>/users-and-permissions`), add the service account email (`...@...iam.gserviceaccount.com`) with **View app information and download bulk reports (read-only)** and **Release to testing tracks** (plus **Release apps to production** if you also want to promote via workflow) on `cc.westness.redstart`.
+> 3. Note: Google Play requires the very first `.aab` to be uploaded manually through the Play Console UI before the Play Developer API can upload subsequent releases.
+
+### Triggering a Beta or Release Deploy
+
+1. **Tag push (`v*`):**
+   ```bash
+   git tag v0.2.0-beta.1
+   git push origin v0.2.0-beta.1
+   ```
+   - Builds `arm64-v8a` + `x86_64` 16 KB-aligned `.so` libraries and verifies ELF alignment (`scripts/verify-16kb-alignment.sh`).
+   - Runs Rust client tests (`redstart-protocol`, `redstart-core`) and Android `detekt` + `testDebugUnitTest`.
+   - Builds and verifies signed `app-release.aab` (`jarsigner -verify`) and `app-release.apk` (`apksigner verify`).
+   - Uploads `redstart-<version>.aab` (with R8 `mapping.txt` and Play Store `whatsnew-en-US`) to Play Console track **`alpha`** (Closed Testing).
+   - Creates/updates the GitHub Release (marked **Pre-release** for `-beta`/`-rc`/`-alpha` tags) with `redstart-<version>.apk`, `redstart-<version>.aab`, and `SHA256SUMS.txt`.
+
+2. **Manual dispatch (`Actions → Android Beta & Play Release → Run workflow`):**
+   - Choose `track` (`alpha`, `internal`, `beta`, or `production`), `play_status` (`completed` or `draft`), optional `changes_not_sent_for_review`, optional `version_name` / `version_code` overrides, and independent toggles for `upload_to_play` and `publish_github_release`.
+   - When `version_name` / `version_code` are left blank, the workflow derives `<base>-beta.<run_number>` and a strictly monotonic `versionCode` (`base_version_code + run_number + 10`, overridden cleanly via `-PredstartVersionCode` / `REDSTART_VERSION_CODE` in `android/app/build.gradle.kts`).

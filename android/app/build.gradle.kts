@@ -21,12 +21,28 @@ android {
     namespace = "cc.westness.redstart"
     compileSdk = 36
 
+    val rawVersionCode = (findProperty("redstartVersionCode") as String?)
+        ?: System.getenv("REDSTART_VERSION_CODE")
+    val resolvedVersionCode = if (!rawVersionCode.isNullOrBlank()) {
+        rawVersionCode.trim().toIntOrNull()?.takeIf { it > 0 }
+            ?: throw GradleException("redstartVersionCode / REDSTART_VERSION_CODE must be a positive integer, got '$rawVersionCode'")
+    } else {
+        2
+    }
+    val rawVersionName = (findProperty("redstartVersionName") as String?)
+        ?: System.getenv("REDSTART_VERSION_NAME")
+    val resolvedVersionName = if (!rawVersionName.isNullOrBlank()) {
+        rawVersionName.trim()
+    } else {
+        "0.1.0"
+    }
+
     defaultConfig {
         applicationId = "cc.westness.redstart"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -50,6 +66,23 @@ android {
         !releaseStorePassword.isNullOrBlank() &&
         !releaseKeyAlias.isNullOrBlank() &&
         !releaseKeyPassword.isNullOrBlank()
+    val requireReleaseSigning = ((findProperty("redstartRequireSigning") as String?)
+        ?: System.getenv("REDSTART_REQUIRE_SIGNING"))
+        .equals("true", ignoreCase = true)
+
+    if (requireReleaseSigning) {
+        if (!hasReleaseSigning) {
+            throw GradleException(
+                "Release signing was required (redstartRequireSigning=true), but keystore credentials are incomplete."
+            )
+        }
+        val resolvedStoreFile = rootProject.file(releaseStorePath!!)
+        if (!resolvedStoreFile.isFile) {
+            throw GradleException(
+                "Release signing keystore file not found at: ${resolvedStoreFile.absolutePath}"
+            )
+        }
+    }
 
     signingConfigs {
         if (hasReleaseSigning) {
