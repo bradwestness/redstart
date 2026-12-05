@@ -4,15 +4,17 @@ function timelineItemKeyAndSig(item, idx, lastUserIdx) {
     return [`u:${idx}`, `${b.length}:${b.slice(-24)}`];
   }
   if (item.type === 'tool') {
-    const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
-    const qAns = qList && (idx < lastUserIdx || item.status === 'completed');
+    const qState = typeof getAskQuestionToolState === 'function'
+      ? getAskQuestionToolState(item, idx, lastUserIdx)
+      : { qList: parseAskQuestionTool(item.title, item.rawObj, item.uiCard), answered: false, suppressedByElicitation: false };
+    const qMode = qState.qList ? (qState.answered ? 2 : (qState.suppressedByElicitation ? 1 : 0)) : 0;
     const k = `t:${item.toolCallId || idx}`;
-    return [k, `${item.status || ''}:${(item.title || '').length}:${(item.detail || '').length}:${qAns ? 1 : 0}:${item.rawObj ? 1 : 0}`];
+    return [k, `${item.status || ''}:${(item.title || '').length}:${(item.detail || '').length}:${qMode}:${item.rawObj ? 1 : 0}`];
   }
   if (item.type === 'permission') {
-    return [`p:${item.requestId ?? idx}`, `${item.resolved || ''}:${(item.options || []).length}`];
+    return [`p:${item.requestId ?? ''}:${idx}`, `${item.resolved || ''}:${(item.options || []).length}`];
   }
-  if (item.type === 'elicitation') return [`e:${item.requestId ?? idx}`, `${item.resolved || ''}:${item.mode || ''}:${(item.fields || []).length}`];
+  if (item.type === 'elicitation') return [`e:${item.requestId ?? ''}:${idx}`, `${item.resolved || ''}:${item.mode || ''}:${(item.fields || []).length}`];
   if (item.type === 'divider') return [`d:${idx}`, item.label || ''];
   if (item.type === 'subagent') return [`sa:${item.subagentId || idx}`, `${item.status || ''}:${item.toolCount || 0}:${item.role || ''}:${item.agentType || ''}:${item.model || ''}:${(item.summary || '').length}:${String(item.summary || '').slice(-24)}`];
   if (item.type === 'auth_required') return [`au:${item.id || idx}`, `${item.resolved || ''}:${item.errorNote || ''}:${(item.methods || []).length}`];
@@ -223,10 +225,11 @@ function renderTimeline(forceReset = false) {
     };
 
     if (item.type === 'tool') {
-      const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
-      const hasLiveElicitation = typeof getActivePendingElicitation === 'function' && Boolean(getActivePendingElicitation());
-      const qAnswered = qList && (idx < lastUserIdx || item.status === 'completed' || hasLiveElicitation);
-      if (qList && !qAnswered) {
+      const qState = typeof getAskQuestionToolState === 'function'
+        ? getAskQuestionToolState(item, idx, lastUserIdx)
+        : { qList: parseAskQuestionTool(item.title, item.rawObj, item.uiCard), answered: false, suppressedByElicitation: false, interactive: false };
+      const { qList } = qState;
+      if (qList && qState.interactive) {
         const div = document.createElement('div');
         div.className = 'rs-perm-card';
         div.innerHTML = `<div class="rs-q-header"><span class="rs-q-kicker">${lucideSvg('helpCircle', 14)}${qList.length === 1 ? 'Question' : `Questions (${qList.length})`}</span></div>`;
@@ -265,7 +268,7 @@ function renderTimeline(forceReset = false) {
       }
       const d = document.createElement('details');
       d.className = 'rs-tool-card';
-      patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel);
+      patchToolDetailsNode(d, item, idx, qList, qState.answered, isTopLevel, qState.suppressedByElicitation);
       return d;
     }
     if (item.type === 'divider' && typeof buildDividerNode === 'function') return buildDividerNode(item);
@@ -355,10 +358,11 @@ function renderTimeline(forceReset = false) {
         return;
       }
       if (item.type === 'tool' && existing.classList.contains('rs-tool-card')) {
-        const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
-        const qAnswered = qList && (idx < lastUserIdx || item.status === 'completed');
-        if (!qList || qAnswered) {
-          patchToolDetailsNode(existing, item, idx, qList, qAnswered, isTopLevel);
+        const qState = typeof getAskQuestionToolState === 'function'
+          ? getAskQuestionToolState(item, idx, lastUserIdx)
+          : { qList: parseAskQuestionTool(item.title, item.rawObj, item.uiCard), answered: false, suppressedByElicitation: false, interactive: false };
+        if (!qState.interactive) {
+          patchToolDetailsNode(existing, item, idx, qState.qList, qState.answered, isTopLevel, qState.suppressedByElicitation);
           existing.dataset.rsSig = sig;
           return;
         }
@@ -450,8 +454,10 @@ function setLiveActivity(label) {
   if (bar) bar.hidden = !nextGen;
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   if (pill) {
-    pill.hidden = !nextGen;
     if (nextLabel) {
+      clearTimeout(pill._rsNoticeTimer);
+      if (pill.dataset) delete pill.dataset.rsNotice;
+      pill.hidden = false;
       let textEl = pill.querySelector('.rs-activity-text');
       if (!textEl) {
         pill.innerHTML = '<span class="rs-live-dot" aria-hidden="true"></span><span class="rs-activity-text"></span>';
@@ -463,13 +469,17 @@ function setLiveActivity(label) {
         void textEl.offsetWidth;
         textEl.classList.add('is-swapping');
       }
-    } else {
+    } else if (changed || !(pill.dataset && pill.dataset.rsNotice === '1')) {
+      clearTimeout(pill._rsNoticeTimer);
+      if (pill.dataset) delete pill.dataset.rsNotice;
+      pill.hidden = true;
       pill.textContent = '';
     }
   }
   if (changed && !state.isReplaying) {
     scheduleRenderTimeline();
     if (typeof renderPlanBar === 'function') renderPlanBar();
+    if (!nextGen && typeof scheduleActiveTurnsPoll === 'function') scheduleActiveTurnsPoll();
   }
   if (typeof syncTabStatus === 'function') syncTabStatus();
 }

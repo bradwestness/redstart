@@ -122,11 +122,24 @@ function webItemDetailKey(item, idx) {
   return null;
 }
 
-function isUnansweredAskQuestionWebTool(item, idx, lastUserIdx) {
-  if (!item || item.type !== 'tool') return false;
-  const norm = String(item.status || 'in_progress').toLowerCase();
+function getAskQuestionToolState(item, idx, lastUserIdx) {
+  if (!item || item.type !== 'tool') {
+    return { qList: null, answered: false, suppressedByElicitation: false, interactive: false };
+  }
   const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
-  return Boolean(qList && idx >= lastUserIdx && norm !== 'completed');
+  if (!qList) {
+    return { qList: null, answered: false, suppressedByElicitation: false, interactive: false };
+  }
+  const norm = String(item.status || 'in_progress').toLowerCase();
+  const answered = idx < lastUserIdx || norm === 'completed';
+  const suppressedByElicitation = !answered
+    && typeof getActivePendingElicitation === 'function'
+    && Boolean(getActivePendingElicitation());
+  return { qList, answered, suppressedByElicitation, interactive: !answered && !suppressedByElicitation };
+}
+
+function isUnansweredAskQuestionWebTool(item, idx, lastUserIdx) {
+  return getAskQuestionToolState(item, idx, lastUserIdx).interactive;
 }
 
 function groupWebTimelineEntries(items, isGenerating, lastUserIdx) {
@@ -247,12 +260,8 @@ function restoreTimelineAnchor(el, anchor, fallbackScrollTop) {
 }
 
 function bindDetailsToggle(detailsEl, key, isTopLevel, onOpenOnce) {
-  let loaded = false;
   const triggerLoad = () => {
-    if (!loaded && typeof onOpenOnce === 'function') {
-      loaded = true;
-      onOpenOnce();
-    }
+    if (typeof onOpenOnce === 'function') onOpenOnce();
   };
   const shouldOpen = state.expandedDetails.has(key);
   detailsEl._rsIsTopLevel = Boolean(isTopLevel);

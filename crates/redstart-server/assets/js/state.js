@@ -56,11 +56,16 @@ const state = {
   loadingSessions: new Map(),
   pendingPermissions: new Map(),
   pendingElicitations: new Map(),
+  resolvedInteractiveIds: new Set(),
   authCaps: null,
   queueFetchSeq: new Map(),
   refreshSessionsSeq: 0,
   activeTurnsTimer: null,
+  activeTurnsSeq: 0,
   lastActiveTurnsSig: '',
+  wsLiveEventSeq: 0,
+  openSessionPromise: null,
+  reconnectSendPromise: null,
   ws: null,
   rpcId: Math.floor(Math.random() * 1_000_000_000) + 1,
   pendingRpc: new Map(),
@@ -149,11 +154,24 @@ async function apiPost(path, body) {
   const txt = await res.text();
   return txt ? JSON.parse(txt) : null;
 }
+function revokeAuthImageBlob(imgEl) {
+  if (!imgEl) return;
+  imgEl._rsBlobSeq = (imgEl._rsBlobSeq || 0) + 1;
+  if (imgEl.dataset && imgEl.dataset.blobUrl) {
+    try { URL.revokeObjectURL(imgEl.dataset.blobUrl); } catch {}
+    delete imgEl.dataset.blobUrl;
+    imgEl.removeAttribute('src');
+  }
+}
+
 async function loadAuthImageInto(imgEl, path) {
+  if (!imgEl) return;
+  const seq = (imgEl._rsBlobSeq = (imgEl._rsBlobSeq || 0) + 1);
   try {
     const res = await fetch(basePrefix + path, { headers: authHeaders() });
-    if (!res.ok) return;
+    if (!res.ok || !imgEl.isConnected || imgEl._rsBlobSeq !== seq) return;
     const blob = await res.blob();
+    if (!imgEl.isConnected || imgEl._rsBlobSeq !== seq) return;
     const objUrl = URL.createObjectURL(blob);
     if (imgEl.dataset.blobUrl) {
       try { URL.revokeObjectURL(imgEl.dataset.blobUrl); } catch {}
@@ -165,7 +183,8 @@ async function loadAuthImageInto(imgEl, path) {
 
 function wsUrlForAgent(agentId) {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const path = agentId ? `${basePrefix}/acp/${encodeURIComponent(agentId)}` : `${basePrefix}/acp`;
+  const wsBase = (basePrefix === '/acp' || basePrefix.endsWith('/acp')) ? basePrefix : `${basePrefix}/acp`;
+  const path = agentId ? `${wsBase}/${encodeURIComponent(agentId)}` : wsBase;
   return withToken(`${proto}//${window.location.host}${path}`);
 }
 
@@ -189,7 +208,8 @@ function rpcCall(method, params) {
   return new Promise((resolve, reject) => {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return reject(new Error('Not connected'));
     const id = state.rpcId++;
-    state.pendingRpc.set(id, { resolve, reject });
+    const sessionId = (params && typeof params === 'object' && params.sessionId) ? params.sessionId : null;
+    state.pendingRpc.set(id, { resolve, reject, sessionId });
     state.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
   });
 }
@@ -221,9 +241,17 @@ function normalizeConfigOption(opt) {
 function showTransientNotice(msg, ms = 3500) {
   const pill = $('rs-activity-pill');
   if (!pill || !msg) return;
+  clearTimeout(pill._rsNoticeTimer);
+  if (pill.dataset) pill.dataset.rsNotice = '1';
   pill.textContent = msg;
   pill.hidden = false;
-  setTimeout(() => { if (!state.isGenerating) pill.hidden = true; }, ms);
+  pill._rsNoticeTimer = setTimeout(() => {
+    if (pill.dataset) delete pill.dataset.rsNotice;
+    if (!state.isGenerating) {
+      pill.hidden = true;
+      pill.textContent = '';
+    }
+  }, ms);
 }
 
 function applyCurrentModeUpdate(modeId) {
@@ -326,10 +354,142 @@ function hasDroppedUnresolvedInteractive(current, next) {
   return false;
 }
 
-function filterPrunedInteractiveItems(items, pruned) {
-  if (!pruned || (!pruned.perms.size && !pruned.elicits.size)) return items.slice();
+function filterResolvedInteractiveItems(items, sid) {
+  if (!Array.isArray(items) || !items.length) return [];
+  if (!sid) return items.slice();
   return items.filter((it) => !(it && !it.resolved && (
-    (it.type === 'permission' && pruned.perms.has(it.requestId))
-    || (it.type === 'elicitation' && pruned.elicits.has(it.requestId))
+    (it.type === 'permission' && isInteractiveResolved(sid, 'p', it.requestId))
+    || (it.type === 'elicitation' && (
+      isInteractiveResolved(sid, 'e', it.requestId)
+      || (it.elicitationId && isInteractiveResolved(sid, 'eid', it.elicitationId))
+    ))
   )));
+}
+
+function filterPrunedInteractiveItems(items, pruned, sid = null) {
+  let out = Array.isArray(items) ? items.slice() : [];
+  if (pruned && (pruned.perms.size || pruned.elicits.size)) {
+    out = out.filter((it) => !(it && !it.resolved && (
+      (it.type === 'permission' && pruned.perms.has(it.requestId))
+      || (it.type === 'elicitation' && pruned.elicits.has(it.requestId))
+    )));
+  }
+  return sid ? filterResolvedInteractiveItems(out, sid) : out;
+}
+
+function markInteractiveItemsResolvedForSession(sid, matcher, resolvedLabel, onMatch = null) {
+  const markList = (list) => {
+    if (!Array.isArray(list)) return false;
+    let changed = false;
+    for (const it of list) {
+      if (!it || it.resolved) continue;
+      if (sid && it.sessionId && it.sessionId !== sid) continue;
+      if (matcher(it)) {
+        if (onMatch) onMatch(it);
+        it.resolved = resolvedLabel;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+  let changed = false;
+  if (!sid || sid === state.sessionId) {
+    const itemsChanged = markList(state.items);
+    const replayChanged = Boolean(state.isReplaying && markList(state.replayBuffer));
+    changed = itemsChanged || replayChanged;
+  }
+  const bg = sid && state.sessionCache && state.sessionCache.get(sid);
+  if (bg) markList(bg.items);
+  return changed;
+}
+
+function resumeWaitingActivityIfIdle(sid) {
+  const targetSid = sid || state.sessionId;
+  if (!targetSid) return;
+  const hasPending = Boolean(
+    (state.pendingPermissions && (state.pendingPermissions.get(targetSid) || []).length)
+    || (state.pendingElicitations && (state.pendingElicitations.get(targetSid) || []).length),
+  );
+  if (hasPending) return;
+  const active = state.activeTurns && state.activeTurns.get(targetSid);
+  if (active && active.label === 'Waiting for input…' && typeof setSessionActiveTurn === 'function') {
+    setSessionActiveTurn(targetSid, 'Working…', active.agent_id || state.activeAgentId);
+  }
+  if (targetSid === state.sessionId && state.activityLabel === 'Waiting for input…' && typeof setLiveActivity === 'function') {
+    setLiveActivity('Working…');
+  }
+}
+
+function markInteractiveResolved(sid, kind, id) {
+  if (!sid || id == null || !state.resolvedInteractiveIds) return;
+  const key = `${sid}:${kind}:${String(id)}`;
+  state.resolvedInteractiveIds.delete(key);
+  state.resolvedInteractiveIds.add(key);
+  while (state.resolvedInteractiveIds.size > 512) {
+    const oldest = state.resolvedInteractiveIds.values().next().value;
+    state.resolvedInteractiveIds.delete(oldest);
+  }
+}
+
+function isInteractiveResolved(sid, kind, id) {
+  if (!sid || id == null || !state.resolvedInteractiveIds) return false;
+  return state.resolvedInteractiveIds.has(`${sid}:${kind}:${String(id)}`);
+}
+
+function unmarkInteractiveResolved(sid, kind, id) {
+  if (!sid || id == null || !state.resolvedInteractiveIds) return;
+  state.resolvedInteractiveIds.delete(`${sid}:${kind}:${String(id)}`);
+}
+
+function cancelPendingInteractiveForSession(sid) {
+  if (!sid) return false;
+  let changed = false;
+  const markList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const it of list) {
+      if (!it || it.resolved) continue;
+      if (it.type === 'permission' && (!it.sessionId || it.sessionId === sid)) {
+        it.resolved = 'Cancelled';
+        markInteractiveResolved(sid, 'p', it.requestId);
+        changed = true;
+      } else if (it.type === 'elicitation' && (!it.sessionId || it.sessionId === sid)) {
+        it.resolved = 'Cancelled';
+        markInteractiveResolved(sid, 'e', it.requestId);
+        if (it.elicitationId) markInteractiveResolved(sid, 'eid', it.elicitationId);
+        changed = true;
+      }
+    }
+  };
+  const perms = state.pendingPermissions && state.pendingPermissions.get(sid);
+  if (Array.isArray(perms) && perms.length) {
+    for (const p of perms) {
+      if (p) markInteractiveResolved(sid, 'p', p.requestId);
+    }
+    state.pendingPermissions.delete(sid);
+    changed = true;
+  }
+  const elicits = state.pendingElicitations && state.pendingElicitations.get(sid);
+  if (Array.isArray(elicits) && elicits.length) {
+    for (const e of elicits) {
+      if (!e) continue;
+      markInteractiveResolved(sid, 'e', e.requestId);
+      if (e.elicitationId) markInteractiveResolved(sid, 'eid', e.elicitationId);
+    }
+    state.pendingElicitations.delete(sid);
+    changed = true;
+  }
+  if (sid === state.sessionId) {
+    markList(state.items);
+    if (state.isReplaying) markList(state.replayBuffer);
+  }
+  const bg = state.sessionCache && state.sessionCache.get(sid);
+  if (bg) markList(bg.items);
+  if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid);
+  if (changed && sid === state.sessionId) {
+    state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+    if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+    if (typeof syncTabStatus === 'function') syncTabStatus();
+    if (!state.isReplaying && typeof renderTimeline === 'function') renderTimeline();
+  }
+  return changed;
 }

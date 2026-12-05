@@ -46,7 +46,11 @@ function sessionRecencyScore(s) {
 }
 
 function respondPermission(item, opt, answers) {
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  if (!item || item.resolved) return false;
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    if (typeof showTransientNotice === 'function') showTransientNotice('Disconnected — reconnect before responding.', 4000);
+    return false;
+  }
   const outcome = opt ? { outcome: 'selected', optionId: opt.optionId } : { outcome: 'cancelled' };
   const result = answers && Object.keys(answers).length ? { outcome, answers } : { outcome };
   state.ws.send(JSON.stringify({ jsonrpc: '2.0', id: item.requestId, result }));
@@ -54,6 +58,11 @@ function respondPermission(item, opt, answers) {
     ? Object.values(answers).join(' · ')
     : (opt ? opt.name : 'Denied');
   const permSid = item.sessionId || state.sessionId;
+  if (typeof markInteractiveResolved === 'function') markInteractiveResolved(permSid, 'p', item.requestId);
+  if (typeof markInteractiveItemsResolvedForSession === 'function') {
+    markInteractiveItemsResolvedForSession(permSid, (it) => it.type === 'permission' && it.requestId === item.requestId, item.resolved);
+  }
+  if (!permSid || permSid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
   if (permSid && state.pendingPermissions.has(permSid)) {
     const rem = state.pendingPermissions.get(permSid).filter((p) => p.requestId !== item.requestId);
     if (rem.length) state.pendingPermissions.set(permSid, rem);
@@ -68,6 +77,7 @@ function respondPermission(item, opt, answers) {
   else if (typeof syncTabStatus === 'function') syncTabStatus();
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   renderTimeline();
+  return true;
 }
 
 function setSessionFilter(filterName) {
@@ -481,8 +491,9 @@ async function refreshSessions() {
   const ws = state.ws;
   const agentId = state.activeAgentId;
   const reqSeq = ++state.refreshSessionsSeq;
+  const activeSeqBefore = state.activeTurnsSeq || 0;
   const qAgent = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
   const catalog = await apiGet(`/api/sessions${qAgent}`).catch(() => null);
   if (reqSeq !== state.refreshSessionsSeq || state.ws !== ws || state.activeAgentId !== agentId) return;
-  applySessionCatalog(catalog, agentId);
+  applySessionCatalog(catalog, agentId, activeSeqBefore);
 }

@@ -194,11 +194,11 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             button type="button" class="rs-chip" data-tab="host" { "Host" }
                         }
                         div class="rs-inspector-body" id="rs-inspector-body" {
-                            div class="rs-inspector-panel" id="rs-inspector-panel-changes" data-panel="changes" {
+                            div class="rs-inspector-panel" id="rs-inspector-panel-changes" data-panel="changes" hx-sync="this:replace" {
                                 div class="rs-muted" { "Loading workspace…" }
                             }
                             div class="rs-inspector-panel" id="rs-inspector-panel-files" data-panel="files" hidden {}
-                            div class="rs-inspector-panel" id="rs-inspector-panel-history" data-panel="history" hidden {
+                            div class="rs-inspector-panel" id="rs-inspector-panel-history" data-panel="history" hx-sync="this:replace" hidden {
                                 div class="rs-muted" { "Loading git history…" }
                             }
                             div class="rs-inspector-panel" id="rs-inspector-panel-host" data-panel="host" hx-sync="this:replace" hidden {

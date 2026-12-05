@@ -28,89 +28,7 @@ const LOCAL_MCP_URL = (window.location.hostname === '127.0.0.1' || window.locati
   : 'http://127.0.0.1:9123/mcp';
 const DEFAULT_MCP = [{ type: 'http', name: 'redstart-server', url: LOCAL_MCP_URL, headers: [] }];
 
-function snapshotItemToTimelineItem(ev) {
-  if (!ev || !ev.kind) return null;
-  if (ev.kind === 'user') return { type: 'user', body: ev.body || '' };
-  if (ev.kind === 'agent') return { type: 'agent', thought: ev.thought || '', body: ev.body || '' };
-  if (ev.kind === 'tool') {
-    let rawObj = null;
-    if (ev.raw_json) {
-      try { rawObj = JSON.parse(ev.raw_json); } catch {}
-    }
-    const uiCard = ev.ui_card || null;
-    if ((uiCard && uiCard.hideFromTimeline) || (isChecklistToolTitle(ev.title) && extractPlanStepsFromObj(rawObj))) {
-      return null;
-    }
-    return {
-      type: 'tool',
-      toolCallId: ev.tool_call_id || ev.id,
-      title: ev.title || 'Tool call',
-      kind: ev.tool_kind || '',
-      status: ev.status || 'completed',
-      detail: ev.detail || ev.body || '',
-      rawObj,
-      uiCard,
-    };
-  }
-  return null;
-}
-
-function appendLiveDeltaItems(base, deltas) {
-  if (!Array.isArray(deltas) || !deltas.length) return base;
-  const out = base.map((it) => ({ ...it }));
-  for (const d of deltas) {
-    if (!d) continue;
-    if (d.type === 'tool' && d.toolCallId) {
-      if (out.some((i) => i.type === 'subagent' && i.subagentId === d.toolCallId)) continue;
-      const existing = out.find((i) => i.type === 'tool' && i.toolCallId === d.toolCallId);
-      if (existing) {
-        if (d.title) existing.title = d.title;
-        if (d.kind) existing.kind = d.kind;
-        if (d.status) existing.status = d.status;
-        if (d.detail) existing.detail = d.detail;
-        if (d.rawObj) existing.rawObj = d.rawObj;
-        if (d.uiCard) existing.uiCard = d.uiCard;
-      } else {
-        out.push({ ...d });
-      }
-    } else if (d.type === 'subagent' && d.subagentId) {
-      const existing = out.find((i) => i.type === 'subagent' && i.subagentId === d.subagentId);
-      if (existing) {
-        Object.assign(existing, d);
-      } else {
-        const toolIdx = out.findIndex((i) => i.type === 'tool' && i.toolCallId === d.subagentId);
-        if (toolIdx >= 0) out.splice(toolIdx, 1, { ...d });
-        else out.push({ ...d });
-      }
-    } else if (d.type === 'user') {
-      const last = out[out.length - 1];
-      if (!last || last.type !== 'user' || String(last.body || '').trim() !== String(d.body || '').trim()) {
-        out.push({ ...d });
-      }
-    } else if (d.type === 'agent') {
-      const last = out[out.length - 1];
-      if (last && last.type === 'agent') {
-        if (d.thought && !String(last.thought || '').endsWith(d.thought)) last.thought = (last.thought || '') + d.thought;
-        if (d.body && !String(last.body || '').endsWith(d.body)) last.body = (last.body || '') + d.body;
-      } else {
-        out.push({ ...d });
-      }
-    } else if (d.type === 'permission') {
-      if (!out.some((i) => i.type === 'permission' && i.requestId === d.requestId)) out.push({ ...d });
-    } else if (d.type === 'elicitation') {
-      const idx = out.findIndex((i) => i.type === 'elicitation' && i.requestId === d.requestId);
-      if (idx >= 0) out[idx] = { ...out[idx], ...d };
-      else out.push({ ...d });
-    } else if (d.type === 'auth_required') {
-      if (!out.some((i) => i.type === 'auth_required' && i.id === d.id)) out.push({ ...d });
-    } else {
-      out.push({ ...d });
-    }
-  }
-  return out;
-}
-
-function applySessionCatalog(catalog, agentId) {
+function applySessionCatalog(catalog, agentId, activeSeqBefore) {
   const nextList = [];
   if (catalog && Array.isArray(catalog.sessions)) {
     state.meta = {};
@@ -118,13 +36,54 @@ function applySessionCatalog(catalog, agentId) {
       state.meta[s.session_id] = { session_id: s.session_id, pinned: Boolean(s.pinned), archived: Boolean(s.archived), title: s.title || null, cwd: s.cwd || null, updated_at: s.updated_at || 0 };
       nextList.push({ sessionId: s.session_id, title: s.title || null, cwd: s.cwd || null, updated_at: s.updated_at || 0 });
     }
-    if (Array.isArray(catalog.active_turns)) {
+    if (Array.isArray(catalog.active_turns)
+      && (activeSeqBefore === undefined || (state.activeTurnsSeq || 0) === activeSeqBefore)) {
       const activeIds = new Set();
+      let turnsChanged = false;
       for (const t of catalog.active_turns) {
-        if (t && t.session_id) { activeIds.add(t.session_id); setSessionActiveTurn(t.session_id, t.label || 'Working…', t.agent_id || agentId); }
+        if (!t || !t.session_id) continue;
+        activeIds.add(t.session_id);
+        const prev = state.activeTurns.get(t.session_id);
+        const nextLabel = t.label || (prev && prev.label) || 'Working…';
+        const nextAgent = t.agent_id || (prev && prev.agent_id) || agentId || state.activeAgentId || '';
+        if (!prev || prev.label !== nextLabel || prev.agent_id !== nextAgent) {
+          state.activeTurns.set(t.session_id, {
+            agent_id: nextAgent,
+            session_id: t.session_id,
+            label: nextLabel,
+            started_at: (prev && prev.started_at) || Math.floor(Date.now() / 1000),
+          });
+          turnsChanged = true;
+        }
       }
       for (const sid of Array.from(state.activeTurns.keys())) {
-        if (!activeIds.has(sid) && !state.localPromptSessions.has(sid)) state.activeTurns.delete(sid);
+        if (!activeIds.has(sid) && !state.localPromptSessions.has(sid)) {
+          state.activeTurns.delete(sid);
+          turnsChanged = true;
+        }
+      }
+      if (turnsChanged) {
+        if (state.sessionId && !state.isReplaying) {
+          const wasGen = state.isGenerating;
+          const curTurn = state.activeTurns.get(state.sessionId);
+          const hasPendingInput = Boolean(
+            (state.pendingPermissions && (state.pendingPermissions.get(state.sessionId) || []).length)
+            || (state.pendingElicitations && (state.pendingElicitations.get(state.sessionId) || []).length),
+          );
+          if (curTurn) {
+            if (typeof setLiveActivity === 'function') setLiveActivity(curTurn.label || 'Working…');
+            if (!wasGen && !state.localPromptSessions.has(state.sessionId)
+              && typeof refreshCurrentSessionSnapshotSilently === 'function') {
+              refreshCurrentSessionSnapshotSilently();
+            }
+          } else if (wasGen && !state.localPromptSessions.has(state.sessionId) && !hasPendingInput) {
+            if (typeof setLiveActivity === 'function') setLiveActivity(null);
+            if (typeof refreshCurrentSessionSnapshotSilently === 'function') refreshCurrentSessionSnapshotSilently();
+            if (typeof drainPromptQueue === 'function') drainPromptQueue(state.sessionId);
+          }
+        }
+        if (typeof updateAgentChipActivity === 'function') updateAgentChipActivity();
+        if (typeof scheduleActiveTurnsPoll === 'function') scheduleActiveTurnsPoll();
       }
     }
   }
@@ -142,7 +101,7 @@ function attachPendingPermissions(items, sessionId) {
   const pendingPerms = sessionId && state.pendingPermissions.get(sessionId);
   if (Array.isArray(pendingPerms) && pendingPerms.length) {
     for (const p of pendingPerms) {
-      if (!p.resolved && !items.some((i) => i.type === 'permission' && i.requestId === p.requestId)) {
+      if (!p.resolved && !items.some((i) => i.type === 'permission' && !i.resolved && i.requestId === p.requestId)) {
         items.push(p);
       }
     }
@@ -173,7 +132,9 @@ async function selectSession(rawSession, persist = true) {
   const ws = state.ws;
   state.sessionId = s.sessionId;
   if (typeof clearSessionBrowserNotification === 'function') clearSessionBrowserNotification(s.sessionId);
+  const prevCwd = state.cwd;
   if (s.cwd) state.cwd = s.cwd;
+  if (state.cwd !== prevCwd) state.historyPath = null;
   updateTopbarCwd();
   if (persist) {
     persistClientState({ active_agent_id: state.activeAgentId, active_session_id: s.sessionId, active_cwd: state.cwd });
@@ -239,87 +200,113 @@ async function selectSession(rawSession, persist = true) {
   }
 
   const preFetchPending = typeof snapshotPendingInteractiveIds === 'function' ? snapshotPendingInteractiveIds(s.sessionId) : null;
-  const snapshot = await apiPost(`/api/sessions/${encodeURIComponent(s.sessionId)}/open`, {
-    agent_id: state.activeAgentId || null,
-    cwd: state.cwd,
-    mcp_servers: DEFAULT_MCP,
-  }).catch(() => null);
-  if (seq !== state.loadSeq || state.ws !== ws) return;
+  const activeSeqBefore = state.activeTurnsSeq || 0;
+  const wsSeqBefore = state.wsLiveEventSeq || 0;
+  const openPromise = (async () => {
+    const snapshot = await apiPost(`/api/sessions/${encodeURIComponent(s.sessionId)}/open`, {
+      agent_id: state.activeAgentId || null,
+      cwd: state.cwd,
+      mcp_servers: DEFAULT_MCP,
+    }).catch(() => null);
+    if (seq !== state.loadSeq || state.ws !== ws) return;
 
-  const liveDeltas = state.replayBuffer || [];
-  const livePlan = state.replayPlanSteps;
-  const liveCfg = state.replayConfigOptions;
-  state.replayBuffer = null;
-  state.replayPlanSteps = null;
-  state.replayConfigOptions = null;
-  state.isReplaying = false;
+    const liveDeltas = state.replayBuffer || [];
+    const livePlan = state.replayPlanSteps;
+    const liveCfg = state.replayConfigOptions;
+    state.replayBuffer = null;
+    state.replayPlanSteps = null;
+    state.replayConfigOptions = null;
+    state.isReplaying = false;
 
-  const snapCfg = (snapshot && Array.isArray(snapshot.config_options) && snapshot.config_options.length)
-    ? snapshot.config_options.map(normalizeConfigOption).filter(Boolean)
-    : [];
-  if (snapCfg.length) {
-    state.configOptions = snapCfg;
-    renderConfigOptions();
-  } else if (liveCfg && liveCfg.length) {
-    state.configOptions = liveCfg.map(normalizeConfigOption).filter(Boolean);
-    renderConfigOptions();
-  }
+    const snapCfg = (snapshot && Array.isArray(snapshot.config_options) && snapshot.config_options.length)
+      ? snapshot.config_options.map(normalizeConfigOption).filter(Boolean)
+      : [];
+    if (snapCfg.length) {
+      state.configOptions = snapCfg;
+      renderConfigOptions();
+    } else if (liveCfg && liveCfg.length) {
+      state.configOptions = liveCfg.map(normalizeConfigOption).filter(Boolean);
+      renderConfigOptions();
+    }
 
-  if (snapshot && Array.isArray(snapshot.available_commands) && typeof applyInlineAvailableCommands === 'function') {
-    applyInlineAvailableCommands(snapshot.available_commands);
-  }
-  const activeTurn = (snapshot && snapshot.active_turn) || state.activeTurns.get(s.sessionId) || null;
-  const snapItems = (snapshot && Array.isArray(snapshot.items))
-    ? snapshot.items.map(snapshotItemToTimelineItem).filter(Boolean)
-    : [];
-  const baseItems = snapItems.length ? snapItems : cachedItemsSnapshot;
-  const cachedEphemerals = snapItems.length
-    ? cachedItemsSnapshot.filter((it) => it && (
-      it.type === 'divider'
-      || it.type === 'subagent'
-      || (it.type === 'auth_required' && !it.resolved)
-    ))
-    : [];
-  const pruned = (snapshot && typeof hydratePendingInteractiveFromSnapshot === 'function')
-    ? hydratePendingInteractiveFromSnapshot(s.sessionId, snapshot, preFetchPending) : null;
-  const cleanBase = typeof filterPrunedInteractiveItems === 'function' ? filterPrunedInteractiveItems(baseItems, pruned) : baseItems;
-  let merged = appendLiveDeltaItems(cleanBase, cachedEphemerals.concat(liveDeltas));
-  merged = attachPendingPermissions(merged, s.sessionId);
-  if (typeof attachPendingElicitations === 'function') {
-    merged = attachPendingElicitations(merged, s.sessionId);
-  }
-  state.items = merged;
+    if (snapshot && Array.isArray(snapshot.available_commands) && typeof applyInlineAvailableCommands === 'function') {
+      applyInlineAvailableCommands(snapshot.available_commands);
+    }
+    const snapItems = (snapshot && Array.isArray(snapshot.items))
+      ? snapshot.items.map(snapshotItemToTimelineItem).filter(Boolean)
+      : [];
+    const baseItems = snapItems.length ? snapItems : cachedItemsSnapshot;
+    const cachedEph = snapItems.length
+      ? extractAnchoredEphemerals(cachedItemsSnapshot)
+      : { dividers: [], others: [] };
+    const pruned = (snapshot && typeof hydratePendingInteractiveFromSnapshot === 'function')
+      ? hydratePendingInteractiveFromSnapshot(s.sessionId, snapshot, preFetchPending) : null;
+    const cleanBase = typeof filterPrunedInteractiveItems === 'function' ? filterPrunedInteractiveItems(baseItems, pruned, s.sessionId) : baseItems;
+    const cleanDeltas = typeof filterResolvedInteractiveItems === 'function' ? filterResolvedInteractiveItems(liveDeltas, s.sessionId) : liveDeltas;
+    let merged = appendLiveDeltaItems(cleanBase, cachedEph.others.concat(cleanDeltas));
+    merged = reinsertAnchoredDividers(merged, cachedEph.dividers);
+    merged = attachPendingPermissions(merged, s.sessionId);
+    if (typeof attachPendingElicitations === 'function') {
+      merged = attachPendingElicitations(merged, s.sessionId);
+    }
+    state.items = merged;
 
-  const snapPlan = (snapshot && Array.isArray(snapshot.plan) && snapshot.plan.length)
-    ? snapshot.plan.map((st) => ({ title: st.content || st.title || '', status: st.status || 'pending' })).filter((st) => st.title)
-    : [];
-  state.planSteps = (livePlan && livePlan.length) ? livePlan : snapPlan;
+    const snapPlan = (snapshot && Array.isArray(snapshot.plan) && snapshot.plan.length)
+      ? snapshot.plan.map((st) => ({ title: st.content || st.title || '', status: st.status || 'pending' })).filter((st) => st.title)
+      : [];
+    state.planSteps = (livePlan && livePlan.length) ? livePlan : snapPlan;
 
-  if (state.replayUsage) {
-    state.usage = state.replayUsage;
-    state.replayUsage = null;
-  } else if (snapshot && snapshot.usage && typeof applyUsageUpdate === 'function') {
-    applyUsageUpdate(snapshot.usage);
+    if (state.replayUsage) {
+      state.usage = state.replayUsage;
+      state.replayUsage = null;
+    } else if (snapshot && snapshot.usage && typeof applyUsageUpdate === 'function') {
+      applyUsageUpdate(snapshot.usage);
+    }
+    if (typeof renderUsagePill === 'function') renderUsagePill();
+    if (tl) tl.classList.remove('is-loading');
+    const activeTurnsChangedDuringOpen = (state.activeTurnsSeq || 0) !== activeSeqBefore;
+    const hadLiveWsDuringOpen = (state.wsLiveEventSeq || 0) !== wsSeqBefore;
+    const liveActiveTurn = state.activeTurns.get(s.sessionId) || null;
+    const hasPendingInput = Boolean(
+      (state.pendingPermissions && (state.pendingPermissions.get(s.sessionId) || []).length)
+      || (state.pendingElicitations && (state.pendingElicitations.get(s.sessionId) || []).length),
+    );
+    const activeTurn = activeTurnsChangedDuringOpen
+      ? liveActiveTurn
+      : (snapshot ? (snapshot.active_turn || null) : liveActiveTurn);
+    if (activeTurn) {
+      setSessionActiveTurn(s.sessionId, activeTurn.label || 'Working…', activeTurn.agent_id || state.activeAgentId);
+      setLiveActivity(activeTurn.label || 'Working…');
+    } else if (hasPendingInput) {
+      setLiveActivity('Waiting for input…');
+    } else if (state.localPromptSessions.has(s.sessionId)) {
+      setLiveActivity((liveActiveTurn && liveActiveTurn.label) || 'Working…');
+    } else {
+      if (snapshot && !activeTurnsChangedDuringOpen && !hadLiveWsDuringOpen && state.activeTurns.has(s.sessionId)
+        && typeof clearSessionActiveTurn === 'function') {
+        clearSessionActiveTurn(s.sessionId);
+      }
+      setLiveActivity(null);
+      const bar = $('rs-live-progress');
+      if (bar && !state.isGenerating) bar.hidden = true;
+      if (!snapshot || hadLiveWsDuringOpen || activeTurnsChangedDuringOpen) syncActiveTurns();
+    }
+    const finalTitle = s.title || (typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(s.sessionId) : '');
+    if ($('rs-session-title').textContent === 'Loading…') {
+      $('rs-session-title').textContent = finalTitle || (state.items.length ? s.sessionId.slice(0, 12) : 'New session');
+    }
+    renderPlanBar();
+    renderTimeline(!cached);
+    if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+    saveSessionCache();
+    refreshInspector();
+  })();
+  state.openSessionPromise = openPromise;
+  try {
+    await openPromise;
+  } finally {
+    if (state.openSessionPromise === openPromise) state.openSessionPromise = null;
   }
-  if (typeof renderUsagePill === 'function') renderUsagePill();
-  if (tl) tl.classList.remove('is-loading');
-  if (activeTurn) {
-    setSessionActiveTurn(s.sessionId, activeTurn.label || 'Working…', state.activeAgentId);
-    setLiveActivity(activeTurn.label || 'Working…');
-  } else {
-    const bar = $('rs-live-progress');
-    if (bar && !state.isGenerating) bar.hidden = true;
-    syncActiveTurns();
-  }
-  const finalTitle = s.title || (typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(s.sessionId) : '');
-  if ($('rs-session-title').textContent === 'Loading…') {
-    $('rs-session-title').textContent = finalTitle || (state.items.length ? s.sessionId.slice(0, 12) : 'New session');
-  }
-  renderPlanBar();
-  renderTimeline(!cached);
-  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
-  saveSessionCache();
-  refreshInspector();
 }
 
 async function startNewSession(targetCwd) {
@@ -328,22 +315,47 @@ async function startNewSession(targetCwd) {
   saveSessionCache();
   ttsStop();
   state.silentSnapshotPending = false;
-  const seq = ++state.loadSeq;
-  const ws = state.ws;
-  state.isReplaying = false;
-  state.replayBuffer = null;
-  state.replayPlanSteps = null;
-  state.replayConfigOptions = null;
+  const prevCwd = state.cwd;
   const nextCwd = (typeof targetCwd === 'string' && targetCwd.trim()) ? targetCwd.trim() : state.cwd;
-  state.cwd = nextCwd;
-  updateTopbarCwd();
-  setLiveActivity(null);
-  const newParams = { cwd: state.cwd, mcpServers: DEFAULT_MCP };
+  const startLoadSeq = state.loadSeq;
+  const ws = state.ws;
+  const newParams = { cwd: nextCwd, mcpServers: DEFAULT_MCP };
   if (typeof prefs !== 'undefined' && prefs.conciseMode && typeof CONCISE_MODE_SYSTEM_PROMPT === 'string') {
     newParams._meta = { redstart: { systemPromptAppend: CONCISE_MODE_SYSTEM_PROMPT } };
   }
-  const res = await rpcCall('session/new', newParams);
-  if (seq !== state.loadSeq || state.ws !== ws) return;
+  let res;
+  try {
+    res = await rpcCall('session/new', newParams);
+    if (!res || !(res.sessionId || res.id)) throw new Error('Server did not return a session ID');
+  } catch (err) {
+    if (startLoadSeq === state.loadSeq && state.ws === ws) {
+      const msg = String((err && err.message) || 'Could not start session');
+      if (msg !== 'Connection switched' && msg !== 'Disconnected' && msg !== 'Reconnecting') {
+        showTransientNotice(`New session failed: ${msg}`, 4500);
+      }
+      if (!state.openSessionPromise) {
+        const titleEl = $('rs-session-title');
+        const wasLoading = Boolean(state.isReplaying || (titleEl && titleEl.textContent === 'Loading…'));
+        if (typeof resetReplayState === 'function') resetReplayState();
+        else { state.isReplaying = false; state.replayBuffer = null; state.replayPlanSteps = null; state.replayConfigOptions = null; state.replayUsage = null; }
+        const bar = $('rs-live-progress');
+        if (bar && !state.isGenerating) bar.hidden = true;
+        if (wasLoading && !state.sessionId) {
+          if (titleEl && titleEl.textContent === 'Loading…') titleEl.textContent = 'New session';
+          renderTimeline();
+        }
+      }
+    }
+    return null;
+  }
+  if (startLoadSeq !== state.loadSeq || state.ws !== ws) return null;
+  const seq = ++state.loadSeq;
+  if (typeof resetReplayState === 'function') resetReplayState();
+  else { state.isReplaying = false; state.replayBuffer = null; state.replayPlanSteps = null; state.replayConfigOptions = null; state.replayUsage = null; }
+  state.cwd = nextCwd;
+  if (state.cwd !== prevCwd) state.historyPath = null;
+  updateTopbarCwd();
+  setLiveActivity(null);
   if (res && Array.isArray(res.availableCommands) && typeof applyInlineAvailableCommands === 'function') {
     applyInlineAvailableCommands(res.availableCommands);
   }
@@ -369,63 +381,24 @@ async function startNewSession(targetCwd) {
   upsertLocalSession(newId, { cwd: state.cwd, title: null }, true);
   persistClientState({ active_agent_id: state.activeAgentId, active_session_id: newId, active_cwd: state.cwd });
   await refreshSessions();
+  if (seq !== state.loadSeq || state.ws !== ws) return newId;
   renderTimeline(true);
   refreshInspector();
-}
-
-function isTerminalToolStatus(status) {
-  const s = String(status || '').toLowerCase();
-  return s === 'completed' || s === 'failed' || s === 'error' || s === 'cancelled' || s === 'canceled';
-}
-
-function silentSnapshotSignature(items) {
-  return items.map((it) => {
-    if (!it) return '';
-    const key = it.toolCallId || it.subagentId || it.requestId || it.elicitationId || '';
-    const blen = typeof it.body === 'string' ? it.body.length : 0;
-    const tlen = typeof it.thought === 'string' ? it.thought.length : 0;
-    const dlen = typeof it.detail === 'string' ? it.detail.length : 0;
-    const slen = typeof it.summary === 'string' ? it.summary.length : 0;
-    const mlen = typeof it.message === 'string' ? it.message.length : 0;
-    return `${it.type || ''}:${key}:${it.status || ''}:${blen}:${tlen}:${dlen}:${slen}:${mlen}:${it.resolved ? 1 : 0}:${it.label || ''}`;
-  }).join('|');
-}
-
-function isInteractiveItem(it) {
-  return Boolean(it && (it.type === 'permission' || it.type === 'elicitation' || it.type === 'auth_required'));
-}
-
-function shouldApplySilentSnapshotItems(current, next) {
-  const curList = Array.isArray(current) ? current.filter((it) => !isInteractiveItem(it)) : [];
-  const nxtList = Array.isArray(next) ? next.filter((it) => !isInteractiveItem(it)) : [];
-  if (!nxtList.length) return false;
-  if (!curList.length) return true;
-  if (nxtList.length > curList.length) return true;
-  if (nxtList.length < curList.length) return false;
-  for (let i = 0; i < curList.length; i += 1) {
-    const cur = curList[i];
-    const nxt = nxtList[i];
-    if (!cur || !nxt || cur.type !== nxt.type) continue;
-    if (cur.type === 'user' || cur.type === 'agent') {
-      if ((nxt.body || '').length < (cur.body || '').length) return false;
-      if ((nxt.thought || '').length < (cur.thought || '').length) return false;
-    } else if (cur.type === 'tool' && cur.toolCallId === nxt.toolCallId) {
-      if ((nxt.detail || '').length < (cur.detail || '').length) return false;
-      if (isTerminalToolStatus(cur.status) && !isTerminalToolStatus(nxt.status)) return false;
-    }
-  }
-  if (silentSnapshotSignature(nxtList) !== silentSnapshotSignature(curList)) return true;
-  return typeof hasDroppedUnresolvedInteractive === 'function' && hasDroppedUnresolvedInteractive(current, next);
+  return newId;
 }
 
 async function refreshCurrentSessionSnapshotSilently() {
   if (!state.sessionId || state.isReplaying) return;
+  const ws = state.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
   if (state.silentSnapshotInFlight) {
     state.silentSnapshotPending = true;
     return;
   }
   const sid = state.sessionId;
   const seq = state.loadSeq;
+  const wsSeq = state.wsLiveEventSeq || 0;
+  const activeSeq = state.activeTurnsSeq || 0;
   const agentId = state.activeAgentId || '';
   state.silentSnapshotInFlight = true;
   state.silentSnapshotPending = false;
@@ -433,18 +406,18 @@ async function refreshCurrentSessionSnapshotSilently() {
     const q = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
     const preFetchPending = typeof snapshotPendingInteractiveIds === 'function' ? snapshotPendingInteractiveIds(sid) : null;
     const snapshot = await apiGet(`/api/sessions/${encodeURIComponent(sid)}/snapshot${q}`);
-    if (!snapshot || state.sessionId !== sid || state.loadSeq !== seq || state.isReplaying) return;
+    if (!snapshot || state.sessionId !== sid || state.loadSeq !== seq || state.isReplaying
+      || state.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
     const pruned = typeof hydratePendingInteractiveFromSnapshot === 'function'
       ? hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchPending) : null;
     const snapItems = Array.isArray(snapshot.items)
       ? snapshot.items.map(snapshotItemToTimelineItem).filter(Boolean)
       : [];
-    const ephemerals = state.items.filter((it) => it && (
-      it.type === 'divider'
-      || it.type === 'subagent'
-      || (it.type === 'auth_required' && !it.resolved)
-    ));
-    let merged = appendLiveDeltaItems(snapItems, ephemerals);
+    const eph = extractAnchoredEphemerals(state.items);
+    let merged = appendLiveDeltaItems(snapItems, eph.others);
+    merged = reinsertAnchoredDividers(merged, eph.dividers);
     merged = attachPendingPermissions(merged, sid);
     if (typeof attachPendingElicitations === 'function') {
       merged = attachPendingElicitations(merged, sid);
@@ -454,7 +427,7 @@ async function refreshCurrentSessionSnapshotSilently() {
       state.items = merged;
       changed = true;
     } else if (state.items.length) {
-      const baseCur = typeof filterPrunedInteractiveItems === 'function' ? filterPrunedInteractiveItems(state.items, pruned) : state.items.slice();
+      const baseCur = typeof filterPrunedInteractiveItems === 'function' ? filterPrunedInteractiveItems(state.items, pruned, sid) : state.items.slice();
       const withInteractive = typeof attachPendingElicitations === 'function'
         ? attachPendingElicitations(attachPendingPermissions(baseCur, sid), sid)
         : attachPendingPermissions(baseCur, sid);
@@ -473,10 +446,21 @@ async function refreshCurrentSessionSnapshotSilently() {
       applyUsageUpdate(snapshot.usage);
       if (typeof renderUsagePill === 'function') renderUsagePill();
     }
+    const hadLiveWsDuringFetch = (state.wsLiveEventSeq || 0) !== wsSeq;
+    const activeTurnsChangedDuringFetch = (state.activeTurnsSeq || 0) !== activeSeq;
+    const hasPendingInput = Boolean(
+      (state.pendingPermissions && (state.pendingPermissions.get(sid) || []).length)
+      || (state.pendingElicitations && (state.pendingElicitations.get(sid) || []).length),
+    );
     if (snapshot.active_turn) {
-      setSessionActiveTurn(sid, snapshot.active_turn.label || 'Working…', snapshot.active_turn.agent_id || state.activeAgentId);
-      setLiveActivity(snapshot.active_turn.label || 'Working…');
-    } else if (!state.localPromptSessions.has(sid)) {
+      if (!activeTurnsChangedDuringFetch && !hadLiveWsDuringFetch) {
+        setSessionActiveTurn(sid, snapshot.active_turn.label || 'Working…', snapshot.active_turn.agent_id || state.activeAgentId);
+        setLiveActivity(snapshot.active_turn.label || 'Working…');
+      }
+    } else if (!state.localPromptSessions.has(sid) && !hadLiveWsDuringFetch && !activeTurnsChangedDuringFetch && !hasPendingInput) {
+      if (state.activeTurns.has(sid) && typeof clearSessionActiveTurn === 'function') {
+        clearSessionActiveTurn(sid);
+      }
       setLiveActivity(null);
     }
     if (changed) {
@@ -488,7 +472,9 @@ async function refreshCurrentSessionSnapshotSilently() {
     state.silentSnapshotInFlight = false;
     if (state.silentSnapshotPending) {
       state.silentSnapshotPending = false;
-      if (state.sessionId && !state.isReplaying) refreshCurrentSessionSnapshotSilently();
+      if (state.sessionId && !state.isReplaying && state.ws && state.ws.readyState === WebSocket.OPEN) {
+        refreshCurrentSessionSnapshotSilently();
+      }
     }
   }
 }

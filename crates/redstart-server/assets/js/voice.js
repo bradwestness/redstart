@@ -102,9 +102,7 @@ function ttsFeedDelta(delta) {
       if (!ttsState.inCodeFence) ttsState.buffer += tail;
       break;
     }
-    if (!ttsState.inCodeFence) {
-      ttsState.buffer += combined.slice(i, idx);
-    }
+    if (!ttsState.inCodeFence) ttsState.buffer += combined.slice(i, idx);
     ttsState.inCodeFence = !ttsState.inCodeFence;
     i = idx + 3;
     if (ttsState.inCodeFence) {
@@ -112,18 +110,19 @@ function ttsFeedDelta(delta) {
       if (nl !== -1) i = nl + 1;
     }
   }
-  const re = /([\s\S]*?(?:[.!?]+(?:\s+|$)|\n{2,}))/g;
+  const re = /[.!?]+(?:\s+|$)|\n{2,}/g;
   let lastEnd = 0;
-  let match;
-  while ((match = re.exec(ttsState.buffer)) !== null) {
-    const sentence = match[1];
-    if (sentence.trim().length >= 3) {
-      ttsSpeakChunk(sentence);
-      lastEnd = re.lastIndex;
-    }
+  for (let m; (m = re.exec(ttsState.buffer)) !== null;) {
+    const end = m.index + m[0].length;
+    const sentence = ttsState.buffer.slice(lastEnd, end);
+    if (sentence.trim().length >= 3) { ttsSpeakChunk(sentence); lastEnd = end; }
   }
-  if (lastEnd > 0) {
-    ttsState.buffer = ttsState.buffer.slice(lastEnd);
+  if (lastEnd > 0) ttsState.buffer = ttsState.buffer.slice(lastEnd);
+  while (ttsState.buffer.length > 8192) {
+    const cut = Math.max(ttsState.buffer.lastIndexOf('\n', 8192), ttsState.buffer.lastIndexOf(' ', 8192));
+    const splitAt = cut >= 2048 ? cut + 1 : 8192;
+    ttsSpeakChunk(ttsState.buffer.slice(0, splitAt));
+    ttsState.buffer = ttsState.buffer.slice(splitAt);
   }
 }
 
@@ -171,6 +170,7 @@ if (hasSpeechSynthesis) {
   window.speechSynthesis.onvoiceschanged = populateTtsVoices;
 }
 
+const MAX_PTT_AUDIO_BYTES = 8 * 1024 * 1024;
 const pttState = {
   active: false,
   mode: null,
@@ -186,11 +186,26 @@ const pttState = {
   mediaRecorder: null,
   mediaStream: null,
   audioChunks: [],
+  audioBytes: 0,
   baseText: '',
   accumulatedText: '',
   finalText: '',
   cancelled: false,
 };
+
+function resetMediaPttState(streamToStop = null, keepErrorPill = false) {
+  const s = streamToStop || pttState.mediaStream;
+  if (s) s.getTracks().forEach((t) => { t.onended = null; try { t.stop(); } catch {} });
+  pttState.active = false;
+  pttState.mode = null;
+  pttState.mediaRecorder = null;
+  pttState.mediaStream = null;
+  pttState.audioChunks = [];
+  pttState.audioBytes = 0;
+  pttState.toggleMode = false;
+  pttState.stopRequested = false;
+  setPttVisual(false, null, keepErrorPill);
+}
 
 function currentPttHint(mode, latched) {
   const prefix = mode === 'media' ? 'Recording audio…' : 'Listening…';
@@ -346,6 +361,7 @@ function startPtt() {
   pttState.active = true;
   pttState.mode = 'media';
   pttState.audioChunks = [];
+  pttState.audioBytes = 0;
   setPttVisual(true, currentPttHint('media', pttState.toggleMode));
   navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
     if (seq !== pttState.sessionSeq || !pttState.active || pttState.cancelled) {
@@ -358,25 +374,46 @@ function startPtt() {
         .find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
       const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
       pttState.mediaRecorder = recorder;
+      const handleMediaFailure = (msg) => {
+        if (seq !== pttState.sessionSeq) return;
+        pttState.sessionSeq += 1;
+        resetMediaPttState(stream, true);
+        if (typeof showTransientNotice === 'function') showTransientNotice(msg, 3200);
+      };
+      stream.getTracks().forEach((track) => {
+        track.onended = () => {
+          if (seq !== pttState.sessionSeq || !pttState.active || pttState.mode !== 'media') return;
+          if (recorder.state !== 'inactive') {
+            try { recorder.stop(); return; } catch {}
+          }
+          handleMediaFailure('Microphone disconnected');
+        };
+      });
+      recorder.onerror = () => handleMediaFailure('Mic recording error');
       recorder.ondataavailable = (ev) => {
-        if (seq === pttState.sessionSeq && ev.data && ev.data.size > 0) pttState.audioChunks.push(ev.data);
+        if (seq !== pttState.sessionSeq || !ev.data || ev.data.size <= 0) return;
+        if (pttState.audioBytes + ev.data.size > MAX_PTT_AUDIO_BYTES) {
+          if (!pttState.stopRequested) {
+            if (typeof showTransientNotice === 'function') showTransientNotice('Max voice note size (8 MB) reached', 3500);
+            stopPtt(false);
+          }
+          return;
+        }
+        pttState.audioChunks.push(ev.data);
+        pttState.audioBytes += ev.data.size;
       };
       recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        if (seq !== pttState.sessionSeq) return;
+        if (seq !== pttState.sessionSeq) {
+          stream.getTracks().forEach((t) => { t.onended = null; try { t.stop(); } catch {} });
+          return;
+        }
         const chunks = pttState.audioChunks.slice();
         const mime = (recorder.mimeType || preferredMime || 'audio/webm').split(';')[0];
         const wasCancelled = pttState.cancelled;
-        pttState.active = false;
-        pttState.mode = null;
-        pttState.mediaRecorder = null;
-        pttState.mediaStream = null;
-        pttState.audioChunks = [];
-        pttState.toggleMode = false;
-        pttState.stopRequested = false;
-        setPttVisual(false);
+        resetMediaPttState(stream);
         if (wasCancelled || !chunks.length || state.sessionId !== startSid) return;
         const blob = new Blob(chunks, { type: mime });
+        if (blob.size > MAX_PTT_AUDIO_BYTES) return;
         const ext = mime.includes('mp4') ? 'm4a' : (mime.includes('ogg') ? 'ogg' : 'webm');
         const reader = new FileReader();
         reader.onload = () => {
@@ -395,20 +432,16 @@ function startPtt() {
         };
         reader.readAsDataURL(blob);
       };
-      recorder.start();
+      recorder.start(1000);
     } catch (err) {
-      stream.getTracks().forEach((t) => t.stop());
+      stream.getTracks().forEach((t) => { t.onended = null; try { t.stop(); } catch {} });
       if (pttState.mediaStream === stream) pttState.mediaStream = null;
       pttState.mediaRecorder = null;
       throw err;
     }
   }).catch((err) => {
     if (seq !== pttState.sessionSeq) return;
-    pttState.active = false;
-    pttState.mode = null;
-    pttState.toggleMode = false;
-    pttState.stopRequested = false;
-    setPttVisual(false);
+    resetMediaPttState(null, true);
     const pill = $('rs-activity-pill');
     if (pill) {
       pill.textContent = `Mic denied: ${err && err.message ? err.message : 'permission needed'}`;
@@ -452,15 +485,14 @@ function stopPtt(cancel = false) {
       if (pttState.mediaRecorder && pttState.mediaRecorder.state !== 'inactive') {
         try { pttState.mediaRecorder.stop(); } catch {}
       }
-      if (pttState.mediaStream) pttState.mediaStream.getTracks().forEach((t) => t.stop());
-      pttState.mediaStream = null;
-      pttState.mediaRecorder = null;
-      pttState.audioChunks = [];
-      pttState.active = false;
-      pttState.mode = null;
-      pttState.toggleMode = false;
-      pttState.stopRequested = false;
-      setPttVisual(false);
+      resetMediaPttState();
     }
   }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => {
+    stopPtt(true);
+    ttsStop();
+  });
 }

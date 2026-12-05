@@ -153,183 +153,6 @@ function renderWellKnownOrDetail(title, detail, rawObj, uiCard = null) {
   };
 }
 
-const toolMediaBlobCache = new Map();
-
-function normalizePosixPath(p) {
-  const norm = String(p || '').replace(/\\/g, '/');
-  const isAbs = norm.startsWith('/');
-  const stack = [];
-  for (const seg of norm.split('/')) {
-    if (!seg || seg === '.') continue;
-    if (seg === '..') {
-      if (stack.length && stack[stack.length - 1] !== '..') stack.pop();
-      else if (!isAbs) stack.push('..');
-    } else {
-      stack.push(seg);
-    }
-  }
-  return (isAbs ? '/' : '') + stack.join('/');
-}
-
-function mediaMimeFromExt(p) {
-  const name = String(p || '').split('/').pop() || '';
-  const dot = name.lastIndexOf('.');
-  if (dot < 0) return null;
-  const ext = name.slice(dot + 1).toLowerCase();
-  const map = {
-    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
-    gif: 'image/gif', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
-    svg: 'image/svg+xml', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg',
-    m4a: 'audio/mp4', flac: 'audio/flac', mp4: 'video/mp4', webm: 'video/webm',
-    mov: 'video/quicktime', pdf: 'application/pdf',
-  };
-  return map[ext] || null;
-}
-
-function resolveToolMediaTarget(title, kind, detail, sessionCwd) {
-  const binMatch = /showing binary file of type\s+([a-z0-9.+-]+\/[a-z0-9.+-]+)/i.exec(String(detail || ''));
-  const detailMime = binMatch ? binMatch[1].toLowerCase() : null;
-  const titlePath = String(title || '').trim()
-    .replace(/^(?:file|read|view|write|edit|open)\s+/i, '')
-    .replace(/\s*\((?:lines?\s+\d+[^)]*)\)$|:\d+(?:-\d+)?$/i, '')
-    .replace(/^["'`]+|["'`]+$/g, '')
-    .trim();
-  const detailLineMatch = /^\s*(?:path|file|filepath)\s*:\s*(.+?)\s*$/im.exec(String(detail || ''));
-  const detailPath = detailLineMatch ? detailLineMatch[1].replace(/^["'`]+|["'`]+$/g, '').trim() : '';
-
-  let rawPath = '';
-  if (mediaMimeFromExt(titlePath)) rawPath = titlePath;
-  else if (detailPath && mediaMimeFromExt(detailPath)) rawPath = detailPath;
-  else if (detailMime && titlePath && !/\s/.test(titlePath)) rawPath = titlePath;
-  else if (detailMime && detailPath) rawPath = detailPath;
-  else return null;
-
-  const inferred = mediaMimeFromExt(rawPath);
-  const isReadLike = String(kind || '').toLowerCase() === 'read' || /^(?:file|read|view|open)\s+/i.test(String(title || '').trim());
-  const mimeType = (detailMime && (/^(?:image|audio|video)\//.test(detailMime) || detailMime === 'application/pdf'))
-    ? detailMime
-    : (isReadLike && inferred ? inferred : null);
-  if (!mimeType) return null;
-
-  const cleanRaw = rawPath.replace(/\\/g, '/');
-  let fetchCwd = '';
-  let fetchPath = '';
-  let fileName = '';
-  const fallbacks = [];
-  if (cleanRaw.startsWith('/')) {
-    const norm = normalizePosixPath(cleanRaw);
-    const slash = norm.lastIndexOf('/');
-    if (slash < 0 || slash === norm.length - 1) return null;
-    fetchCwd = slash === 0 ? '/' : norm.slice(0, slash);
-    fetchPath = norm.slice(slash + 1);
-    fileName = fetchPath;
-  } else if (cleanRaw.split('/').includes('..')) {
-    const baseCwd = String(sessionCwd || '').trim();
-    if (!baseCwd) return null;
-    const norm = normalizePosixPath(`${baseCwd}/${cleanRaw}`);
-    const slash = norm.lastIndexOf('/');
-    if (slash < 0 || slash === norm.length - 1) return null;
-    fetchCwd = slash === 0 ? '/' : norm.slice(0, slash);
-    fetchPath = norm.slice(slash + 1);
-    fileName = fetchPath;
-    const parentBase = normalizePosixPath(`${baseCwd}/..`);
-    if (parentBase !== baseCwd) {
-      const altNorm = normalizePosixPath(`${parentBase}/${cleanRaw}`);
-      const altSlash = altNorm.lastIndexOf('/');
-      if (altSlash >= 0 && altSlash < altNorm.length - 1) {
-        const altDir = altSlash === 0 ? '/' : altNorm.slice(0, altSlash);
-        const altName = altNorm.slice(altSlash + 1);
-        if (altDir !== fetchCwd || altName !== fetchPath) fallbacks.push([altDir, altName]);
-      }
-    }
-  } else {
-    const baseCwd = String(sessionCwd || '').trim().replace(/\/+$/, '');
-    if (!baseCwd) return null;
-    const rel = normalizePosixPath(cleanRaw).replace(/^\/+/, '');
-    if (!rel || rel === '.' || rel.startsWith('..')) return null;
-    fetchCwd = baseCwd;
-    fetchPath = rel;
-    fileName = rel.split('/').pop() || rel;
-    const cwdBase = baseCwd.split('/').pop() || '';
-    if (cwdBase && rel.startsWith(`${cwdBase}/`)) {
-      const stripped = rel.slice(cwdBase.length + 1);
-      if (stripped) fallbacks.push([baseCwd, stripped]);
-    }
-    const parentIdx = baseCwd.lastIndexOf('/');
-    if (parentIdx > 0) fallbacks.push([baseCwd.slice(0, parentIdx), rel]);
-  }
-  const ext = (fileName.split('.').pop() || '').toUpperCase();
-  const badgeLabel = ext === 'JPEG' ? 'JPG' : (ext.length >= 2 && ext.length <= 5 ? ext : mimeType.split('/')[0].toUpperCase());
-  const isRenderableImage = mimeType.startsWith('image/') && mimeType !== 'image/svg+xml';
-  return { fetchCwd, fetchPath, fileName, mimeType, isRenderableImage, badgeLabel, candidates: [[fetchCwd, fetchPath], ...fallbacks] };
-}
-
-async function loadToolMediaPreview(slotEl, target, fallbackDetail) {
-  const cacheKey = `${target.fetchCwd}/${target.fetchPath}`;
-  const isMediaStream = target.isRenderableImage || target.mimeType.startsWith('audio/') || target.mimeType.startsWith('video/');
-  if (!isMediaStream) {
-    slotEl.innerHTML = `<div class="rs-muted rs-mono">${escapeHtml(target.fileName)} · ${escapeHtml(fallbackDetail || target.mimeType)}</div>`;
-    return;
-  }
-  slotEl.innerHTML = `<div class="rs-muted">Loading ${escapeHtml(target.fileName)}…</div>`;
-  try {
-    let blobUrl = toolMediaBlobCache.get(cacheKey);
-    if (!blobUrl) {
-      let blob = null;
-      for (const [candCwd, candPath] of target.candidates) {
-        const res = await fetch(`/workspace/raw?cwd=${encodeURIComponent(candCwd)}&path=${encodeURIComponent(candPath)}`, {
-          headers: authHeaders(),
-        });
-        if (res.ok) {
-          blob = await res.blob();
-          break;
-        }
-      }
-      if (!blob) throw new Error('Not found');
-      blobUrl = URL.createObjectURL(blob);
-      if (toolMediaBlobCache.size >= 64) {
-        const oldest = toolMediaBlobCache.keys().next().value;
-        const oldUrl = toolMediaBlobCache.get(oldest);
-        if (oldUrl) URL.revokeObjectURL(oldUrl);
-        toolMediaBlobCache.delete(oldest);
-      }
-      toolMediaBlobCache.set(cacheKey, blobUrl);
-    }
-    slotEl.innerHTML = '';
-    if (target.isRenderableImage) {
-      const img = document.createElement('img');
-      img.src = blobUrl;
-      img.alt = target.fileName;
-      img.style.cssText = 'max-width:100%;max-height:320px;border-radius:6px;background:#0b0f17;display:block;cursor:zoom-in;object-fit:contain;';
-      const meta = document.createElement('div');
-      meta.className = 'rs-muted rs-mono';
-      meta.style.cssText = 'font-size:0.74rem;margin-top:0.3rem;display:flex;justify-content:space-between;gap:0.5rem;';
-      meta.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(target.fileName)}</span><span>${escapeHtml(target.badgeLabel)}</span>`;
-      img.onload = () => {
-        const dims = img.naturalWidth && img.naturalHeight ? `${img.naturalWidth}×${img.naturalHeight} · ` : '';
-        meta.lastElementChild.textContent = `${dims}${target.badgeLabel}`;
-      };
-      img.onclick = () => { window.open(blobUrl, '_blank', 'noopener'); };
-      slotEl.appendChild(img);
-      slotEl.appendChild(meta);
-    } else if (target.mimeType.startsWith('audio/')) {
-      const audio = document.createElement('audio');
-      audio.controls = true;
-      audio.src = blobUrl;
-      audio.style.width = '100%';
-      slotEl.appendChild(audio);
-    } else if (target.mimeType.startsWith('video/')) {
-      const video = document.createElement('video');
-      video.controls = true;
-      video.src = blobUrl;
-      video.style.cssText = 'max-width:100%;max-height:320px;border-radius:6px;';
-      slotEl.appendChild(video);
-    }
-  } catch {
-    slotEl.innerHTML = `<div class="rs-muted">Preview unavailable (${escapeHtml(target.mimeType)})</div>`;
-  }
-}
-
 function renderToolDetailHtml(detail) {
   const trimmed = String(detail || '').trim();
   if (trimmed.startsWith('--- ') || trimmed.startsWith('diff --git ')) {
@@ -394,7 +217,7 @@ function extractToolDetail(u) {
   return '';
 }
 
-function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel) {
+function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel, qSuppressed = false) {
   const detailKey = `tool:${item.toolCallId || idx}`;
   const normStatus = String(item.status || 'in_progress').toLowerCase();
   const effectiveDone = normStatus === 'completed' || Boolean(qAnswered);
@@ -419,7 +242,17 @@ function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel) {
     d.appendChild(sum);
   }
   d._rsIsTopLevel = Boolean(isTopLevel);
+  const ensureToggleBound = () => {
+    if (!d._rsToggleBound) {
+      d._rsToggleBound = true;
+      bindDetailsToggle(d, detailKey, isTopLevel, () => {
+        if (typeof d._rsMediaLoader === 'function') d._rsMediaLoader();
+      });
+    }
+  };
   if (mediaTarget) {
+    const staleBody = d.querySelector(':scope > .rs-tool-body');
+    if (staleBody) staleBody.remove();
     const badgeHtml = `<span class="rs-mono" style="font-size:0.72rem;color:var(--rs-accent);">${escapeHtml(mediaTarget.badgeLabel)}</span>`;
     sum.title = item.title || '';
     sum.innerHTML = `${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(`File ${mediaTarget.fileName}`)}</span>${statusPill}${badgeHtml}`;
@@ -431,12 +264,23 @@ function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel) {
       slot.innerHTML = '<span class="rs-muted">Expand to load preview…</span>';
       d.appendChild(slot);
     }
-    if (!d._rsToggleBound) {
-      d._rsToggleBound = true;
-      bindDetailsToggle(d, detailKey, isTopLevel, () => loadToolMediaPreview(slot, mediaTarget, item.detail || ''));
+    const targetKey = `${mediaTarget.fetchCwd}/${mediaTarget.fetchPath}`;
+    d._rsMediaLoader = () => {
+      if (d._rsLoadedMediaKey === targetKey) return;
+      d._rsLoadedMediaKey = targetKey;
+      loadToolMediaPreview(slot, mediaTarget, item.detail || '');
+    };
+    const wasBound = Boolean(d._rsToggleBound);
+    ensureToggleBound();
+    if (wasBound && d.open && d._rsLoadedMediaKey !== targetKey) {
+      d._rsMediaLoader();
     }
     return;
   }
+  const staleSlot = d.querySelector(':scope > .rs-tool-media-slot');
+  if (staleSlot) staleSlot.remove();
+  delete d._rsMediaLoader;
+  delete d._rsLoadedMediaKey;
   let bodyWrap = d.querySelector(':scope > .rs-tool-body');
   if (!bodyWrap) {
     bodyWrap = document.createElement('div');
@@ -444,7 +288,9 @@ function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel) {
     d.appendChild(bodyWrap);
   }
   if (qList) {
-    const badgeHtml = '<span class="rs-mono" style="font-size:0.72rem;color:#4ade80;">Answered</span>';
+    const badgeHtml = qAnswered
+      ? '<span class="rs-mono" style="font-size:0.72rem;color:#4ade80;">Answered</span>'
+      : (qSuppressed ? '<span class="rs-mono" style="font-size:0.72rem;color:var(--rs-accent);">Waiting</span>' : '');
     const summaryTitle = qList[0].question || item.title;
     sum.title = summaryTitle || '';
     sum.innerHTML = `${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(summaryTitle)}</span>${badgeHtml}`;
@@ -459,8 +305,5 @@ function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel) {
       bodyWrap.innerHTML = bodyHtml;
     }
   }
-  if (!d._rsToggleBound) {
-    d._rsToggleBound = true;
-    bindDetailsToggle(d, detailKey, isTopLevel);
-  }
+  ensureToggleBound();
 }

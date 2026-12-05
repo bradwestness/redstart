@@ -4,8 +4,9 @@ function viewerIconBtn(id, icon, title, extraClass = 'outline secondary') {
 
 function revokeViewerBlobUrls(container) {
   if (!container) return;
-  container.querySelectorAll('img[data-blob-url]').forEach((img) => {
-    const u = img.dataset.blobUrl;
+  container.querySelectorAll('img').forEach((img) => {
+    img._rsBlobSeq = (img._rsBlobSeq || 0) + 1;
+    const u = img.dataset && img.dataset.blobUrl;
     if (u) {
       try { URL.revokeObjectURL(u); } catch {}
       delete img.dataset.blobUrl;

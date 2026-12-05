@@ -69,12 +69,13 @@ function parseElicitationSchemaFields(schema) {
 }
 
 function trackPendingElicitation(sid, item) {
-  if (!sid || !state.pendingElicitations) return;
+  if (!sid || !state.pendingElicitations) return item;
   const list = state.pendingElicitations.get(sid) || [];
-  if (!list.some((e) => e.requestId === item.requestId)) {
-    list.push(item);
-    state.pendingElicitations.set(sid, list);
-  }
+  const existing = list.find((e) => !e.resolved && e.requestId === item.requestId);
+  if (existing) return existing;
+  list.push(item);
+  state.pendingElicitations.set(sid, list);
+  return item;
 }
 
 function removePendingElicitation(sid, predicate) {
@@ -90,7 +91,7 @@ function attachPendingElicitations(items, sessionId) {
   const pending = sessionId && state.pendingElicitations && state.pendingElicitations.get(sessionId);
   if (Array.isArray(pending) && pending.length) {
     for (const e of pending) {
-      if (!e.resolved && !items.some((i) => i.type === 'elicitation' && i.requestId === e.requestId)) {
+      if (!e.resolved && !items.some((i) => i.type === 'elicitation' && !i.resolved && i.requestId === e.requestId)) {
         items.push(e);
       }
     }
@@ -126,52 +127,53 @@ function handleElicitationMessage(msg) {
     const item = parseElicitationRequestFrame(msg, state.sessionId);
     if (!item) return true;
     const sid = item.sessionId;
-    if (sid) {
-      trackPendingElicitation(sid, item);
-      setSessionActiveTurn(sid, 'Waiting for input…', state.activeAgentId);
+    if (sid && typeof unmarkInteractiveResolved === 'function') {
+      unmarkInteractiveResolved(sid, 'e', item.requestId);
+      if (item.elicitationId) unmarkInteractiveResolved(sid, 'eid', item.elicitationId);
     }
+    const tracked = sid ? trackPendingElicitation(sid, item) : item;
+    if (sid) setSessionActiveTurn(sid, 'Waiting for input…', state.activeAgentId);
     const title = typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(sid) : '';
     const heading = title ? `Input needed · ${title}` : 'Redstart · Input requested';
-    notifyBrowserAttention(heading, item.message, sid, { kind: 'attention' });
+    notifyBrowserAttention(heading, tracked.message, sid, { kind: 'attention' });
     if (!sid || sid === state.sessionId) {
+      state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
       const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
-      if (!targetItems.some((i) => i.type === 'elicitation' && i.requestId === item.requestId)) {
-        targetItems.push(item);
-      }
+      if (!targetItems.some((i) => i.type === 'elicitation' && !i.resolved && i.requestId === tracked.requestId)) targetItems.push(tracked);
       if (!state.isReplaying) setLiveActivity('Waiting for input…');
       if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
       scheduleRenderTimeline();
     } else {
       const bgCache = state.sessionCache.get(sid);
-      if (bgCache && !bgCache.items.some((i) => i.type === 'elicitation' && i.requestId === item.requestId)) {
-        bgCache.items.push(item);
-      }
+      if (bgCache && !bgCache.items.some((i) => i.type === 'elicitation' && !i.resolved && i.requestId === tracked.requestId)) bgCache.items.push(tracked);
     }
     return true;
   }
   if (msg.method === 'elicitation/complete' && msg.params && msg.params.elicitationId) {
     const targetId = msg.params.elicitationId;
     const sid = msg.params.sessionId || state.sessionId;
-    const markList = (list) => {
-      if (!Array.isArray(list)) return false;
-      let changed = false;
-      for (const it of list) {
-        if (it.type === 'elicitation' && it.elicitationId === targetId && !it.resolved) {
-          it.resolved = 'Completed';
-          changed = true;
+    if (sid) {
+      if (typeof markInteractiveResolved === 'function') {
+        markInteractiveResolved(sid, 'eid', targetId);
+        for (const e of (state.pendingElicitations?.get(sid) || [])) {
+          if (e && e.elicitationId === targetId) markInteractiveResolved(sid, 'e', e.requestId);
         }
       }
-      return changed;
-    };
-    if (sid) {
       removePendingElicitation(sid, (e) => e.elicitationId === targetId);
       if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid);
     }
-    const changed = markList(state.items) || (state.isReplaying && markList(state.replayBuffer));
-    if (sid && sid !== state.sessionId) {
-      const bg = state.sessionCache.get(sid);
-      if (bg) markList(bg.items);
-    }
+    if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+    const changed = typeof markInteractiveItemsResolvedForSession === 'function'
+      ? markInteractiveItemsResolvedForSession(
+        sid,
+        (it) => it.type === 'elicitation' && it.elicitationId === targetId,
+        'Completed',
+        (it) => { if (sid && typeof markInteractiveResolved === 'function') markInteractiveResolved(sid, 'e', it.requestId); },
+      )
+      : false;
+    if (typeof resumeWaitingActivityIfIdle === 'function') resumeWaitingActivityIfIdle(sid);
+    if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+    if (typeof syncTabStatus === 'function') syncTabStatus();
     if (changed) scheduleRenderTimeline();
     return true;
   }
@@ -179,8 +181,11 @@ function handleElicitationMessage(msg) {
 }
 
 function respondElicitation(item, action, content = null) {
-  if (!item || item.resolved) return;
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  if (!item || item.resolved) return false;
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    if (typeof showTransientNotice === 'function') showTransientNotice('Disconnected — reconnect before responding.', 4000);
+    return false;
+  }
   const result = { action };
   if (action === 'accept' && content && typeof content === 'object') {
     result.content = content;
@@ -189,13 +194,22 @@ function respondElicitation(item, action, content = null) {
   item.resolved = action === 'accept' ? 'Submitted' : (action === 'decline' ? 'Declined' : 'Cancelled');
   const sid = item.sessionId || state.sessionId;
   if (sid) {
+    if (typeof markInteractiveResolved === 'function') {
+      markInteractiveResolved(sid, 'e', item.requestId);
+      if (item.elicitationId) markInteractiveResolved(sid, 'eid', item.elicitationId);
+    }
     removePendingElicitation(sid, (e) => e.requestId === item.requestId);
     if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid);
   }
+  if (typeof markInteractiveItemsResolvedForSession === 'function') {
+    markInteractiveItemsResolvedForSession(sid, (it) => it.type === 'elicitation' && it.requestId === item.requestId, item.resolved);
+  }
+  if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
   setLiveActivity(action === 'accept' ? 'Working…' : (state.isGenerating ? 'Working…' : null));
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   if (typeof syncTabStatus === 'function') syncTabStatus();
   renderTimeline();
+  return true;
 }
 
 function buildElicitationCardNode(item, idx) {
@@ -389,14 +403,18 @@ function applyPushQueueUpdate(sid, items) {
   if (state.queueFetchSeq) {
     state.queueFetchSeq.set(sid, (state.queueFetchSeq.get(sid) || 0) + 1);
   }
-  state.promptQueues.set(sid, items.map((r) => ({
+  const serverItems = items.map((r) => ({
     id: r.id,
     text: r.text || '',
     displayLabel: r.displayLabel || r.display_label || r.text || '',
     attachmentCount: Number(r.attachmentCount ?? r.attachment_count ?? 0),
     images: [],
     files: [],
-  })));
+  }));
+  const merged = typeof mergeServerQueueWithLocalPending === 'function'
+    ? mergeServerQueueWithLocalPending(sid, serverItems)
+    : serverItems;
+  state.promptQueues.set(sid, merged);
   if (state.sessionId === sid && typeof renderPromptQueue === 'function') {
     renderPromptQueue();
   }
@@ -464,7 +482,7 @@ async function compactCurrentSession() {
     await rpcCall('session/compact', { sessionId: sid });
   } catch (err) {
     const msg = String((err && err.message) || 'Compaction failed');
-    if (msg !== 'Connection switched' && msg !== 'Disconnected' && state.sessionId === sid) {
+    if (msg !== 'Connection switched' && msg !== 'Disconnected' && msg !== 'Reconnecting' && state.sessionId === sid) {
       state.items.push({ type: 'agent', thought: '', body: `Error compacting context: ${msg}` });
       scheduleRenderTimeline();
     }

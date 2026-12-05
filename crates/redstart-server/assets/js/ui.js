@@ -66,7 +66,10 @@ const openPairDialog = () => {
 if ($('rs-side-pair-btn')) $('rs-side-pair-btn').onclick = openPairDialog;
 $('rs-pair-close').onclick = () => pairDialog.close();
 $('rs-pair-done').onclick = () => pairDialog.close();
-pairDialog.addEventListener('close', markPairSeen);
+pairDialog.addEventListener('close', () => {
+  markPairSeen();
+  if (typeof revokeAuthImageBlob === 'function') revokeAuthImageBlob($('rs-pair-qr-img'));
+});
 const aboutDialog = $('rs-about-dialog');
 const openAboutDialog = () => {
   shell.classList.remove('show-mobile-sidebar');
@@ -96,6 +99,9 @@ const viewerDialog = $('rs-viewer-dialog');
 $('rs-viewer-close').onclick = closeViewerDialog;
 viewerDialog.addEventListener('click', (ev) => {
   if (ev.target === viewerDialog) closeViewerDialog();
+});
+viewerDialog.addEventListener('close', () => {
+  revokeViewerBlobUrls($('rs-viewer-body'));
 });
 try {
   if (!localStorage.getItem('rs_pair_onboarded') && urlParams.get('nopair') !== '1') {

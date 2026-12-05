@@ -289,11 +289,10 @@ function renderMarkdown(md) {
       lines[i].trim() &&
       !lines[i].trim().startsWith('```') &&
       !lines[i].trim().startsWith('~~~') &&
-      !lines[i].trim().startsWith('$$') &&
+      !(typeof renderSvgCardHtml === 'function' && lines[i].trim().startsWith('$$')) &&
       !lines[i].trim().startsWith('>') &&
       !/^#{1,6}\s+/.test(lines[i].trim()) &&
-      !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !(typeof parseListLine === 'function' && parseListLine(lines[i])) &&
       !/^(?:[-*_]\s*){3,}$/.test(lines[i].trim()) &&
       !(lines[i].includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]))
     ) {
@@ -302,6 +301,9 @@ function renderMarkdown(md) {
     }
     if (para.length) {
       html += `<p>${para.join('<br>')}</p>`;
+    } else {
+      html += `<p>${renderInlineMd(lines[i])}</p>`;
+      i++;
     }
   }
   return html;
@@ -471,17 +473,18 @@ function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlock
     if (cur && cur.classList.contains('rs-svg-card') && nextEl.classList.contains('rs-svg-card') && typeof patchSvgCardInPlace === 'function') {
       if (patchSvgCardInPlace(cur, nextEl)) return;
     }
-    if (cur && cur.classList.contains('rs-code-card') && nextEl.classList.contains('rs-code-card')) {
+    if (cur && cur.classList.contains('rs-code-card') && nextEl.classList.contains('rs-code-card')
+      && !cur.classList.contains('rs-svg-card') && !nextEl.classList.contains('rs-svg-card')) {
       if (patchCodeCardInPlace(cur, nextEl)) return;
     }
     nextEl._rsPlainHtml = nextEl.innerHTML;
     nextEl._rsHtml = nextHtml;
-    wireCopyCodeButtons(nextEl);
     if (shouldAnimate && (i >= prevCount || (prevCount === 0 && isStreaming))) {
       markStreamBlockIn(nextEl);
     }
     if (cur) cur.replaceWith(nextEl);
     else body.appendChild(nextEl);
+    wireCopyCodeButtons(nextEl);
   });
   while (body.children.length > nextChildren.length) {
     body.lastElementChild.remove();

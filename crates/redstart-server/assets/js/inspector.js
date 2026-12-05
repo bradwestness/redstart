@@ -1,6 +1,19 @@
 const RAIL_COLORS = ['#f05a28', '#38bdf8', '#4ade80', '#c084fc', '#fbbf24', '#f472b6', '#2dd4bf', '#a3e635'];
 
 let inspectorDelegated = false;
+const inspectorPanelSeq = { changes: 0, history: 0 };
+let wsFilesSeq = 0;
+let wsFileSearchSeq = 0;
+let lastInspectorCwd = null;
+
+function abortActiveInspectorPanelXhr(panel) {
+  if (!panel) return;
+  if (window.htmx) window.htmx.trigger(panel, 'htmx:abort');
+  const internal = panel['htmx-internal-data'];
+  if (internal && internal.xhr && internal.xhr.readyState !== 4) {
+    try { internal.xhr.abort(); } catch {}
+  }
+}
 
 function ensureInspectorPanels() {
   const body = $('rs-inspector-body');
@@ -18,7 +31,7 @@ function ensureInspectorPanels() {
       p.dataset.panel = tab;
       body.appendChild(p);
     }
-    if (tab === 'host') p.setAttribute('hx-sync', 'this:replace');
+    if (tab === 'changes' || tab === 'history' || tab === 'host') p.setAttribute('hx-sync', 'this:replace');
     p.hidden = tab !== state.inspectorTab;
     panels[tab] = p;
   }
@@ -45,9 +58,28 @@ function ensureInspectorPanels() {
         previewCommit(commitRow.dataset.commitHash);
       }
     });
+    const panelTabForTarget = (target) => {
+      if (!target) return null;
+      if (target.id === 'rs-inspector-panel-changes') return 'changes';
+      if (target.id === 'rs-inspector-panel-history') return 'history';
+      return null;
+    };
+    body.addEventListener('htmx:beforeRequest', (ev) => {
+      const tab = panelTabForTarget(ev.detail && ev.detail.target);
+      if (tab && ev.detail.xhr) ev.detail.xhr._rsPanelSeq = inspectorPanelSeq[tab];
+    });
+    body.addEventListener('htmx:beforeSwap', (ev) => {
+      const tab = panelTabForTarget(ev.detail && ev.detail.target);
+      if (tab && ev.detail.xhr && ev.detail.xhr._rsPanelSeq !== inspectorPanelSeq[tab]) {
+        ev.detail.shouldSwap = false;
+        ev.preventDefault();
+      }
+    });
     body.addEventListener('htmx:afterSwap', (ev) => {
       if (ev.detail && ev.detail.target && ev.detail.target.id === 'rs-inspector-panel-changes') {
-        syncGitStatusFromChangesDom(ev.detail.target);
+        if (!ev.detail.xhr || ev.detail.xhr._rsPanelSeq === inspectorPanelSeq.changes) {
+          syncGitStatusFromChangesDom(ev.detail.target);
+        }
       }
     });
     bindHostPanelEvents(body);
@@ -95,6 +127,11 @@ function loadHtmxPanel(tab, force = false) {
     url = `${basePrefix}/partials/git-history?cwd=${cwdParam}${pathParam}`;
   }
   if (!url) return;
+  panel.setAttribute('hx-sync', 'this:replace');
+  if (tab === 'changes' || tab === 'history') {
+    inspectorPanelSeq[tab] += 1;
+    abortActiveInspectorPanelXhr(panel);
+  }
   state.inspectorPanelSigs[tab] = `${tab}:${state.cwd}:${tab === 'history' ? (state.historyPath || '') : ''}`;
   const req = window.htmx.ajax('GET', url, { source: panel, target: panel, swap: 'innerHTML' });
   if (req && typeof req.catch === 'function') req.catch(() => {});
@@ -164,9 +201,15 @@ function updateTopbarCwd() {
 }
 
 async function refreshInspector() {
+  if (lastInspectorCwd !== null && lastInspectorCwd !== state.cwd) {
+    state.historyPath = null;
+  }
+  lastInspectorCwd = state.cwd;
   updateTopbarCwd();
   ensureInspectorPanels();
-  const cwdParam = encodeURIComponent(state.cwd);
+  const reqCwd = state.cwd;
+  const reqSeq = ++wsFilesSeq;
+  const cwdParam = encodeURIComponent(reqCwd);
   // Always refresh git-changes via HTMX so #rs-branch-pill stays synced out-of-band.
   loadHtmxPanel('changes');
   if (state.inspectorTab === 'history' || state.inspectorTab === 'host') {
@@ -178,8 +221,9 @@ async function refreshInspector() {
   }
   try {
     const files = await apiGet(`/workspace/files?cwd=${cwdParam}`).catch(() => ({ files: [] }));
-    if (state.wsFilesCwd !== state.cwd) {
-      state.wsFilesCwd = state.cwd;
+    if (reqSeq !== wsFilesSeq || state.cwd !== reqCwd) return;
+    if (state.wsFilesCwd !== reqCwd) {
+      state.wsFilesCwd = reqCwd;
       state.wsExpandedDirs = new Set();
     }
     state.wsFiles = (files && files.files) || [];
@@ -369,14 +413,19 @@ function renderFilesPanel(body) {
 
   searchInp.oninput = (ev) => {
     state.wsFileQuery = ev.target.value;
-    const q = state.wsFileQuery.trim().toLowerCase();
+    const reqQuery = state.wsFileQuery.trim();
+    const reqCwd = state.cwd;
+    const q = reqQuery.toLowerCase();
     renderTree(q ? state.wsFiles.filter((f) => f.toLowerCase().includes(q)) : state.wsFiles);
     clearTimeout(state.wsFileSearchTimer);
+    const reqSeq = ++wsFileSearchSeq;
     state.wsFileSearchTimer = setTimeout(async () => {
-      if (!listWrap.isConnected) return;
+      if (!listWrap.isConnected || reqSeq !== wsFileSearchSeq || state.cwd !== reqCwd || state.wsFileQuery.trim() !== reqQuery) return;
       try {
-        const res = await apiGet(`/workspace/files?cwd=${encodeURIComponent(state.cwd)}${q ? `&q=${encodeURIComponent(state.wsFileQuery.trim())}` : ''}`);
-        if (listWrap.isConnected && res && Array.isArray(res.files)) renderTree(res.files);
+        const res = await apiGet(`/workspace/files?cwd=${encodeURIComponent(reqCwd)}${q ? `&q=${encodeURIComponent(reqQuery)}` : ''}`);
+        if (listWrap.isConnected && reqSeq === wsFileSearchSeq && state.cwd === reqCwd && state.wsFileQuery.trim() === reqQuery && res && Array.isArray(res.files)) {
+          renderTree(res.files);
+        }
       } catch {}
     }, 160);
   };

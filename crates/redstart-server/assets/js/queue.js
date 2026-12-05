@@ -33,6 +33,14 @@ function buildQueueBlocks(entry) {
   return { blocks, combinedText, attachCount };
 }
 
+let optimisticQueueSeq = 0;
+
+function mergeServerQueueWithLocalPending(sid, serverItems) {
+  const existing = (sid && state.promptQueues && state.promptQueues.get(sid)) || [];
+  const pendingLocal = existing.filter((it) => it && String(it.id).startsWith('pending-') && !it._cancelled && !it._persisted);
+  return serverItems.concat(pendingLocal);
+}
+
 async function fetchSessionQueue(sid) {
   if (!sid) return;
   const seq = (state.queueFetchSeq.get(sid) || 0) + 1;
@@ -41,14 +49,15 @@ async function fetchSessionQueue(sid) {
     const rows = await apiGet(`/api/queue?session_id=${encodeURIComponent(sid)}`);
     if (state.queueFetchSeq.get(sid) !== seq) return;
     if (Array.isArray(rows)) {
-      state.promptQueues.set(sid, rows.map((r) => ({
+      const serverItems = rows.map((r) => ({
         id: r.id,
         text: r.text || '',
         displayLabel: r.display_label || r.text || '',
         attachmentCount: Number(r.attachment_count || 0),
         images: [],
         files: [],
-      })));
+      }));
+      state.promptQueues.set(sid, mergeServerQueueWithLocalPending(sid, serverItems));
       if (state.sessionId === sid) renderPromptQueue();
     }
   } catch {}
@@ -59,7 +68,7 @@ async function enqueuePrompt(sid, entry) {
   const { blocks, combinedText, attachCount } = buildQueueBlocks(entry);
   const displayLabel = (entry.text || '').replace(/\s+/g, ' ').trim()
     || (attachCount === 1 ? '[1 attachment]' : `[${attachCount} attachments]`);
-  const optimisticId = `pending-${Date.now()}`;
+  const optimisticId = `pending-${Date.now()}-${++optimisticQueueSeq}`;
   const q = getSessionQueue(sid);
   const optimisticItem = {
     id: optimisticId,
@@ -70,6 +79,7 @@ async function enqueuePrompt(sid, entry) {
     files: (entry.files || []).slice(),
     _enqueueing: true,
     _cancelled: false,
+    _persisted: false,
   };
   q.push(optimisticItem);
   renderPromptQueue();
@@ -84,13 +94,17 @@ async function enqueuePrompt(sid, entry) {
       attachment_count: attachCount,
     });
     optimisticItem._enqueueing = false;
+    optimisticItem._persisted = true;
+    const curQ = getSessionQueue(sid);
+    const optIdx = curQ.indexOf(optimisticItem);
+    if (optIdx >= 0) curQ.splice(optIdx, 1);
     if (optimisticItem._cancelled && created && created.id) {
-      fetch(withToken(`${basePrefix}/api/queue/${encodeURIComponent(created.id)}`), {
+      await fetch(`${basePrefix}/api/queue/${encodeURIComponent(created.id)}`, {
         method: 'DELETE',
         headers: authHeaders(),
       }).catch(() => {});
     } else if (optimisticItem._sendNowRequested && created && created.id) {
-      apiPost(`/api/queue/${encodeURIComponent(created.id)}/send-now`, {}).catch(() => {});
+      await apiPost(`/api/queue/${encodeURIComponent(created.id)}/send-now`, {}).catch(() => {});
     }
     await fetchSessionQueue(sid);
   } catch {
@@ -109,7 +123,7 @@ async function removeQueuedPrompt(sid, id) {
   renderPromptQueue();
   if (!String(id).startsWith('pending-')) {
     try {
-      await fetch(withToken(`${basePrefix}/api/queue/${encodeURIComponent(id)}`), {
+      await fetch(`${basePrefix}/api/queue/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: authHeaders(),
       });
@@ -122,13 +136,19 @@ async function editQueuedPrompt(sid, id) {
   const idx = q.findIndex((item) => item.id === id);
   if (idx < 0) return;
   const [item] = q.splice(idx, 1);
+  item._cancelled = true;
   renderPromptQueue();
   if (!String(id).startsWith('pending-')) {
     try {
-      await fetch(withToken(`${basePrefix}/api/queue/${encodeURIComponent(id)}`), {
+      const res = await fetch(`${basePrefix}/api/queue/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: authHeaders(),
       });
+      if (res && res.status === 404) {
+        fetchSessionQueue(sid);
+        if (typeof syncActiveTurns === 'function') syncActiveTurns();
+        return;
+      }
     } catch {}
   }
   if (state.sessionId !== sid) {

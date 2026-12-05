@@ -53,7 +53,16 @@ $('rs-composer-form').onsubmit = async (e) => {
   await dispatchPrompt({ text, images, files, interrupt: Boolean(activeTurn) });
 };
 
-function restoreFailedComposerDraft(rawText, images, files) {
+function restoreFailedComposerDraft(rawText, images, files, targetSid = null) {
+  if (targetSid && state.sessionId !== targetSid) {
+    const prev = state.drafts.get(targetSid) || { text: '', images: [], files: [] };
+    state.drafts.set(targetSid, {
+      text: prev.text && prev.text.trim() ? prev.text : (rawText || ''),
+      images: prev.images && prev.images.length ? prev.images : images.slice(),
+      files: prev.files && prev.files.length ? prev.files : files.slice(),
+    });
+    return;
+  }
   const input = $('rs-prompt-input');
   if (input && !input.value.trim() && rawText) input.value = rawText;
   if (!state.pendingImages.length && images.length) state.pendingImages = images.slice();
@@ -61,13 +70,42 @@ function restoreFailedComposerDraft(rawText, images, files) {
   renderPendingAttachments();
 }
 
+const TRANSIENT_BUSY_RE = /being cancell?ed|wait for it to finish|already running|in progress|session is busy|active turn|concurrent/i;
+
+function removeOptimisticPromptItem(sid, item, token) {
+  const drop = (list) => {
+    if (!Array.isArray(list)) return false;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i] === item || (token != null && list[i] && list[i]._dispatchToken === token)) {
+        list.splice(i, 1);
+        return true;
+      }
+    }
+    return false;
+  };
+  let removedCur = false;
+  if (state.sessionId === sid) {
+    removedCur = drop(state.items);
+    if (state.isReplaying) drop(state.replayBuffer);
+  }
+  const cached = sid && state.sessionCache && state.sessionCache.get(sid);
+  if (cached) drop(cached.items);
+  if (removedCur) renderTimeline();
+}
+
 async function dispatchPrompt({ text, images = [], files = [], interrupt = false }) {
+  const originSid = state.sessionId;
   const ready = await ensureSessionConnectedForSend();
-  if (!ready || !state.sessionId) {
-    restoreFailedComposerDraft(text, images, files);
+  if (!ready || !state.sessionId || (originSid && state.sessionId !== originSid)) {
+    restoreFailedComposerDraft(text, images, files, originSid);
     return;
   }
-  const useSteerExt = Boolean(interrupt && (state.isGenerating || state.activeTurns.has(state.sessionId)));
+  const isBusyNow = state.isGenerating || state.activeTurns.has(state.sessionId);
+  if (isBusyNow && !interrupt && prefs.busySendMode !== 'interrupt') {
+    enqueuePrompt(state.sessionId, { text, images, files });
+    return;
+  }
+  const useSteerExt = Boolean(isBusyNow && (interrupt || prefs.busySendMode === 'interrupt'));
   const blocks = images.map((img) => ({ type: 'image', mimeType: img.mimeType, data: img.data }));
   const fileLabels = [];
   const uploadedNotes = [];
@@ -101,36 +139,21 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   const displayText = text
     ? (fileLabels.length ? `${text}\n[Attached: ${fileLabels.join(', ')}]` : text)
     : displayFallback;
-  const pendingImagesSnapshot = images.slice();
-  const pendingFilesSnapshot = files.slice();
-  const optimisticUserItem = { type: 'user', body: displayText, _steered: useSteerExt };
+  const dispatchToken = ++state.promptDispatchSeq;
+  const promptSessionId = state.sessionId;
+  const promptCwd = state.cwd;
+  const savedPendingImages = images.slice();
+  const savedPendingFiles = files.slice();
+  const optimisticUserItem = { type: 'user', body: displayText, _steered: useSteerExt, _dispatchToken: dispatchToken };
   state.planSteps = [];
   state.planVisibleOverride = null;
   renderPlanBar();
-  state.items.push(optimisticUserItem);
+  const optimisticTarget = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
+  optimisticTarget.push(optimisticUserItem);
   state.isPinnedToBottom = true;
   state.autoScrollingUntil = Date.now() + 250;
   state.unseenUpdates = 0;
   updateJumpLatestBtn();
-  const isTransientPromptBusyError = (rawMsg) => {
-    const low = String(rawMsg || '').toLowerCase();
-    return low.includes('being cancelled')
-      || low.includes('being canceled')
-      || low.includes('wait for it to finish')
-      || low.includes('already running')
-      || low.includes('prompt in progress')
-      || low.includes('in progress')
-      || low.includes('session is busy')
-      || low.includes('active turn')
-      || low.includes('concurrent');
-  };
-  const promptSessionId = state.sessionId;
-  const promptCwd = state.cwd;
-  const ws = state.ws;
-  const dispatchToken = ++state.promptDispatchSeq;
-  const rawUserText = text;
-  const savedPendingImages = pendingImagesSnapshot;
-  const savedPendingFiles = pendingFilesSnapshot;
   upsertLocalSession(promptSessionId, { cwd: promptCwd }, true);
   state.localPromptSessions.set(promptSessionId, dispatchToken);
   if (typeof markSessionActiveStart === 'function') markSessionActiveStart(promptSessionId);
@@ -139,6 +162,7 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   renderTimeline();
   saveSessionCache();
   let switchedAway = false;
+  let transientBusy = false;
   try {
     if (prefs.browserNotifications && 'Notification' in window && Notification.permission === 'default') {
       Notification.requestPermission().then(() => {
@@ -154,12 +178,8 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
       switchedAway = true;
       // For queued/v1-steered prompts, remove the optimistic bubble if queued_dispatched hasn't
       // replaced it yet so the canonical chronological bubble appears once without duplication.
-      if (promptRes.stopReason === 'queued' && state.sessionId === promptSessionId) {
-        const optIdx = state.items.lastIndexOf(optimisticUserItem);
-        if (optIdx >= 0) {
-          state.items.splice(optIdx, 1);
-          renderTimeline();
-        }
+      if (promptRes.stopReason === 'queued') {
+        removeOptimisticPromptItem(promptSessionId, optimisticUserItem, dispatchToken);
       }
       if (promptRes.stopReason === 'steered' && state.sessionId === promptSessionId) {
         setSessionActiveTurn(promptSessionId, 'Steering…', state.activeAgentId);
@@ -175,22 +195,13 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
     }
   } catch (err) {
     const msg = String((err && err.message) || '');
-    if (msg === 'Connection switched' || msg === 'Disconnected') {
+    if (msg === 'Connection switched' || msg === 'Disconnected' || msg === 'Reconnecting') {
       switchedAway = true;
-    } else if (isTransientPromptBusyError(msg)) {
-      if (state.sessionId === promptSessionId && state.localPromptSessions.get(promptSessionId) === dispatchToken) {
-        const optIdx = state.items.lastIndexOf(optimisticUserItem);
-        if (optIdx >= 0) {
-          state.items.splice(optIdx, 1);
-          renderTimeline();
-        }
-        restoreFailedComposerDraft(rawUserText, savedPendingImages, savedPendingFiles);
-        const pill = $('rs-activity-pill');
-        if (pill) {
-          pill.textContent = 'Previous turn is still wrapping up — try sending again in a moment.';
-          pill.hidden = false;
-          setTimeout(() => { if (!state.isGenerating) pill.hidden = true; }, 4500);
-        }
+    } else if (TRANSIENT_BUSY_RE.test(msg)) {
+      transientBusy = true;
+      if (state.localPromptSessions.get(promptSessionId) === dispatchToken) {
+        removeOptimisticPromptItem(promptSessionId, optimisticUserItem, dispatchToken);
+        restoreFailedComposerDraft(text, savedPendingImages, savedPendingFiles, promptSessionId);
       }
     } else if (state.sessionId === promptSessionId && state.localPromptSessions.get(promptSessionId) === dispatchToken) {
       state.items.push({ type: 'agent', thought: '', body: `Error: ${msg}` });
@@ -199,18 +210,27 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   } finally {
     const isLatestDispatch = state.localPromptSessions.get(promptSessionId) === dispatchToken;
     if (isLatestDispatch) {
-      if (!switchedAway) {
-        clearSessionActiveTurn(promptSessionId, dispatchToken);
-      } else {
+      if (transientBusy) {
         state.localPromptSessions.delete(promptSessionId);
+        if (state.sessionId === promptSessionId) {
+          setLiveActivity(null);
+          showTransientNotice('Previous turn is still wrapping up — try sending again in a moment.', 4500);
+        }
         syncActiveTurns();
-      }
-      if (state.sessionId === promptSessionId) {
-        ttsFlush();
-        if (!switchedAway) {
+      } else if (!switchedAway) {
+        if (typeof cancelPendingInteractiveForSession === 'function') {
+          cancelPendingInteractiveForSession(promptSessionId);
+        }
+        clearSessionActiveTurn(promptSessionId, dispatchToken);
+        if (state.sessionId === promptSessionId) {
+          ttsFlush();
           setLiveActivity(null);
           drainPromptQueue(promptSessionId);
         }
+      } else {
+        state.localPromptSessions.delete(promptSessionId);
+        if (state.sessionId === promptSessionId) ttsFlush();
+        syncActiveTurns();
       }
     }
     refreshSessions();
@@ -284,9 +304,10 @@ promptInputEl.addEventListener('beforeinput', (e) => {
 $('rs-stop-btn').onclick = () => {
   ttsStop();
   if (pttState.active) stopPtt(true);
-  if (state.ws && state.sessionId) {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN && state.sessionId) {
     const sid = state.sessionId;
     state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: sid } }));
+    if (typeof cancelPendingInteractiveForSession === 'function') cancelPendingInteractiveForSession(sid);
     if (typeof clearSessionActiveTurn === 'function') clearSessionActiveTurn(sid);
     setLiveActivity(null);
   }
@@ -302,21 +323,21 @@ function renderPendingAttachments() {
   }
   row.hidden = false;
   row.style.cssText = 'display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center;';
-  state.pendingImages.forEach((img, idx) => {
-    const chip = document.createElement('div');
-    chip.style.cssText = 'display:inline-flex;align-items:center;gap:0.4rem;padding:0.2rem 0.45rem 0.2rem 0.25rem;border:1px solid var(--rs-border);border-radius:0.5rem;background:rgba(148,163,184,0.1);font-size:0.76rem;';
-    chip.innerHTML = `<img src="data:${escapeHtml(img.mimeType)};base64,${img.data}" alt="" style="width:24px;height:24px;object-fit:cover;border-radius:0.3rem;"><span class="rs-mono" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(img.name)}</span>`;
+  const makeRemoveBtn = (onRemove) => {
     const rm = document.createElement('button');
     rm.type = 'button';
     rm.className = 'rs-mini-icon-btn';
     rm.title = 'Remove attachment';
     rm.setAttribute('aria-label', 'Remove attachment');
     rm.innerHTML = lucideSvg('x', 13);
-    rm.onclick = () => {
-      state.pendingImages.splice(idx, 1);
-      renderPendingAttachments();
-    };
-    chip.appendChild(rm);
+    rm.onclick = onRemove;
+    return rm;
+  };
+  state.pendingImages.forEach((img, idx) => {
+    const chip = document.createElement('div');
+    chip.style.cssText = 'display:inline-flex;align-items:center;gap:0.4rem;padding:0.2rem 0.45rem 0.2rem 0.25rem;border:1px solid var(--rs-border);border-radius:0.5rem;background:rgba(148,163,184,0.1);font-size:0.76rem;';
+    chip.innerHTML = `<img src="data:${escapeHtml(img.mimeType)};base64,${img.data}" alt="" style="width:24px;height:24px;object-fit:cover;border-radius:0.3rem;"><span class="rs-mono" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(img.name)}</span>`;
+    chip.appendChild(makeRemoveBtn(() => { state.pendingImages.splice(idx, 1); renderPendingAttachments(); }));
     row.appendChild(chip);
   });
   state.pendingFiles.forEach((f, idx) => {
@@ -329,17 +350,7 @@ function renderPendingAttachments() {
     const metaText = f.error ? f.error : (f.uploading ? 'Uploading…' : sizeLabel);
     const metaColor = f.error ? 'color:#f87171;' : '';
     chip.innerHTML = `${lucideSvg('file', 14)}<span class="rs-mono" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><span class="rs-muted" style="font-size:0.68rem;${metaColor}">${escapeHtml(metaText)}</span>`;
-    const rm = document.createElement('button');
-    rm.type = 'button';
-    rm.className = 'rs-mini-icon-btn';
-    rm.title = 'Remove attachment';
-    rm.setAttribute('aria-label', 'Remove attachment');
-    rm.innerHTML = lucideSvg('x', 13);
-    rm.onclick = () => {
-      state.pendingFiles.splice(idx, 1);
-      renderPendingAttachments();
-    };
-    chip.appendChild(rm);
+    chip.appendChild(makeRemoveBtn(() => { state.pendingFiles.splice(idx, 1); renderPendingAttachments(); }));
     row.appendChild(chip);
   });
 }
@@ -384,26 +395,18 @@ async function uploadBinaryAttachment(file, entry) {
 function attachBrowserFiles(fileList) {
   if (!fileList || !fileList.length) return;
   const targetSid = state.sessionId;
-  const pushImage = (img) => {
+  const pushAttachment = (pendingKey, draftKey, entry) => {
     if (state.sessionId === targetSid) {
-      state.pendingImages.push(img);
+      state[pendingKey].push(entry);
       renderPendingAttachments();
     } else if (targetSid) {
       const d = state.drafts.get(targetSid) || { text: '', images: [], files: [] };
-      d.images.push(img);
+      d[draftKey].push(entry);
       state.drafts.set(targetSid, d);
     }
   };
-  const pushFile = (entry) => {
-    if (state.sessionId === targetSid) {
-      state.pendingFiles.push(entry);
-      renderPendingAttachments();
-    } else if (targetSid) {
-      const d = state.drafts.get(targetSid) || { text: '', images: [], files: [] };
-      d.files.push(entry);
-      state.drafts.set(targetSid, d);
-    }
-  };
+  const pushImage = (img) => pushAttachment('pendingImages', 'images', img);
+  const pushFile = (entry) => pushAttachment('pendingFiles', 'files', entry);
   const files = Array.from(fileList);
   for (const file of files) {
     const mime = (file.type || '').toLowerCase();

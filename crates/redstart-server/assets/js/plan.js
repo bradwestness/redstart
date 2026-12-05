@@ -222,16 +222,22 @@ function updateAgentChipActivity() {
 }
 
 function scheduleActiveTurnsPoll() {
-  if (state.activeTurnsTimer) {
-    clearTimeout(state.activeTurnsTimer);
-    state.activeTurnsTimer = null;
-  }
-  if (state.activeTurns.size > 0 || state.localPromptSessions.size > 0) {
-    state.activeTurnsTimer = setTimeout(() => {
+  const shouldPoll = Boolean(
+    state.ws && state.ws.readyState === WebSocket.OPEN
+    && (state.activeTurns.size > 0 || state.localPromptSessions.size > 0 || state.isGenerating),
+  );
+  if (!shouldPoll) {
+    if (state.activeTurnsTimer) {
+      clearTimeout(state.activeTurnsTimer);
       state.activeTurnsTimer = null;
-      syncActiveTurns();
-    }, 4000);
+    }
+    return;
   }
+  if (state.activeTurnsTimer) return;
+  state.activeTurnsTimer = setTimeout(() => {
+    state.activeTurnsTimer = null;
+    syncActiveTurns();
+  }, 4000);
 }
 
 function setSessionActiveTurn(sid, label, agentId) {
@@ -240,13 +246,14 @@ function setSessionActiveTurn(sid, label, agentId) {
   const nextLabel = label || (prev && prev.label) || 'Working…';
   const nextAgent = agentId || (prev && prev.agent_id) || state.activeAgentId || '';
   const changed = !prev || prev.label !== nextLabel || prev.agent_id !== nextAgent;
-  state.activeTurns.set(sid, {
-    agent_id: nextAgent,
-    session_id: sid,
-    label: nextLabel,
-    started_at: (prev && prev.started_at) || Math.floor(Date.now() / 1000),
-  });
   if (changed) {
+    state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1;
+    state.activeTurns.set(sid, {
+      agent_id: nextAgent,
+      session_id: sid,
+      label: nextLabel,
+      started_at: (prev && prev.started_at) || Math.floor(Date.now() / 1000),
+    });
     updateAgentChipActivity();
     if (!state.isReplaying) renderSessions();
     if (typeof syncTabStatus === 'function') syncTabStatus();
@@ -259,6 +266,7 @@ function clearSessionActiveTurn(sid, token = null) {
   if (token != null && state.localPromptSessions.has(sid) && state.localPromptSessions.get(sid) !== token) {
     return;
   }
+  state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1;
   const removed = state.activeTurns.delete(sid);
   if (token == null || state.localPromptSessions.get(sid) === token) {
     state.localPromptSessions.delete(sid);
@@ -272,8 +280,18 @@ function clearSessionActiveTurn(sid, token = null) {
 }
 
 async function syncActiveTurns() {
+  const ws = state.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if (state.activeTurnsTimer) {
+      clearTimeout(state.activeTurnsTimer);
+      state.activeTurnsTimer = null;
+    }
+    return;
+  }
+  const reqSeq = (state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1);
   try {
     const turns = await apiGet('/api/active-turns');
+    if (reqSeq !== state.activeTurnsSeq || state.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
     if (!Array.isArray(turns)) return;
     const nextMap = new Map();
     for (const t of turns) {
@@ -300,16 +318,20 @@ async function syncActiveTurns() {
       state.lastActiveTurnsSig = sig;
       if (!state.isReplaying) renderSessions();
     }
-    if (state.sessionId) {
+    if (state.sessionId && !state.isReplaying) {
       const wasGen = state.isGenerating;
       const match = nextMap.get(state.sessionId);
+      const hasPendingInput = Boolean(
+        (state.pendingPermissions && (state.pendingPermissions.get(state.sessionId) || []).length)
+        || (state.pendingElicitations && (state.pendingElicitations.get(state.sessionId) || []).length),
+      );
       if (match) {
         setLiveActivity(match.label || 'Working…');
         if (!wasGen && !state.localPromptSessions.has(state.sessionId)
           && typeof refreshCurrentSessionSnapshotSilently === 'function') {
           refreshCurrentSessionSnapshotSilently();
         }
-      } else if (!state.localPromptSessions.has(state.sessionId)) {
+      } else if (!state.localPromptSessions.has(state.sessionId) && !hasPendingInput) {
         setLiveActivity(null);
         if (wasGen && typeof refreshCurrentSessionSnapshotSilently === 'function') {
           refreshCurrentSessionSnapshotSilently();
@@ -320,7 +342,9 @@ async function syncActiveTurns() {
     }
     if (typeof syncTabStatus === 'function') syncTabStatus();
     scheduleActiveTurnsPoll();
-  } catch {}
+  } catch {
+    if (state.ws === ws && ws.readyState === WebSocket.OPEN) scheduleActiveTurnsPoll();
+  }
 }
 
 function saveCurrentDraft() {
@@ -356,6 +380,7 @@ function finishTurnForSession(sid, stopReason) {
     return;
   }
   const wasActive = Boolean(sid && (state.activeTurns.has(sid) || (sid === state.sessionId && state.isGenerating)));
+  if (sid && typeof cancelPendingInteractiveForSession === 'function') cancelPendingInteractiveForSession(sid);
   if (sid) clearSessionActiveTurn(sid);
   if (sid && sid === state.sessionId) {
     ttsFlush();

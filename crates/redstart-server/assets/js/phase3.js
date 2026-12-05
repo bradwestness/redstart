@@ -263,16 +263,19 @@ function hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchIds) {
     const kept = prev.filter((x) => liveIds.has(x.requestId) || (preIds && !preIds.has(x.requestId)) || (outPruned.add(x.requestId), false));
     if (kept.length) map.set(sid, kept); else map.delete(sid);
   };
+  const isResolved = typeof isInteractiveResolved === 'function' ? isInteractiveResolved : () => false;
   const liveElicitIds = new Set();
   if (Array.isArray(snapshot.pending_elicitations) && typeof parseElicitationRequestFrame === 'function') {
     for (const raw of snapshot.pending_elicitations) {
       const item = parseElicitationRequestFrame(raw, sid);
-      if (item) { liveElicitIds.add(item.requestId); if (typeof trackPendingElicitation === 'function') trackPendingElicitation(sid, item); }
+      if (!item || isResolved(sid, 'e', item.requestId) || (item.elicitationId && isResolved(sid, 'eid', item.elicitationId))) continue;
+      liveElicitIds.add(item.requestId);
+      if (typeof trackPendingElicitation === 'function') trackPendingElicitation(sid, item);
     }
   }
   pruneMap(state.pendingElicitations, liveElicitIds, preFetchIds && preFetchIds.elicits, pruned.elicits);
   const snapPerms = Array.isArray(snapshot.pending_permissions) ? snapshot.pending_permissions : [];
-  const livePermIds = new Set(snapPerms.filter((m) => m && (typeof m.id === 'string' || typeof m.id === 'number')).map((m) => m.id));
+  const livePermIds = new Set(snapPerms.filter((m) => m && (typeof m.id === 'string' || typeof m.id === 'number') && !isResolved(sid, 'p', m.id)).map((m) => m.id));
   pruneMap(state.pendingPermissions, livePermIds, preFetchIds && preFetchIds.perms, pruned.perms);
   if (snapPerms.length && state.pendingPermissions) {
     const list = state.pendingPermissions.get(sid) || [];
@@ -293,33 +296,28 @@ function hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchIds) {
 function handleInteractiveResolvedUpdate(sid, u) {
   if (!u) return;
   const reqId = u.requestId;
+  const eid = u.elicitationId || null;
   const kind = u.kind === 'permission' ? 'permission' : 'elicitation';
-  const markList = (list) => {
-    if (!Array.isArray(list)) return false;
-    let changed = false;
-    for (const it of list) {
-      if (it && it.type === kind && it.requestId === reqId && !it.resolved) {
-        it.resolved = 'Answered';
-        changed = true;
-      }
-    }
-    return changed;
-  };
+  const matches = (it) => it.type === kind
+    && (reqId != null ? it.requestId === reqId : (kind === 'elicitation' && Boolean(eid) && it.elicitationId === eid));
   if (sid) {
+    if (typeof markInteractiveResolved === 'function') {
+      markInteractiveResolved(sid, kind === 'permission' ? 'p' : 'e', reqId);
+      if (kind === 'elicitation' && eid) markInteractiveResolved(sid, 'eid', eid);
+    }
     if (kind === 'elicitation' && typeof removePendingElicitation === 'function') {
-      removePendingElicitation(sid, (e) => e.requestId === reqId);
+      removePendingElicitation(sid, (e) => e.requestId === reqId || (eid && e.elicitationId === eid));
     } else if (kind === 'permission' && state.pendingPermissions) {
       const next = (state.pendingPermissions.get(sid) || []).filter((p) => p.requestId !== reqId);
-      if (next.length) state.pendingPermissions.set(sid, next);
-      else state.pendingPermissions.delete(sid);
+      if (next.length) state.pendingPermissions.set(sid, next); else state.pendingPermissions.delete(sid);
     }
     if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid);
   }
-  const changed = markList(state.items) || (state.isReplaying && markList(state.replayBuffer));
-  if (sid && sid !== state.sessionId) {
-    const bg = state.sessionCache.get(sid);
-    if (bg) markList(bg.items);
-  }
+  if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+  const changed = typeof markInteractiveItemsResolvedForSession === 'function'
+    ? markInteractiveItemsResolvedForSession(sid, matches, 'Answered')
+    : false;
+  if (typeof resumeWaitingActivityIfIdle === 'function') resumeWaitingActivityIfIdle(sid);
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   if (typeof syncTabStatus === 'function') syncTabStatus();
   if (changed) scheduleRenderTimeline();
@@ -478,14 +476,12 @@ function trySubmitPendingElicitationFromComposer(text, images, files) {
       const answers = buildComposerPermissionAnswers(item, text);
       if (answers) {
         const submitOpt = (item.options || []).find((o) => String(o.kind || '').includes('allow')) || (item.options || [])[0] || null;
-        respondPermission(item, submitOpt, answers);
-        return 'submitted';
+        return respondPermission(item, submitOpt, answers) ? 'submitted' : 'blocked';
       }
     } else {
       const content = buildComposerElicitationContent(item, text);
       if (content && typeof respondElicitation === 'function') {
-        respondElicitation(item, 'accept', content);
-        return 'submitted';
+        return respondElicitation(item, 'accept', content) ? 'submitted' : 'blocked';
       }
     }
   }

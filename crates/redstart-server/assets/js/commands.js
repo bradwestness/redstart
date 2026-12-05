@@ -135,8 +135,19 @@ async function executeLocalSlashCommand(rawText) {
   if (action === 'clear') {
     const oldSid = state.sessionId;
     const hasHistory = Boolean(oldSid && state.items && state.items.length > 0);
-    if (oldSid && (state.isGenerating || state.activeTurns.has(oldSid)) && state.ws && state.ws.readyState === WebSocket.OPEN) {
-      state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: oldSid } }));
+    const hasPending = Boolean(oldSid && (
+      (state.pendingPermissions && (state.pendingPermissions.get(oldSid) || []).length)
+      || (state.pendingElicitations && (state.pendingElicitations.get(oldSid) || []).length)
+    ));
+    if (oldSid && (state.isGenerating || state.activeTurns.has(oldSid) || hasPending)) {
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: oldSid } }));
+      }
+      if (typeof cancelPendingInteractiveForSession === 'function') cancelPendingInteractiveForSession(oldSid);
+      if (typeof clearSessionActiveTurn === 'function') clearSessionActiveTurn(oldSid);
+      if (typeof setLiveActivity === 'function') setLiveActivity(null);
+    } else if (oldSid && typeof cancelPendingInteractiveForSession === 'function') {
+      cancelPendingInteractiveForSession(oldSid);
     }
     if (hasHistory && typeof updateMeta === 'function') {
       try { await updateMeta(oldSid, { archived: true }); } catch {}
