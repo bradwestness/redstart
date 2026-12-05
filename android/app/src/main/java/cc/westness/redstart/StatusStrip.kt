@@ -273,7 +273,7 @@ private fun ConfigOptionChip(
     onSelect: () -> Unit,
 ) {
     val currentLabel = opt.options.firstOrNull { it.value == opt.currentValue }?.name ?: opt.currentValue
-    val chipLabel = formatConfigChipLabel(opt.name, currentLabel)
+    val chipLabel = formatConfigChipLabel(opt.name, currentLabel, opt.category)
     Surface(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
         shape = MaterialTheme.shapes.small,
@@ -1469,11 +1469,23 @@ internal fun SessionActionsContent(
     }
 }
 
-private fun formatConfigChipLabel(optionName: String, currentValue: String): String {
+private fun formatConfigChipLabel(
+    optionName: String,
+    currentValue: String,
+    category: String? = null,
+): String {
+    val trimmedVal = currentValue.trim()
+    if (category == "_redstart_fast_model" || optionName.trim().equals("Fast Model", ignoreCase = true)) {
+        return if (trimmedVal.isNotEmpty() && !trimmedVal.startsWith("Fast:", ignoreCase = true)) {
+            "Fast: $trimmedVal"
+        } else {
+            trimmedVal.ifEmpty { "Fast" }
+        }
+    }
     val ambiguous = setOf(
         "auto", "off", "on", "default", "low", "medium", "high", "none", "ask", "allow", "deny", "enabled", "disabled",
     )
-    if (currentValue.trim().lowercase() !in ambiguous) return currentValue
+    if (trimmedVal.lowercase() !in ambiguous) return currentValue
     val shortName = optionName
         .replace("Reasoning ", "", ignoreCase = true)
         .replace("Thinking ", "", ignoreCase = true)

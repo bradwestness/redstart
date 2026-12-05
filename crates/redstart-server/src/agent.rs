@@ -529,6 +529,16 @@ impl AgentHandle {
         self.live_empty.try_handle_load_or_resume(line)
     }
 
+    /// Intercepts inbound `session/set_config_option` calls targeting host-managed Redstart
+    /// extensions (such as `fast_model`).
+    #[must_use]
+    pub fn try_intercept_inbound_set_config(
+        &self,
+        line: String,
+    ) -> crate::agent_dialect_config::InboundConfigAction {
+        self.canonical.try_intercept_inbound_set_config(line)
+    }
+
     /// Returns `(req_id, extra_cwds)` when an inbound `session/list {}` should be fanned out
     /// across known workspaces for per-`cwd` agents (e.g. `qwen`).
     #[must_use]

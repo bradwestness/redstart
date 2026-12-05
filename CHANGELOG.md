@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Redstart `fast_model` ACP v1 Extension (`redstart-server`, Web UI, `android/`):**
+  - Defined a 100% ACP v1-compliant Redstart extension (`id: "fast_model"`, custom `_`-prefixed `category: "_redstart_fast_model"`, non-empty `"__default__"` sentinel for Auto/Primary, `_meta.redstart.extensions: ["fast_model"]` advertised on `initialize`) in [agent_fast_model.rs](crates/redstart-server/src/agent_fast_model.rs), [agent_canonical.rs](crates/redstart-server/src/agent_canonical.rs), and [agent_dialect_config.rs](crates/redstart-server/src/agent_dialect_config.rs).
+  - Synthesizes the canonical `fast_model` option on the host for **Qwen Code** (backed live via `qwen/settings/setCoreValue` + `~/.qwen/settings.json`) and **OpenCode** (`small_model` in `~/.config/opencode/opencode.json`), while normalizing and passing through any future agent that emits `fast_model`/`small_model`/`fastModel`/`utility_model` natively.
+  - Added generic `Fast:` chip-label formatting in Web UI ([sessions.js](crates/redstart-server/assets/js/sessions.js)) and Android ([StatusStrip.kt](android/app/src/main/java/cc/westness/redstart/StatusStrip.kt)) with zero agent-specific client branching.
 - **Homelab & Phone-Bridge MCP Tools (`redstart-server`, Web UI, `android/`):**
   - Added `tailnet_peers` (live `tailscale status --json` inventory with online filtering and search) and `gpu_processes` (`nvidia-smi` / `rocm-smi` GPU VRAM & compute/graphics process breakdown) in [homelab_telemetry.rs](crates/redstart-server/src/homelab_telemetry.rs).
   - Added `send_file_to_phone` (workspace-contained download prompt with optional Taildrop `tailscale file cp` delivery), `speak_on_phone` (hands-free TTS announcement), and `copy_to_phone_clipboard` (one-tap copy prompt with Android 13+ `EXTRA_IS_SENSITIVE` masking) in [mcp_phone_bridge.rs](crates/redstart-server/src/mcp_phone_bridge.rs) and [mcp.rs](crates/redstart-server/src/mcp.rs).

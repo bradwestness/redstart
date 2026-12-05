@@ -9,9 +9,11 @@ use crate::agent_dialect::{
     CANONICAL_ACP_V1, extract_client_canonical_versions, negotiate_canonical_version,
     resolve_abs_cwd, stamp_canonical_init_meta,
 };
-use crate::agent_dialect_config::{SessionConfigCache, build_legacy_config_fallback};
+use crate::agent_dialect_config::{
+    FastModelTracker, InboundConfigAction, PendingConfigChange, SessionConfigCache,
+    parse_set_config_request, resolve_set_config_response,
+};
 
-const MAX_KNOWN_CWDS: usize = 8;
 const MAX_PENDING_CONFIG_REQS: usize = 32;
 
 /// Action produced by [`CanonicalSessionTracker::process_stdout_line`].
@@ -21,24 +23,16 @@ pub(crate) enum CanonicalStdoutAction {
     RetryStdin(String),
 }
 
-#[derive(Debug, Clone)]
-struct PendingConfigChange {
-    req_id: Value,
-    session_id: String,
-    config_id: String,
-    value: String,
-    fallback_sent: bool,
-}
-
 #[derive(Default)]
 struct CanonicalState {
     default_cwd: Option<String>,
     known_cwds: VecDeque<String>,
     is_per_cwd_lister: bool,
+    fast_model: FastModelTracker,
     negotiated_version: u32,
     pending_init_ids: Vec<(Value, u32)>,
-    pending_new_ids: Vec<Value>,
-    pending_load_ids: Vec<(Value, String)>,
+    pending_new_ids: Vec<(Value, Option<String>)>,
+    pending_load_ids: Vec<(Value, String, Option<String>)>,
     pending_config_reqs: Vec<PendingConfigChange>,
     configs: SessionConfigCache,
 }
@@ -60,6 +54,7 @@ impl CanonicalSessionTracker {
         let mut st = CanonicalState {
             negotiated_version: CANONICAL_ACP_V1,
             is_per_cwd_lister: command.to_ascii_lowercase().contains("qwen"),
+            fast_model: FastModelTracker::new(command),
             ..CanonicalState::default()
         };
         if let Some(dir) = cwd.and_then(Path::to_str).and_then(resolve_abs_cwd) {
@@ -83,13 +78,13 @@ impl CanonicalSessionTracker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if let Some(raw_cwd) = value
+        let resolved_cwd = value
             .get("params")
             .and_then(|p| p.get("cwd"))
             .and_then(Value::as_str)
-            .and_then(resolve_abs_cwd)
-        {
-            record_known_cwd(&mut guard.known_cwds, raw_cwd);
+            .and_then(resolve_abs_cwd);
+        if let Some(ref raw_cwd) = resolved_cwd {
+            crate::agent_list_fanout::record_known_cwd(&mut guard.known_cwds, raw_cwd.clone());
         }
 
         let id = value.get("id").filter(|v| !v.is_null()).cloned();
@@ -108,7 +103,11 @@ impl CanonicalSessionTracker {
             }
             "session/new" => {
                 if let Some(req_id) = id {
-                    push_bounded(&mut guard.pending_new_ids, req_id, MAX_PENDING_CONFIG_REQS);
+                    push_bounded(
+                        &mut guard.pending_new_ids,
+                        (req_id, resolved_cwd),
+                        MAX_PENDING_CONFIG_REQS,
+                    );
                 }
             }
             "session/load" | "session/resume" => {
@@ -121,30 +120,22 @@ impl CanonicalSessionTracker {
                 {
                     push_bounded(
                         &mut guard.pending_load_ids,
-                        (req_id, sid.to_owned()),
+                        (req_id, sid.to_owned(), resolved_cwd),
                         MAX_PENDING_CONFIG_REQS,
                     );
                 }
             }
             "session/set_config_option" => {
-                if let Some(req_id) = id
-                    && let Some(params) = value.get("params")
-                    && let Some(sid) = params.get("sessionId").and_then(Value::as_str)
-                    && let Some(cid) = params.get("configId").and_then(Value::as_str)
-                    && let Some(val) = params.get("value").and_then(|v| {
-                        v.as_str()
-                            .map(str::to_owned)
-                            .or_else(|| v.as_bool().map(|b| b.to_string()))
-                    })
-                {
+                if let Some(req) = parse_set_config_request(line) {
                     push_bounded(
                         &mut guard.pending_config_reqs,
                         PendingConfigChange {
-                            req_id,
-                            session_id: sid.to_owned(),
-                            config_id: cid.to_owned(),
-                            value: val,
+                            req_id: req.req_id,
+                            session_id: req.session_id,
+                            config_id: req.config_id,
+                            value: req.value,
                             fallback_sent: false,
+                            is_fast_model_rpc: false,
                         },
                         MAX_PENDING_CONFIG_REQS,
                     );
@@ -152,6 +143,31 @@ impl CanonicalSessionTracker {
             }
             _ => {}
         }
+    }
+
+    /// Intercepts inbound `session/set_config_option` calls targeting host-managed Redstart
+    /// extensions (such as `fast_model`), translating them into vendor RPCs (Qwen) or direct
+    /// local config updates (`OpenCode`) while keeping the client protocol pure ACP v1.
+    #[must_use]
+    pub(crate) fn try_intercept_inbound_set_config(&self, line: String) -> InboundConfigAction {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let default_cwd = guard.default_cwd.clone();
+        let CanonicalState {
+            fast_model,
+            pending_config_reqs,
+            configs,
+            ..
+        } = &mut *guard;
+        fast_model.intercept_set_config(
+            line,
+            default_cwd.as_deref(),
+            pending_config_reqs,
+            configs,
+            MAX_PENDING_CONFIG_REQS,
+        )
     }
 
     pub(crate) fn process_stdout_line(&self, line: String) -> CanonicalStdoutAction {
@@ -181,30 +197,27 @@ impl CanonicalSessionTracker {
             .position(|(p, _)| p == &resp_id)
         {
             let (_, negotiated) = guard.pending_init_ids.remove(pos);
-            if let Some(result) = value.get_mut("result") {
-                if result
-                    .get("agentInfo")
-                    .and_then(|a| a.get("name"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|n| n.to_ascii_lowercase().contains("qwen"))
-                {
-                    guard.is_per_cwd_lister = true;
-                }
-                stamp_canonical_init_meta(result, negotiated);
-                if let Ok(rewritten) = serde_json::to_string(&value) {
-                    return CanonicalStdoutAction::Forward(rewritten);
-                }
-            }
-            return CanonicalStdoutAction::Forward(line);
+            return apply_init_response(&mut guard, negotiated, line, &mut value);
         }
 
-        if let Some(pos) = guard.pending_new_ids.iter().position(|p| p == &resp_id) {
-            guard.pending_new_ids.remove(pos);
-            if let Some(result) = value.get("result")
-                && let Some(sid) = result.get("sessionId").and_then(Value::as_str)
-                && let Some(opts) = result.get("configOptions").and_then(Value::as_array)
-            {
-                guard.configs.store(sid, opts.clone());
+        if let Some(pos) = guard
+            .pending_new_ids
+            .iter()
+            .position(|(p, _)| p == &resp_id)
+        {
+            let (_, req_cwd) = guard.pending_new_ids.remove(pos);
+            let sid = value
+                .get("result")
+                .and_then(|r| r.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(sid) = sid {
+                guard.fast_model.record_session_cwd(&sid, req_cwd);
+                if augment_result_config_options(&mut guard, &sid, &mut value)
+                    && let Ok(rewritten) = serde_json::to_string(&value)
+                {
+                    return CanonicalStdoutAction::Forward(rewritten);
+                }
             }
             return CanonicalStdoutAction::Forward(line);
         }
@@ -212,15 +225,14 @@ impl CanonicalSessionTracker {
         if let Some(pos) = guard
             .pending_load_ids
             .iter()
-            .position(|(p, _)| p == &resp_id)
+            .position(|(p, _, _)| p == &resp_id)
         {
-            let (_, sid) = guard.pending_load_ids.remove(pos);
-            if let Some(opts) = value
-                .get("result")
-                .and_then(|r| r.get("configOptions"))
-                .and_then(Value::as_array)
+            let (_, sid, req_cwd) = guard.pending_load_ids.remove(pos);
+            guard.fast_model.record_session_cwd(&sid, req_cwd);
+            if augment_result_config_options(&mut guard, &sid, &mut value)
+                && let Ok(rewritten) = serde_json::to_string(&value)
             {
-                guard.configs.store(&sid, opts.clone());
+                return CanonicalStdoutAction::Forward(rewritten);
             }
             return CanonicalStdoutAction::Forward(line);
         }
@@ -230,7 +242,27 @@ impl CanonicalSessionTracker {
             .iter()
             .position(|p| p.req_id == resp_id)
         {
-            return handle_set_config_response(&mut guard, pos, line, &mut value);
+            let default_cwd = guard.default_cwd.clone();
+            let CanonicalState {
+                pending_config_reqs,
+                configs,
+                fast_model,
+                ..
+            } = &mut *guard;
+            let (retry, out_line) = resolve_set_config_response(
+                pending_config_reqs,
+                pos,
+                configs,
+                fast_model,
+                default_cwd.as_deref(),
+                line,
+                &mut value,
+            );
+            if let Some(req_line) = retry {
+                debug!("Translating -32601 set_config_option into legacy fallback RPC on host");
+                return CanonicalStdoutAction::RetryStdin(req_line);
+            }
+            return CanonicalStdoutAction::Forward(out_line);
         }
 
         CanonicalStdoutAction::Forward(line)
@@ -258,12 +290,20 @@ impl CanonicalSessionTracker {
         match kind {
             "config_option_update" => {
                 if let Some(opts) = value
-                    .get("params")
-                    .and_then(|p| p.get("update"))
-                    .and_then(|u| u.get("configOptions"))
-                    .and_then(Value::as_array)
+                    .get_mut("params")
+                    .and_then(|p| p.get_mut("update"))
+                    .and_then(|u| u.get_mut("configOptions"))
+                    .and_then(Value::as_array_mut)
                 {
+                    let default_cwd = guard.default_cwd.clone();
+                    let injected =
+                        guard
+                            .fast_model
+                            .sync_and_inject(&sid, opts, default_cwd.as_deref());
                     guard.configs.store(&sid, opts.clone());
+                    if injected && let Ok(rewritten) = serde_json::to_string(value) {
+                        return CanonicalStdoutAction::Forward(rewritten);
+                    }
                 }
             }
             "current_mode_update" => {
@@ -352,56 +392,24 @@ impl CanonicalSessionTracker {
     }
 }
 
-fn handle_set_config_response(
+fn apply_init_response(
     guard: &mut CanonicalState,
-    pos: usize,
+    negotiated: u32,
     line: String,
     value: &mut Value,
 ) -> CanonicalStdoutAction {
-    let is_method_not_found = value
-        .get("error")
-        .and_then(|e| e.get("code"))
-        .and_then(Value::as_i64)
-        == Some(-32601);
-
-    if is_method_not_found && !guard.pending_config_reqs[pos].fallback_sent {
-        let pending = &mut guard.pending_config_reqs[pos];
-        if let Some(req_line) = build_legacy_config_fallback(
-            &pending.req_id,
-            &pending.session_id,
-            &pending.config_id,
-            &pending.value,
-        ) {
-            pending.fallback_sent = true;
-            debug!(
-                config_id = %pending.config_id,
-                "Translating -32601 set_config_option into legacy fallback RPC on host"
-            );
-            return CanonicalStdoutAction::RetryStdin(req_line);
+    if let Some(result) = value.get_mut("result") {
+        if let Some(name) = result
+            .get("agentInfo")
+            .and_then(|a| a.get("name"))
+            .and_then(Value::as_str)
+        {
+            if name.to_ascii_lowercase().contains("qwen") {
+                guard.is_per_cwd_lister = true;
+            }
+            guard.fast_model.observe_agent_name(name);
         }
-    }
-
-    let pending = guard.pending_config_reqs.remove(pos);
-    if value.get("error").is_some_and(|e| !e.is_null()) {
-        return CanonicalStdoutAction::Forward(line);
-    }
-
-    if let Some(opts) = value
-        .get("result")
-        .and_then(|r| r.get("configOptions"))
-        .and_then(Value::as_array)
-    {
-        guard.configs.store(&pending.session_id, opts.clone());
-        return CanonicalStdoutAction::Forward(line);
-    }
-
-    if let Some(updated_opts) =
-        guard
-            .configs
-            .apply_value(&pending.session_id, &pending.config_id, &pending.value)
-        && let Some(res_obj) = value.get_mut("result").and_then(Value::as_object_mut)
-    {
-        res_obj.insert("configOptions".to_owned(), Value::Array(updated_opts));
+        stamp_canonical_init_meta(result, negotiated);
         if let Ok(rewritten) = serde_json::to_string(value) {
             return CanonicalStdoutAction::Forward(rewritten);
         }
@@ -409,21 +417,27 @@ fn handle_set_config_response(
     CanonicalStdoutAction::Forward(line)
 }
 
+fn augment_result_config_options(guard: &mut CanonicalState, sid: &str, value: &mut Value) -> bool {
+    let Some(opts) = value
+        .get_mut("result")
+        .and_then(|r| r.get_mut("configOptions"))
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let default_cwd = guard.default_cwd.clone();
+    let injected = guard
+        .fast_model
+        .sync_and_inject(sid, opts, default_cwd.as_deref());
+    guard.configs.store(sid, opts.clone());
+    injected
+}
+
 fn push_bounded<T>(vec: &mut Vec<T>, item: T, max: usize) {
     if vec.len() >= max {
         vec.remove(0);
     }
     vec.push(item);
-}
-
-fn record_known_cwd(known: &mut VecDeque<String>, cwd: String) {
-    if let Some(pos) = known.iter().position(|c| c == &cwd) {
-        known.remove(pos);
-    }
-    known.push_front(cwd);
-    while known.len() > MAX_KNOWN_CWDS {
-        known.pop_back();
-    }
 }
 
 #[cfg(test)]
@@ -437,50 +451,32 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/tmp"}}"#,
         );
         tracker.process_stdout_line(
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": {
-                    "sessionId": "g-1",
-                    "configOptions": [
-                        {"id": "mode", "name": "Mode", "category": "mode", "currentValue": "default", "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]}
-                    ]
-                }
-            })
-            .to_string(),
+            r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g-1","configOptions":[{"id":"mode","name":"Mode","category":"mode","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}]}}"#.to_owned(),
         );
-
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":2,"method":"session/set_config_option","params":{"sessionId":"g-1","configId":"mode","value":"plan"}}"#,
-        );
-        // Agent replies -32601 -> host retries with session/set_mode using same id 2.
-        let retry = tracker.process_stdout_line(
+        tracker.observe_stdin_line(r#"{"jsonrpc":"2.0","id":2,"method":"session/set_config_option","params":{"sessionId":"g-1","configId":"mode","value":"plan"}}"#);
+        let CanonicalStdoutAction::RetryStdin(fb_req) = tracker.process_stdout_line(
             r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}"#
                 .to_owned(),
-        );
-        let CanonicalStdoutAction::RetryStdin(fb_req) = retry else {
+        ) else {
             panic!("expected RetryStdin");
         };
         let fb_val: Value = serde_json::from_str(&fb_req).expect("json");
-        assert_eq!(fb_val["method"], "session/set_mode");
-        assert_eq!(fb_val["params"]["modeId"], "plan");
+        assert_eq!(
+            (&fb_val["method"], &fb_val["params"]["modeId"]),
+            (&json!("session/set_mode"), &json!("plan"))
+        );
 
-        // Agent replies {} -> host injects updated configOptions for clients!
-        let done =
-            tracker.process_stdout_line(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#.to_owned());
-        let CanonicalStdoutAction::Forward(out) = done else {
+        let CanonicalStdoutAction::Forward(out) =
+            tracker.process_stdout_line(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#.to_owned())
+        else {
             panic!("expected Forward");
         };
-        let out_v: Value = serde_json::from_str(&out).expect("json");
-        assert_eq!(out_v["result"]["configOptions"][0]["currentValue"], "plan");
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).expect("json")["result"]["configOptions"][0]["currentValue"],
+            "plan"
+        );
 
-        // current_mode_update translates into canonical config_option_update!
-        let mode_notif = json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {"sessionId": "g-1", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "default"}}
-        })
-        .to_string();
+        let mode_notif = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}"#.to_owned();
         let CanonicalStdoutAction::Forward(translated) = tracker.process_stdout_line(mode_notif)
         else {
             panic!("expected Forward");

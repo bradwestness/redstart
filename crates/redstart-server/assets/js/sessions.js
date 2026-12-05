@@ -268,8 +268,14 @@ const AMBIGUOUS_CONFIG_VALUES = new Set([
   'auto', 'off', 'on', 'default', 'low', 'medium', 'high', 'none', 'ask', 'allow', 'deny', 'enabled', 'disabled',
 ]);
 
-function formatConfigChipLabel(optionName, currentValue) {
+function formatConfigChipLabel(optionName, currentValue, opt = null) {
   const val = String(currentValue || '').trim();
+  const metaPrefix = opt && opt._meta && opt._meta.redstart && opt._meta.redstart.chipPrefix;
+  const isFastModel = (opt && (opt.category === '_redstart_fast_model' || opt.id === 'fast_model')) || /^fast\s+model$/i.test(String(optionName || '').trim());
+  const explicitPrefix = metaPrefix || (isFastModel ? 'Fast' : '');
+  if (explicitPrefix && val && !val.toLowerCase().startsWith(`${explicitPrefix.toLowerCase()}:`)) {
+    return `${explicitPrefix}: ${val}`;
+  }
   if (!AMBIGUOUS_CONFIG_VALUES.has(val.toLowerCase())) return val || String(optionName || '');
   const shortName = String(optionName || '')
     .replace(/reasoning\s+/i, '')
@@ -355,7 +361,7 @@ function renderConfigOptions() {
     const id = String(opt.id);
     const curChoice = opt.options.find((ch) => String(ch.value) === String(opt.currentValue));
     const currentLabel = (curChoice && curChoice.name) || String(opt.currentValue || '');
-    const chipLabel = formatConfigChipLabel(opt.name, currentLabel);
+    const chipLabel = formatConfigChipLabel(opt.name, currentLabel, opt);
     const multi = opt.options.length > 1;
     const isOpen = state.openConfigId === id;
     const btn = document.createElement('button');

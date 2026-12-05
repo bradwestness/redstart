@@ -153,6 +153,20 @@ pub(crate) async fn execute_session_list_fanout(
     .ok()
 }
 
+const MAX_KNOWN_CWDS: usize = 8;
+
+/// Records a recently observed workspace directory at the front of `known`, deduplicating and
+/// bounding the history to `MAX_KNOWN_CWDS`.
+pub(crate) fn record_known_cwd(known: &mut std::collections::VecDeque<String>, cwd: String) {
+    if let Some(pos) = known.iter().position(|c| c == &cwd) {
+        known.remove(pos);
+    }
+    known.push_front(cwd);
+    while known.len() > MAX_KNOWN_CWDS {
+        known.pop_back();
+    }
+}
+
 /// Plans `(req_id, extra_cwds)` when an inbound `session/list {}` (no `cwd`) should fan out
 /// across known workspace directories for a per-`cwd` agent such as `qwen`.
 pub(crate) fn plan_fanout_cwds<'a>(

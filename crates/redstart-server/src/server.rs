@@ -1355,6 +1355,16 @@ async fn handle_socket(
                             });
                             continue;
                         }
+                        let line = match agent.try_intercept_inbound_set_config(line) {
+                            crate::agent_dialect_config::InboundConfigAction::PassThrough(l)
+                            | crate::agent_dialect_config::InboundConfigAction::RewriteToAgent(l) => l,
+                            crate::agent_dialect_config::InboundConfigAction::DirectReply(resp) => {
+                                if ws_tx.send(Message::Text(resp.into())).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
                         client_loads.observe_inbound(&line);
                         if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");

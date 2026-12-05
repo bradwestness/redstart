@@ -70,6 +70,11 @@ for line in sys.stdin:
             result["configOptions"] = [
                 {"configId": "fast_mode", "name": "Fast mode", "type": "boolean", "currentValue": False},
             ]
+        elif dialect == "qwen":
+            result["configOptions"] = [
+                {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
+                {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "llama-primary", "options": [{"value": "llama-primary", "name": "llama-primary"}, {"value": "llama-fast", "name": "llama-fast"}]},
+            ]
         else:
             result["configOptions"] = [
                 {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default", "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]},
@@ -83,6 +88,13 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": "Internal error", "data": "Provider model unavailable"}})
         else:
             send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+
+    elif method == "qwen/settings/setCoreValue":
+        p = msg.get("params", {})
+        if p.get("key") == "fastModel" and p.get("scope") in ("user", "workspace"):
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"merged": {"values": {"fastModel": p.get("value", "")}}}})
+        else:
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid setCoreValue params"}})
 
     elif method in ("session/set_mode", "session/set_model"):
         send({"jsonrpc": "2.0", "id": req_id, "result": {}})
@@ -142,6 +154,10 @@ async fn spawn_upstream_mock(
     let init_v: serde_json::Value = serde_json::from_str(&init_json).expect("init json");
     assert_eq!(init_v["result"]["_meta"]["redstart"]["canonicalVersion"], 1);
     assert_eq!(init_v["result"]["_meta"]["redstart"]["normalized"], true);
+    assert_eq!(
+        init_v["result"]["_meta"]["redstart"]["extensions"],
+        serde_json::json!(["fast_model"])
+    );
     (agent, client, events)
 }
 
@@ -266,6 +282,54 @@ async fn upstream_dialect_opencode_and_goose_normalize_permissions_errors_and_ve
             |e| matches!(e, RedstartEvent::RawNotification { json } if json.contains("_goose/"))
         )
     );
+    client.disconnect().await;
+    agent.shutdown();
+}
+
+#[tokio::test]
+async fn upstream_dialect_qwen_fast_model_redstart_extension() {
+    let (agent, client, events) = spawn_upstream_mock("qwen").await;
+    let sid = client
+        .new_session("/tmp".to_owned())
+        .await
+        .expect("qwen new");
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let init_evs = events.lock().expect("lock").clone();
+    assert!(init_evs.iter().any(|e| matches!(
+        e,
+        RedstartEvent::ConfigOptionsUpdated { options }
+            if options.iter().any(|o| o.id == "fast_model"
+                && o.category.as_deref() == Some("_redstart_fast_model")
+                && o.options.iter().any(|c| c.value == "__default__")
+                && o.options.iter().any(|c| c.value == "llama-fast"))
+    )));
+
+    // Selecting "llama-fast" translates on host into qwen/settings/setCoreValue and emits canonical configOptions.
+    client
+        .set_config_option(
+            sid.clone(),
+            "fast_model".to_owned(),
+            "llama-fast".to_owned(),
+        )
+        .await
+        .expect("qwen fast_model set");
+    client
+        .set_config_option(sid, "fast_model".to_owned(), "__default__".to_owned())
+        .await
+        .expect("qwen fast_model reset to auto");
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let all_evs = events.lock().expect("lock").clone();
+    assert!(all_evs.iter().any(|e| matches!(
+        e,
+        RedstartEvent::ConfigOptionsUpdated { options }
+            if options.iter().any(|o| o.id == "fast_model" && o.current_value == "llama-fast")
+    )));
+    assert!(all_evs.iter().any(|e| matches!(
+        e,
+        RedstartEvent::ConfigOptionsUpdated { options }
+            if options.iter().any(|o| o.id == "fast_model" && o.current_value == "__default__")
+    )));
+
     client.disconnect().await;
     agent.shutdown();
 }

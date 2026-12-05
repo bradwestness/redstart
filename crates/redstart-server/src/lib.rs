@@ -3,6 +3,7 @@ pub mod agent_canonical;
 pub mod agent_dialect;
 pub mod agent_dialect_config;
 pub mod agent_discovery;
+pub mod agent_fast_model;
 pub mod agent_list_fanout;
 pub mod agent_prompt_retry;
 pub mod agent_state;
