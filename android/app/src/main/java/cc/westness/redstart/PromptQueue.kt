@@ -96,6 +96,11 @@ sealed interface TimelineItem {
         val fields: List<uniffi.redstart_core.ElicitationFieldInfo> = emptyList(),
         val resolvedLabel: String? = null,
     ) : TimelineItem
+
+    data class SystemDivider(
+        override val id: String,
+        val label: String,
+    ) : TimelineItem
 }
 
 data class ServerAgentInfo(

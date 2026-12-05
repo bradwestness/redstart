@@ -1,9 +1,9 @@
 use redstart_protocol::{
-    McpServerSpec, format_rpc_error, parse_available_commands, parse_config_options,
-    parse_context_usage, parse_current_mode_update, parse_elicitation_complete,
-    parse_elicitation_request, parse_permission_request, parse_plan_update, parse_queue_update,
-    parse_session_info_update, parse_session_text_delta, parse_session_thought_delta,
-    parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
+    McpServerSpec, format_rpc_error, parse_available_commands, parse_compaction_update,
+    parse_config_options, parse_context_usage, parse_current_mode_update,
+    parse_elicitation_complete, parse_elicitation_request, parse_permission_request,
+    parse_plan_update, parse_queue_update, parse_session_info_update, parse_session_text_delta,
+    parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -120,6 +120,12 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
                     attachment_count: i.attachment_count,
                 })
                 .collect(),
+        });
+    } else if let Some(compact) = parse_compaction_update(value) {
+        emit(RedstartEvent::SessionCompacted {
+            session_id: compact.session_id,
+            summary: compact.summary,
+            freed_tokens: compact.freed_tokens,
         });
     } else if let Some((session_id, text)) = parse_session_text_delta(value) {
         if !text.is_empty() {

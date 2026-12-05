@@ -77,4 +77,24 @@ class ElicitationCardTest {
         assertEquals(3L, obj.getLong("retries"))
         assertEquals(2, obj.getJSONArray("targets").length())
     }
+
+    @Test
+    fun formatsCompactionLabelAndParsesSnapshotInlineCommands() {
+        assertEquals(
+            "Context compacted · freed 12k tok",
+            ElicitationStateReducers.formatCompactionLabel("Context compacted", 12_400u),
+        )
+        assertEquals(
+            "Context compacted",
+            ElicitationStateReducers.formatCompactionLabel("Context compacted", null),
+        )
+        val snap = SessionHostApi.parseSnapshotJson(
+            JSONObject(
+                """{"session_id":"s-1","items":[],"plan":[],"config_options":[],"available_commands":[{"name":"compact","description":"Compact context"}]}""",
+            ),
+            "s-1",
+        )
+        assertEquals(1, snap.availableCommands.size)
+        assertEquals("/compact", snap.availableCommands[0].name)
+    }
 }

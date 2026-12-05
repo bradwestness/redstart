@@ -17,13 +17,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
     PairingUri, PromptAudio, PromptImage, PromptResource, build_cancel_notification,
-    build_close_session_request, build_elicitation_response, build_fork_session_request,
-    build_initialize_request, build_list_sessions_request, build_list_sessions_request_for_cwd,
+    build_close_session_request, build_compact_session_request, build_elicitation_response,
+    build_fork_session_request, build_initialize_request, build_list_sessions_request,
+    build_list_sessions_request_for_cwd, build_new_session_request_with_system_prompt,
     build_permission_response, build_permission_response_with_answers, build_ping_request,
     build_prompt_request_with_queue_mode, build_resume_session_request,
     build_session_lifecycle_request, build_set_config_option_request, build_set_mode_request,
     build_set_model_request, format_rpc_error, parse_agent_capabilities, parse_agent_info,
-    parse_context_usage, parse_session_list, parse_stop_reason,
+    parse_context_usage, parse_inline_available_commands, parse_session_list, parse_stop_reason,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -515,18 +516,29 @@ impl RedstartClient {
         additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> Result<String, RedstartError> {
+        self.new_session_with_system_prompt(cwd, additional_dirs, mcp_servers, None)
+            .await
+    }
+
+    /// Creates a new ACP session with an optional Redstart `system_prompt` append directive.
+    pub async fn new_session_with_system_prompt(
+        &self,
+        cwd: String,
+        additional_dirs: Vec<String>,
+        mcp_servers: Vec<McpServerConfig>,
+        system_prompt_append: Option<String>,
+    ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
         let (resp, ep) = self
             .call_rpc(
                 id,
-                build_session_lifecycle_request(
+                build_new_session_request_with_system_prompt(
                     id,
-                    "session/new",
-                    None,
                     &cwd,
                     &additional_dirs,
                     &mapped_mcp,
+                    system_prompt_append.as_deref(),
                 ),
             )
             .await?;
@@ -537,7 +549,8 @@ impl RedstartClient {
                 RedstartEvent::ConfigOptionsUpdated { options: opts },
             );
         }
-        resp.get("result")
+        let sid = resp
+            .get("result")
             .and_then(|r| r.get("sessionId"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
@@ -546,7 +559,9 @@ impl RedstartClient {
                     "missing sessionId in response: {}",
                     truncate_chars(&resp.to_string(), MAX_FFI_ERROR_CHARS)
                 ),
-            })
+            })?;
+        self.emit_inline_commands(ep, &sid, &resp);
+        Ok(sid)
     }
 
     /// Resumes/loads an existing ACP session by ID.
@@ -600,6 +615,7 @@ impl RedstartClient {
                 RedstartEvent::ConfigOptionsUpdated { options: opts },
             );
         }
+        self.emit_inline_commands(ep, &session_id, &resp);
         self.flush_events().await;
         Ok(resp.to_string())
     }
@@ -627,6 +643,7 @@ impl RedstartClient {
                 RedstartEvent::ConfigOptionsUpdated { options: opts },
             );
         }
+        self.emit_inline_commands(ep, &session_id, &resp);
         self.flush_events().await;
         Ok(resp.to_string())
     }
@@ -673,6 +690,16 @@ impl RedstartClient {
             .call_rpc(id, build_close_session_request(id, &session_id))
             .await?;
         Ok(())
+    }
+
+    /// Compacts session context via `session/compact` (bridged by the host to `/compact` on v1 agents).
+    pub async fn compact_session(&self, session_id: String) -> Result<String, RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (resp, _ep) = self
+            .call_rpc(id, build_compact_session_request(id, &session_id))
+            .await?;
+        self.flush_events().await;
+        Ok(resp.to_string())
     }
 
     /// Updates an ACP session config option (e.g., model, mode, or thinking effort).
@@ -899,6 +926,25 @@ impl RedstartClient {
         let _ = self
             .event_tx
             .send(EventEnvelope::Event(ev_epoch, Box::new(event)));
+    }
+
+    fn emit_inline_commands(&self, ev_epoch: u64, session_id: &str, resp: &Value) {
+        let cmds = parse_inline_available_commands(resp);
+        if !cmds.is_empty() {
+            self.emit(
+                Some(ev_epoch),
+                RedstartEvent::AvailableCommands {
+                    session_id: session_id.to_owned(),
+                    commands: cmds
+                        .into_iter()
+                        .map(|c| SlashCommandInfo {
+                            name: c.name,
+                            description: c.description,
+                        })
+                        .collect(),
+                },
+            );
+        }
     }
 
     async fn flush_events(&self) {

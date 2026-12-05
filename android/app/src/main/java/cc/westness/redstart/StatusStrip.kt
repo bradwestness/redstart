@@ -413,6 +413,7 @@ fun ConfigOptionBottomSheet(
 @Composable
 fun SessionAudioBottomSheet(
     voiceRepliesEnabled: Boolean,
+    conciseModeEnabled: Boolean,
     handsFreeEnabled: Boolean,
     rawAudioPromptsEnabled: Boolean,
     volumeKeyPttEnabled: Boolean,
@@ -424,6 +425,7 @@ fun SessionAudioBottomSheet(
     agentSupportsAudio: Boolean,
     isSpeaking: Boolean,
     onToggleVoiceReplies: () -> Unit,
+    onConciseModeChange: (Boolean) -> Unit,
     onHandsFreeChange: (Boolean) -> Unit,
     onRawAudioChange: (Boolean) -> Unit,
     onVolumeKeyPttChange: (Boolean) -> Unit,
@@ -639,6 +641,29 @@ fun SessionAudioBottomSheet(
                 Switch(checked = enterToSendEnabled, onCheckedChange = onEnterToSendChange)
             }
             BusySendModeSettingRow(mode = busySendMode, onModeChange = onBusySendModeChange)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onConciseModeChange(!conciseModeEnabled) }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = null,
+                    tint = if (conciseModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Voice / Mobile Concise Mode", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Append a concise, speakable style instruction to new sessions",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = conciseModeEnabled, onCheckedChange = onConciseModeChange)
+            }
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
             Row(
                 modifier = Modifier

@@ -65,6 +65,7 @@ data class RedstartUiState(
     val errorDialogMessage: String? = null,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val voiceRepliesEnabled: Boolean = false,
+    val conciseModeEnabled: Boolean = false,
     val handsFreeEnabled: Boolean = false,
     val rawAudioPromptsEnabled: Boolean = false,
     val volumeKeyPttEnabled: Boolean = false,

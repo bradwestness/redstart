@@ -156,7 +156,15 @@ async fn spawn_upstream_mock(
     assert_eq!(init_v["result"]["_meta"]["redstart"]["normalized"], true);
     assert_eq!(
         init_v["result"]["_meta"]["redstart"]["extensions"],
-        serde_json::json!(["fast_model", "prompt_queue", "steer", "elicitation"])
+        serde_json::json!([
+            "fast_model",
+            "prompt_queue",
+            "steer",
+            "elicitation",
+            "session_compact",
+            "system_prompt",
+            "inline_commands",
+        ])
     );
     (agent, client, events)
 }

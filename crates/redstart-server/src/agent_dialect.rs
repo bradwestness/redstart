@@ -72,7 +72,15 @@ pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: 
                 "canonicalVersion": negotiated_version,
                 "supportedCanonicalVersions": SUPPORTED_CANONICAL_VERSIONS,
                 "normalized": true,
-                "extensions": ["fast_model", "prompt_queue", "steer", "elicitation"],
+                "extensions": [
+                    "fast_model",
+                    "prompt_queue",
+                    "steer",
+                    "elicitation",
+                    "session_compact",
+                    "system_prompt",
+                    "inline_commands",
+                ],
             }),
         );
     }

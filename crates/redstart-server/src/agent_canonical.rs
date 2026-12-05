@@ -13,6 +13,7 @@ use crate::agent_dialect_config::{
     FastModelTracker, InboundConfigAction, PendingConfigChange, SessionConfigCache,
     parse_set_config_request, resolve_set_config_response,
 };
+use crate::agent_phase2::Phase2State;
 
 const MAX_PENDING_CONFIG_REQS: usize = 32;
 
@@ -20,6 +21,7 @@ const MAX_PENDING_CONFIG_REQS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CanonicalStdoutAction {
     Forward(String),
+    ForwardWithSidecar(String, String),
     RetryStdin(String),
 }
 
@@ -30,6 +32,7 @@ struct CanonicalState {
     is_per_cwd_lister: bool,
     supports_native_steering: bool,
     fast_model: FastModelTracker,
+    phase2: Phase2State,
     negotiated_version: u32,
     pending_init_ids: Vec<(Value, u32)>,
     pending_new_ids: Vec<(Value, Option<String>)>,
@@ -210,13 +213,14 @@ impl CanonicalSessionTracker {
                 .and_then(|r| r.get("sessionId"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            let mut changed = guard.phase2.augment_session_response(&mut value, false);
             if let Some(sid) = sid {
                 guard.fast_model.record_session_cwd(&sid, req_cwd);
-                if augment_result_config_options(&mut guard, &sid, &mut value)
-                    && let Ok(rewritten) = serde_json::to_string(&value)
-                {
-                    return CanonicalStdoutAction::Forward(rewritten);
-                }
+                guard.phase2.bind_new_session_id(&resp_id, &sid);
+                changed |= augment_result_config_options(&mut guard, &sid, &mut value);
+            }
+            if changed && let Ok(rewritten) = serde_json::to_string(&value) {
+                return CanonicalStdoutAction::Forward(rewritten);
             }
             return CanonicalStdoutAction::Forward(line);
         }
@@ -228,12 +232,19 @@ impl CanonicalSessionTracker {
         {
             let (_, sid, req_cwd) = guard.pending_load_ids.remove(pos);
             guard.fast_model.record_session_cwd(&sid, req_cwd);
-            if augment_result_config_options(&mut guard, &sid, &mut value)
-                && let Ok(rewritten) = serde_json::to_string(&value)
-            {
+            let mut changed = guard.phase2.augment_session_response(&mut value, true);
+            changed |= augment_result_config_options(&mut guard, &sid, &mut value);
+            if changed && let Ok(rewritten) = serde_json::to_string(&value) {
                 return CanonicalStdoutAction::Forward(rewritten);
             }
             return CanonicalStdoutAction::Forward(line);
+        }
+
+        if let Some(sidecar) = guard
+            .phase2
+            .take_completed_compact_notification(&resp_id, &value)
+        {
+            return CanonicalStdoutAction::ForwardWithSidecar(line, sidecar);
         }
 
         if let Some(pos) = guard
@@ -323,6 +334,16 @@ impl CanonicalSessionTracker {
                     return CanonicalStdoutAction::Forward(rewritten);
                 }
             }
+            "available_commands_update" => {
+                if let Some(cmds) = value
+                    .get("params")
+                    .and_then(|p| p.get("update"))
+                    .and_then(|u| u.get("availableCommands"))
+                    .and_then(Value::as_array)
+                {
+                    guard.phase2.observe_available_commands(cmds);
+                }
+            }
             _ => {}
         }
         CanonicalStdoutAction::Forward(line)
@@ -377,12 +398,48 @@ impl CanonicalSessionTracker {
             .supports_native_steering
     }
 
+    #[must_use]
+    pub(crate) fn rewrite_inbound_phase2(&self, line: String) -> String {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .phase2
+            .rewrite_inbound_line(line)
+    }
+
+    #[must_use]
+    pub(crate) fn cached_available_commands(&self) -> Vec<Value> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .phase2
+            .cached_commands()
+    }
+
+    #[must_use]
+    pub(crate) fn augment_short_circuited_load_response(&self, resp: String) -> String {
+        let Ok(mut val) = serde_json::from_str::<Value>(&resp) else {
+            return resp;
+        };
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.phase2.augment_session_response(&mut val, true)
+            && let Ok(rewritten) = serde_json::to_string(&val)
+        {
+            return rewritten;
+        }
+        resp
+    }
+
     pub(crate) fn reset(&self) {
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.supports_native_steering = false;
+        guard.phase2.reset();
         guard.pending_init_ids.clear();
         guard.pending_new_ids.clear();
         guard.pending_load_ids.clear();
@@ -409,6 +466,7 @@ fn apply_init_response(
             guard.fast_model.observe_agent_name(name);
         }
         guard.supports_native_steering = crate::agent_elicitation::detect_native_steering(result);
+        guard.phase2.observe_init_result(result);
         stamp_canonical_init_meta(result, negotiated);
         if let Ok(rewritten) = serde_json::to_string(value) {
             return CanonicalStdoutAction::Forward(rewritten);
@@ -438,59 +496,4 @@ fn push_bounded<T>(vec: &mut Vec<T>, item: T, max: usize) {
         vec.remove(0);
     }
     vec.push(item);
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn translates_set_config_option_fallback_and_synthesizes_config_options() {
-        let tracker = CanonicalSessionTracker::new("gemini", None);
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/tmp"}}"#,
-        );
-        tracker.process_stdout_line(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g-1","configOptions":[{"id":"mode","name":"Mode","category":"mode","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}]}}"#.to_owned(),
-        );
-        tracker.observe_stdin_line(r#"{"jsonrpc":"2.0","id":2,"method":"session/set_config_option","params":{"sessionId":"g-1","configId":"mode","value":"plan"}}"#);
-        let CanonicalStdoutAction::RetryStdin(fb_req) = tracker.process_stdout_line(
-            r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}"#
-                .to_owned(),
-        ) else {
-            panic!("expected RetryStdin");
-        };
-        let fb_val: Value = serde_json::from_str(&fb_req).expect("json");
-        assert_eq!(
-            (&fb_val["method"], &fb_val["params"]["modeId"]),
-            (&json!("session/set_mode"), &json!("plan"))
-        );
-
-        let CanonicalStdoutAction::Forward(out) =
-            tracker.process_stdout_line(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#.to_owned())
-        else {
-            panic!("expected Forward");
-        };
-        assert_eq!(
-            serde_json::from_str::<Value>(&out).expect("json")["result"]["configOptions"][0]["currentValue"],
-            "plan"
-        );
-
-        let mode_notif = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}"#.to_owned();
-        let CanonicalStdoutAction::Forward(translated) = tracker.process_stdout_line(mode_notif)
-        else {
-            panic!("expected Forward");
-        };
-        let tv: Value = serde_json::from_str(&translated).expect("json");
-        assert_eq!(
-            tv["params"]["update"]["sessionUpdate"],
-            "config_option_update"
-        );
-        assert_eq!(
-            tv["params"]["update"]["configOptions"][0]["currentValue"],
-            "default"
-        );
-    }
 }

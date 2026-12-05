@@ -208,6 +208,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val savedSession = prefs.getString("session_id", null)
         val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
         val savedVoiceReplies = prefs.getBoolean("voice_replies_enabled", false)
+        val savedConciseMode = prefs.getBoolean("concise_mode_enabled", false)
         val savedHandsFree = prefs.getBoolean("hands_free_loop", false)
         val savedRawAudio = prefs.getBoolean("raw_audio_prompts", false)
         val savedVolumeKeyPtt = prefs.getBoolean("volume_key_ptt_enabled", false)
@@ -237,6 +238,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             archivedSessionIds = savedArchived,
             themePreference = savedTheme,
             voiceRepliesEnabled = savedVoiceReplies,
+            conciseModeEnabled = savedConciseMode,
             handsFreeEnabled = savedHandsFree,
             rawAudioPromptsEnabled = savedRawAudio,
             volumeKeyPttEnabled = savedVolumeKeyPtt,
@@ -313,14 +315,21 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         mediaButton.setEnabled(enabled)
     }
 
-    fun setPttAutoSendEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("ptt_auto_send", enabled).apply()
-        _state.update { it.copy(pttAutoSendEnabled = enabled) }
-    }
+    fun setPttAutoSendEnabled(enabled: Boolean) { prefs.edit().putBoolean("ptt_auto_send", enabled).apply(); _state.update { it.copy(pttAutoSendEnabled = enabled) } }
+    fun setEnterToSendEnabled(enabled: Boolean) { prefs.edit().putBoolean("enter_to_send", enabled).apply(); _state.update { it.copy(enterToSendEnabled = enabled) } }
+    fun setConciseModeEnabled(enabled: Boolean) { prefs.edit().putBoolean("concise_mode_enabled", enabled).apply(); _state.update { it.copy(conciseModeEnabled = enabled) } }
 
-    fun setEnterToSendEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("enter_to_send", enabled).apply()
-        _state.update { it.copy(enterToSendEnabled = enabled) }
+    private fun currentSystemPromptAppend(): String? =
+        if (_state.value.conciseModeEnabled) ElicitationStateReducers.CONCISE_MODE_SYSTEM_PROMPT else null
+
+    fun compactCurrentSession() {
+        val activeClient = client ?: return
+        val sid = _state.value.sessionId ?: return
+        _state.update { it.copy(isGenerating = true, activityLabel = "Compacting context…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { activeClient.compactSession(sid) }
+            _state.update { if (it.sessionId == sid) it.copy(isGenerating = false, activityLabel = null) else it }
+        }
     }
 
     fun setBusySendMode(mode: BusySendMode) {
@@ -664,7 +673,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 discardReplayBuffer()
                 viewModelScope.launch(Dispatchers.IO) {
                     val newId = runCatching {
-                        activeClient.newSessionFull(targetCwd, parsedAdditionalDirs(), parsedMcpServers())
+                        activeClient.newSessionWithSystemPrompt(targetCwd, parsedAdditionalDirs(), parsedMcpServers(), currentSystemPromptAppend())
                     }.getOrNull()
                     if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
                     if (newId != null) {
@@ -1217,7 +1226,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             tid
                         } else {
                             discardReplayBuffer()
-                            val freshId = nextClient.newSessionFull(effectiveCwd, extraDirs, mcpServers)
+                            val freshId = nextClient.newSessionWithSystemPrompt(effectiveCwd, extraDirs, mcpServers, currentSystemPromptAppend())
                             if (epoch != connectionEpoch.get()) throw CancellationException()
                             _state.update {
                                 it.copy(
@@ -1237,7 +1246,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         tid
                     }
                 } else {
-                    val freshId = nextClient.newSessionFull(effectiveCwd, extraDirs, mcpServers)
+                    val freshId = nextClient.newSessionWithSystemPrompt(effectiveCwd, extraDirs, mcpServers, currentSystemPromptAppend())
                     if (epoch != connectionEpoch.get()) throw CancellationException()
                     _state.update {
                         it.clearUsage().copy(
@@ -1916,7 +1925,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         discardReplayBuffer()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val id = activeClient.newSessionFull(cleanCwd, parsedAdditionalDirs(), parsedMcpServers())
+                val id = activeClient.newSessionWithSystemPrompt(cleanCwd, parsedAdditionalDirs(), parsedMcpServers(), currentSystemPromptAppend())
                 if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
                 val remoteSessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
                 val sessions = mergeSessionsPreservingActive(remoteSessions, _state.value.sessions, id, cleanCwd)
@@ -2828,8 +2837,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             is RedstartEvent.ElicitationRequest -> handleElicitationRequest(event)
-            is RedstartEvent.ElicitationCompleted -> handleElicitationCompleted(event)
+            is RedstartEvent.ElicitationCompleted -> _state.update { ElicitationStateReducers.markElicitationCompleted(it, event.elicitationId) }
             is RedstartEvent.PromptQueueUpdated -> handlePushQueueUpdate(event)
+            is RedstartEvent.SessionCompacted -> {
+                val div = TimelineItem.SystemDivider("cmp-${nextLocalId.getAndIncrement()}", ElicitationStateReducers.formatCompactionLabel(event.summary, event.freedTokens))
+                mutateTimeline(eventSessionId = event.sessionId, mutator = { it.add(div) }, uiUpdater = { cur, list -> cur.copy(items = list) })
+            }
             is RedstartEvent.ProtocolError -> {
                 if (bgIndexSessionId != null) return
                 val peId = "pe-${nextLocalId.getAndIncrement()}"
@@ -2961,12 +2974,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (sessionId != target) return false
         synchronized(bgIndexLock) {
             if (bgIndexSessionId != sessionId) return false
-            val last = bgIndexMessages.lastOrNull()
-            if (last != null && last.first == sender) {
-                bgIndexMessages[bgIndexMessages.lastIndex] = sender to (last.second + text)
-            } else {
-                bgIndexMessages.add(sender to text)
-            }
+            ElicitationStateReducers.appendTranscriptChunk(bgIndexMessages, sender, text)
         }
         return true
     }
@@ -2976,9 +2984,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val isActive = event.sessionId.isBlank() || matchesActiveSession(event.sessionId)
         val sid = event.sessionId.ifBlank { _state.value.sessionId.orEmpty() }
         val title = sid.takeIf { it.isNotBlank() }?.let(::sessionTitleFor) ?: "Redstart"
-        if (sid.isNotBlank()) {
-            RedstartNotifications.notifyAwaitingResponse(getApplication(), sid, title, event.message, true, isActive)
-        }
+        if (sid.isNotBlank()) RedstartNotifications.notifyAwaitingResponse(getApplication(), sid, title, event.message, true, isActive)
         if (!isActive && event.sessionId.isNotBlank()) {
             _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, title, "needs input", event.message) }
             return
@@ -2990,10 +2996,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             mutator = { it.add(item) },
             uiUpdater = { cur, list -> cur.copy(isGenerating = true, activityLabel = "Waiting for input…", hapticEventSeq = cur.hapticEventSeq + 1, items = list) },
         )
-    }
-
-    private fun handleElicitationCompleted(event: RedstartEvent.ElicitationCompleted) {
-        _state.update { ElicitationStateReducers.markElicitationCompleted(it, event.elicitationId) }
     }
 
     private fun handlePushQueueUpdate(event: RedstartEvent.PromptQueueUpdated) {

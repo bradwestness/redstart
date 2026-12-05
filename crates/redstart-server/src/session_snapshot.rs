@@ -209,6 +209,7 @@ pub struct SessionSnapshotResponse {
     pub items: Vec<SnapshotItem>,
     pub plan: Vec<CanonicalPlanStep>,
     pub config_options: Vec<Value>,
+    pub available_commands: Vec<Value>,
     pub usage: Option<Value>,
     pub active_turn: Option<AgentActiveTurn>,
 }
@@ -429,6 +430,7 @@ async fn build_snapshot_response(
         items,
         plan,
         config_options: outcome.config_options,
+        available_commands: agent.cached_available_commands(),
         usage: outcome.acc.usage,
         active_turn,
     })

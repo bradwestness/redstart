@@ -1565,6 +1565,7 @@ fun RedstartApp(
                                                                 vm.respondToElicitation(reqIdJson, action, contentJson)
                                                             },
                                                         )
+                                                        is TimelineItem.SystemDivider -> SystemDividerRow(label = item.label)
                                                     }
                                                 }
                                             }
@@ -1643,6 +1644,7 @@ fun RedstartApp(
                     )
                     UsageInspectorBottomSheet(
                         usage = usageSnapshot,
+                        onCompactContext = if (state.sessionId != null && state.isConnected) vm::compactCurrentSession else null,
                         onDismiss = { showUsageSheet = false },
                     )
                 }
@@ -1675,6 +1677,7 @@ fun RedstartApp(
                 if (showSessionAudioSheet) {
                     SessionAudioBottomSheet(
                         voiceRepliesEnabled = state.voiceRepliesEnabled,
+                        conciseModeEnabled = state.conciseModeEnabled,
                         handsFreeEnabled = state.handsFreeEnabled,
                         rawAudioPromptsEnabled = state.rawAudioPromptsEnabled,
                         volumeKeyPttEnabled = state.volumeKeyPttEnabled,
@@ -1686,6 +1689,7 @@ fun RedstartApp(
                         agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
                         isSpeaking = state.isSpeaking,
                         onToggleVoiceReplies = vm::toggleVoiceReplies,
+                        onConciseModeChange = vm::setConciseModeEnabled,
                         onHandsFreeChange = vm::setHandsFreeEnabled,
                         onRawAudioChange = vm::setRawAudioPromptsEnabled,
                         onVolumeKeyPttChange = vm::setVolumeKeyPttEnabled,

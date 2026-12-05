@@ -25,6 +25,7 @@ const prefs = {
   browserNotifications: readBoolPref('rs_pref_browser_notifications', true),
   pttAutoSend: readBoolPref('rs_pref_ptt_auto_send', true),
   voiceReplies: readBoolPref('rs_pref_voice_replies', false),
+  conciseMode: readBoolPref('rs_pref_concise_mode', false),
   pttRawAudio: readBoolPref('rs_pref_ptt_raw_audio', !SpeechRecognitionCtor),
   ttsVoice: (() => { try { return localStorage.getItem('rs_pref_tts_voice') || ''; } catch { return ''; } })(),
   ttsRate: (() => {

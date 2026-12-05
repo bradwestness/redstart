@@ -4,11 +4,7 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **Experimental ACP v2 & RFD features via Redstart v1 extensions** — Normalize ACP v2 Preview and stabilized RFD capabilities on the host into vendor-agnostic Redstart-namespaced v1 extensions (`result._meta.redstart.extensions`, following `fast_model`, `prompt_queue`, `steer`, and `elicitation`) so Web and Android get v2 UX today without agent-specific switching, and upgrade seamlessly when agents adopt v2 GA:
-  - **Phase 2 (`session_compact`, `system_prompt`, `inline_commands`)** —
-    - `session_compact` — Universal context-compaction action (accessible from the context-usage meter) mapped by the host to native `session/compact` or `/compact`, with canonical compaction dividers in the timeline.
-    - `system_prompt` — Canonical `_meta.redstart.systemPromptAppend` on `session/new` (e.g., a "Voice / Mobile Concise Mode" toggle) mapped to native ACP `systemPrompt` or vendor hooks such as `agy`'s `_meta.antigravity.systemPrompt.append`.
-    - `inline_commands` *(+ `replay_complete`)* — Host-cached `availableCommands` injected inline into `session/new` / `session/load` / `session/resume` responses alongside `_meta.redstart.replayComplete` to eliminate `/` autocomplete lag and replay race conditions.
+- **Experimental ACP v2 & RFD features via Redstart v1 extensions** — Normalize ACP v2 Preview and stabilized RFD capabilities on the host into vendor-agnostic Redstart-namespaced v1 extensions (`result._meta.redstart.extensions`) so Web and Android get v2 UX today without agent-specific switching, and upgrade seamlessly when agents adopt v2 GA:
   - **Phase 3 (`subagents`, `auth_lifecycle`)** —
     - `subagents` — Unified `_meta.redstart.subagent` activity cards normalizing ACP v2 `subagent_update` and v1 vendor subagent tool calls (`invoke_subagent`, `Task`, `_meta.parentToolUseId`) into collapsible live status cards.
     - `auth_lifecycle` — Canonical `_meta.redstart.auth` status, `auth/logout`, and actionable re-auth prompts for agents advertising `authMethods` / `auth.logout` (such as `agy` and `qwen`).

@@ -264,6 +264,12 @@ function renderUsagePopover() {
       </div>` : (u.hasUsed ? `<div class="rs-mono" style="font-size:0.8rem;">${u.used.toLocaleString()} tokens used</div>` : '')}
     ${tiles.length ? `<div class="rs-usage-grid">${tiles.join('')}</div>` : ''}
     ${rlHtml}
+    ${state.sessionId ? `
+      <div style="display:flex;justify-content:flex-end;margin-top:0.55rem;padding-top:0.5rem;border-top:1px solid var(--rs-border);">
+        <button type="button" class="outline secondary rs-sm-btn" id="rs-usage-compact-btn" style="display:inline-flex;align-items:center;gap:0.35rem;">
+          ${lucideSvg('minimize2', 13)}<span>Compact Context</span>
+        </button>
+      </div>` : ''}
   `;
   pop.hidden = false;
   const closeBtn = $('rs-usage-close-btn');
@@ -272,6 +278,15 @@ function renderUsagePopover() {
       state.usagePopoverOpen = false;
       renderUsagePopover();
       renderUsagePill();
+    };
+  }
+  const compactBtn = $('rs-usage-compact-btn');
+  if (compactBtn) {
+    compactBtn.onclick = () => {
+      state.usagePopoverOpen = false;
+      renderUsagePopover();
+      renderUsagePill();
+      if (typeof compactCurrentSession === 'function') compactCurrentSession();
     };
   }
 }

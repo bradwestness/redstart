@@ -396,6 +396,13 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
                         }
                         input type="checkbox" role="switch" id="rs-pref-voice-replies";
                     }
+                    label class="rs-pref-row" {
+                        div class="rs-pref-copy" {
+                            strong { "Voice / Mobile Concise Mode" }
+                            span class="rs-muted" { "Append a concise, speakable style instruction to new sessions via the Redstart system_prompt extension." }
+                        }
+                        input type="checkbox" role="switch" id="rs-pref-concise-mode";
+                    }
                     div class="rs-pref-sub" id="rs-pref-tts-controls" {
                         label style="margin:0;font-size:0.82rem;" {
                             "Voice"

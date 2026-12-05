@@ -156,10 +156,8 @@ function handleWsMessage(raw) {
       const qHeading = qSessionTitle ? `Action needed · ${qSessionTitle}` : 'Redstart · Needs your answer';
       notifyBrowserAttention(qHeading, qPreview, qSid, { kind: 'attention' });
     }
-    if (kind === '_redstart_queue_update' && Array.isArray(u.items)) {
-      if (typeof applyPushQueueUpdate === 'function') applyPushQueueUpdate(sid, u.items);
-      return;
-    }
+    if (kind === '_redstart_queue_update' && Array.isArray(u.items)) { if (typeof applyPushQueueUpdate === 'function') applyPushQueueUpdate(sid, u.items); return; }
+    if ((kind === '_redstart_compaction_update' || kind === 'session_compaction' || kind === 'compaction') && typeof handleCompactionUpdate === 'function') { handleCompactionUpdate(sid, u); return; }
     if (kind === 'session_info_update' && u.title) {
       if (!state.sessionId || sid === state.sessionId) {
         $('rs-session-title').textContent = u.title;

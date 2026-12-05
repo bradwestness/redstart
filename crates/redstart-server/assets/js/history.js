@@ -262,6 +262,9 @@ async function selectSession(rawSession, persist = true) {
     renderConfigOptions();
   }
 
+  if (snapshot && Array.isArray(snapshot.available_commands) && typeof applyInlineAvailableCommands === 'function') {
+    applyInlineAvailableCommands(snapshot.available_commands);
+  }
   const activeTurn = (snapshot && snapshot.active_turn) || state.activeTurns.get(s.sessionId) || null;
   const snapItems = (snapshot && Array.isArray(snapshot.items))
     ? snapshot.items.map(snapshotItemToTimelineItem).filter(Boolean)
@@ -309,8 +312,15 @@ async function startNewSession(targetCwd) {
   state.cwd = nextCwd;
   updateTopbarCwd();
   setLiveActivity(null);
-  const res = await rpcCall('session/new', { cwd: state.cwd, mcpServers: DEFAULT_MCP });
+  const newParams = { cwd: state.cwd, mcpServers: DEFAULT_MCP };
+  if (prefs.conciseMode && typeof CONCISE_MODE_SYSTEM_PROMPT === 'string') {
+    newParams._meta = { redstart: { systemPromptAppend: CONCISE_MODE_SYSTEM_PROMPT } };
+  }
+  const res = await rpcCall('session/new', newParams);
   if (seq !== state.loadSeq || state.ws !== ws) return;
+  if (res && Array.isArray(res.availableCommands) && typeof applyInlineAvailableCommands === 'function') {
+    applyInlineAvailableCommands(res.availableCommands);
+  }
   const newId = res.sessionId || res.id;
   state.sessionId = newId;
   state.items = [];

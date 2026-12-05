@@ -268,3 +268,57 @@ function applyPushQueueUpdate(sid, items) {
     renderPromptQueue();
   }
 }
+
+function applyInlineAvailableCommands(rawCommands) {
+  if (!Array.isArray(rawCommands) || !rawCommands.length) return;
+  const mapped = rawCommands.map((c) => ({
+    name: String((c && c.name) || '').startsWith('/') ? String(c.name) : `/${(c && c.name) || ''}`,
+    description: (c && c.description) || '',
+  })).filter((c) => c.name.length > 1);
+  if (mapped.length) {
+    state.slashCommands = mapped;
+    if (typeof renderSlashPopup === 'function') renderSlashPopup();
+  }
+}
+
+function handleCompactionUpdate(sid, u) {
+  const summary = (u && (u.summary || u.message)) || 'Context compacted';
+  const freed = u && (u.freedTokens ?? u.tokensFreed ?? u.freed_tokens);
+  const label = (typeof freed === 'number' && freed > 0)
+    ? `${summary} · freed ${typeof formatShortTokens === 'function' ? formatShortTokens(freed) : freed} tok`
+    : summary;
+  const divider = { type: 'divider', label };
+  if (!sid || sid === state.sessionId) {
+    const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
+    targetItems.push(divider);
+    scheduleRenderTimeline();
+  } else {
+    const bgCache = state.sessionCache.get(sid);
+    if (bgCache) bgCache.items.push(divider);
+  }
+}
+
+function buildDividerNode(item) {
+  const div = document.createElement('div');
+  div.className = 'rs-mono rs-muted';
+  div.style.cssText = 'display:flex;align-items:center;gap:0.6rem;margin:0.45rem 0;font-size:0.74rem;';
+  div.innerHTML = `<span style="flex:1;height:1px;background:var(--rs-border);"></span><span style="display:inline-flex;align-items:center;gap:0.35rem;">${lucideSvg('minimize2', 12)}${escapeHtml(item.label || 'Context compacted')}</span><span style="flex:1;height:1px;background:var(--rs-border);"></span>`;
+  return div;
+}
+
+async function compactCurrentSession() {
+  if (!state.sessionId || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  const sid = state.sessionId;
+  setSessionActiveTurn(sid, 'Compacting context…', state.activeAgentId);
+  setLiveActivity('Compacting context…');
+  try {
+    await rpcCall('session/compact', { sessionId: sid });
+  } catch (err) {
+    const msg = String((err && err.message) || 'Compaction failed');
+    state.items.push({ type: 'agent', thought: '', body: `Error compacting context: ${msg}` });
+    scheduleRenderTimeline();
+  } finally {
+    if (state.sessionId === sid) setLiveActivity(null);
+    syncActiveTurns();
+  }
+}

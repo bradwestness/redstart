@@ -192,6 +192,7 @@ object SessionHistoryReconciler {
                     is TimelineItem.Tool -> item.copy(id = uniqueId)
                     is TimelineItem.Permission -> item.copy(id = uniqueId)
                     is TimelineItem.Elicitation -> item.copy(id = uniqueId)
+                    is TimelineItem.SystemDivider -> item.copy(id = uniqueId)
                 }
             }
         }

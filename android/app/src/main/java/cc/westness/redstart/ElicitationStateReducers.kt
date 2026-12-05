@@ -5,6 +5,16 @@ import uniffi.redstart_core.QueuedPromptSnapshot
 import uniffi.redstart_core.RedstartEvent
 
 internal object ElicitationStateReducers {
+    const val CONCISE_MODE_SYSTEM_PROMPT =
+        "Keep responses concise, direct, and easy to skim or hear read aloud on mobile. " +
+            "Lead with the answer or action taken, avoid filler, and keep code snippets focused."
+
+    fun formatCompactionLabel(summary: String, freedTokens: ULong?): String {
+        val base = summary.trim().ifEmpty { "Context compacted" }
+        val freed = freedTokens?.takeIf { it > 0u } ?: return base
+        return "$base · freed ${formatCompactTokens(freed)} tok"
+    }
+
     fun resolveElicitation(
         current: RedstartUiState,
         requestIdJson: String,
@@ -104,6 +114,19 @@ internal object ElicitationStateReducers {
         },
         activityLabel = "Working…",
     )
+
+    fun appendTranscriptChunk(
+        messages: MutableList<Pair<String, String>>,
+        sender: String,
+        text: String,
+    ) {
+        val last = messages.lastOrNull()
+        if (last != null && last.first == sender) {
+            messages[messages.lastIndex] = sender to (last.second + text)
+        } else {
+            messages.add(sender to text)
+        }
+    }
 
     fun applyBackgroundAttention(
         current: RedstartUiState,

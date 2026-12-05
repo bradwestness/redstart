@@ -7,6 +7,7 @@ import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.McpServerConfig
 import uniffi.redstart_core.PlanStep
 import uniffi.redstart_core.SessionInfo
+import uniffi.redstart_core.SlashCommandInfo
 import java.net.URLEncoder
 
 data class SessionCatalogUi(
@@ -25,6 +26,7 @@ data class SessionSnapshotUi(
     val items: List<TimelineItem>,
     val plan: List<PlanStep>,
     val configOptions: List<ConfigOptionInfo>,
+    val availableCommands: List<SlashCommandInfo> = emptyList(),
     val activeTurn: ActiveTurnUi?,
 )
 
@@ -133,6 +135,7 @@ object SessionHostApi {
         val items = parseSnapshotItems(obj.optJSONArray("items"))
         val plan = parsePlanSteps(obj.optJSONArray("plan"))
         val configOptions = parseConfigOptions(obj.optJSONArray("config_options"))
+        val availableCommands = parseSlashCommands(obj.optJSONArray("available_commands"))
         val activeTurn = obj.optJSONObject("active_turn")?.let { parseActiveTurn(it, sessionId) }
         return SessionSnapshotUi(
             sessionId = sessionId,
@@ -142,8 +145,21 @@ object SessionHostApi {
             items = items,
             plan = plan,
             configOptions = configOptions,
+            availableCommands = availableCommands,
             activeTurn = activeTurn,
         )
+    }
+
+    private fun parseSlashCommands(arr: JSONArray?): List<SlashCommandInfo> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val raw = row.optCleanString("name") ?: continue
+                val name = if (raw.startsWith("/")) raw else "/$raw"
+                add(SlashCommandInfo(name = name, description = row.optString("description", "")))
+            }
+        }
     }
 
     fun applyCatalogToState(
@@ -173,6 +189,7 @@ object SessionHostApi {
             isLoadingSession = false,
             planSteps = if (livePlan.isNotEmpty()) livePlan else snapshot.plan,
             configOptions = snapshot.configOptions.ifEmpty { current.configOptions },
+            slashCommands = snapshot.availableCommands.ifEmpty { current.slashCommands },
             isGenerating = snapshot.activeTurn != null,
             activityLabel = snapshot.activeTurn?.label,
             sessionRenderRevision = current.sessionRenderRevision + 1,

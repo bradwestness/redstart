@@ -83,6 +83,11 @@ internal fun formatTranscriptMarkdown(
                 appendLine("> **Input ($decision):** ${item.message}")
                 appendLine()
             }
+            is TimelineItem.SystemDivider -> {
+                appendLine("---")
+                appendLine("_${item.label}_")
+                appendLine()
+            }
         }
     }
 }.trimEnd() + "\n"

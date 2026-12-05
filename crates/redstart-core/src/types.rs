@@ -277,6 +277,11 @@ pub enum RedstartEvent {
         session_id: String,
         items: Vec<QueuedPromptSnapshot>,
     },
+    SessionCompacted {
+        session_id: String,
+        summary: String,
+        freed_tokens: Option<u64>,
+    },
     RawNotification {
         json: String,
     },

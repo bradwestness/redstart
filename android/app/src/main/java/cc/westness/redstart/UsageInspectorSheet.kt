@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,6 +81,7 @@ data class SessionUsageUi(
 @Composable
 internal fun UsageInspectorBottomSheet(
     usage: SessionUsageUi,
+    onCompactContext: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -110,6 +113,23 @@ internal fun UsageInspectorBottomSheet(
             if (usage.rateLimitUtilization != null || usage.rateLimitStatus != null || usage.rateLimitResetsAt != null) {
                 HorizontalDivider()
                 RateLimitWindowCard(usage)
+            }
+            if (onCompactContext != null) {
+                HorizontalDivider()
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onCompactContext()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Compress,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(text = "Compact Context", modifier = Modifier.padding(start = 8.dp))
+                }
             }
         }
     }
@@ -368,7 +388,7 @@ private fun RateLimitWindowCard(usage: SessionUsageUi) {
     }
 }
 
-private fun formatCompactTokens(v: ULong): String = when {
+internal fun formatCompactTokens(v: ULong): String = when {
     v >= 1_000_000u -> String.format("%.1fM", v.toDouble() / 1_000_000.0)
     v >= 1_000u -> "${v / 1_000u}k"
     else -> v.toString()

@@ -1,5 +1,6 @@
 mod elicitation;
 mod pairing;
+mod phase2;
 mod tool_detail;
 mod usage;
 
@@ -9,6 +10,10 @@ pub use elicitation::{
     parse_elicitation_request, parse_queue_update,
 };
 pub use pairing::PairingUri;
+pub use phase2::{
+    CompactionEvent, build_compact_session_request, build_new_session_request_with_system_prompt,
+    parse_compaction_update, parse_inline_available_commands,
+};
 use tool_detail::extract_tool_detail;
 pub use usage::{ContextUsage, parse_context_usage};
 

@@ -98,6 +98,8 @@ function applyPrefsUI() {
     cbVoice.checked = prefs.voiceReplies;
     cbVoice.disabled = !hasSpeechSynthesis;
   }
+  const cbConcise = $('rs-pref-concise-mode');
+  if (cbConcise) cbConcise.checked = Boolean(prefs.conciseMode);
   const ttsControls = $('rs-pref-tts-controls');
   if (ttsControls) ttsControls.hidden = !hasSpeechSynthesis;
   const rateInput = $('rs-pref-tts-rate');
@@ -261,6 +263,13 @@ if ($('rs-pref-ptt-autosend')) {
 }
 if ($('rs-pref-voice-replies')) {
   $('rs-pref-voice-replies').onchange = (ev) => setVoiceRepliesEnabled(ev.target.checked);
+}
+if ($('rs-pref-concise-mode')) {
+  $('rs-pref-concise-mode').onchange = (ev) => {
+    prefs.conciseMode = Boolean(ev.target.checked);
+    writePref('rs_pref_concise_mode', prefs.conciseMode ? '1' : '0');
+    applyPrefsUI();
+  };
 }
 if ($('rs-pref-tts-voice')) {
   $('rs-pref-tts-voice').onchange = (ev) => {

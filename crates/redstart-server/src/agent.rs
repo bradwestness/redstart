@@ -519,14 +519,18 @@ impl AgentHandle {
     /// in-flight prompt turn so switching tabs/sessions never cancels running agent work.
     #[must_use]
     pub fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
-        self.active_turns.try_handle_active_session_load(line)
+        self.active_turns
+            .try_handle_active_session_load(line)
+            .map(|r| self.canonical.augment_short_circuited_load_response(r))
     }
 
     /// Short-circuits `session/load` or `session/resume` for brand-new empty sessions created
     /// on this live child process (avoiding Qwen `-32023` `session_writer_unavailable` errors).
     #[must_use]
     pub fn try_handle_live_empty_session_load(&self, line: &str) -> Option<String> {
-        self.live_empty.try_handle_load_or_resume(line)
+        self.live_empty
+            .try_handle_load_or_resume(line)
+            .map(|r| self.canonical.augment_short_circuited_load_response(r))
     }
 
     /// Intercepts inbound `session/set_config_option` calls targeting host-managed Redstart
@@ -543,6 +547,12 @@ impl AgentHandle {
     #[must_use]
     pub fn supports_native_steering(&self) -> bool {
         self.canonical.supports_native_steering()
+    }
+
+    /// Returns cached slash commands (`availableCommands`) for inline injection.
+    #[must_use]
+    pub fn cached_available_commands(&self) -> Vec<Value> {
+        self.canonical.cached_available_commands()
     }
 
     /// Returns `(req_id, extra_cwds)` when an inbound `session/list {}` should be fanned out
@@ -563,6 +573,7 @@ impl AgentHandle {
                 "refusing to write multi-line payload to NDJSON ACP stdin"
             ));
         }
+        let line = self.canonical.rewrite_inbound_phase2(line);
         self.active_turns.observe_stdin_line(&line);
         self.live_empty.observe_stdin_line(&line);
         self.canonical.observe_stdin_line(&line);
@@ -796,6 +807,17 @@ async fn run_once(
             };
             let line = match stdout_canonical.process_stdout_line(line) {
                 CanonicalStdoutAction::Forward(norm) => norm,
+                CanonicalStdoutAction::ForwardWithSidecar(norm, sidecar) => {
+                    let seq = stdout_replay_ring.record_if_session_update(&sidecar);
+                    let _ = stdout_sender.send(OutboundFrame {
+                        seq,
+                        line: sidecar,
+                        finished_session_id: None,
+                        is_loading: false,
+                        loading_session_id: None,
+                    });
+                    norm
+                }
                 CanonicalStdoutAction::RetryStdin(retry_req) => {
                     let _ = stdout_stdin_tx.send(retry_req).await;
                     continue;
