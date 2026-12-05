@@ -167,6 +167,9 @@ async fn index_inbound_frame(db: &ServerDb, raw: &str) {
     };
     match method {
         "session/prompt" => {
+            if crate::agent_prompt_retry::is_internal_prompt_retry_id(val.get("id")) {
+                return;
+            }
             let body = extract_prompt_display_body(params);
             let _ = db.clear_plan_event(sid).await;
             if !body.is_empty() {
@@ -203,6 +206,20 @@ async fn index_outbound_frame(
     let stop_reason = parse_stop_reason(&val);
     let is_error_resp =
         val.get("method").is_none() && val.get("error").is_some_and(|e| !e.is_null());
+    if is_error_resp
+        && val
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("rs-prompt-"))
+        && let Some(err_msg) = val
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+        && (crate::agent_prompt_retry::is_transient_busy_error(err_msg)
+            || crate::agent_prompt_retry::is_session_not_found_error(err_msg))
+    {
+        return;
+    }
     if stop_reason.is_some() || (finished_sid.is_some() && is_error_resp) {
         let reason_str = stop_reason.as_deref().unwrap_or("error");
         let tool_status = if reason_str.eq_ignore_ascii_case("cancelled")

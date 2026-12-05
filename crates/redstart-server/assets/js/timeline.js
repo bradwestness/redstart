@@ -4,7 +4,7 @@ function timelineItemKeyAndSig(item, idx, lastUserIdx) {
     return [`u:${idx}`, `${b.length}:${b.slice(-24)}`];
   }
   if (item.type === 'tool') {
-    const qList = parseAskQuestionTool(item.title, item.rawObj);
+    const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
     const qAns = qList && (idx < lastUserIdx || item.status === 'completed');
     const k = `t:${item.toolCallId || idx}`;
     return [k, `${item.status || ''}:${(item.title || '').length}:${(item.detail || '').length}:${qAns ? 1 : 0}:${item.rawObj ? 1 : 0}`];
@@ -162,7 +162,7 @@ function renderTimeline(forceReset = false) {
       return div;
     }
     if (item.type === 'tool') {
-      const qList = parseAskQuestionTool(item.title, item.rawObj);
+      const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
       const qAnswered = qList && (idx < lastUserIdx || item.status === 'completed');
       if (qList && !qAnswered) {
         const div = document.createElement('div');
@@ -358,7 +358,7 @@ function renderTimeline(forceReset = false) {
         return;
       }
       if (item.type === 'tool' && existing.classList.contains('rs-tool-card')) {
-        const qList = parseAskQuestionTool(item.title, item.rawObj);
+        const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
         const qAnswered = qList && (idx < lastUserIdx || item.status === 'completed');
         if (!qList || qAnswered) {
           patchToolDetailsNode(existing, item, idx, qList, qAnswered, isTopLevel);

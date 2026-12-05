@@ -19,10 +19,13 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OnceCell, broadcast};
 use tracing::{debug, info, warn};
 
-use crate::agent::{ActiveTurnInfo, AgentHandle};
+use crate::agent::AgentHandle;
 use crate::agent_dialect::canonicalize_session_cwd;
 use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
-use crate::db::{PersistedSessionEvent, ServerDb, UpsertScheduledTask};
+use crate::agent_prompt_retry::{
+    execute_client_prompt_with_recovery, is_internal_host_rpc_frame, parse_client_prompt_request,
+};
+use crate::db::{ServerDb, UpsertScheduledTask};
 use crate::git_graph::{git_commit_diff, git_history_graph};
 use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, handle_mcp_request};
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
@@ -65,7 +68,7 @@ struct HealthResponse {
 pub(crate) struct RouterState {
     pub(crate) app: AppState,
     pub(crate) phone_action_tx: broadcast::Sender<String>,
-    db: Arc<OnceCell<ServerDb>>,
+    pub(crate) db: Arc<OnceCell<ServerDb>>,
     pub(crate) scheduler: SchedulerHandle,
     pub(crate) prompt_queue: PromptQueueHandle,
 }
@@ -112,9 +115,9 @@ struct UpsertScheduleRequest {
     enabled: Option<bool>,
 }
 
-fn init_router_state(state: AppState) -> RouterState {
+fn init_router_state(state: AppState, db_override: Option<ServerDb>) -> RouterState {
     let (phone_action_tx, _) = broadcast::channel::<String>(32);
-    let db = Arc::new(OnceCell::new());
+    let db = Arc::new(OnceCell::new_with(db_override));
     let indexer_tx = crate::indexer::spawn_indexer(Arc::clone(&db), phone_action_tx.clone());
     state.registry.attach_indexer(&indexer_tx);
     let scheduler =
@@ -132,7 +135,15 @@ fn init_router_state(state: AppState) -> RouterState {
 
 /// Builds the Axum router serving WebSocket ACP upgrades, REST/MCP APIs, MASH Web UI, and `/pair`.
 pub fn build_router(state: AppState) -> Router {
-    let router_state = init_router_state(state);
+    build_router_inner(init_router_state(state, None))
+}
+
+/// Builds the Axum router backed by an explicit `ServerDb` (e.g., in-memory DB for tests).
+pub fn build_router_with_db(state: AppState, db: ServerDb) -> Router {
+    build_router_inner(init_router_state(state, Some(db)))
+}
+
+fn build_router_inner(router_state: RouterState) -> Router {
     Router::new()
         .route("/", get(root_or_ws_handler))
         .route("/ws", get(ws_default_handler))
@@ -149,11 +160,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/acp/api/state",
             get(get_state_handler).post(update_state_handler),
-        )
-        .route("/acp/api/active-turns", get(active_turns_handler))
-        .route(
-            "/acp/api/sessions/{id}/history",
-            get(session_history_handler),
         )
         .route(
             "/acp/api/uploads",
@@ -188,8 +194,6 @@ pub fn build_router(state: AppState) -> Router {
             "/api/state",
             get(get_state_handler).post(update_state_handler),
         )
-        .route("/api/active-turns", get(active_turns_handler))
-        .route("/api/sessions/{id}/history", get(session_history_handler))
         .route(
             "/api/uploads",
             post(upload_file_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
@@ -219,6 +223,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/{agent}", get(ws_named_handler))
         .merge(web_routes::routes())
         .merge(prompt_queue::routes())
+        .merge(crate::session_catalog::routes())
+        .merge(crate::session_snapshot::routes())
         .merge(crate::render_svg::routes())
         .layer(axum::middleware::from_fn(csrf_origin_guard))
         .with_state(router_state)
@@ -470,70 +476,6 @@ async fn agents_handler(
     }
     let payload: AgentsResponse = state.app.registry.list_agents();
     Json(payload).into_response()
-}
-
-#[derive(Debug, Serialize)]
-struct SessionHistoryResponse {
-    session_id: String,
-    items: Vec<PersistedSessionEvent>,
-    plan_json: Option<String>,
-    active_turn: Option<ActiveTurnInfo>,
-}
-
-async fn session_history_handler(
-    State(state): State<RouterState>,
-    AxumPath(session_id): AxumPath<String>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(db) = get_or_init_db(&state.db).await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let limit = query
-        .get("limit")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(500);
-    let all_events = match db.list_session_events(&session_id, limit).await {
-        Ok(list) => list,
-        Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
-    };
-    let plan_json = db.latest_plan_json(&session_id).await.ok().flatten();
-    let items: Vec<PersistedSessionEvent> = all_events
-        .into_iter()
-        .filter(|ev| ev.kind != "plan")
-        .collect();
-    let active_turn = state
-        .app
-        .registry
-        .active_turns()
-        .into_iter()
-        .find(|t| t.session_id == session_id)
-        .map(|t| ActiveTurnInfo {
-            session_id: t.session_id,
-            label: t.label,
-            started_at: t.started_at,
-        });
-    Json(SessionHistoryResponse {
-        session_id,
-        items,
-        plan_json,
-        active_turn,
-    })
-    .into_response()
-}
-
-async fn active_turns_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    Json(state.app.registry.active_turns()).into_response()
 }
 
 async fn mcp_handler(
@@ -1325,6 +1267,8 @@ async fn handle_socket(
     ping_interval.tick().await;
     let mut awaiting_pong = false;
     let mut phone_action_open = true;
+    let (host_reply_tx, mut host_reply_rx) = tokio::sync::mpsc::channel::<String>(32);
+    let (disconnect_tx, disconnect_rx) = tokio::sync::watch::channel(false);
 
     loop {
         tokio::select! {
@@ -1395,6 +1339,22 @@ async fn handle_socket(
                                 continue;
                             }
                         }
+                        if let Some((req_id, sid, req_val)) = parse_client_prompt_request(&line) {
+                            let a = agent.clone();
+                            let db = Arc::clone(&db_cell);
+                            let reply_tx = host_reply_tx.clone();
+                            let disc_rx = disconnect_rx.clone();
+                            tokio::spawn(async move {
+                                if let Some(resp) = execute_client_prompt_with_recovery(
+                                    a, db, req_id, sid, req_val, disc_rx,
+                                )
+                                .await
+                                {
+                                    let _ = reply_tx.send(resp).await;
+                                }
+                            });
+                            continue;
+                        }
                         client_loads.observe_inbound(&line);
                         if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
@@ -1433,7 +1393,7 @@ async fn handle_socket(
                             client_loads.clear();
                         }
                         if !client_loads.should_forward(&frame)
-                            || frame.line.contains("\"rs-list-")
+                            || is_internal_host_rpc_frame(&frame.line)
                         {
                             continue;
                         }
@@ -1452,6 +1412,11 @@ async fn handle_socket(
                     Err(RecvError::Closed) => {
                         break;
                     }
+                }
+            }
+            Some(host_reply) = host_reply_rx.recv() => {
+                if ws_tx.send(Message::Text(host_reply.into())).await.is_err() {
+                    break;
                 }
             }
             phone_action = phone_action_rx.recv(), if phone_action_open => {
@@ -1481,6 +1446,7 @@ async fn handle_socket(
             }
         }
     }
+    let _ = disconnect_tx.send(true);
 }
 
 #[derive(Debug, Serialize)]

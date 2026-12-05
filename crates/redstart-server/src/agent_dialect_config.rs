@@ -40,6 +40,10 @@ impl SessionConfigCache {
         }
     }
 
+    pub(crate) fn get(&self, sid: &str) -> Option<Vec<Value>> {
+        self.configs.get(sid).cloned()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.configs.clear();
         self.order.clear();

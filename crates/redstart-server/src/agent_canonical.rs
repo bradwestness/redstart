@@ -321,6 +321,24 @@ impl CanonicalSessionTracker {
         )
     }
 
+    #[must_use]
+    pub(crate) fn default_cwd(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .default_cwd
+            .clone()
+    }
+
+    #[must_use]
+    pub(crate) fn cached_config_options(&self, sid: &str) -> Option<Vec<Value>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .configs
+            .get(sid)
+    }
+
     pub(crate) fn reset(&self) {
         let mut guard = self
             .inner

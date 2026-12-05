@@ -497,6 +497,18 @@ impl AgentHandle {
         self.active_turns.is_loading_session(session_id)
     }
 
+    /// Returns the agent's canonicalized default working directory, if configured.
+    #[must_use]
+    pub fn default_cwd(&self) -> Option<String> {
+        self.canonical.default_cwd()
+    }
+
+    /// Returns cached canonical `configOptions` for `session_id` if already observed on this agent.
+    #[must_use]
+    pub fn cached_config_options(&self, session_id: &str) -> Option<Vec<Value>> {
+        self.canonical.cached_config_options(session_id)
+    }
+
     /// Returns whether `session_id` currently has an in-flight `session/prompt` turn.
     #[must_use]
     pub fn has_active_turn(&self, session_id: &str) -> bool {

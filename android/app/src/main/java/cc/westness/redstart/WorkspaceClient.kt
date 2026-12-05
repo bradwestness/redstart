@@ -810,7 +810,13 @@ object WorkspaceClient {
         return null
     }
 
-    private fun postJson(wsUrl: String, token: String?, endpoint: String, body: String): JSONObject? {
+    internal fun postJson(
+        wsUrl: String,
+        token: String?,
+        endpoint: String,
+        body: String,
+        readTimeoutMs: Int = 4500,
+    ): JSONObject? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             var authRejected = false
             val parsed = runCatching {
@@ -818,7 +824,7 @@ object WorkspaceClient {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 3500
-                    readTimeout = 4500
+                    readTimeout = readTimeoutMs
                     instanceFollowRedirects = false
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "application/json")
@@ -871,7 +877,13 @@ object WorkspaceClient {
         }
     }
 
-    private fun getJson(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONObject? {
+    internal fun getJson(
+        wsUrl: String,
+        token: String?,
+        endpoint: String,
+        queryString: String,
+        readTimeoutMs: Int = 4500,
+    ): JSONObject? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
             var authRejected = false
@@ -879,7 +891,7 @@ object WorkspaceClient {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 3500
-                    readTimeout = 4500
+                    readTimeout = readTimeoutMs
                     instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
                     if (!token.isNullOrBlank()) {

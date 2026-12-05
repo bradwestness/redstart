@@ -126,49 +126,13 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
   renderTimeline();
   saveSessionCache();
   let switchedAway = false;
-  const retryDelaysMs = [350, 500, 750, 1000, 1300, 1600, 2000, 2500];
   try {
     if (prefs.browserNotifications && 'Notification' in window && Notification.permission === 'default') {
       Notification.requestPermission().then(() => {
         if (typeof applyPrefsUI === 'function') applyPrefsUI();
       }).catch(() => {});
     }
-    let attempt = 0;
-    let reloadedMissingSession = false;
-    let promptRes = null;
-    while (true) {
-      try {
-        promptRes = await rpcCall('session/prompt', { sessionId: promptSessionId, prompt: blocks });
-        break;
-      } catch (err) {
-        const msg = String((err && err.message) || '');
-        if (!reloadedMissingSession && msg.toLowerCase().includes('session not found') && state.ws === ws && ws && ws.readyState === WebSocket.OPEN) {
-          reloadedMissingSession = true;
-          state.loadingSessions.set(promptSessionId, (state.loadingSessions.get(promptSessionId) || 0) + 1);
-          try {
-            await rpcCall('session/load', { sessionId: promptSessionId, cwd: promptCwd, mcpServers: DEFAULT_MCP });
-          } finally {
-            const rem = (state.loadingSessions.get(promptSessionId) || 1) - 1;
-            if (rem > 0) state.loadingSessions.set(promptSessionId, rem);
-            else state.loadingSessions.delete(promptSessionId);
-          }
-          continue;
-        }
-        if (isTransientPromptBusyError(msg) && attempt < retryDelaysMs.length && state.ws === ws && ws && ws.readyState === WebSocket.OPEN) {
-          const waitMs = retryDelaysMs[attempt++];
-          setSessionActiveTurn(promptSessionId, 'Waiting for previous turn…', state.activeAgentId);
-          if (state.sessionId === promptSessionId) setLiveActivity('Waiting for previous turn…');
-          await new Promise((resolve) => setTimeout(resolve, waitMs));
-          if (state.ws !== ws || !ws || ws.readyState !== WebSocket.OPEN) {
-            throw new Error('Connection switched');
-          }
-          setSessionActiveTurn(promptSessionId, 'Thinking…', state.activeAgentId);
-          if (state.sessionId === promptSessionId) setLiveActivity('Thinking…');
-          continue;
-        }
-        throw err;
-      }
-    }
+    const promptRes = await rpcCall('session/prompt', { sessionId: promptSessionId, prompt: blocks });
     const isLatestDispatch = state.localPromptSessions.get(promptSessionId) === dispatchToken;
     if (isLatestDispatch && state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
       state.planSteps = finalizePlanSteps(state.planSteps, promptRes && promptRes.stopReason);

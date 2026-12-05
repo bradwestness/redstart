@@ -125,7 +125,7 @@ function webItemDetailKey(item, idx) {
 function isUnansweredAskQuestionWebTool(item, idx, lastUserIdx) {
   if (!item || item.type !== 'tool') return false;
   const norm = String(item.status || 'in_progress').toLowerCase();
-  const qList = parseAskQuestionTool(item.title, item.rawObj);
+  const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
   return Boolean(qList && idx >= lastUserIdx && norm !== 'completed');
 }
 

@@ -1,10 +1,156 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{Row, SqlitePool};
 
 const PLAN_ARRAY_KEYS: [&str; 4] = ["steps", "todos", "plan", "entries"];
+
+/// Canonical normalized plan step shared across host snapshots, Web UI, and Android.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CanonicalPlanStep {
+    pub content: String,
+    pub status: String,
+}
+
+#[must_use]
+pub fn is_terminal_plan_status(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "completed" | "done" | "skipped" | "failed" | "cancelled" | "canceled"
+    )
+}
+
+#[must_use]
+pub fn extract_plan_steps(raw: &Value) -> Vec<CanonicalPlanStep> {
+    let Some(obj) = raw.as_object() else {
+        return Vec::new();
+    };
+    let Some(arr) = PLAN_ARRAY_KEYS
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(Value::as_array))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(map) = entry.as_object() else {
+            continue;
+        };
+        let Some(content) = ["title", "content", "step", "description"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let raw_status = map
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending")
+            .to_ascii_lowercase();
+        let status = match raw_status.as_str() {
+            "done" | "completed" => "completed".to_owned(),
+            "in_progress" | "in-progress" | "active" => "in_progress".to_owned(),
+            other => other.to_owned(),
+        };
+        out.push(CanonicalPlanStep {
+            content: content.to_owned(),
+            status,
+        });
+    }
+    out
+}
+
+#[must_use]
+pub fn parse_plan_json(plan_json: &str) -> Vec<CanonicalPlanStep> {
+    if plan_json.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Value>(plan_json).map_or_default(|v| extract_plan_steps(&v))
+}
+
+#[must_use]
+pub fn finalize_plan_steps(
+    steps: &[CanonicalPlanStep],
+    stop_reason: &str,
+) -> Vec<CanonicalPlanStep> {
+    if steps.is_empty() {
+        return Vec::new();
+    }
+    let is_cancelled = stop_reason.eq_ignore_ascii_case("cancelled")
+        || stop_reason.eq_ignore_ascii_case("canceled")
+        || stop_reason.eq_ignore_ascii_case("error");
+    if is_cancelled {
+        return steps
+            .iter()
+            .map(|s| {
+                if is_terminal_plan_status(&s.status) {
+                    s.clone()
+                } else {
+                    CanonicalPlanStep {
+                        content: s.content.clone(),
+                        status: "cancelled".to_owned(),
+                    }
+                }
+            })
+            .collect();
+    }
+    let has_pending = steps
+        .iter()
+        .any(|s| s.status.is_empty() || s.status.eq_ignore_ascii_case("pending"));
+    if has_pending {
+        return steps.to_vec();
+    }
+    steps
+        .iter()
+        .map(|s| {
+            let st = s.status.to_ascii_lowercase();
+            if is_in_progress_status(&st) {
+                CanonicalPlanStep {
+                    content: s.content.clone(),
+                    status: "completed".to_owned(),
+                }
+            } else {
+                s.clone()
+            }
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn reconcile_plan_steps(
+    replayed: &[CanonicalPlanStep],
+    persisted: &[CanonicalPlanStep],
+    has_active_turn: bool,
+) -> Vec<CanonicalPlanStep> {
+    let chosen: Vec<CanonicalPlanStep> = if !replayed.is_empty() && !persisted.is_empty() {
+        let rep_resolved = replayed
+            .iter()
+            .filter(|s| is_terminal_plan_status(&s.status))
+            .count();
+        let per_resolved = persisted
+            .iter()
+            .filter(|s| is_terminal_plan_status(&s.status))
+            .count();
+        if per_resolved >= rep_resolved {
+            persisted.to_vec()
+        } else {
+            replayed.to_vec()
+        }
+    } else if !persisted.is_empty() {
+        persisted.to_vec()
+    } else {
+        replayed.to_vec()
+    };
+    if has_active_turn {
+        chosen
+    } else {
+        finalize_plan_steps(&chosen, "end_turn")
+    }
+}
 
 fn now_epoch_secs() -> i64 {
     SystemTime::now()

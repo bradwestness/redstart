@@ -41,7 +41,10 @@ function isAskQuestionTitle(title) {
   return low.includes('ask_question') || low.includes('ask_user_question') || low.includes('askuserquestion') || low.includes('request_user_input') || low === 'question' || low === 'run question';
 }
 
-function parseAskQuestionTool(title, rawObj) {
+function parseAskQuestionTool(title, rawObj, uiCard = null) {
+  if (uiCard && uiCard.cardType === 'ask_question' && Array.isArray(uiCard.questions) && uiCard.questions.length) {
+    return uiCard.questions;
+  }
   const obj = (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) ? rawObj : null;
   if (!obj || !Array.isArray(obj.questions) || !obj.questions.length) return null;
   if (!isAskQuestionTitle(title) && !obj.questions[0].question) return null;
@@ -60,30 +63,51 @@ function parseAskQuestionTool(title, rawObj) {
   return out.length ? out : null;
 }
 
-function renderWellKnownOrDetail(title, detail, rawObj) {
+function renderChecklistStepsHtml(steps) {
+  const done = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
+  const badgeColor = done === steps.length ? '#4ade80' : 'var(--rs-accent)';
+  const rows = steps.map((s) => {
+    const st = String(s.status || 'pending').toLowerCase();
+    const mark = (st === 'done' || st === 'completed')
+      ? `<span style="color:#4ade80;display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('check', 13)}</span>`
+      : (st === 'in_progress'
+        ? `<span style="color:var(--rs-accent);display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('chevronRight', 13)}</span>`
+        : (st === 'failed'
+          ? `<span style="color:#f87171;display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('x', 13)}</span>`
+          : `<span class="rs-muted" style="display:inline-flex;align-items:center;margin-top:0.18rem;flex-shrink:0;">${lucideSvg('circle', 11)}</span>`));
+    return `<div style="display:flex;gap:0.45rem;align-items:flex-start;padding:0.12rem 0;">${mark}<span>${escapeHtml(s.content || s.title || s.step || s.description)}</span></div>`;
+  }).join('');
+  return {
+    badgeHtml: `<span class="rs-mono" style="font-size:0.72rem;color:${badgeColor};">${done}/${steps.length}</span>`,
+    bodyHtml: `<div style="padding:0.45rem 0.65rem;font-size:0.82rem;">${rows}</div>`,
+  };
+}
+
+function renderWellKnownOrDetail(title, detail, rawObj, uiCard = null) {
+  if (uiCard && typeof uiCard === 'object') {
+    if (uiCard.cardType === 'checklist' && Array.isArray(uiCard.steps) && uiCard.steps.length) {
+      return renderChecklistStepsHtml(uiCard.steps);
+    }
+    if (uiCard.cardType === 'plan_approval' && uiCard.summary) {
+      return {
+        badgeHtml: '<span class="rs-mono" style="font-size:0.72rem;color:var(--rs-accent);">Plan ready</span>',
+        bodyHtml: `<div style="padding:0.45rem 0.65rem;font-size:0.82rem;white-space:pre-wrap;">${escapeHtml(uiCard.summary)}</div>`,
+      };
+    }
+    if (['subagent', 'web_search', 'web_fetch', 'memory'].includes(uiCard.cardType)) {
+      const pills = (uiCard.pills || []).map((p) => `<span class="rs-branch-pill rs-mono">${escapeHtml(p)}</span>`).join(' ');
+      const badge = uiCard.badge ? `<span class="rs-mono" style="font-size:0.72rem;color:var(--rs-accent);">${escapeHtml(uiCard.badge)}</span>` : '';
+      return {
+        badgeHtml: badge,
+        bodyHtml: `<div style="padding:0.45rem 0.65rem;display:flex;flex-direction:column;gap:0.3rem;font-size:0.82rem;">${pills ? `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${pills}</div>` : ''}${uiCard.summary ? `<div style="white-space:pre-wrap;">${escapeHtml(uiCard.summary)}</div>` : ''}</div>`,
+      };
+    }
+  }
   const low = String(title || '').toLowerCase();
   const obj = (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) ? rawObj : null;
   if (obj && (Array.isArray(obj.steps) || Array.isArray(obj.todos) || Array.isArray(obj.plan))) {
     const steps = (obj.steps || obj.todos || obj.plan).filter((s) => s && (s.title || s.content || s.step || s.description));
-    if (steps.length) {
-      const done = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
-      const badgeColor = done === steps.length ? '#4ade80' : 'var(--rs-accent)';
-      const rows = steps.map((s) => {
-        const st = String(s.status || 'pending').toLowerCase();
-        const mark = (st === 'done' || st === 'completed')
-          ? `<span style="color:#4ade80;display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('check', 13)}</span>`
-          : (st === 'in_progress'
-            ? `<span style="color:var(--rs-accent);display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('chevronRight', 13)}</span>`
-            : (st === 'failed'
-              ? `<span style="color:#f87171;display:inline-flex;align-items:center;margin-top:0.12rem;flex-shrink:0;">${lucideSvg('x', 13)}</span>`
-              : `<span class="rs-muted" style="display:inline-flex;align-items:center;margin-top:0.18rem;flex-shrink:0;">${lucideSvg('circle', 11)}</span>`));
-        return `<div style="display:flex;gap:0.45rem;align-items:flex-start;padding:0.12rem 0;">${mark}<span>${escapeHtml(s.title || s.content || s.step || s.description)}</span></div>`;
-      }).join('');
-      return {
-        badgeHtml: `<span class="rs-mono" style="font-size:0.72rem;color:${badgeColor};">${done}/${steps.length}</span>`,
-        bodyHtml: `<div style="padding:0.45rem 0.65rem;font-size:0.82rem;">${rows}</div>`,
-      };
-    }
+    if (steps.length) return renderChecklistStepsHtml(steps);
   }
   if (obj && (low.includes('invoke_subagent') || low.includes('subagent') || low === 'run agent' || low === 'run task')) {
     const role = obj.Role || obj.role || obj.description || '';
@@ -426,7 +450,7 @@ function patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel) {
     sum.innerHTML = `${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(summaryTitle)}</span>${badgeHtml}`;
     bodyWrap.innerHTML = `<div style="padding:0.45rem 0.65rem;font-size:0.82rem;">${qList.map((q) => `<div><strong>${escapeHtml(q.question)}</strong></div>${(q.options || []).map((o) => `<div class="rs-muted">• ${escapeHtml(o.label)}</div>`).join('')}`).join('')}</div>`;
   } else {
-    const { badgeHtml, bodyHtml } = renderWellKnownOrDetail(item.title, item.detail, item.rawObj);
+    const { badgeHtml, bodyHtml } = renderWellKnownOrDetail(item.title, item.detail, item.rawObj, item.uiCard);
     const compactTitle = typeof formatCompactWebToolTitle === 'function' ? formatCompactWebToolTitle(item.title) : item.title;
     sum.title = item.title || '';
     sum.innerHTML = `${icon}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(compactTitle)}</span>${statusPill}${badgeHtml}`;

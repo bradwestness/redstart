@@ -28,130 +28,31 @@ const LOCAL_MCP_URL = (window.location.hostname === '127.0.0.1' || window.locati
   : 'http://127.0.0.1:9123/mcp';
 const DEFAULT_MCP = [{ type: 'http', name: 'redstart-server', url: LOCAL_MCP_URL, headers: [] }];
 
-function persistedEventToTimelineItem(ev) {
+function snapshotItemToTimelineItem(ev) {
   if (!ev || !ev.kind) return null;
-  if (ev.kind === 'user') {
-    return { type: 'user', body: ev.body || '' };
-  }
-  if (ev.kind === 'agent') {
-    return { type: 'agent', thought: ev.thought || '', body: ev.body || '' };
-  }
+  if (ev.kind === 'user') return { type: 'user', body: ev.body || '' };
+  if (ev.kind === 'agent') return { type: 'agent', thought: ev.thought || '', body: ev.body || '' };
   if (ev.kind === 'tool') {
     let rawObj = null;
     if (ev.raw_json) {
       try { rawObj = JSON.parse(ev.raw_json); } catch {}
     }
-    if (isChecklistToolTitle(ev.title) && extractPlanStepsFromObj(rawObj)) {
+    const uiCard = ev.ui_card || null;
+    if ((uiCard && uiCard.hideFromTimeline) || (isChecklistToolTitle(ev.title) && extractPlanStepsFromObj(rawObj))) {
       return null;
     }
     return {
       type: 'tool',
-      toolCallId: ev.tool_call_id || ev.item_key,
+      toolCallId: ev.tool_call_id || ev.id,
       title: ev.title || 'Tool call',
       kind: ev.tool_kind || '',
       status: ev.status || 'completed',
-      detail: ev.body || '',
+      detail: ev.detail || ev.body || '',
       rawObj,
+      uiCard,
     };
   }
   return null;
-}
-
-function isTerminalToolStatus(st) {
-  const low = String(st || '').toLowerCase();
-  return low === 'completed' || low === 'failed' || low === 'error' || low === 'cancelled' || low === 'canceled';
-}
-
-function itemMatchKey(item) {
-  if (!item) return '';
-  if (item.type === 'tool' && item.toolCallId) return `tool:${item.toolCallId}`;
-  if (item.type === 'user') return `user:${String(item.body || '').trim().slice(0, 160)}`;
-  if (item.type === 'agent') {
-    const b = String(item.body || '').trim().slice(0, 160);
-    const t = String(item.thought || '').trim().slice(0, 80);
-    return `agent:${b || t}`;
-  }
-  return '';
-}
-
-function sameOrExtendedAgent(baseItem, extraItem) {
-  if (!baseItem || !extraItem || baseItem.type !== 'agent' || extraItem.type !== 'agent') return false;
-  const bb = String(baseItem.body || '').trim();
-  const eb = String(extraItem.body || '').trim();
-  const bt = String(baseItem.thought || '').trim();
-  const et = String(extraItem.thought || '').trim();
-  if (bb && eb && (eb.startsWith(bb) || bb.startsWith(eb))) return true;
-  if (!bb && bt && et && (et.startsWith(bt) || bt.startsWith(et))) return true;
-  return false;
-}
-
-function mergeAgentInPlace(target, incoming) {
-  const tb = String(target.body || '');
-  const ib = String(incoming.body || '');
-  const tt = String(target.thought || '');
-  const it = String(incoming.thought || '');
-  if (ib.length > tb.length) target.body = ib;
-  if (it.length > tt.length) target.thought = it;
-}
-
-function mergeTailItems(base, extra) {
-  if (!Array.isArray(extra) || !extra.length) return base;
-  if (!base.length) return extra.map((it) => ({ ...it }));
-  const merged = base.map((it) => ({ ...it }));
-  const existingToolIds = new Set();
-  const extraToolsById = new Map();
-  for (const p of extra) {
-    if (p.type === 'tool' && p.toolCallId) extraToolsById.set(p.toolCallId, p);
-  }
-  for (const item of merged) {
-    if (item.type === 'tool' && item.toolCallId) {
-      existingToolIds.add(item.toolCallId);
-      if (extraToolsById.has(item.toolCallId)) {
-        const p = extraToolsById.get(item.toolCallId);
-        if (!isTerminalToolStatus(item.status) && isTerminalToolStatus(p.status)) {
-          item.status = p.status;
-        }
-        if ((!item.detail || (p.detail && p.detail.length > item.detail.length)) && p.detail) item.detail = p.detail;
-        if (!item.rawObj && p.rawObj) item.rawObj = p.rawObj;
-      }
-    }
-  }
-  // Suffix alignment against the trailing window of `merged` avoids false matches on
-  // earlier repeated short messages like "ok" / "yes" / "continue".
-  const tailStart = Math.max(0, merged.length - 6);
-  let anchorExtraIdx = -1;
-  let anchorBaseIdx = -1;
-  for (let b = merged.length - 1; b >= tailStart; b -= 1) {
-    const bk = itemMatchKey(merged[b]);
-    for (let e = extra.length - 1; e >= 0; e -= 1) {
-      const ek = itemMatchKey(extra[e]);
-      if ((bk && bk === ek) || sameOrExtendedAgent(merged[b], extra[e])) {
-        anchorBaseIdx = b;
-        anchorExtraIdx = e;
-        break;
-      }
-    }
-    if (anchorExtraIdx >= 0) break;
-  }
-  if (anchorExtraIdx >= 0) {
-    if (merged[anchorBaseIdx].type === 'agent' && extra[anchorExtraIdx].type === 'agent') {
-      mergeAgentInPlace(merged[anchorBaseIdx], extra[anchorExtraIdx]);
-    }
-    if (anchorExtraIdx < extra.length - 1) {
-      for (const p of extra.slice(anchorExtraIdx + 1)) {
-        if (p.type === 'tool' && p.toolCallId && existingToolIds.has(p.toolCallId)) continue;
-        merged.push({ ...p });
-        if (p.type === 'tool' && p.toolCallId) existingToolIds.add(p.toolCallId);
-      }
-    }
-  } else if (extra.length > merged.length) {
-    for (const p of extra.slice(merged.length)) {
-      if (p.type === 'tool' && p.toolCallId && existingToolIds.has(p.toolCallId)) continue;
-      merged.push({ ...p });
-      if (p.type === 'tool' && p.toolCallId) existingToolIds.add(p.toolCallId);
-    }
-  }
-  return merged;
 }
 
 function appendLiveDeltaItems(base, deltas) {
@@ -167,6 +68,7 @@ function appendLiveDeltaItems(base, deltas) {
         if (d.status) existing.status = d.status;
         if (d.detail) existing.detail = d.detail;
         if (d.rawObj) existing.rawObj = d.rawObj;
+        if (d.uiCard) existing.uiCard = d.uiCard;
       } else {
         out.push({ ...d });
       }
@@ -192,44 +94,44 @@ function appendLiveDeltaItems(base, deltas) {
   return out;
 }
 
-function reconcileSessionHistory(replayedItems, persistedHistory, cachedItems = [], shortCircuited = false, forceHasActiveTurn = false, sessionId = null) {
-  const persistedRaw = (persistedHistory && Array.isArray(persistedHistory.items)) ? persistedHistory.items : [];
-  const persistedItems = persistedRaw.map(persistedEventToTimelineItem).filter(Boolean);
-  const hasActiveTurn = Boolean(forceHasActiveTurn || (persistedHistory && persistedHistory.active_turn));
-
-  let merged;
-  if (shortCircuited) {
-    const base = persistedItems.length
-      ? mergeTailItems(persistedItems, cachedItems)
-      : cachedItems.map((it) => ({ ...it }));
-    merged = appendLiveDeltaItems(base, replayedItems);
-  } else if (replayedItems.length) {
-    merged = replayedItems.slice();
-    merged = mergeTailItems(merged, persistedItems);
-    merged = mergeTailItems(merged, cachedItems);
-  } else if (persistedItems.length) {
-    merged = mergeTailItems(persistedItems, cachedItems);
-  } else {
-    merged = cachedItems.map((it) => ({ ...it }));
+function applySessionCatalog(catalog, agentId) {
+  const nextList = [];
+  if (catalog && Array.isArray(catalog.sessions)) {
+    state.meta = {};
+    for (const s of catalog.sessions) {
+      state.meta[s.session_id] = { session_id: s.session_id, pinned: Boolean(s.pinned), archived: Boolean(s.archived), title: s.title || null, cwd: s.cwd || null, updated_at: s.updated_at || 0 };
+      nextList.push({ sessionId: s.session_id, title: s.title || null, cwd: s.cwd || null, updated_at: s.updated_at || 0 });
+    }
+    if (Array.isArray(catalog.active_turns)) {
+      const activeIds = new Set();
+      for (const t of catalog.active_turns) {
+        if (t && t.session_id) { activeIds.add(t.session_id); setSessionActiveTurn(t.session_id, t.label || 'Working…', t.agent_id || agentId); }
+      }
+      for (const sid of Array.from(state.activeTurns.keys())) {
+        if (!activeIds.has(sid) && !state.localPromptSessions.has(sid)) state.activeTurns.delete(sid);
+      }
+    }
   }
+  const prevById = new Map(state.sessions.map((s) => [s.sessionId, s]));
+  if (state.sessionId && !nextList.some((s) => s.sessionId === state.sessionId)) {
+    const prev = prevById.get(state.sessionId);
+    const m = state.meta[state.sessionId] || {};
+    nextList.unshift({ sessionId: state.sessionId, title: (prev && prev.title) || m.title || null, cwd: (prev && prev.cwd) || m.cwd || state.cwd || null });
+  }
+  state.sessions = nextList;
+  renderSessions();
+}
 
+function attachPendingPermissions(items, sessionId) {
   const pendingPerms = sessionId && state.pendingPermissions.get(sessionId);
   if (Array.isArray(pendingPerms) && pendingPerms.length) {
     for (const p of pendingPerms) {
-      if (!p.resolved && !merged.some((i) => i.type === 'permission' && i.requestId === p.requestId)) {
-        merged.push(p);
+      if (!p.resolved && !items.some((i) => i.type === 'permission' && i.requestId === p.requestId)) {
+        items.push(p);
       }
     }
   }
-
-  if (!hasActiveTurn) {
-    for (const item of merged) {
-      if (item.type === 'tool' && !isTerminalToolStatus(item.status)) {
-        item.status = 'cancelled';
-      }
-    }
-  }
-  return merged;
+  return items;
 }
 
 function renderTimelineLoadingShimmer() {
@@ -334,59 +236,49 @@ async function selectSession(rawSession, persist = true) {
     if (bar) bar.hidden = false;
   }
 
-  const historyPromise = apiGet(`/api/sessions/${encodeURIComponent(s.sessionId)}/history`).catch(() => null);
-  let loadRes = null;
-  if (!knownActiveTurn) {
-    state.loadingSessions.set(s.sessionId, (state.loadingSessions.get(s.sessionId) || 0) + 1);
-    try {
-      loadRes = await rpcCall('session/load', { sessionId: s.sessionId, cwd: state.cwd, mcpServers: DEFAULT_MCP });
-    } catch (_) {
-      // If the ACP agent cannot replay this session, fall back cleanly to persisted SQLite history.
-    } finally {
-      const rem = (state.loadingSessions.get(s.sessionId) || 1) - 1;
-      if (rem > 0) state.loadingSessions.set(s.sessionId, rem);
-      else state.loadingSessions.delete(s.sessionId);
-    }
-  } else {
-    loadRes = { _redstartActiveTurn: true };
-  }
-  if (seq !== state.loadSeq || state.ws !== ws) return;
-  const persisted = await historyPromise;
+  const snapshot = await apiPost(`/api/sessions/${encodeURIComponent(s.sessionId)}/open`, {
+    agent_id: state.activeAgentId || null,
+    cwd: state.cwd,
+    mcp_servers: DEFAULT_MCP,
+  }).catch(() => null);
   if (seq !== state.loadSeq || state.ws !== ws) return;
 
-  const replayed = state.replayBuffer || [];
-  const replayedPlan = state.replayPlanSteps;
-  const replayedCfg = state.replayConfigOptions;
+  const liveDeltas = state.replayBuffer || [];
+  const livePlan = state.replayPlanSteps;
+  const liveCfg = state.replayConfigOptions;
   state.replayBuffer = null;
   state.replayPlanSteps = null;
   state.replayConfigOptions = null;
   state.isReplaying = false;
 
-  const shortCircuited = Boolean(loadRes && loadRes._redstartActiveTurn);
-  if (loadRes && !shortCircuited) {
-    const nextCfg = extractConfigOptions(loadRes);
-    if (nextCfg.length) {
-      state.configOptions = nextCfg;
-      renderConfigOptions();
-    }
-  } else if (replayedCfg && replayedCfg.length) {
-    state.configOptions = replayedCfg;
+  const snapCfg = (snapshot && Array.isArray(snapshot.config_options) && snapshot.config_options.length)
+    ? snapshot.config_options.map(normalizeConfigOption).filter(Boolean)
+    : [];
+  if (snapCfg.length) {
+    state.configOptions = snapCfg;
+    renderConfigOptions();
+  } else if (liveCfg && liveCfg.length) {
+    state.configOptions = liveCfg;
     renderConfigOptions();
   }
-  const activeTurn = (persisted && persisted.active_turn) || state.activeTurns.get(s.sessionId) || null;
-  state.items = reconcileSessionHistory(replayed, persisted, cachedItemsSnapshot, shortCircuited, Boolean(activeTurn), s.sessionId);
-  let persistedPlan = null;
-  if (persisted && persisted.plan_json) {
-    try {
-      persistedPlan = extractPlanStepsFromObj(JSON.parse(persisted.plan_json));
-    } catch {
-      persistedPlan = null;
-    }
-  }
-  state.planSteps = reconcilePlanSteps(replayedPlan, persistedPlan, Boolean(activeTurn));
+
+  const activeTurn = (snapshot && snapshot.active_turn) || state.activeTurns.get(s.sessionId) || null;
+  const snapItems = (snapshot && Array.isArray(snapshot.items))
+    ? snapshot.items.map(snapshotItemToTimelineItem).filter(Boolean)
+    : [];
+  const baseItems = snapItems.length ? snapItems : cachedItemsSnapshot;
+  state.items = attachPendingPermissions(appendLiveDeltaItems(baseItems, liveDeltas), s.sessionId);
+
+  const snapPlan = (snapshot && Array.isArray(snapshot.plan) && snapshot.plan.length)
+    ? snapshot.plan.map((st) => ({ title: st.content || st.title || '', status: st.status || 'pending' })).filter((st) => st.title)
+    : [];
+  state.planSteps = (livePlan && livePlan.length) ? livePlan : snapPlan;
+
   if (state.replayUsage) {
     state.usage = state.replayUsage;
     state.replayUsage = null;
+  } else if (snapshot && snapshot.usage && typeof applyUsageUpdate === 'function') {
+    applyUsageUpdate(snapshot.usage);
   }
   if (typeof renderUsagePill === 'function') renderUsagePill();
   if (tl) tl.classList.remove('is-loading');

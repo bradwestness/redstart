@@ -1,3 +1,15 @@
+function extractToolUpdatePayload(u) {
+  const detail = extractToolDetail(u);
+  const rawObj = (u.rawInput && typeof u.rawInput === 'object' && Object.keys(u.rawInput).length)
+    ? u.rawInput
+    : ((u.rawOutput && typeof u.rawOutput === 'object' && Object.keys(u.rawOutput).length) ? u.rawOutput : null);
+  const uiCard = (u._meta && u._meta.redstart && u._meta.redstart.toolCard) || null;
+  const planFromTool = (uiCard && uiCard.cardType === 'checklist' && uiCard.steps && uiCard.steps.length)
+    ? uiCard.steps.map((s) => ({ title: s.content, status: s.status })) : extractPlanStepsFromObj(rawObj);
+  const hideChecklist = Boolean((uiCard && uiCard.hideFromTimeline) || isChecklistToolTitle(u.title));
+  return { detail, rawObj, uiCard, planFromTool, hideChecklist };
+}
+
 function handleWsMessage(raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch { return; }
@@ -186,31 +198,21 @@ function handleWsMessage(raw) {
         const parsedPlan = extractPlanStepsFromObj({ entries: u.entries });
         if (parsedPlan) bgCache.planSteps = parsedPlan;
       } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-        const detail = extractToolDetail(u);
-        const rawObj = (u.rawInput && typeof u.rawInput === 'object' && Object.keys(u.rawInput).length) ? u.rawInput : ((u.rawOutput && typeof u.rawOutput === 'object' && Object.keys(u.rawOutput).length) ? u.rawOutput : null);
+        const { detail, rawObj, uiCard, planFromTool, hideChecklist } = extractToolUpdatePayload(u);
         if (kind === 'tool_call_update' && !u.status && !u.title && !u.kind && !detail && !rawObj) return;
         const bgExisting = bgCache ? bgCache.items.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId) : null;
         if (u.status || u.title) {
           const st = (u.status || 'in_progress').toLowerCase();
           const titleHint = u.title || (bgExisting && bgExisting.title) || 'tool';
-          const label = (st === 'completed' || st === 'failed' || st === 'error') ? 'Working…' : `Running ${String(titleHint).slice(0, 32)}…`;
-          setSessionActiveTurn(sid, label, state.activeAgentId);
+          setSessionActiveTurn(sid, (st === 'completed' || st === 'failed' || st === 'error') ? 'Working…' : `Running ${String(titleHint).slice(0, 32)}…`, state.activeAgentId);
         }
-        const planFromTool = extractPlanStepsFromObj(rawObj);
         if (planFromTool && bgCache) {
           bgCache.planSteps = planFromTool;
-          if (isChecklistToolTitle(u.title)) return;
+          if (hideChecklist) return;
         }
         if (bgCache) {
-          if (bgExisting) {
-            if (u.title) bgExisting.title = u.title;
-            if (u.kind) bgExisting.kind = u.kind;
-            if (u.status) bgExisting.status = u.status;
-            if (detail) bgExisting.detail = detail;
-            if (rawObj) bgExisting.rawObj = rawObj;
-          } else {
-            bgCache.items.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', kind: u.kind || '', status: u.status || 'in_progress', detail, rawObj });
-          }
+          if (bgExisting) Object.assign(bgExisting, { ...(u.title ? { title: u.title } : {}), ...(u.kind ? { kind: u.kind } : {}), ...(u.status ? { status: u.status } : {}), ...(detail ? { detail } : {}), ...(rawObj ? { rawObj } : {}), ...(uiCard ? { uiCard } : {}) });
+          else bgCache.items.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', kind: u.kind || '', status: u.status || 'in_progress', detail, rawObj, uiCard });
         }
       }
       return;
@@ -259,34 +261,24 @@ function handleWsMessage(raw) {
         else applyPlanSteps(parsedPlan);
       }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-      const detail = extractToolDetail(u);
-      const rawObj = (u.rawInput && typeof u.rawInput === 'object' && Object.keys(u.rawInput).length) ? u.rawInput : ((u.rawOutput && typeof u.rawOutput === 'object' && Object.keys(u.rawOutput).length) ? u.rawOutput : null);
+      const { detail, rawObj, uiCard, planFromTool, hideChecklist } = extractToolUpdatePayload(u);
       if (kind === 'tool_call_update' && !u.status && !u.title && !u.kind && !detail && !rawObj) return;
-      const planFromTool = extractPlanStepsFromObj(rawObj);
       if (planFromTool) {
         if (state.isReplaying) state.replayPlanSteps = planFromTool;
         else applyPlanSteps(planFromTool);
-        if (isChecklistToolTitle(u.title)) {
-          if (!state.isReplaying) setLiveActivity('Working…');
-          return;
-        }
+        if (hideChecklist) { if (!state.isReplaying) setLiveActivity('Working…'); return; }
       }
       const existing = targetItems.find((i) => i.type === 'tool' && i.toolCallId === u.toolCallId);
       if (!state.isReplaying && (u.status || u.title)) {
         const st = (u.status || 'in_progress').toLowerCase();
-        const titleHint = u.title || (existing && existing.title) || 'tool';
-        const label = (st === 'completed' || st === 'failed' || st === 'error') ? 'Working…' : `Running ${String(titleHint).slice(0, 32)}…`;
+        const label = (st === 'completed' || st === 'failed' || st === 'error') ? 'Working…' : `Running ${String(u.title || (existing && existing.title) || 'tool').slice(0, 32)}…`;
         setLiveActivity(label);
         if (state.sessionId) setSessionActiveTurn(state.sessionId, label, state.activeAgentId);
       }
       if (existing) {
-        if (u.title) existing.title = u.title;
-        if (u.kind) existing.kind = u.kind;
-        if (u.status) existing.status = u.status;
-        if (detail) existing.detail = detail;
-        if (rawObj) existing.rawObj = rawObj;
+        Object.assign(existing, { ...(u.title ? { title: u.title } : {}), ...(u.kind ? { kind: u.kind } : {}), ...(u.status ? { status: u.status } : {}), ...(detail ? { detail } : {}), ...(rawObj ? { rawObj } : {}), ...(uiCard ? { uiCard } : {}) });
       } else {
-        targetItems.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', kind: u.kind || '', status: u.status || 'in_progress', detail, rawObj });
+        targetItems.push({ type: 'tool', toolCallId: u.toolCallId, title: u.title || 'Tool call', kind: u.kind || '', status: u.status || 'in_progress', detail, rawObj, uiCard });
         noteUnseenUpdate();
       }
       scheduleRenderTimeline();

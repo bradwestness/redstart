@@ -248,9 +248,12 @@ fn normalize_session_update_frame(orig: String, value: &mut Value) -> OutboundAc
             OutboundAction::Forward(orig)
         }
         "tool_call" | "tool_call_update" => {
-            let modified = normalize_tool_update_fields(update);
+            let mut modified = normalize_tool_update_fields(update);
             if kind == "tool_call_update" && is_metadata_only_tool_update(update) {
                 return OutboundAction::Drop;
+            }
+            if crate::tool_classify::enrich_tool_update_meta(update) {
+                modified = true;
             }
             if modified && let Ok(rewritten) = serde_json::to_string(value) {
                 return OutboundAction::Forward(rewritten);

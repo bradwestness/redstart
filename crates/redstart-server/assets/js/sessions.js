@@ -474,25 +474,8 @@ async function refreshSessions() {
   const ws = state.ws;
   const agentId = state.activeAgentId;
   const reqSeq = ++state.refreshSessionsSeq;
-  const [listRes, metaRes] = await Promise.all([
-    rpcCall('session/list', {}).catch(() => ({ sessions: [] })),
-    apiGet('/api/meta').catch(() => []),
-  ]);
+  const qAgent = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
+  const catalog = await apiGet(`/api/sessions${qAgent}`).catch(() => null);
   if (reqSeq !== state.refreshSessionsSeq || state.ws !== ws || state.activeAgentId !== agentId) return;
-  const prevById = new Map(state.sessions.map((s) => [s.sessionId, s]));
-  const nextList = ((listRes && listRes.sessions) || []).map(normalizeSession).filter(Boolean);
-  state.meta = {};
-  for (const m of metaRes || []) state.meta[m.session_id] = m;
-  // Preserve newly created active session if the ACP agent hasn't persisted it to session/list yet.
-  if (state.sessionId && !nextList.some((s) => s.sessionId === state.sessionId)) {
-    const prev = prevById.get(state.sessionId);
-    const m = state.meta[state.sessionId] || {};
-    nextList.unshift({
-      sessionId: state.sessionId,
-      title: (prev && prev.title) || m.title || null,
-      cwd: (prev && prev.cwd) || m.cwd || state.cwd || null,
-    });
-  }
-  state.sessions = nextList;
-  renderSessions();
+  applySessionCatalog(catalog, agentId);
 }
