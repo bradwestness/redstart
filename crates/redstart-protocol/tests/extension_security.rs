@@ -1,7 +1,9 @@
 use redstart_protocol::{
-    build_elicitation_response, build_prompt_request_with_queue_mode_and_cwd,
+    MAX_JSONRPC_STRING_ID_BYTES, build_elicitation_response,
+    build_prompt_request_with_queue_mode_and_cwd, has_embedded_token_query, has_url_userinfo,
     is_auth_required_error, is_safe_elicitation_url, parse_elicitation_complete,
-    parse_elicitation_request, parse_queue_update, parse_raw_auth_capabilities,
+    parse_elicitation_request, parse_permission_request, parse_queue_update,
+    parse_raw_auth_capabilities,
 };
 use serde_json::{Map, Value, json};
 
@@ -216,4 +218,77 @@ fn build_prompt_request_with_queue_mode_and_cwd_sets_meta_cwd() {
     .expect("json");
     assert_eq!(req["params"]["_meta"]["redstart"]["queueMode"], "steer");
     assert_eq!(req["params"]["_meta"]["redstart"]["cwd"], "/repo/work");
+}
+
+#[test]
+fn rejects_oversized_and_fractional_jsonrpc_ids_on_permission_and_elicitation() {
+    let max_ok = "k".repeat(MAX_JSONRPC_STRING_ID_BYTES);
+    let too_long = "k".repeat(MAX_JSONRPC_STRING_ID_BYTES + 1);
+
+    let ok_perm = json!({
+        "jsonrpc": "2.0",
+        "id": max_ok,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s-1",
+            "toolCall": { "title": "Read file" },
+            "options": [{ "optionId": "allow_once", "name": "Allow" }]
+        }
+    });
+    assert!(parse_permission_request(&ok_perm).is_some());
+
+    let huge_perm = json!({
+        "jsonrpc": "2.0",
+        "id": too_long,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s-1",
+            "toolCall": { "title": "Read file" },
+            "options": [{ "optionId": "allow_once", "name": "Allow" }]
+        }
+    });
+    assert!(parse_permission_request(&huge_perm).is_none());
+
+    let ok_elicit = json!({
+        "jsonrpc": "2.0",
+        "id": max_ok,
+        "method": "elicitation/create",
+        "params": { "sessionId": "s-1", "mode": "form", "message": "Enter value" }
+    });
+    assert!(parse_elicitation_request(&ok_elicit).is_some());
+
+    let huge_elicit = json!({
+        "jsonrpc": "2.0",
+        "id": too_long,
+        "method": "elicitation/create",
+        "params": { "sessionId": "s-1", "mode": "form", "message": "Enter value" }
+    });
+    assert!(parse_elicitation_request(&huge_elicit).is_none());
+
+    let float_elicit = json!({
+        "jsonrpc": "2.0",
+        "id": 1.5,
+        "method": "elicitation/create",
+        "params": { "sessionId": "s-1", "mode": "form", "message": "Enter value" }
+    });
+    assert!(parse_elicitation_request(&float_elicit).is_none());
+}
+
+#[test]
+fn detects_embedded_token_queries_and_url_userinfo() {
+    assert!(has_embedded_token_query(
+        "ws://10.0.0.5:9123/acp?token=supersecret"
+    ));
+    assert!(has_embedded_token_query(
+        "ws://10.0.0.5:9123/acp?foo=1&%74oken=supersecret#frag"
+    ));
+    assert!(has_embedded_token_query("WS://10.0.0.5:9123/acp?TOKEN=abc"));
+    assert!(!has_embedded_token_query("ws://10.0.0.5:9123/acp?token="));
+    assert!(!has_embedded_token_query("ws://10.0.0.5:9123/acp?foo=bar"));
+
+    assert!(has_url_userinfo("ws://user:pass@10.0.0.5:9123/acp"));
+    assert!(has_url_userinfo("ws://127.0.0.1@10.0.0.5:9123/acp"));
+    assert!(has_url_userinfo("wss://alice@host.ts.net/acp"));
+    assert!(!has_url_userinfo("wss://host.ts.net/acp?email=a@b.com"));
+    assert!(!has_url_userinfo("ws://127.0.0.1:9123/acp"));
 }

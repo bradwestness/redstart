@@ -10,7 +10,7 @@ pub use elicitation::{
     build_elicitation_response, is_safe_elicitation_url, parse_elicitation_complete,
     parse_elicitation_request, parse_queue_update,
 };
-pub use pairing::PairingUri;
+pub use pairing::{PairingUri, has_embedded_token_query, has_url_userinfo};
 pub use phase2::{
     CompactionEvent, build_compact_session_request, build_new_session_request_with_system_prompt,
     parse_compaction_update, parse_inline_available_commands,
@@ -127,7 +127,10 @@ pub struct UserQuestion {
 /// An inbound `session/request_permission` request from the ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionPrompt {
-    pub request_id: u64,
+    /// Non-negative integer JSON-RPC `id`, if the request used a `u64`-compatible numeric ID.
+    pub request_id: Option<u64>,
+    /// Raw JSON-serialized JSON-RPC `id` (supports numeric and string IDs cleanly).
+    pub request_id_json: String,
     pub session_id: String,
     pub title: String,
     pub options: Vec<PermissionChoice>,
@@ -607,6 +610,17 @@ pub fn build_permission_response(request_id: u64, option_id: Option<&str>) -> St
 }
 
 /// Builds a JSON-RPC 2.0 response to an agent `session/request_permission` request,
+/// preserving the original raw JSON-serialized JSON-RPC `id` (numeric or string).
+#[must_use]
+pub fn build_permission_response_raw_id(request_id_json: &str, option_id: Option<&str>) -> String {
+    build_permission_response_raw_id_with_answers(
+        request_id_json,
+        option_id,
+        None::<&std::collections::HashMap<String, String>>,
+    )
+}
+
+/// Builds a JSON-RPC 2.0 response to an agent `session/request_permission` request,
 /// optionally attaching structured `answers` (used by `AskUserQuestion` tools).
 #[must_use]
 pub fn build_permission_response_with_answers<S: std::hash::BuildHasher>(
@@ -614,6 +628,22 @@ pub fn build_permission_response_with_answers<S: std::hash::BuildHasher>(
     option_id: Option<&str>,
     answers: Option<&std::collections::HashMap<String, String, S>>,
 ) -> String {
+    build_permission_response_raw_id_with_answers(&request_id.to_string(), option_id, answers)
+}
+
+/// Builds a JSON-RPC 2.0 response to an agent `session/request_permission` request with a raw
+/// JSON-serialized `id`, optionally attaching structured `answers`.
+#[must_use]
+pub fn build_permission_response_raw_id_with_answers<S: std::hash::BuildHasher>(
+    request_id_json: &str,
+    option_id: Option<&str>,
+    answers: Option<&std::collections::HashMap<String, String, S>>,
+) -> String {
+    let id = match serde_json::from_str::<Value>(request_id_json) {
+        Ok(Value::String(s)) => Value::String(s),
+        Ok(Value::Number(n)) if n.is_i64() || n.is_u64() => Value::Number(n),
+        _ => Value::String(request_id_json.to_owned()),
+    };
     let outcome = match option_id {
         Some(selected) => json!({
             "outcome": "selected",
@@ -632,7 +662,7 @@ pub fn build_permission_response_with_answers<S: std::hash::BuildHasher>(
     }
     json!({
         "jsonrpc": "2.0",
-        "id": request_id,
+        "id": id,
         "result": Value::Object(result)
     })
     .to_string()
@@ -927,13 +957,36 @@ pub fn parse_available_commands(notification: &Value) -> Option<(String, Vec<Sla
     Some((session_id, commands))
 }
 
+/// Maximum byte length accepted for an inbound JSON-RPC string `id`.
+pub const MAX_JSONRPC_STRING_ID_BYTES: usize = 256;
+/// Maximum serialized JSON byte length accepted for an inbound JSON-RPC `id`.
+pub const MAX_JSONRPC_ID_JSON_BYTES: usize = 2048;
+
+pub(crate) fn serialize_valid_jsonrpc_id(id: &Value) -> Option<String> {
+    let valid = match id {
+        Value::String(s) => s.len() <= MAX_JSONRPC_STRING_ID_BYTES,
+        Value::Number(n) => n.is_u64() || n.is_i64(),
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
+    let encoded = serde_json::to_string(id).ok()?;
+    if encoded.len() > MAX_JSONRPC_ID_JSON_BYTES {
+        return None;
+    }
+    Some(encoded)
+}
+
 /// Parses an inbound `session/request_permission` JSON-RPC request from the agent.
 #[must_use]
 pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
     if request.get("method")?.as_str()? != "session/request_permission" {
         return None;
     }
-    let request_id = request.get("id")?.as_u64()?;
+    let id = request.get("id")?;
+    let request_id_json = serialize_valid_jsonrpc_id(id)?;
+    let request_id = id.as_u64();
     let params = request.get("params")?;
     let session_id = params.get("sessionId")?.as_str()?.to_owned();
     let title = params
@@ -962,7 +1015,18 @@ pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
                 })
                 .collect()
         });
-    let tool_call = params.get("toolCall");
+    let questions = parse_permission_questions(params.get("toolCall"));
+    Some(PermissionPrompt {
+        request_id,
+        request_id_json,
+        session_id,
+        title,
+        options,
+        questions,
+    })
+}
+
+fn parse_permission_questions(tool_call: Option<&Value>) -> Vec<UserQuestion> {
     let raw_questions = tool_call
         .and_then(|tc| tc.get("_meta"))
         .and_then(|m| m.get("qwenQuestions"))
@@ -973,7 +1037,7 @@ pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
                 .and_then(|ri| ri.get("questions"))
                 .and_then(Value::as_array)
         });
-    let questions = raw_questions.map_or_default(|arr| {
+    raw_questions.map_or_default(|arr| {
         arr.iter()
             .filter_map(|q| {
                 let question = q.get("question")?.as_str()?.trim().to_owned();
@@ -1017,13 +1081,6 @@ pub fn parse_permission_request(request: &Value) -> Option<PermissionPrompt> {
                 })
             })
             .collect()
-    });
-    Some(PermissionPrompt {
-        request_id,
-        session_id,
-        title,
-        options,
-        questions,
     })
 }
 
@@ -1770,5 +1827,61 @@ mod tests {
             format_rpc_error(&internal_err),
             "Workflow mode is unavailable in this session"
         );
+    }
+
+    #[test]
+    fn permission_request_accepts_string_and_integer_ids_and_preserves_wire_type() {
+        let str_req = json!({
+            "jsonrpc": "2.0",
+            "id": "perm-1",
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s-1",
+                "toolCall": { "title": "Run command" },
+                "options": [{ "optionId": "allow_once", "name": "Allow" }]
+            }
+        });
+        let parsed = parse_permission_request(&str_req).expect("string id permission");
+        assert_eq!(parsed.request_id, None);
+        assert_eq!(parsed.request_id_json, "\"perm-1\"");
+        let resp: Value = serde_json::from_str(&build_permission_response_raw_id(
+            &parsed.request_id_json,
+            Some("allow_once"),
+        ))
+        .expect("valid json");
+        assert_eq!(resp["id"], "perm-1");
+        assert_eq!(resp["result"]["outcome"]["optionId"], "allow_once");
+
+        let neg_req = json!({
+            "jsonrpc": "2.0",
+            "id": -5,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s-1",
+                "toolCall": { "title": "Run command" },
+                "options": [{ "optionId": "allow_once", "name": "Allow" }]
+            }
+        });
+        let neg_parsed = parse_permission_request(&neg_req).expect("negative id permission");
+        assert_eq!(neg_parsed.request_id, None);
+        assert_eq!(neg_parsed.request_id_json, "-5");
+        let neg_resp: Value = serde_json::from_str(&build_permission_response_raw_id(
+            &neg_parsed.request_id_json,
+            None,
+        ))
+        .expect("valid json");
+        assert_eq!(neg_resp["id"], -5);
+        assert_eq!(neg_resp["result"]["outcome"]["outcome"], "cancelled");
+
+        // Invalid JSON-RPC id types (null, bool, float) must still be rejected.
+        for bad_id in [json!(null), json!(true), json!(1.5), json!([1])] {
+            let bad = json!({
+                "jsonrpc": "2.0",
+                "id": bad_id,
+                "method": "session/request_permission",
+                "params": { "sessionId": "s-1" }
+            });
+            assert!(parse_permission_request(&bad).is_none());
+        }
     }
 }

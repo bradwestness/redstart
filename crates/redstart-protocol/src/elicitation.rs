@@ -134,10 +134,7 @@ pub fn parse_elicitation_request(request: &Value) -> Option<ElicitationPrompt> {
         return None;
     }
     let id = request.get("id")?;
-    if !matches!(id, Value::Number(_) | Value::String(_)) {
-        return None;
-    }
-    let request_id_json = serde_json::to_string(id).ok()?;
+    let request_id_json = crate::serialize_valid_jsonrpc_id(id)?;
     let params = request.get("params")?;
     let session_id = params
         .get("sessionId")
