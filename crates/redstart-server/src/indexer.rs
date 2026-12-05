@@ -5,13 +5,15 @@ use redstart_protocol::{
     parse_session_info_update, parse_session_text_delta, parse_session_thought_delta,
     parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{Notify, OnceCell, broadcast};
 
 use crate::db::ServerDb;
 pub use crate::indexer_queue::{IndexEvent, IndexerHandle};
-use crate::indexer_state::IndexerBuffer;
 pub(crate) use crate::indexer_state::should_index_outbound;
+use crate::indexer_state::{
+    IndexerBuffer, broadcast_active_turns_changed, broadcast_turn_finished,
+};
 
 const INDEXER_BATCH_DRAIN: usize = 256;
 const INDEXER_FLUSH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -107,33 +109,6 @@ async fn get_or_init_db(db_cell: &Arc<OnceCell<ServerDb>>) -> Option<&ServerDb> 
         .ok()
 }
 
-fn broadcast_phone_action(phone_action_tx: &broadcast::Sender<String>, params: &Value) {
-    let frame = json!({ "jsonrpc": "2.0", "method": "redstart/phone_action", "params": params });
-    let _ = phone_action_tx.send(frame.to_string());
-}
-
-fn broadcast_active_turns_changed(phone_action_tx: &broadcast::Sender<String>, session_id: &str) {
-    if !session_id.trim().is_empty() {
-        broadcast_phone_action(
-            phone_action_tx,
-            &json!({ "action": "active_turns_changed", "sessionId": session_id }),
-        );
-    }
-}
-
-fn broadcast_turn_finished(
-    phone_action_tx: &broadcast::Sender<String>,
-    session_id: &str,
-    stop_reason: &str,
-) {
-    if !session_id.trim().is_empty() {
-        broadcast_phone_action(
-            phone_action_tx,
-            &json!({ "action": "turn_finished", "sessionId": session_id, "stopReason": stop_reason }),
-        );
-    }
-}
-
 async fn process_event(
     db_cell: &Arc<OnceCell<ServerDb>>,
     phone_action_tx: &broadcast::Sender<String>,
@@ -199,6 +174,7 @@ async fn process_event(
         }
         IndexEvent::ChildExited(sids) => {
             for sid in sids {
+                buf.clear_bg_tools(&sid);
                 buf.finish_session(db, &sid).await;
                 let _ = db.finalize_in_progress_tools(&sid, "cancelled").await;
                 let _ = db.finalize_plan_event(&sid, "cancelled").await;
@@ -316,12 +292,13 @@ async fn index_outbound_frame(
     if is_loading {
         return;
     }
-    index_live_session_update(db, phone_action_tx, buf, &val).await;
+    index_live_session_update(db, phone_action_tx, on_turn_finished, buf, &val).await;
 }
 
 async fn index_live_session_update(
     db: &ServerDb,
     phone_action_tx: &broadcast::Sender<String>,
+    on_turn_finished: Option<&Notify>,
     buf: &mut IndexerBuffer,
     val: &Value,
 ) {
@@ -373,12 +350,21 @@ async fn index_live_session_update(
                 raw_json.as_deref(),
             )
             .await;
-        let tool_name = update
+        let name = update
             .and_then(|u| u.get("name"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        if crate::agent_prompt_wait::bg_tool_label(tool_name, &tc.title).is_some() {
+        if buf.observe_bg_tool(
+            &tc.session_id,
+            &tc.tool_call_id,
+            name,
+            &tc.title,
+            &tc.status,
+        ) {
             broadcast_active_turns_changed(phone_action_tx, &tc.session_id);
+            if let Some(wake) = on_turn_finished {
+                wake.notify_one();
+            }
         }
         return;
     }
@@ -398,6 +384,7 @@ async fn index_live_session_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[tokio::test]

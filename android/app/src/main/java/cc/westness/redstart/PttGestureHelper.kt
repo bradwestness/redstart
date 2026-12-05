@@ -3,6 +3,7 @@ package cc.westness.redstart
 import android.speech.SpeechRecognizer
 
 internal const val PTT_HOLD_THRESHOLD_MS = 320L
+internal const val MAX_CONSECUTIVE_EMPTY_RESTARTS = 12
 
 internal enum class PttReleaseAction {
     STOP_AND_SEND,
@@ -39,12 +40,14 @@ internal class ContinuousSpeechAccumulator {
         private set
     private var accumulated: String = ""
     private var lastPartial: String = ""
+    private var consecutiveEmptyRestarts: Int = 0
 
     fun reset(continuous: Boolean) {
         continuousUntilStopped = continuous
         stopRequested = false
         accumulated = ""
         lastPartial = ""
+        consecutiveEmptyRestarts = 0
     }
 
     fun requestStop() {
@@ -53,7 +56,10 @@ internal class ContinuousSpeechAccumulator {
 
     fun updatePartial(partial: String): String {
         val clean = partial.trim()
-        if (clean.isNotEmpty()) lastPartial = clean
+        if (clean.isNotEmpty()) {
+            lastPartial = clean
+            consecutiveEmptyRestarts = 0
+        }
         return combinedText()
     }
 
@@ -71,19 +77,35 @@ internal class ContinuousSpeechAccumulator {
         val clean = segment.trim().ifEmpty { lastPartial.trim() }
         if (clean.isNotEmpty()) {
             accumulated = listOf(accumulated, clean).filter(String::isNotEmpty).joinToString(" ")
+            consecutiveEmptyRestarts = 0
+        } else {
+            consecutiveEmptyRestarts += 1
         }
         lastPartial = ""
-        return if (continuousUntilStopped && !stopRequested) null else accumulated
+        val keepGoing = continuousUntilStopped && !stopRequested && consecutiveEmptyRestarts <= MAX_CONSECUTIVE_EMPTY_RESTARTS
+        return if (keepGoing) null else accumulated
     }
 
-    /** Returns `true` if a silence/no-match error should restart listening instead of ending. */
-    fun shouldRestartOnSilence(): Boolean = continuousUntilStopped && !stopRequested
+    /**
+     * Records a silence/no-match timeout and returns `true` if listening should restart,
+     * capped at [MAX_CONSECUTIVE_EMPTY_RESTARTS] (matching Web UI `voice.js`).
+     */
+    fun recordSilenceAndShouldRestart(): Boolean {
+        if (!continuousUntilStopped || stopRequested) return false
+        consecutiveEmptyRestarts += 1
+        return consecutiveEmptyRestarts <= MAX_CONSECUTIVE_EMPTY_RESTARTS
+    }
+
+    /** Returns `true` if continuous mode is still active and within the empty-restart budget. */
+    fun shouldRestartOnSilence(): Boolean =
+        continuousUntilStopped && !stopRequested && consecutiveEmptyRestarts < MAX_CONSECUTIVE_EMPTY_RESTARTS
 
     fun clear() {
         continuousUntilStopped = false
         stopRequested = false
         accumulated = ""
         lastPartial = ""
+        consecutiveEmptyRestarts = 0
     }
 }
 
@@ -99,4 +121,25 @@ internal fun mapSpeechRecognitionError(error: Int): String? = when (error) {
     -> "Speech recognition network error"
     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer busy"
     else -> "Voice input error ($error)"
+}
+
+/**
+ * Captures the originating session, connection epoch, and session-selection generation when
+ * Push-to-Talk starts so asynchronous speech or audio callbacks drop stale cross-session results.
+ */
+internal data class PttSessionContext(
+    val sessionId: String?,
+    val connectionEpoch: Long,
+    val sessionGeneration: Long,
+    val draftPrefix: String = "",
+    val onSent: (() -> Unit)? = null,
+) {
+    fun matches(currentSessionId: String?, currentEpoch: Long, currentGeneration: Long): Boolean =
+        sessionId != null &&
+            currentSessionId == sessionId &&
+            currentEpoch == connectionEpoch &&
+            currentGeneration == sessionGeneration
+
+    fun combineTranscript(spoken: String): String =
+        if (draftPrefix.isBlank()) spoken else "${draftPrefix.trim()} $spoken"
 }

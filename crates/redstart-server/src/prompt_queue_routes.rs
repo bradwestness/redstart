@@ -10,11 +10,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
+use crate::agent_prompt_queue_ext::build_queue_update_frame;
+use crate::db::{QueuedPromptRecord, ServerDb};
+use crate::prompt_queue_drain_guard::try_track_drain_dispatch;
 use crate::prompt_queue_store::{
-    EnqueueError, EnqueuePromptInput, MAX_QUEUED_GLOBAL, MAX_QUEUED_PER_SESSION, build_queue_label,
-    enqueue_prompt_bounded, list_queued_prompt_summaries, requeue_prompt, take_queued_prompt,
+    EnqueueError, EnqueuePromptInput, MAX_QUEUE_SUMMARY_TEXT_CHARS, MAX_QUEUED_GLOBAL,
+    MAX_QUEUED_PER_SESSION, build_queue_label, enqueue_prompt_bounded,
+    list_queued_prompt_summaries, requeue_prompt, requeue_prompt_bounded, take_queued_prompt,
+    truncate_chars,
 };
 use crate::server::{RouterState, is_authorized};
+use tokio::sync::broadcast;
 
 const MAX_QUEUE_BODY_BYTES: usize = 17 * 1024 * 1024;
 
@@ -183,10 +189,21 @@ async fn send_now_handler(
     let Some(db) = state.db().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let Some(inflight) = try_track_drain_dispatch() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down; queued prompt preserved.",
+        )
+            .into_response();
+    };
     match take_queued_prompt(db.pool(), &id).await {
         Ok(Some(rec)) => {
             let sid = rec.session_id.clone();
-            if !state.prompt_queue.spawn_send_now(db.clone(), rec.clone()) {
+            if let Err(_inflight) =
+                state
+                    .prompt_queue
+                    .spawn_send_now(db.clone(), rec.clone(), inflight)
+            {
                 let _ = requeue_prompt(db.pool(), &rec).await;
                 return (
                     StatusCode::TOO_MANY_REQUESTS,
@@ -208,6 +225,70 @@ async fn send_now_handler(
         Err(err) => {
             warn!(error = %err, "Failed dispatching queued prompt immediately");
             (StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response()
+        }
+    }
+}
+
+pub(crate) fn send_queue_phone_action(tx: &broadcast::Sender<String>, params: &Value) {
+    let frame = json!({ "jsonrpc": "2.0", "method": "redstart/phone_action", "params": params });
+    let _ = tx.send(frame.to_string());
+}
+
+pub(crate) async fn broadcast_queue_state(
+    tx: &broadcast::Sender<String>,
+    db: &ServerDb,
+    session_id: &str,
+) {
+    if let Ok(items) = list_queued_prompt_summaries(db.pool(), Some(session_id)).await {
+        let _ = tx.send(build_queue_update_frame(session_id, &items));
+    }
+    send_queue_phone_action(
+        tx,
+        &json!({ "action": "refresh_queue", "sessionId": session_id }),
+    );
+}
+
+pub(crate) fn broadcast_dispatched_turn(tx: &broadcast::Sender<String>, item: &QueuedPromptRecord) {
+    let text = truncate_chars(&item.text, MAX_QUEUE_SUMMARY_TEXT_CHARS);
+    send_queue_phone_action(
+        tx,
+        &json!({
+            "action": "queued_dispatched", "queueId": item.id, "sessionId": item.session_id,
+            "text": text, "displayLabel": item.display_label, "attachmentCount": item.attachment_count
+        }),
+    );
+}
+
+pub(crate) fn broadcast_steer_error(
+    tx: &broadcast::Sender<String>,
+    item: &QueuedPromptRecord,
+    error: &str,
+) {
+    send_queue_phone_action(
+        tx,
+        &json!({
+            "action": "steer_failed", "queueId": item.id, "sessionId": item.session_id, "error": error
+        }),
+    );
+}
+
+pub(crate) async fn persist_requeue_item(
+    tx: &broadcast::Sender<String>,
+    db: &ServerDb,
+    item: &QueuedPromptRecord,
+) -> bool {
+    if !item.id.starts_with("steer-") {
+        return requeue_prompt(db.pool(), item).await.is_ok();
+    }
+    match requeue_prompt_bounded(db.pool(), item, MAX_QUEUED_PER_SESSION, MAX_QUEUED_GLOBAL).await {
+        Ok(()) => true,
+        Err(err) => {
+            if let Some(msg) = err.client_message() {
+                broadcast_steer_error(tx, item, msg);
+            } else {
+                warn!(queue_id = %item.id, ?err, "Failed bounded requeue of steer prompt");
+            }
+            false
         }
     }
 }

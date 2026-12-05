@@ -254,34 +254,40 @@ function getActivePendingElicitation() {
     || lastMatch(state.pendingPermissions && state.pendingPermissions.get(state.sessionId));
 }
 
-function hydratePendingInteractiveFromSnapshot(sid, snapshot) {
-  if (!sid || !snapshot) return;
+function hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchIds) {
+  const pruned = { perms: new Set(), elicits: new Set() };
+  if (!sid || !snapshot) return pruned;
+  const pruneMap = (map, liveIds, preIds, outPruned) => {
+    const prev = map && map.get(sid);
+    if (!Array.isArray(prev)) return;
+    const kept = prev.filter((x) => liveIds.has(x.requestId) || (preIds && !preIds.has(x.requestId)) || (outPruned.add(x.requestId), false));
+    if (kept.length) map.set(sid, kept); else map.delete(sid);
+  };
+  const liveElicitIds = new Set();
   if (Array.isArray(snapshot.pending_elicitations) && typeof parseElicitationRequestFrame === 'function') {
     for (const raw of snapshot.pending_elicitations) {
       const item = parseElicitationRequestFrame(raw, sid);
-      if (item && typeof trackPendingElicitation === 'function') trackPendingElicitation(sid, item);
+      if (item) { liveElicitIds.add(item.requestId); if (typeof trackPendingElicitation === 'function') trackPendingElicitation(sid, item); }
     }
   }
-  if (Array.isArray(snapshot.pending_permissions)) {
+  pruneMap(state.pendingElicitations, liveElicitIds, preFetchIds && preFetchIds.elicits, pruned.elicits);
+  const snapPerms = Array.isArray(snapshot.pending_permissions) ? snapshot.pending_permissions : [];
+  const livePermIds = new Set(snapPerms.filter((m) => m && (typeof m.id === 'string' || typeof m.id === 'number')).map((m) => m.id));
+  pruneMap(state.pendingPermissions, livePermIds, preFetchIds && preFetchIds.perms, pruned.perms);
+  if (snapPerms.length && state.pendingPermissions) {
     const list = state.pendingPermissions.get(sid) || [];
-    for (const msg of snapshot.pending_permissions) {
-      if (!msg || (typeof msg.id !== 'string' && typeof msg.id !== 'number')) continue;
-      if (list.some((p) => p.requestId === msg.id)) continue;
+    for (const msg of snapPerms) {
+      if (!msg || !livePermIds.has(msg.id) || list.some((p) => p.requestId === msg.id)) continue;
       const tc = msg.params && msg.params.toolCall;
-      const questions = (tc && tc._meta && Array.isArray(tc._meta.qwenQuestions) && tc._meta.qwenQuestions)
-        || (tc && tc.rawInput && Array.isArray(tc.rawInput.questions) && tc.rawInput.questions)
-        || [];
-      list.push({
-        type: 'permission',
-        sessionId: sid,
-        requestId: msg.id,
-        title: (tc && tc.title) || 'Approve tool?',
-        options: (msg.params && msg.params.options) || [],
-        questions,
-      });
+      const questions = (tc && tc._meta && Array.isArray(tc._meta.qwenQuestions) && tc._meta.qwenQuestions) || (tc && tc.rawInput && Array.isArray(tc.rawInput.questions) && tc.rawInput.questions) || [];
+      list.push({ type: 'permission', sessionId: sid, requestId: msg.id, title: (tc && tc.title) || 'Approve tool?', options: (msg.params && msg.params.options) || [], questions });
     }
     if (list.length) state.pendingPermissions.set(sid, list);
   }
+  if ((pruned.perms.size || pruned.elicits.size) && !(state.pendingPermissions?.get(sid)?.length || state.pendingElicitations?.get(sid)?.length)) {
+    if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid); else if (typeof syncTabStatus === 'function') syncTabStatus();
+  }
+  return pruned;
 }
 
 function handleInteractiveResolvedUpdate(sid, u) {

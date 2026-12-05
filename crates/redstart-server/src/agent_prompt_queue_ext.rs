@@ -9,6 +9,7 @@ use tracing::warn;
 use crate::agent::AgentHandle;
 use crate::db::{QueuedPromptRecord, QueuedPromptSummary, ServerDb};
 use crate::prompt_queue::PromptQueueHandle;
+use crate::prompt_queue_drain_guard::try_track_drain_dispatch;
 use crate::prompt_queue_store::{
     EnqueuePromptInput, MAX_QUEUED_GLOBAL, MAX_QUEUED_PER_SESSION, build_queue_label,
     count_queued_prompts_for_session, enqueue_prompt_bounded, list_queued_prompt_summaries,
@@ -320,25 +321,20 @@ fn dispatch_v1_steer(
         requeue_count: 0,
         dispatched_once: false,
     };
-    if !prompt_queue.spawn_send_now(db, rec) {
+    let Some(inflight) = try_track_drain_dispatch() else {
+        return queue_error_reply(&req.req_id, "Server is shutting down.");
+    };
+    if prompt_queue.spawn_send_now(db, rec, inflight).is_err() {
         return queue_error_reply(
             &req.req_id,
             "Too many concurrent steer operations in progress.",
         );
     }
     let reply = json!({
-        "jsonrpc": "2.0",
-        "id": req.req_id,
+        "jsonrpc": "2.0", "id": req.req_id,
         "result": {
-            "stopReason": "steered",
-            "messageId": steer_id,
-            "_meta": {
-                "redstart": {
-                    "extension": "steer",
-                    "steered": true,
-                    "queueId": steer_id
-                }
-            }
+            "stopReason": "steered", "messageId": steer_id,
+            "_meta": { "redstart": { "extension": "steer", "steered": true, "queueId": steer_id } }
         }
     })
     .to_string();
@@ -414,27 +410,26 @@ async fn dispatch_queue_rpc_action(
                 .to_string()
         }
         "steer" | "send_now" => {
+            let Some(inflight) = try_track_drain_dispatch() else {
+                return json!({"jsonrpc":"2.0","id":req_id,"error":{"code":-32000,"message":"Server is shutting down."}}).to_string();
+            };
             let id = params
                 .and_then(|p| p.get("id"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if let Some(rec) = take_queued_prompt(db.pool(), id).await.ok().flatten() {
                 let sid = rec.session_id.clone();
-                if !prompt_queue.spawn_send_now(db.clone(), rec.clone()) {
+                if let Err(_inflight) =
+                    prompt_queue.spawn_send_now(db.clone(), rec.clone(), inflight)
+                {
                     let _ = requeue_prompt(db.pool(), &rec).await;
-                    return json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "error": { "code": -32000, "message": "Too many concurrent steer operations in progress." }
-                    })
-                    .to_string();
+                    return json!({"jsonrpc":"2.0","id":req_id,"error":{"code":-32000,"message":"Too many concurrent steer operations in progress."}}).to_string();
                 }
                 prompt_queue.broadcast_queue_update_with_db(&db, &sid).await;
-                json!({ "jsonrpc": "2.0", "id": req_id, "result": { "accepted": true, "sessionId": sid } })
+                json!({"jsonrpc":"2.0","id":req_id,"result":{"accepted":true,"sessionId":sid}})
                     .to_string()
             } else {
-                json!({ "jsonrpc": "2.0", "id": req_id, "result": { "accepted": false } })
-                    .to_string()
+                json!({"jsonrpc":"2.0","id":req_id,"result":{"accepted":false}}).to_string()
             }
         }
         _ => {

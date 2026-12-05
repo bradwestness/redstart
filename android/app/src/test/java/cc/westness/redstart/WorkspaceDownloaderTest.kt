@@ -74,4 +74,29 @@ class WorkspaceDownloaderTest {
         assertEquals("1.5 KB", formatDownloadSize(1536))
         assertEquals("28.0 MB", formatDownloadSize(28L * 1024L * 1024L))
     }
+
+    @Test
+    fun resolveReadTimeoutKeepsFullTimeoutOnAndroidOkHttpAndSlicesOnlyOpenJdk() {
+        assertFalse(
+            WorkspaceDownloader.isOpenJdkConnectionClass("com.android.okhttp.internal.huc.HttpURLConnectionImpl"),
+        )
+        assertFalse(
+            WorkspaceDownloader.isOpenJdkConnectionClass("com.android.okhttp.internal.huc.DelegatingHttpsURLConnection"),
+        )
+        assertEquals(
+            120_000,
+            WorkspaceDownloader.resolveReadTimeoutMs("com.android.okhttp.internal.huc.HttpURLConnectionImpl"),
+        )
+        assertEquals(
+            120_000,
+            WorkspaceDownloader.resolveReadTimeoutMs("com.android.okhttp.internal.huc.DelegatingHttpsURLConnection"),
+        )
+        assertTrue(
+            WorkspaceDownloader.isOpenJdkConnectionClass("sun.net.www.protocol.http.HttpURLConnection"),
+        )
+        assertEquals(
+            1_500,
+            WorkspaceDownloader.resolveReadTimeoutMs("sun.net.www.protocol.http.HttpURLConnection"),
+        )
+    }
 }

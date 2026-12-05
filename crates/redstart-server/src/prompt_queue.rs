@@ -9,7 +9,6 @@ use tokio::sync::{Notify, OnceCell, OwnedMutexGuard, Semaphore, broadcast, watch
 use tracing::warn;
 
 use crate::agent::{AgentHandle, SteerTransitionGuard};
-use crate::agent_prompt_queue_ext::build_queue_update_frame;
 use crate::db::{QueuedPromptRecord, ServerDb};
 use crate::mcp::broadcast_client_refresh;
 use crate::prompt_queue_dispatch::{
@@ -17,12 +16,13 @@ use crate::prompt_queue_dispatch::{
     acquire_lock_unless_preempted, dispatch_single_attempt, early_to_outcome,
     load_session_for_queued_prompt, prepare_queue_dispatch, wait_queue_retry_delay,
 };
-use crate::prompt_queue_drain_guard::{is_queue_draining_paused, track_inflight_dispatch};
-use crate::prompt_queue_store::{
-    MAX_QUEUE_SUMMARY_TEXT_CHARS, MAX_QUEUED_GLOBAL, MAX_QUEUED_PER_SESSION,
-    list_queued_prompt_summaries, list_queued_session_ids, pop_next_queued_prompt, requeue_prompt,
-    requeue_prompt_bounded, truncate_chars,
+use crate::prompt_queue_drain_guard::{
+    InflightQueueGuard, is_queue_draining_paused, try_track_drain_dispatch,
 };
+use crate::prompt_queue_routes::{
+    broadcast_dispatched_turn, broadcast_queue_state, broadcast_steer_error, persist_requeue_item,
+};
+use crate::prompt_queue_store::{list_queued_session_ids, pop_next_queued_prompt, requeue_prompt};
 use crate::registry::AgentRegistry;
 use crate::server::RouterState;
 
@@ -125,21 +125,30 @@ impl PromptQueueHandle {
                 continue;
             };
             for sid in session_ids {
+                if is_queue_draining_paused() {
+                    break;
+                }
                 let Ok(drain_permit) = Arc::clone(&self.drain_permits).try_acquire_owned() else {
                     break;
                 };
-                if self.registry.has_active_turn(&sid) || self.registry.has_active_load(&sid) {
+                if self.registry.is_session_live(&sid) {
                     continue;
                 }
                 let Ok(guard) = self.session_lock(&sid).try_lock_owned() else {
                     continue;
                 };
-                if self.registry.has_active_turn(&sid) || self.registry.has_active_load(&sid) {
+                if self.registry.is_session_live(&sid) {
                     continue;
                 }
+                let Some(inflight) = try_track_drain_dispatch() else {
+                    break;
+                };
                 if let Ok(Some(item)) = pop_next_queued_prompt(db.pool(), &sid).await {
                     let agent = self.resolve_agent(&item.agent_id);
-                    if !agent.is_running() || agent.has_active_load(&sid) {
+                    if is_queue_draining_paused()
+                        || !agent.is_running()
+                        || agent.is_session_live(&sid)
+                    {
                         let _ = requeue_prompt(db.pool(), &item).await;
                         continue;
                     }
@@ -150,13 +159,26 @@ impl PromptQueueHandle {
                         let _ = requeue_prompt(db.pool(), &item).await;
                         continue;
                     };
+                    let mut gen_rx = agent.child_generation();
+                    let start_gen = *gen_rx.borrow_and_update();
                     self.broadcast_queue_update_with_db(&db, &sid).await;
                     let runner = self.clone();
                     let db_clone = db.clone();
                     tokio::spawn(async move {
                         let _permit = drain_permit;
                         runner
-                            .dispatch_item(&db_clone, item, false, preempt, guard, dispatch_guard)
+                            .dispatch_item(
+                                &db_clone,
+                                DispatchContext {
+                                    item,
+                                    cancel_first: false,
+                                    preempt,
+                                    gen_state: (start_gen, gen_rx),
+                                    session_guard: guard,
+                                    transition_guard: dispatch_guard,
+                                    _inflight: inflight,
+                                },
+                            )
                             .await;
                     });
                 }
@@ -179,22 +201,8 @@ impl PromptQueueHandle {
         )
     }
 
-    fn send_phone_action(&self, params: &Value) {
-        let frame =
-            json!({ "jsonrpc": "2.0", "method": "redstart/phone_action", "params": params });
-        let _ = self.phone_action_tx.send(frame.to_string());
-    }
-
-    pub(crate) fn broadcast_queue_update(&self, session_id: &str) {
-        self.send_phone_action(&json!({ "action": "refresh_queue", "sessionId": session_id }));
-    }
-
     pub(crate) async fn broadcast_queue_update_with_db(&self, db: &ServerDb, session_id: &str) {
-        if let Ok(items) = list_queued_prompt_summaries(db.pool(), Some(session_id)).await {
-            let acp_frame = build_queue_update_frame(session_id, &items);
-            let _ = self.phone_action_tx.send(acp_frame);
-        }
-        self.broadcast_queue_update(session_id);
+        broadcast_queue_state(&self.phone_action_tx, db, session_id).await;
     }
 
     fn resolve_agent(&self, agent_id: &str) -> AgentHandle {
@@ -209,10 +217,16 @@ impl PromptQueueHandle {
 
     /// Preempts any in-flight turn or previous queue/steer waiter on `item.session_id` BEFORE
     /// acquiring `session_lock` so an interrupt/steer never deadlocks behind a running turn.
-    /// Returns `false` if the global concurrent steer cap is reached.
-    pub(crate) fn spawn_send_now(&self, db: ServerDb, item: QueuedPromptRecord) -> bool {
+    /// Returns `Err(inflight)` if the global concurrent steer cap is reached so the caller can
+    /// re-persist the popped prompt while still holding the shutdown drain guard.
+    pub(crate) fn spawn_send_now(
+        &self,
+        db: ServerDb,
+        item: QueuedPromptRecord,
+        inflight: InflightQueueGuard,
+    ) -> Result<(), InflightQueueGuard> {
         let Ok(steer_permit) = Arc::clone(&self.steer_permits).try_acquire_owned() else {
-            return false;
+            return Err(inflight);
         };
         let runner = self.clone();
         let agent = runner.resolve_agent(&item.agent_id);
@@ -221,10 +235,14 @@ impl PromptQueueHandle {
         // with `drain_loop`'s subscribe_preempt -> try_begin_dispatch_reservation).
         let steer_guard = agent.begin_steer_transition(&sid);
         let (my_preempt_gen, mut preempt_rx) = agent.preempt_and_subscribe(&sid);
+        let mut gen_rx = agent.child_generation();
+        let start_gen = *gen_rx.borrow_and_update();
         let lock = runner.session_lock(&sid);
         tokio::spawn(async move {
             let _permit = steer_permit;
-            let ready_guard = if *preempt_rx.borrow() == my_preempt_gen
+            let ready_guard = if !is_queue_draining_paused()
+                && agent.is_running()
+                && *preempt_rx.borrow() == my_preempt_gen
                 && agent.send_cancel_if_preempt_gen(&sid, my_preempt_gen).await
             {
                 acquire_lock_unless_preempted(&lock, &mut preempt_rx, my_preempt_gen).await
@@ -232,101 +250,70 @@ impl PromptQueueHandle {
                 None
             };
             let Some(guard) = ready_guard else {
+                if *preempt_rx.borrow() == my_preempt_gen || is_queue_draining_paused() {
+                    let _ = runner.persist_requeue(&db, &item).await;
+                    runner.broadcast_queue_update_with_db(&db, &sid).await;
+                }
                 drop(steer_guard);
                 broadcast_client_refresh(&runner.phone_action_tx, "refresh_sessions");
+                drop(inflight);
                 return;
             };
             runner
                 .dispatch_item(
                     &db,
-                    item,
-                    true,
-                    (my_preempt_gen, preempt_rx),
-                    guard,
-                    steer_guard,
+                    DispatchContext {
+                        item,
+                        cancel_first: true,
+                        preempt: (my_preempt_gen, preempt_rx),
+                        gen_state: (start_gen, gen_rx),
+                        session_guard: guard,
+                        transition_guard: steer_guard,
+                        _inflight: inflight,
+                    },
                 )
                 .await;
         });
-        true
-    }
-
-    fn broadcast_dispatched_user_turn(&self, item: &QueuedPromptRecord) {
-        let text = truncate_chars(&item.text, MAX_QUEUE_SUMMARY_TEXT_CHARS);
-        self.send_phone_action(&json!({
-            "action": "queued_dispatched", "queueId": item.id, "sessionId": item.session_id,
-            "text": text, "displayLabel": item.display_label, "attachmentCount": item.attachment_count
-        }));
-    }
-
-    fn broadcast_steer_failed(&self, item: &QueuedPromptRecord, error: &str) {
-        self.send_phone_action(&json!({
-            "action": "steer_failed", "queueId": item.id, "sessionId": item.session_id, "error": error
-        }));
+        Ok(())
     }
 
     async fn persist_requeue(&self, db: &ServerDb, item: &QueuedPromptRecord) -> bool {
-        if !item.id.starts_with("steer-") {
-            return requeue_prompt(db.pool(), item).await.is_ok();
-        }
-        match requeue_prompt_bounded(db.pool(), item, MAX_QUEUED_PER_SESSION, MAX_QUEUED_GLOBAL)
-            .await
-        {
-            Ok(()) => true,
-            Err(err) => {
-                if let Some(msg) = err.client_message() {
-                    self.broadcast_steer_failed(item, msg);
-                } else {
-                    warn!(queue_id = %item.id, ?err, "Failed bounded requeue of steer prompt");
-                }
-                false
-            }
-        }
+        persist_requeue_item(&self.phone_action_tx, db, item).await
     }
 
-    async fn dispatch_item(
-        &self,
-        db: &ServerDb,
-        mut item: QueuedPromptRecord,
-        cancel_first: bool,
-        preempt: (u64, watch::Receiver<u64>),
-        session_guard: OwnedMutexGuard<()>,
-        transition_guard: SteerTransitionGuard,
-    ) {
-        let _inflight = track_inflight_dispatch();
-        let sid = item.session_id.clone();
-        let agent = self.resolve_agent(&item.agent_id);
-        let outcome = self
-            .run_prompt_on_agent(
-                db,
-                &agent,
-                &mut item,
-                cancel_first,
-                preempt,
-                &transition_guard,
-            )
-            .await;
+    async fn dispatch_item(&self, db: &ServerDb, mut ctx: DispatchContext) {
+        let sid = ctx.item.session_id.clone();
+        let agent = self.resolve_agent(&ctx.item.agent_id);
+        let outcome = if is_queue_draining_paused() || !agent.is_running() {
+            DispatchOutcome::Requeue {
+                count_failure: false,
+            }
+        } else {
+            self.run_prompt_on_agent(db, &agent, &mut ctx).await
+        };
         let mut requeued = false;
         if let DispatchOutcome::Requeue { count_failure } = outcome {
             let count = count_failure && !is_queue_draining_paused();
             if count {
-                item.requeue_count += 1;
+                ctx.item.requeue_count += 1;
             }
-            if count && item.requeue_count > MAX_PROMPT_REQUEUES {
-                warn!(queue_id = %item.id, session_id = %sid, "Queued prompt exceeded max requeue attempts");
-                self.broadcast_steer_failed(
-                    &item,
+            if count && ctx.item.requeue_count > MAX_PROMPT_REQUEUES {
+                warn!(queue_id = %ctx.item.id, session_id = %sid, "Queued prompt exceeded max requeue attempts");
+                broadcast_steer_error(
+                    &self.phone_action_tx,
+                    &ctx.item,
                     "Queued prompt failed after maximum retry attempts",
                 );
             } else {
-                requeued = self.persist_requeue(db, &item).await;
+                requeued = self.persist_requeue(db, &ctx.item).await;
             }
         }
-        if requeued && !cancel_first {
-            transition_guard.clear_suppressed_finish();
+        if requeued && !ctx.cancel_first {
+            ctx.transition_guard.clear_suppressed_finish();
         }
         // Release active-turn reservation and session lock BEFORE broadcasting/waking `drain_loop`.
-        drop(transition_guard);
-        drop(session_guard);
+        drop(ctx.transition_guard);
+        drop(ctx.session_guard);
 
         self.broadcast_queue_update_with_db(db, &sid).await;
         broadcast_client_refresh(&self.phone_action_tx, "refresh_sessions");
@@ -339,22 +326,20 @@ impl PromptQueueHandle {
         &self,
         db: &ServerDb,
         agent: &AgentHandle,
-        item: &mut QueuedPromptRecord,
-        cancel_first: bool,
-        (my_preempt_gen, mut preempt_rx): (u64, watch::Receiver<u64>),
-        transition_guard: &SteerTransitionGuard,
+        ctx: &mut DispatchContext,
     ) -> DispatchOutcome {
         let seq = self.req_counter.fetch_add(1, Ordering::Relaxed);
-        let mut gen_rx = agent.child_generation();
-        let start_gen = *gen_rx.borrow_and_update();
+        let my_preempt_gen = ctx.preempt.0;
+        let start_gen = ctx.gen_state.0;
+        let cancel_first = ctx.cancel_first;
         if let Some(early) = prepare_queue_dispatch(
             agent,
-            item,
+            &ctx.item,
             cancel_first,
             seq,
-            &mut gen_rx,
+            &mut ctx.gen_state.1,
             start_gen,
-            &mut preempt_rx,
+            &mut ctx.preempt.1,
             my_preempt_gen,
         )
         .await
@@ -362,11 +347,11 @@ impl PromptQueueHandle {
             return early_to_outcome(early);
         }
 
-        let blocks: Vec<Value> = serde_json::from_str(&item.blocks_json)
+        let blocks: Vec<Value> = serde_json::from_str(&ctx.item.blocks_json)
             .ok()
             .filter(|v: &Vec<Value>| !v.is_empty())
-            .unwrap_or_else(|| vec![json!({ "type": "text", "text": item.text })]);
-        let mut notified_clients = item.dispatched_once;
+            .unwrap_or_else(|| vec![json!({ "type": "text", "text": ctx.item.text })]);
+        let mut notified_clients = ctx.item.dispatched_once;
         let mut reloaded_missing = false;
         let mut cancel_sweeps = 0u8;
 
@@ -377,45 +362,40 @@ impl PromptQueueHandle {
             if let Some(early) = wait_queue_retry_delay(
                 delay_ms,
                 cancel_first,
-                &mut preempt_rx,
+                &mut ctx.preempt.1,
                 my_preempt_gen,
-                &mut gen_rx,
+                &mut ctx.gen_state.1,
                 start_gen,
-                &item.id,
+                &ctx.item.id,
             )
             .await
             {
                 return early_to_outcome(early);
             }
-            let id_attempt = attempt + usize::from(item.dispatched_once);
+            let id_attempt = attempt + usize::from(ctx.item.dispatched_once);
             let req_id = format!("qprompt-{seq}-{id_attempt}");
             let res = dispatch_single_attempt(
                 agent,
-                &mut gen_rx,
-                &mut preempt_rx,
-                item,
+                &mut ctx.gen_state.1,
+                &mut ctx.preempt.1,
+                &mut ctx.item,
                 &blocks,
                 &req_id,
                 attempt,
                 start_gen,
                 my_preempt_gen,
                 &mut notified_clients,
-                Some(transition_guard),
-                |it| self.broadcast_dispatched_user_turn(it),
-                |it, msg| self.broadcast_steer_failed(it, msg),
+                Some(&ctx.transition_guard),
+                |it| broadcast_dispatched_turn(&self.phone_action_tx, it),
+                |it, msg| broadcast_steer_error(&self.phone_action_tx, it, msg),
             )
             .await;
             if let Some(outcome) = self
                 .resolve_attempt_result(
                     db,
                     agent,
-                    item,
-                    cancel_first,
+                    ctx,
                     seq,
-                    &mut gen_rx,
-                    &mut preempt_rx,
-                    start_gen,
-                    my_preempt_gen,
                     &mut reloaded_missing,
                     &mut cancel_sweeps,
                     res,
@@ -425,7 +405,7 @@ impl PromptQueueHandle {
                 return outcome;
             }
         }
-        warn!(queue_id = %item.id, session_id = %item.session_id, "Queued prompt busy retries exhausted; re-queueing");
+        warn!(queue_id = %ctx.item.id, session_id = %ctx.item.session_id, "Queued prompt busy retries exhausted; re-queueing");
         DispatchOutcome::Requeue {
             count_failure: true,
         }
@@ -436,20 +416,17 @@ impl PromptQueueHandle {
         &self,
         db: &ServerDb,
         agent: &AgentHandle,
-        item: &QueuedPromptRecord,
-        cancel_first: bool,
+        ctx: &mut DispatchContext,
         seq: u64,
-        gen_rx: &mut watch::Receiver<u64>,
-        preempt_rx: &mut watch::Receiver<u64>,
-        start_gen: u64,
-        my_preempt_gen: u64,
         reloaded_missing: &mut bool,
         cancel_sweeps: &mut u8,
         res: AttemptResult,
     ) -> Option<DispatchOutcome> {
+        let (my_preempt_gen, ref mut preempt_rx) = ctx.preempt;
+        let (start_gen, ref mut gen_rx) = ctx.gen_state;
         let preempt_outcome = || {
             early_to_outcome(QueueEarlyExit::Preempted {
-                requeue: !cancel_first,
+                requeue: !ctx.cancel_first,
             })
         };
         let requeue = DispatchOutcome::Requeue {
@@ -464,7 +441,7 @@ impl PromptQueueHandle {
             AttemptResult::CancelSwept => {
                 *cancel_sweeps += 1;
                 (*cancel_sweeps > 2).then(|| {
-                    warn!(queue_id = %item.id, "Prompt cancelled repeatedly after steer");
+                    warn!(queue_id = %ctx.item.id, "Prompt cancelled repeatedly after steer");
                     DispatchOutcome::Done
                 })
             }
@@ -473,8 +450,12 @@ impl PromptQueueHandle {
                     return Some(preempt_outcome());
                 }
                 if *reloaded_missing {
-                    warn!(queue_id = %item.id, session_id = %item.session_id, "Queued prompt session still not found after reload");
-                    self.broadcast_steer_failed(item, "Session not found after reload");
+                    warn!(queue_id = %ctx.item.id, session_id = %ctx.item.session_id, "Queued prompt session still not found after reload");
+                    broadcast_steer_error(
+                        &self.phone_action_tx,
+                        &ctx.item,
+                        "Session not found after reload",
+                    );
                     return Some(DispatchOutcome::Done);
                 }
                 *reloaded_missing = true;
@@ -483,7 +464,7 @@ impl PromptQueueHandle {
                     agent,
                     gen_rx,
                     preempt_rx,
-                    item,
+                    &ctx.item,
                     seq,
                     start_gen,
                     my_preempt_gen,
@@ -497,4 +478,14 @@ impl PromptQueueHandle {
             }
         }
     }
+}
+
+struct DispatchContext {
+    item: QueuedPromptRecord,
+    cancel_first: bool,
+    preempt: (u64, watch::Receiver<u64>),
+    gen_state: (u64, watch::Receiver<u64>),
+    session_guard: OwnedMutexGuard<()>,
+    transition_guard: SteerTransitionGuard,
+    _inflight: InflightQueueGuard,
 }

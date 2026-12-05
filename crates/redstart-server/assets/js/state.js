@@ -295,3 +295,41 @@ const CONCISE_MODE_SYSTEM_PROMPT = 'Keep responses concise, direct, and easy to 
 function lucideSvg(name, size = 15) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:middle;flex-shrink:0;">${LUCIDE[name] || ''}</svg>`;
 }
+
+function snapshotPendingInteractiveIds(sid) {
+  const perms = (sid && state.pendingPermissions && state.pendingPermissions.get(sid)) || [];
+  const elicits = (sid && state.pendingElicitations && state.pendingElicitations.get(sid)) || [];
+  return {
+    perms: new Set(perms.map((p) => p.requestId)),
+    elicits: new Set(elicits.map((e) => e.requestId)),
+  };
+}
+
+function unresolvedInteractiveKeys(items) {
+  const keys = new Set();
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || it.resolved) continue;
+    if (it.type === 'permission' && it.requestId != null) keys.add(`p:${it.requestId}`);
+    else if (it.type === 'elicitation' && it.requestId != null) keys.add(`e:${it.requestId}`);
+    else if (it.type === 'auth_required') keys.add(`a:${it.id || ''}`);
+  }
+  return keys;
+}
+
+function hasDroppedUnresolvedInteractive(current, next) {
+  const curKeys = unresolvedInteractiveKeys(current);
+  if (!curKeys.size) return false;
+  const nxtKeys = unresolvedInteractiveKeys(next);
+  for (const k of curKeys) {
+    if (!nxtKeys.has(k)) return true;
+  }
+  return false;
+}
+
+function filterPrunedInteractiveItems(items, pruned) {
+  if (!pruned || (!pruned.perms.size && !pruned.elicits.size)) return items.slice();
+  return items.filter((it) => !(it && !it.resolved && (
+    (it.type === 'permission' && pruned.perms.has(it.requestId))
+    || (it.type === 'elicitation' && pruned.elicits.has(it.requestId))
+  )));
+}

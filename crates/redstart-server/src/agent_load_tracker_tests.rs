@@ -423,3 +423,39 @@ fn open_background_turns_surfaces_workflow_label_and_tracks_pending_interactive(
     );
     assert_eq!(tracker.open_background_turns_at(t0).len(), 0);
 }
+
+#[tokio::test]
+async fn active_turn_reset_emits_child_exited_for_detached_background_tools() {
+    use crate::agent_interactive::AgentInteractiveTracker;
+    use crate::agent_turn_coord::ActiveTurnTracker;
+    use crate::indexer_queue::{IndexEvent, IndexerHandle};
+    use std::sync::{Arc, Mutex};
+
+    let interactive = AgentInteractiveTracker::default();
+    let (tx, mut rx) = IndexerHandle::channel();
+    let slot = Arc::new(Mutex::new(Some(tx)));
+    let turns = ActiveTurnTracker::with_deps(slot, interactive.clone());
+
+    // Foreground turn on s-fg, detached background tool on s-bg-only, and both on s-fg.
+    turns.observe_stdin_line(
+        r#"{"jsonrpc":"2.0","id":"p-1","method":"session/prompt","params":{"sessionId":"s-fg","prompt":[]}}"#,
+    );
+    interactive.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-bg-only","update":{"sessionUpdate":"tool_call","toolCallId":"wf-bg","name":"run_workflow","status":"in_progress"}}}"#,
+        false,
+    );
+    interactive.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-fg","update":{"sessionUpdate":"tool_call","toolCallId":"wf-fg","name":"run_workflow","status":"in_progress"}}}"#,
+        false,
+    );
+
+    turns.reset();
+    let mut exited = Vec::new();
+    while let Some(ev) = rx.try_recv() {
+        if let IndexEvent::ChildExited(sids) = ev {
+            exited = sids;
+        }
+    }
+    exited.sort();
+    assert_eq!(exited, vec!["s-bg-only".to_owned(), "s-fg".to_owned()]);
+}

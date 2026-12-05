@@ -482,13 +482,15 @@ impl ActiveTurnTracker {
     }
 
     pub(crate) fn reset(&self) {
-        {
+        let mut interrupted: Vec<String> = {
             let mut state = self.lock_inner();
             state.reset_gen = state.reset_gen.wrapping_add(1);
-            let interrupted: Vec<String> = state.entries.drain().map(|(sid, _)| sid).collect();
-            if !interrupted.is_empty() {
-                emit_index(&self.indexer_tx, IndexEvent::ChildExited(interrupted));
-            }
+            state.entries.drain().map(|(sid, _)| sid).collect()
+        };
+        self.interactive
+            .extend_background_session_ids(&mut interrupted);
+        if !interrupted.is_empty() {
+            emit_index(&self.indexer_tx, IndexEvent::ChildExited(interrupted));
         }
         self.loads.clear();
         self.idle_notify.notify_waiters();

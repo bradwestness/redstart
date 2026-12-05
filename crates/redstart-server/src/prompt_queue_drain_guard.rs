@@ -4,64 +4,114 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
-static SHUTDOWN_DRAIN_PAUSED: AtomicBool = AtomicBool::new(false);
-static INFLIGHT_DISPATCHES: AtomicUsize = AtomicUsize::new(0);
-static INFLIGHT_NOTIFY: OnceLock<Notify> = OnceLock::new();
-
-fn notify() -> &'static Notify {
-    INFLIGHT_NOTIFY.get_or_init(Notify::new)
+struct DrainGate {
+    paused: AtomicBool,
+    inflight: AtomicUsize,
+    notify: OnceLock<Notify>,
 }
+
+impl DrainGate {
+    const fn new() -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            inflight: AtomicUsize::new(0),
+            notify: OnceLock::new(),
+        }
+    }
+
+    fn notify(&self) -> &Notify {
+        self.notify.get_or_init(Notify::new)
+    }
+
+    fn pause(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+    }
+
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    fn track(&'static self) -> InflightQueueGuard {
+        self.inflight.fetch_add(1, Ordering::SeqCst);
+        InflightQueueGuard { gate: self }
+    }
+
+    /// Dekker-ordered drain acquisition: increments `inflight` with `SeqCst` BEFORE checking
+    /// `paused` with `SeqCst`, guaranteeing `wait_for_inflight_requeues()` either observes this
+    /// dispatch or this call observes `paused == true` and aborts without popping from SQLite.
+    fn try_track_for_drain(&'static self) -> Option<InflightQueueGuard> {
+        let guard = self.track();
+        if self.is_paused() {
+            drop(guard);
+            return None;
+        }
+        Some(guard)
+    }
+
+    async fn wait_for_requeues(&self, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.notify().notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.inflight.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                return;
+            }
+            tokio::select! {
+                () = &mut notified => {}
+                () = tokio::time::sleep(rem) => return,
+            }
+        }
+    }
+}
+
+static DRAIN_GATE: DrainGate = DrainGate::new();
 
 /// Pauses prompt-queue draining when Axum enters graceful shutdown so queued messages stay safely
 /// in SQLite and drain automatically once the server starts back up.
 pub fn pause_queue_draining_for_shutdown() {
-    SHUTDOWN_DRAIN_PAUSED.store(true, Ordering::SeqCst);
+    DRAIN_GATE.pause();
 }
 
 /// Returns `true` once Axum graceful shutdown has begun.
 #[must_use]
 pub(crate) fn is_queue_draining_paused() -> bool {
-    SHUTDOWN_DRAIN_PAUSED.load(Ordering::SeqCst)
+    DRAIN_GATE.is_paused()
 }
 
 /// RAII guard tracking an in-flight queued-prompt dispatch so graceful shutdown can wait briefly
 /// for interrupted prompts to be re-persisted into SQLite before the process exits.
-pub(crate) struct InflightQueueGuard;
+pub(crate) struct InflightQueueGuard {
+    gate: &'static DrainGate,
+}
 
 impl Drop for InflightQueueGuard {
     fn drop(&mut self) {
-        if INFLIGHT_DISPATCHES.fetch_sub(1, Ordering::AcqRel) == 1 {
-            notify().notify_waiters();
+        if self.gate.inflight.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.gate.notify().notify_waiters();
         }
     }
 }
 
+#[cfg(test)]
 #[must_use]
 pub(crate) fn track_inflight_dispatch() -> InflightQueueGuard {
-    INFLIGHT_DISPATCHES.fetch_add(1, Ordering::AcqRel);
-    InflightQueueGuard
+    DRAIN_GATE.track()
+}
+
+#[must_use]
+pub(crate) fn try_track_drain_dispatch() -> Option<InflightQueueGuard> {
+    DRAIN_GATE.try_track_for_drain()
 }
 
 /// Waits up to `timeout` for any in-flight queued-prompt dispatches to finish requeueing back
 /// into SQLite after child agents are stopped during graceful shutdown.
 pub async fn wait_for_inflight_requeues(timeout: Duration) {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        let notified = notify().notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if INFLIGHT_DISPATCHES.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if rem.is_zero() {
-            return;
-        }
-        tokio::select! {
-            () = &mut notified => {}
-            () = tokio::time::sleep(rem) => return,
-        }
-    }
+    DRAIN_GATE.wait_for_requeues(timeout).await;
 }
 
 #[cfg(test)]
@@ -77,6 +127,27 @@ mod tests {
         });
         wait_for_inflight_requeues(Duration::from_secs(1)).await;
         dropper.await.unwrap();
-        assert_eq!(INFLIGHT_DISPATCHES.load(Ordering::Acquire), 0);
+        assert_eq!(DRAIN_GATE.inflight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn dekker_drain_gate_rejects_after_pause_and_waits_for_prior_guard() {
+        static TEST_GATE: DrainGate = DrainGate::new();
+        let guard = TEST_GATE
+            .try_track_for_drain()
+            .expect("unpaused gate should grant dispatch guard");
+        assert_eq!(TEST_GATE.inflight.load(Ordering::SeqCst), 1);
+
+        TEST_GATE.pause();
+        assert!(TEST_GATE.try_track_for_drain().is_none());
+        assert_eq!(TEST_GATE.inflight.load(Ordering::SeqCst), 1);
+
+        let dropper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drop(guard);
+        });
+        TEST_GATE.wait_for_requeues(Duration::from_secs(1)).await;
+        dropper.await.unwrap();
+        assert_eq!(TEST_GATE.inflight.load(Ordering::SeqCst), 0);
     }
 }

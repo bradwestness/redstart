@@ -343,6 +343,14 @@ impl AgentInteractiveTracker {
         self.lock().bg_tools.open_turns_at(now)
     }
 
+    pub(crate) fn extend_background_session_ids(&self, out: &mut Vec<String>) {
+        for turn in self.open_background_turns() {
+            if !out.contains(&turn.session_id) {
+                out.push(turn.session_id);
+            }
+        }
+    }
+
     #[must_use]
     pub(crate) fn has_open_background_tool(&self, session_id: &str) -> bool {
         self.has_open_background_tool_at(session_id, Instant::now())

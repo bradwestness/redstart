@@ -294,8 +294,11 @@ function handleWsMessage(raw) {
 }
 
 async function connectAgent(agentId) {
+  if (typeof stopPtt === 'function' && pttState.active) stopPtt(true);
   saveCurrentDraft();
   saveSessionCache();
+  if (typeof ttsStop === 'function') ttsStop();
+  state.silentSnapshotPending = false;
   ++state.loadSeq;
   state.loadingSessions.clear();
   state.replayBuffer = null;
@@ -312,6 +315,8 @@ async function connectAgent(agentId) {
   state.planVisibleOverride = null;
   state.expandedDetails.clear();
   state.expandedTopLevelDetails.clear();
+  state.pendingPermissions.clear();
+  state.pendingElicitations.clear();
   state.isPinnedToBottom = true;
   state.unseenUpdates = 0;
   renderPlanBar();

@@ -376,3 +376,77 @@ async fn guarded_prompt_clears_pending_elicitation_and_native_open_short_circuit
 
     agent.shutdown();
 }
+
+#[tokio::test]
+async fn indexer_broadcasts_active_turns_changed_on_partial_bg_tool_completion_after_turn_end() {
+    use redstart_server::indexer::{IndexEvent, spawn_indexer};
+    use tokio::sync::{OnceCell, broadcast};
+
+    let db = ServerDb::open_in_memory().await.expect("in-memory db");
+    let db_cell = Arc::new(OnceCell::new_with(Some(db)));
+    let (phone_tx, mut phone_rx) = broadcast::channel(32);
+    let indexer = spawn_indexer(db_cell, phone_tx);
+
+    // 1. Background workflow starts.
+    indexer.send(IndexEvent::Outbound {
+        line: serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-bg",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-wf-1",
+                    "name": "run_workflow",
+                    "title": "Run run_workflow",
+                    "status": "in_progress"
+                }
+            }
+        })
+        .to_string(),
+        finished_session_id: None,
+        is_loading: false,
+    });
+    // 2. Foreground turn finishes while background workflow continues.
+    indexer.send(IndexEvent::TurnFinished {
+        session_id: "s-bg".to_owned(),
+        stop_reason: "end_turn".to_owned(),
+        is_error: false,
+    });
+    // 3. Detached workflow finishes with a partial tool_call_update omitting name/title.
+    indexer.send(IndexEvent::Outbound {
+        line: serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-bg",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-wf-1",
+                    "status": "completed"
+                }
+            }
+        })
+        .to_string(),
+        finished_session_id: None,
+        is_loading: false,
+    });
+    indexer.flush().await;
+
+    let mut actions = Vec::new();
+    while let Ok(frame) = phone_rx.try_recv() {
+        let v: Value = serde_json::from_str(&frame).expect("valid json frame");
+        if let Some(a) = v.pointer("/params/action").and_then(Value::as_str) {
+            actions.push(a.to_owned());
+        }
+    }
+    assert_eq!(
+        actions,
+        vec![
+            "active_turns_changed",
+            "turn_finished",
+            "active_turns_changed"
+        ],
+        "partial terminal tool_call_update for detached background tool must broadcast active_turns_changed"
+    );
+}

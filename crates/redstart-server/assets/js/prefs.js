@@ -176,8 +176,12 @@ if (actionBtnEl) {
   actionBtnEl.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0) return;
     const mode = actionBtnEl.dataset.mode;
-    if (mode !== 'ptt' && mode !== 'recording-held' && mode !== 'recording-latched') return;
+    if (mode !== 'ptt' && mode !== 'recording-held' && mode !== 'recording-latched') {
+      pttState.suppressNextClick = false;
+      return;
+    }
     ev.preventDefault();
+    pttState.suppressNextClick = true;
     if (pttState.active) {
       pttState.ignoreNextUp = true;
       stopPtt(false);
@@ -206,9 +210,14 @@ if (actionBtnEl) {
   });
   actionBtnEl.addEventListener('pointercancel', () => {
     pttState.ignoreNextUp = false;
+    pttState.suppressNextClick = false;
     if (pttState.active && !pttState.toggleMode) stopPtt(true);
   });
   actionBtnEl.addEventListener('click', () => {
+    if (pttState.suppressNextClick) {
+      pttState.suppressNextClick = false;
+      return;
+    }
     if (actionBtnEl.dataset.mode === 'send') {
       $('rs-composer-form').requestSubmit();
     }

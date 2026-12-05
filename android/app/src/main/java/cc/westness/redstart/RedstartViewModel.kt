@@ -48,8 +48,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         handleMediaButtonKey(keyCode)
     }
     private val searchIndex = SessionSearchIndex(application)
-    private var pttAudioDraftPrefix: String = ""
-    private var pttAudioOnSent: (() -> Unit)? = null
+    private var pttAudioContext: PttSessionContext? = null
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<RedstartUiState> = _state.asStateFlow()
 
@@ -59,7 +58,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
     private var selectSessionJob: Job? = null
-    private var silentSnapshotJob: Job? = null
+    private val silentSnapshotGate = SilentSnapshotGate()
     private val selectSessionGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var workspaceRefreshJob: Job? = null
     private var workspaceFileSearchJob: Job? = null
@@ -390,8 +389,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun toggleSpeakTurn(itemId: String, body: String) {
         val current = _state.value
         if (current.speakingItemId == itemId && current.isSpeaking) {
-            voice.stopSpeaking()
-            _state.update { it.copy(speakingItemId = null) }
+            stopSpeaking()
         } else {
             _state.update { it.copy(speakingItemId = itemId) }
             voice.speakFullText(body)
@@ -403,6 +401,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(speakingItemId = null) }
     }
 
+    private fun isPttContextActive(ctx: PttSessionContext) =
+        ctx.matches(_state.value.sessionId, connectionEpoch.get(), selectSessionGen.get())
+
+    private fun stopActiveVoice() { stopSpeaking(); cancelPushToTalk() }
+
     fun startPushToTalk(
         draftPrefix: String = "",
         allowRawAudio: Boolean = true,
@@ -411,27 +414,26 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     ) {
         val s = _state.value
         if (s.sessionId == null || !s.isConnected) return
-        _state.update { it.copy(isPttLatched = false) }
+        val pttCtx = PttSessionContext(s.sessionId, connectionEpoch.get(), selectSessionGen.get(), draftPrefix, onSent)
         if (allowRawAudio && s.rawAudioPromptsEnabled && s.agentCapabilities?.audioPrompt == true) {
             voice.stopSpeaking()
             if (audioRecorder.start()) {
-                pttAudioDraftPrefix = draftPrefix
-                pttAudioOnSent = onSent
-                _state.update { it.copy(isRecordingAudioClip = true, speakingItemId = null) }
+                pttAudioContext = pttCtx
+                _state.update { it.copy(isRecordingAudioClip = true, isPttLatched = false, speakingItemId = null) }
                 return
             }
         }
+        _state.update { it.copy(isListening = true, isPttLatched = false) }
         voice.startListening(
             onFinalResult = { spoken ->
-                val combined = if (draftPrefix.isBlank()) spoken else "${draftPrefix.trim()} $spoken"
-                if (_state.value.pttAutoSendEnabled) {
-                    onSent()
-                    sendPrompt(combined)
-                } else {
-                    updateComposerDraft(combined)
-                }
+                if (!isPttContextActive(pttCtx)) return@startListening
+                val combined = pttCtx.combineTranscript(spoken)
+                if (_state.value.pttAutoSendEnabled) { onSent(); sendPrompt(combined) } else updateComposerDraft(combined)
             },
-            onError = { errMsg -> _state.update { it.copy(bannerMessage = errMsg, isPttLatched = false) } },
+            onError = { errMsg ->
+                if (!isPttContextActive(pttCtx)) return@startListening
+                _state.update { it.copy(bannerMessage = errMsg, isListening = false, isPttLatched = false) }
+            },
             continuousUntilStopped = continuousUntilStopped,
         )
     }
@@ -442,16 +444,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun stopPushToTalk() {
         if (_state.value.isRecordingAudioClip) {
-            val prefix = pttAudioDraftPrefix
-            val onSent = pttAudioOnSent
-            pttAudioDraftPrefix = ""
-            pttAudioOnSent = null
+            val ctx = pttAudioContext.also { pttAudioContext = null }
             _state.update { it.copy(isRecordingAudioClip = false, isPttLatched = false) }
             viewModelScope.launch(Dispatchers.IO) {
                 val clip = audioRecorder.stop() ?: return@launch
                 withContext(Dispatchers.Main) {
-                    onSent?.invoke()
-                    sendPrompt(prefix, audioClip = clip)
+                    if (ctx == null || !isPttContextActive(ctx)) return@withContext
+                    ctx.onSent?.invoke()
+                    sendPrompt(ctx.draftPrefix, audioClip = clip)
                 }
             }
             return
@@ -463,8 +463,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun cancelPushToTalk() {
         if (_state.value.isRecordingAudioClip) {
             audioRecorder.cancel()
-            pttAudioDraftPrefix = ""
-            pttAudioOnSent = null
+            pttAudioContext = null
             _state.update { it.copy(isRecordingAudioClip = false, isPttLatched = false) }
             return
         }
@@ -476,6 +475,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         reconnectJob?.cancel()
         connectJob?.cancel()
         selectSessionJob?.cancel()
+        silentSnapshotGate.cancelAndReset()
         workspaceRefreshJob?.cancel()
         workspaceFileSearchJob?.cancel()
         workspacePreviewJob?.cancel()
@@ -843,16 +843,23 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val s = _state.value
         val reqUrl = s.url.trim()
         val sid = s.sessionId?.trim().orEmpty()
-        if (reqUrl.isEmpty() || sid.isEmpty() || s.isLoadingSession || silentSnapshotJob?.isActive == true) return
+        if (reqUrl.isEmpty() || sid.isEmpty() || s.isLoadingSession) return
         val myEpoch = connectionEpoch.get()
-        silentSnapshotJob = viewModelScope.launch(Dispatchers.IO) {
-            val snap = SessionHostApi.fetchSnapshot(reqUrl, s.token, sid, s.activeAgentId) ?: return@launch
-            if (myEpoch != connectionEpoch.get() || _state.value.sessionId != sid) return@launch
-            _state.update { cur ->
-                val hasLocal = activePromptJob?.isActive == true && activePromptSessionId == cur.sessionId
-                SessionForegroundSync.applySilentSnapshot(cur, snap, hasLocal)
+        silentSnapshotGate.trigger { onFinally ->
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val preFetchPending = SessionForegroundSync.unresolvedInteractiveKeys(_state.value.items)
+                    val snap = SessionHostApi.fetchSnapshot(reqUrl, s.token, sid, s.activeAgentId) ?: return@launch
+                    if (myEpoch != connectionEpoch.get() || _state.value.sessionId != sid) return@launch
+                    _state.update { cur ->
+                        val hasLocal = activePromptJob?.isActive == true && activePromptSessionId == cur.sessionId
+                        SessionForegroundSync.applySilentSnapshot(cur, snap, hasLocal, preFetchPending)
+                    }
+                    searchIndex.indexSession(sid, _state.value.items)
+                } finally {
+                    if (onFinally()) refreshCurrentSessionSnapshotSilently()
+                }
             }
-            searchIndex.indexSession(sid, _state.value.items)
         }
     }
 
@@ -1105,9 +1112,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
         val prevUrl = _state.value.url.trim()
         val switchingTarget = !isAutoReconnect && prevUrl.isNotEmpty() && prevUrl != trimmedUrl
+        if (!isAutoReconnect) stopActiveVoice()
         reconnectJob?.cancel()
         connectJob?.cancel()
         selectSessionJob?.cancel()
+        silentSnapshotGate.cancelAndReset()
         selectSessionGen.incrementAndGet()
         discardReplayBuffer()
         activePromptJob?.cancel()
@@ -1634,7 +1643,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             val discovered = fetchServerAgents(currentUrl, token) ?: return@launch
             if (myEpoch != connectionEpoch.get() || _state.value.url.trim() != currentUrl) return@launch
-            val inferredId = inferAgentIdFromUrl(currentUrl) ?: discovered.first
+            val inferredId = ServerUrlResolver.inferAgentIdFromUrl(currentUrl) ?: discovered.first
             _state.update {
                 it.copy(
                     availableAgents = discovered.second,
@@ -1669,8 +1678,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun selectAgent(agent: ServerAgentInfo) {
         val s = _state.value
         if (s.url.isBlank()) return
+        stopActiveVoice()
         saveCurrentDraft(s)
-        val nextUrl = buildAgentWsUrl(s.url, agent.wsPath)
+        val nextUrl = ServerUrlResolver.buildAgentWsUrl(s.url, agent.wsPath)
         val savedForAgent = prefs.getString("session_id_${agent.id}", null)
         // Remember current agent's session before switching
         s.activeAgentId?.let { curId ->
@@ -1705,12 +1715,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             isAutoReconnect = false,
         )
     }
-
-    private fun inferAgentIdFromUrl(wsUrl: String): String? =
-        ServerUrlResolver.inferAgentIdFromUrl(wsUrl)
-
-    private fun buildAgentWsUrl(currentWsUrl: String, wsPath: String): String =
-        ServerUrlResolver.buildAgentWsUrl(currentWsUrl, wsPath)
 
     private fun fetchServerAgents(
         wsUrl: String,
@@ -1796,9 +1800,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val myGen = selectSessionGen.incrementAndGet()
         val myEpoch = connectionEpoch.get()
         selectSessionJob?.cancel()
+        silentSnapshotGate.cancelAndReset()
 
         cancelIdleBackgroundIndexing()
-        voice.stopSpeaking()
+        stopActiveVoice()
         RedstartNotifications.clearSessionNotification(getApplication(), session.id)
         beginReplayBuffer(session.id)
         _state.update {
@@ -1921,9 +1926,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun startNewSessionInCwd(targetCwd: String) {
         val activeClient = client ?: return
+        stopActiveVoice()
         saveCurrentDraft(_state.value)
         val cleanCwd = targetCwd.trim().ifEmpty { _state.value.cwd }
         selectSessionJob?.cancel()
+        silentSnapshotGate.cancelAndReset()
         val myGen = selectSessionGen.incrementAndGet()
         val myEpoch = connectionEpoch.get()
         discardReplayBuffer()
@@ -1945,9 +1952,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun forkSession(session: SessionInfo) {
         val activeClient = client ?: return
+        stopActiveVoice()
         val prevSid = _state.value.sessionId
         val targetCwd = session.cwd ?: _state.value.cwd
         selectSessionJob?.cancel()
+        silentSnapshotGate.cancelAndReset()
         val myGen = selectSessionGen.incrementAndGet()
         val myEpoch = connectionEpoch.get()
         discardReplayBuffer()
@@ -2877,7 +2886,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             "active_turns_changed" -> {
                 syncActiveTurns()
                 val targetSid = params.optString("sessionId")
-                if (targetSid.isNotBlank() && targetSid == _state.value.sessionId) refreshCurrentSessionSnapshotSilently()
+                val hasLocal = activePromptJob?.isActive == true && activePromptSessionId == targetSid
+                if (targetSid.isNotBlank() && targetSid == _state.value.sessionId && !hasLocal) refreshCurrentSessionSnapshotSilently()
             }
             "refresh_sessions" -> {
                 refreshSessions()

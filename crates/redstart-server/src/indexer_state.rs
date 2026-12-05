@@ -1,12 +1,14 @@
 use std::collections::{HashMap, VecDeque};
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
 use crate::db::{ServerDb, truncate_utf8_bytes};
 use crate::db_events::{MAX_BODY_BYTES, MAX_FTS_BODY_BYTES, MAX_THOUGHT_BYTES};
 
 const MAX_BUFFERED_SESSIONS: usize = 512;
 const MAX_HIDDEN_TOOLS_PER_SESSION: usize = 64;
+const MAX_BG_TOOLS_PER_SESSION: usize = 32;
 const FLUSH_THRESHOLD_BYTES: usize = 16 * 1024;
 const MIN_FTS_TEXT_BYTES: usize = 2;
 
@@ -51,6 +53,39 @@ pub(crate) fn extract_prompt_display_body(params: &Value) -> String {
         format!("[{image_count} images attached]")
     } else {
         String::new()
+    }
+}
+
+pub(crate) fn broadcast_active_turns_changed(
+    phone_action_tx: &broadcast::Sender<String>,
+    session_id: &str,
+) {
+    if !session_id.trim().is_empty() {
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "method": "redstart/phone_action",
+            "params": { "action": "active_turns_changed", "sessionId": session_id }
+        });
+        let _ = phone_action_tx.send(frame.to_string());
+    }
+}
+
+pub(crate) fn broadcast_turn_finished(
+    phone_action_tx: &broadcast::Sender<String>,
+    session_id: &str,
+    stop_reason: &str,
+) {
+    if !session_id.trim().is_empty() {
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "method": "redstart/phone_action",
+            "params": {
+                "action": "turn_finished",
+                "sessionId": session_id,
+                "stopReason": stop_reason
+            }
+        });
+        let _ = phone_action_tx.send(frame.to_string());
     }
 }
 
@@ -107,6 +142,7 @@ fn push_capped(dst: &mut String, delta: &str, max_bytes: usize) {
 #[derive(Default)]
 pub(crate) struct IndexerBuffer {
     sessions: HashMap<String, SessionBuffer>,
+    open_bg_tools: HashMap<String, VecDeque<String>>,
     touch_seq: u64,
 }
 
@@ -312,5 +348,78 @@ impl IndexerBuffer {
         self.clear_user_echo_suppression(sid);
         self.flush_session(db, sid, true).await;
         self.sessions.remove(sid);
+    }
+
+    pub(crate) fn clear_bg_tools(&mut self, sid: &str) {
+        self.open_bg_tools.remove(sid);
+    }
+
+    /// Tracks open background-capable tools (`run_workflow`, `invoke_subagent`, `schedule`)
+    /// across foreground turn boundaries so partial terminal `tool_call_update` frames that omit
+    /// `name`/`title` still trigger `active_turns_changed`.
+    pub(crate) fn observe_bg_tool(
+        &mut self,
+        sid: &str,
+        tool_call_id: &str,
+        tool_name: &str,
+        title: &str,
+        status: &str,
+    ) -> bool {
+        let is_terminal = matches!(
+            status.trim().to_ascii_lowercase().as_str(),
+            "completed" | "failed" | "error" | "cancelled" | "canceled"
+        );
+        let is_bg_named = crate::agent_prompt_wait::bg_tool_label(tool_name, title).is_some();
+        if is_terminal {
+            let mut was_tracked = false;
+            if !tool_call_id.is_empty()
+                && let Some(ids) = self.open_bg_tools.get_mut(sid)
+            {
+                if let Some(pos) = ids.iter().position(|id| id == tool_call_id) {
+                    ids.remove(pos);
+                    was_tracked = true;
+                }
+                if ids.is_empty() {
+                    self.open_bg_tools.remove(sid);
+                }
+            }
+            return was_tracked || is_bg_named;
+        }
+        if !is_bg_named {
+            return false;
+        }
+        if !tool_call_id.is_empty() {
+            if !self.open_bg_tools.contains_key(sid)
+                && self.open_bg_tools.len() >= crate::agent_prompt_wait::MAX_BG_TOOL_SESSIONS
+                && let Some(evict_sid) = self.open_bg_tools.keys().next().cloned()
+            {
+                self.open_bg_tools.remove(&evict_sid);
+            }
+            let ids = self.open_bg_tools.entry(sid.to_owned()).or_default();
+            if !ids.iter().any(|id| id == tool_call_id) {
+                if ids.len() >= MAX_BG_TOOLS_PER_SESSION {
+                    ids.pop_front();
+                }
+                ids.push_back(tool_call_id.to_owned());
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observe_bg_tool_broadcasts_partial_terminal_update_after_turn_finish() {
+        let mut buf = IndexerBuffer::default();
+        assert!(buf.observe_bg_tool("s-1", "tc-wf", "run_workflow", "", "in_progress"));
+        // Partial completion omitting name/title must still signal active_turns_changed.
+        assert!(buf.observe_bg_tool("s-1", "tc-wf", "", "", "completed"));
+        // Duplicate terminal update after removal should not re-trigger.
+        assert!(!buf.observe_bg_tool("s-1", "tc-wf", "", "", "completed"));
+        // Unrelated non-background tool completion should not trigger.
+        assert!(!buf.observe_bg_tool("s-1", "tc-other", "", "", "completed"));
     }
 }

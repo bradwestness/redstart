@@ -181,7 +181,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (volumeKeyPttActive) {
+        if (volumeKeyPttActive || vm.state.value.isPttLatched) {
             volumeKeyPttActive = false
             vm.stopPushToTalk()
         }

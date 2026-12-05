@@ -16,12 +16,18 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,6 +59,7 @@ private const val STREAM_BUFFER_BYTES = 64 * 1024
 private const val PROGRESS_EMIT_INTERVAL_MS = 250L
 private const val CONNECT_TIMEOUT_MS = 8_000
 private const val READ_TIMEOUT_MS = 120_000
+private const val OPENJDK_READ_SLICE_MS = 1_500
 private const val MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L
 private const val MAX_ERROR_BODY_BYTES = 4096
 private const val MAX_CONCURRENT_DOWNLOADS = 3
@@ -227,6 +234,14 @@ internal object WorkspaceDownloadCoordinator {
 }
 
 internal object WorkspaceDownloader {
+    internal var openJdkReadSliceMs: Int = OPENJDK_READ_SLICE_MS
+
+    internal fun isOpenJdkConnectionClass(className: String): Boolean =
+        className.startsWith("sun.net.")
+
+    internal fun resolveReadTimeoutMs(className: String): Int =
+        if (isOpenJdkConnectionClass(className)) openJdkReadSliceMs else READ_TIMEOUT_MS
+
     suspend fun downloadToDevice(
         context: Context,
         wsUrl: String,
@@ -241,6 +256,7 @@ internal object WorkspaceDownloader {
         for (base in endpoints) {
             coroutineContext.ensureActive()
             val connResult = attemptEndpointDownload(context, "$base?$qs", token, path, onProgress)
+            coroutineContext.ensureActive()
             if (connResult.isSuccess) return connResult
             val err = connResult.exceptionOrNull()
             if (err is CancellationException) throw err
@@ -257,13 +273,34 @@ internal object WorkspaceDownloader {
         fallbackPath: String,
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): Result<DownloadedFileResult> = runCatching {
-        val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+        val rawConn = URL(fullUrl).openConnection() as HttpURLConnection
+        val isOpenJdkConn = isOpenJdkConnectionClass(rawConn.javaClass.name)
+        val conn = rawConn.apply {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
+            readTimeout = resolveReadTimeoutMs(javaClass.name)
             instanceFollowRedirects = false
             if (!token.isNullOrBlank()) {
                 setRequestProperty("Authorization", "Bearer $token")
+            }
+        }
+        val activeInput = AtomicReference<InputStream?>(null)
+        val completed = AtomicBoolean(false)
+        val cancelWatcher = CoroutineScope(coroutineContext).launch(
+            context = Dispatchers.IO,
+            start = CoroutineStart.UNDISPATCHED,
+        ) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!completed.get()) {
+                    // Close off the cancelling thread (e.g. Main thread on notification Cancel) to avoid
+                    // NetworkOnMainThreadException and unblock any stalled socket read immediately.
+                    Thread {
+                        runCatching { conn.disconnect() }
+                        runCatching { activeInput.getAndSet(null)?.close() }
+                    }.apply { isDaemon = true }.start()
+                }
             }
         }
         try {
@@ -289,9 +326,16 @@ internal object WorkspaceDownloader {
             )
             onProgress(0L, declaredLen)
             conn.inputStream.use { input ->
-                saveStreamToDownloads(context, filename, declaredLen, input, onProgress)
+                activeInput.set(input)
+                try {
+                    saveStreamToDownloads(context, filename, declaredLen, input, isOpenJdkConn, onProgress)
+                } finally {
+                    activeInput.set(null)
+                }
             }
         } finally {
+            completed.set(true)
+            cancelWatcher.cancel()
             conn.disconnect()
         }
     }
@@ -317,6 +361,7 @@ internal object WorkspaceDownloader {
         filename: String,
         declaredLen: Long,
         input: InputStream,
+        allowReadTimeoutRetry: Boolean,
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): DownloadedFileResult {
         val mimeType = inferDownloadMimeType(filename)
@@ -332,7 +377,7 @@ internal object WorkspaceDownloader {
                 ?: error("Could not create download entry")
             return try {
                 val written = resolver.openOutputStream(uri)?.use { out ->
-                    copyStreamBounded(input, out, declaredLen, onProgress)
+                    copyStreamBounded(input, out, declaredLen, allowReadTimeoutRetry, onProgress)
                 } ?: error("Could not open download output stream")
                 val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
@@ -347,7 +392,9 @@ internal object WorkspaceDownloader {
         pruneLegacyDownloadCache(dir)
         val outFile = allocateUniqueFile(dir, filename)
         return try {
-            val written = outFile.outputStream().use { out -> copyStreamBounded(input, out, declaredLen, onProgress) }
+            val written = outFile.outputStream().use { out ->
+                copyStreamBounded(input, out, declaredLen, allowReadTimeoutRetry, onProgress)
+            }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
             DownloadedFileResult(displayName = outFile.name, uri = uri, sizeBytes = written, mimeType = mimeType)
         } catch (e: Throwable) {
@@ -383,15 +430,25 @@ internal object WorkspaceDownloader {
         input: InputStream,
         output: OutputStream,
         declaredLen: Long,
+        allowReadTimeoutRetry: Boolean,
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): Long {
         val buf = ByteArray(STREAM_BUFFER_BYTES)
         var total = 0L
         var lastEmitAt = 0L
+        var lastReadAtNs = System.nanoTime()
+        val stallLimitNs = READ_TIMEOUT_MS.toLong() * 1_000_000L
         while (true) {
             coroutineContext.ensureActive()
-            val n = input.read(buf)
+            val n = try {
+                input.read(buf)
+            } catch (ste: SocketTimeoutException) {
+                coroutineContext.ensureActive()
+                if (!allowReadTimeoutRetry || System.nanoTime() - lastReadAtNs >= stallLimitNs) throw ste
+                continue
+            }
             if (n < 0) break
+            lastReadAtNs = System.nanoTime()
             total += n
             if (total > MAX_DOWNLOAD_BYTES) {
                 throw NonRetryableDownloadException("File exceeds maximum download size (512 MB)")

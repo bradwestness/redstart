@@ -174,10 +174,14 @@ if (hasSpeechSynthesis) {
 const pttState = {
   active: false,
   mode: null,
+  sessionSeq: 0,
   downAt: 0,
   toggleMode: false,
   stopRequested: false,
   ignoreNextUp: false,
+  suppressNextClick: false,
+  lastErrorShown: false,
+  emptyRestarts: 0,
   recognition: null,
   mediaRecorder: null,
   mediaStream: null,
@@ -197,13 +201,13 @@ function combinedPttTranscript() {
   return [pttState.accumulatedText, pttState.finalText].map((s) => (s || '').trim()).filter(Boolean).join(' ');
 }
 
-function setPttVisual(active, label) {
+function setPttVisual(active, label, keepErrorPill = false) {
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   const pill = $('rs-activity-pill');
   if (active && pill) {
     pill.innerHTML = `<span class="rs-activity-dot"></span>${escapeHtml(label || 'Listening…')}`;
     pill.hidden = false;
-  } else if (!active && pill && !state.isGenerating) {
+  } else if (!active && pill && !state.isGenerating && !keepErrorPill) {
     pill.hidden = true;
   }
 }
@@ -215,6 +219,7 @@ function finalizePttText(spoken) {
     : clean;
   promptInputEl.value = combined;
   renderSlashPopup();
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   if (clean && prefs.pttAutoSend) {
     $('rs-composer-form').requestSubmit();
   } else {
@@ -225,8 +230,12 @@ function finalizePttText(spoken) {
 function startPtt() {
   if (pttState.active) return;
   ttsStop();
+  const seq = ++pttState.sessionSeq;
+  const startSid = state.sessionId;
   pttState.cancelled = false;
   pttState.stopRequested = false;
+  pttState.lastErrorShown = false;
+  pttState.emptyRestarts = 0;
   pttState.baseText = promptInputEl.value;
   pttState.accumulatedText = '';
   pttState.finalText = '';
@@ -244,6 +253,7 @@ function startPtt() {
       setPttVisual(true, currentPttHint('speech', pttState.toggleMode));
 
       rec.onresult = (ev) => {
+        if (seq !== pttState.sessionSeq || pttState.recognition !== rec || state.sessionId !== startSid) return;
         let finals = '';
         let interim = '';
         for (let i = 0; i < ev.results.length; i += 1) {
@@ -253,6 +263,7 @@ function startPtt() {
           else interim += text;
         }
         pttState.finalText = (finals + interim).trim();
+        if (pttState.finalText) pttState.emptyRestarts = 0;
         const spoken = combinedPttTranscript();
         const preview = pttState.baseText
           ? (spoken ? `${pttState.baseText.trimEnd()} ${spoken}` : pttState.baseText)
@@ -260,10 +271,14 @@ function startPtt() {
         promptInputEl.value = preview;
       };
       rec.onerror = (ev) => {
+        if (seq !== pttState.sessionSeq || pttState.recognition !== rec) return;
         const err = ev && ev.error ? String(ev.error) : 'error';
-        if (err !== 'no-speech' && err !== 'aborted') {
+        if (err === 'aborted') {
           pttState.stopRequested = true;
-          setPttVisual(false);
+        } else if (err !== 'no-speech') {
+          pttState.stopRequested = true;
+          pttState.lastErrorShown = true;
+          setPttVisual(false, null, true);
           const pill = $('rs-activity-pill');
           if (pill) {
             pill.textContent = `Mic error: ${err}`;
@@ -273,25 +288,39 @@ function startPtt() {
         }
       };
       rec.onend = () => {
+        if (seq !== pttState.sessionSeq || pttState.recognition !== rec) return;
         if (pttState.active && !pttState.cancelled && !pttState.stopRequested) {
+          const hadText = Boolean(pttState.finalText);
           pttState.accumulatedText = combinedPttTranscript();
           pttState.finalText = '';
-          try {
-            rec.start();
-            return;
-          } catch {}
+          pttState.emptyRestarts = hadText ? 0 : (pttState.emptyRestarts + 1);
+          if (pttState.emptyRestarts <= 12) {
+            try {
+              rec.start();
+              return;
+            } catch {}
+          }
         }
         const spoken = combinedPttTranscript();
         const wasCancelled = pttState.cancelled;
+        const keepErr = pttState.lastErrorShown;
         pttState.active = false;
         pttState.mode = null;
         pttState.recognition = null;
         pttState.toggleMode = false;
         pttState.stopRequested = false;
+        pttState.lastErrorShown = false;
+        pttState.emptyRestarts = 0;
         pttState.accumulatedText = '';
         pttState.finalText = '';
-        setPttVisual(false);
-        if (!wasCancelled) finalizePttText(spoken);
+        setPttVisual(false, null, keepErr);
+        if (wasCancelled) {
+          promptInputEl.value = pttState.baseText;
+          renderSlashPopup();
+          if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+        } else if (state.sessionId === startSid) {
+          finalizePttText(spoken);
+        }
       };
       rec.start();
       return;
@@ -299,6 +328,8 @@ function startPtt() {
       pttState.active = false;
       pttState.mode = null;
       pttState.recognition = null;
+      pttState.toggleMode = false;
+      pttState.stopRequested = false;
     }
   }
 
@@ -317,55 +348,66 @@ function startPtt() {
   pttState.audioChunks = [];
   setPttVisual(true, currentPttHint('media', pttState.toggleMode));
   navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
-    if (!pttState.active || pttState.cancelled) {
+    if (seq !== pttState.sessionSeq || !pttState.active || pttState.cancelled) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
     pttState.mediaStream = stream;
-    const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']
-      .find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
-    const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
-    pttState.mediaRecorder = recorder;
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) pttState.audioChunks.push(ev.data);
-    };
-    recorder.onstop = () => {
-      const chunks = pttState.audioChunks.slice();
-      const mime = (recorder.mimeType || preferredMime || 'audio/webm').split(';')[0];
-      const wasCancelled = pttState.cancelled;
-      if (pttState.mediaStream) {
-        pttState.mediaStream.getTracks().forEach((t) => t.stop());
-      }
-      pttState.active = false;
-      pttState.mode = null;
-      pttState.mediaRecorder = null;
-      pttState.mediaStream = null;
-      pttState.audioChunks = [];
-      pttState.toggleMode = false;
-      setPttVisual(false);
-      if (wasCancelled || !chunks.length) return;
-      const blob = new Blob(chunks, { type: mime });
-      const ext = mime.includes('mp4') ? 'm4a' : (mime.includes('ogg') ? 'ogg' : 'webm');
-      const reader = new FileReader();
-      reader.onload = () => {
-        const b64 = String(reader.result || '').split(',')[1] || '';
-        if (!b64) return;
-        state.pendingFiles.push({
-          kind: 'audio',
-          mimeType: mime,
-          data: b64,
-          name: `voice-note.${ext}`,
-          size: blob.size,
-        });
-        renderPendingAttachments();
-        if (prefs.pttAutoSend) $('rs-composer-form').requestSubmit();
+    try {
+      const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']
+        .find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
+      const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+      pttState.mediaRecorder = recorder;
+      recorder.ondataavailable = (ev) => {
+        if (seq === pttState.sessionSeq && ev.data && ev.data.size > 0) pttState.audioChunks.push(ev.data);
       };
-      reader.readAsDataURL(blob);
-    };
-    recorder.start();
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (seq !== pttState.sessionSeq) return;
+        const chunks = pttState.audioChunks.slice();
+        const mime = (recorder.mimeType || preferredMime || 'audio/webm').split(';')[0];
+        const wasCancelled = pttState.cancelled;
+        pttState.active = false;
+        pttState.mode = null;
+        pttState.mediaRecorder = null;
+        pttState.mediaStream = null;
+        pttState.audioChunks = [];
+        pttState.toggleMode = false;
+        pttState.stopRequested = false;
+        setPttVisual(false);
+        if (wasCancelled || !chunks.length || state.sessionId !== startSid) return;
+        const blob = new Blob(chunks, { type: mime });
+        const ext = mime.includes('mp4') ? 'm4a' : (mime.includes('ogg') ? 'ogg' : 'webm');
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (state.sessionId !== startSid) return;
+          const b64 = String(reader.result || '').split(',')[1] || '';
+          if (!b64) return;
+          state.pendingFiles.push({
+            kind: 'audio',
+            mimeType: mime,
+            data: b64,
+            name: `voice-note.${ext}`,
+            size: blob.size,
+          });
+          renderPendingAttachments();
+          if (prefs.pttAutoSend) $('rs-composer-form').requestSubmit();
+        };
+        reader.readAsDataURL(blob);
+      };
+      recorder.start();
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      if (pttState.mediaStream === stream) pttState.mediaStream = null;
+      pttState.mediaRecorder = null;
+      throw err;
+    }
   }).catch((err) => {
+    if (seq !== pttState.sessionSeq) return;
     pttState.active = false;
     pttState.mode = null;
+    pttState.toggleMode = false;
+    pttState.stopRequested = false;
     setPttVisual(false);
     const pill = $('rs-activity-pill');
     if (pill) {
@@ -381,17 +423,43 @@ function stopPtt(cancel = false) {
   pttState.cancelled = cancel;
   pttState.stopRequested = true;
   if (pttState.mode === 'speech' && pttState.recognition) {
-    try {
-      if (cancel) pttState.recognition.abort();
-      else pttState.recognition.stop();
-    } catch {}
-  } else if (pttState.mode === 'media') {
-    if (pttState.mediaRecorder && pttState.mediaRecorder.state !== 'inactive') {
-      try { pttState.mediaRecorder.stop(); } catch {}
-    } else {
-      if (pttState.mediaStream) pttState.mediaStream.getTracks().forEach((t) => t.stop());
+    const rec = pttState.recognition;
+    if (cancel) {
+      const baseText = pttState.baseText;
+      pttState.sessionSeq += 1;
       pttState.active = false;
       pttState.mode = null;
+      pttState.recognition = null;
+      pttState.toggleMode = false;
+      pttState.stopRequested = false;
+      pttState.lastErrorShown = false;
+      pttState.emptyRestarts = 0;
+      pttState.accumulatedText = '';
+      pttState.finalText = '';
+      try { rec.abort(); } catch {}
+      setPttVisual(false);
+      promptInputEl.value = baseText;
+      renderSlashPopup();
+      if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+      return;
+    }
+    try { rec.stop(); } catch {}
+  } else if (pttState.mode === 'media') {
+    if (!cancel && pttState.mediaRecorder && pttState.mediaRecorder.state !== 'inactive') {
+      try { pttState.mediaRecorder.stop(); } catch {}
+    } else {
+      pttState.sessionSeq += 1;
+      if (pttState.mediaRecorder && pttState.mediaRecorder.state !== 'inactive') {
+        try { pttState.mediaRecorder.stop(); } catch {}
+      }
+      if (pttState.mediaStream) pttState.mediaStream.getTracks().forEach((t) => t.stop());
+      pttState.mediaStream = null;
+      pttState.mediaRecorder = null;
+      pttState.audioChunks = [];
+      pttState.active = false;
+      pttState.mode = null;
+      pttState.toggleMode = false;
+      pttState.stopRequested = false;
       setPttVisual(false);
     }
   }

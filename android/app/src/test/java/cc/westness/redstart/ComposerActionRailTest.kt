@@ -111,4 +111,36 @@ class ComposerActionRailTest {
         acc.requestStop()
         assertEquals("first sentence second part", acc.onSegmentResult("second part"))
     }
+
+    @Test
+    fun continuousSpeechAccumulatorCapsEmptySilenceRestartsAtTwelve() {
+        val acc = ContinuousSpeechAccumulator()
+        acc.reset(continuous = true)
+        repeat(MAX_CONSECUTIVE_EMPTY_RESTARTS) {
+            org.junit.Assert.assertTrue(acc.recordSilenceAndShouldRestart())
+        }
+        org.junit.Assert.assertFalse(acc.recordSilenceAndShouldRestart())
+
+        // Receiving real speech resets the empty-restart budget.
+        assertEquals("hello", acc.updatePartial("hello"))
+        org.junit.Assert.assertTrue(acc.recordSilenceAndShouldRestart())
+    }
+
+    @Test
+    fun pttSessionContextRejectsCrossSessionAgentAndGenerationSwitches() {
+        val ctx = PttSessionContext(
+            sessionId = "sess-a",
+            connectionEpoch = 4L,
+            sessionGeneration = 7L,
+            draftPrefix = "  prefix  ",
+        )
+        org.junit.Assert.assertTrue(ctx.matches("sess-a", 4L, 7L))
+        org.junit.Assert.assertFalse(ctx.matches("sess-b", 4L, 7L))
+        org.junit.Assert.assertFalse(ctx.matches(null, 4L, 7L))
+        org.junit.Assert.assertFalse(ctx.matches("sess-a", 5L, 7L))
+        org.junit.Assert.assertFalse(ctx.matches("sess-a", 4L, 8L))
+        org.junit.Assert.assertFalse(PttSessionContext(null, 4L, 7L).matches(null, 4L, 7L))
+        assertEquals("prefix spoken words", ctx.combineTranscript("spoken words"))
+        assertEquals("spoken words", ctx.copy(draftPrefix = "   ").combineTranscript("spoken words"))
+    }
 }

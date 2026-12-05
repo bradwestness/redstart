@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -17,10 +19,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 internal data class DownloadTaskRequest(
@@ -55,9 +59,13 @@ internal fun formatDownloadProgressText(bytesRead: Long, totalBytes: Long): Stri
  * alive if the user switches apps and renders a live progress bar + Cancel action in the shade.
  */
 class WorkspaceDownloadService : Service() {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Int, Job>()
     private val activeLabels = ConcurrentHashMap<Int, Pair<String, String>>()
+    private val activeDedupKeys = ConcurrentHashMap<Int, String>()
+    private var lastStartId: Int = 0
+    private var stoppedCleanly: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -68,33 +76,50 @@ class WorkspaceDownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        stoppedCleanly = false
+        lastStartId = startId
         when (intent?.action) {
             ACTION_CANCEL -> {
                 val id = intent.getIntExtra(EXTRA_DOWNLOAD_ID, -1)
-                if (id > 0) activeJobs.remove(id)?.cancel() else cancelAllDownloads()
-                if (activeJobs.isEmpty()) finishService()
+                if (id > 0) {
+                    activeJobs.remove(id)?.cancel()
+                    activeLabels.remove(id)
+                    activeDedupKeys.remove(id)?.let(WorkspaceDownloadCoordinator::releaseKey)
+                } else {
+                    cancelAllDownloads()
+                }
+                refreshOrFinishOnMain()
             }
             ACTION_START -> {
                 val id = intent.getIntExtra(EXTRA_DOWNLOAD_ID, -1)
                 val req = pendingRequests.remove(id)
                 if (req != null) {
                     launchDownload(req)
-                } else if (activeJobs.isEmpty()) {
-                    finishService()
+                } else {
+                    if (activeJobs.isEmpty()) {
+                        promoteForeground("Downloading file…", "Starting download…", null, 0)
+                    }
+                    refreshOrFinishOnMain()
                 }
             }
-            else -> if (activeJobs.isEmpty()) finishService()
+            else -> refreshOrFinishOnMain()
         }
         return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         cancelAllDownloads()
-        finishService()
+        drainPendingRequests("Download timed out")
+        finishService(0)
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         cancelAllDownloads()
+        if (!stoppedCleanly) {
+            drainPendingRequests("Download interrupted")
+        }
+        runCatching { NotificationManagerCompat.from(this).cancel(FOREGROUND_NOTIFICATION_ID) }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -103,12 +128,30 @@ class WorkspaceDownloadService : Service() {
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
         activeLabels.clear()
+        for (id in activeDedupKeys.keys.toList()) {
+            activeDedupKeys.remove(id)?.let(WorkspaceDownloadCoordinator::releaseKey)
+        }
+    }
+
+    private fun drainPendingRequests(reason: String) {
+        val ids = pendingRequests.keys.toList()
+        for (id in ids) {
+            val req = pendingRequests.remove(id) ?: continue
+            WorkspaceDownloadCoordinator.releaseKey(req.dedupKey)
+            req.onFinished(Result.failure(IllegalStateException(reason)))
+        }
     }
 
     private fun launchDownload(req: DownloadTaskRequest) {
+        if (!promoteForeground("Downloading ${req.fileName}", "Starting download…", null, req.id)) {
+            WorkspaceDownloadCoordinator.releaseKey(req.dedupKey)
+            req.onFinished(Result.failure(IllegalStateException("Could not start download foreground service")))
+            refreshOrFinishOnMain()
+            return
+        }
         activeLabels[req.id] = req.fileName to "Starting download…"
-        promoteForeground("Downloading ${req.fileName}", "Starting download…", null, req.id)
-        val job = serviceScope.launch {
+        activeDedupKeys[req.id] = req.dedupKey
+        val job = serviceScope.launch(start = CoroutineStart.LAZY) {
             var completedResult: Result<DownloadedFileResult>? = null
             try {
                 val result = WorkspaceDownloader.downloadToDevice(
@@ -118,15 +161,20 @@ class WorkspaceDownloadService : Service() {
                     cwd = req.cwd,
                     path = req.path,
                     onProgress = { read, total ->
+                        if (!isActive || !activeJobs.containsKey(req.id)) return@downloadToDevice
                         val text = formatDownloadProgressText(read, total)
-                        activeLabels[req.id] = req.fileName to text
                         val pct = computeDownloadPercent(read, total)
-                        val title = if (activeLabels.size > 1) {
-                            "Downloading ${activeLabels.size} files (${req.fileName})"
-                        } else {
-                            "Downloading ${req.fileName}"
+                        mainHandler.post {
+                            if (stoppedCleanly || !activeJobs.containsKey(req.id)) return@post
+                            activeLabels[req.id] = req.fileName to text
+                            val multi = activeLabels.size > 1
+                            val title = if (multi) {
+                                "Downloading ${activeLabels.size} files (${req.fileName})"
+                            } else {
+                                "Downloading ${req.fileName}"
+                            }
+                            updateProgressNotification(title, text, pct, if (multi) -1 else req.id)
                         }
-                        updateProgressNotification(title, text, pct, req.id)
                     },
                 )
                 completedResult = result
@@ -137,17 +185,30 @@ class WorkspaceDownloadService : Service() {
             } finally {
                 activeJobs.remove(req.id)
                 activeLabels.remove(req.id)
-                WorkspaceDownloadCoordinator.releaseKey(req.dedupKey)
+                activeDedupKeys.remove(req.id)?.let(WorkspaceDownloadCoordinator::releaseKey)
                 completedResult?.let(req.onFinished)
-                if (activeJobs.isEmpty()) finishService()
+                mainHandler.post { refreshOrFinishOnMain() }
             }
         }
         activeJobs[req.id] = job
+        job.start()
     }
 
-    private fun promoteForeground(title: String, text: String, percent: Int?, downloadId: Int) {
+    private fun refreshOrFinishOnMain() {
+        if (activeJobs.isEmpty() && pendingRequests.isEmpty()) {
+            finishService(lastStartId)
+            return
+        }
+        val remaining = activeLabels.entries.firstOrNull() ?: return
+        val multi = activeLabels.size > 1
+        val (remName, remText) = remaining.value
+        val title = if (multi) "Downloading ${activeLabels.size} files ($remName)" else "Downloading $remName"
+        updateProgressNotification(title, remText, null, if (multi) -1 else remaining.key)
+    }
+
+    private fun promoteForeground(title: String, text: String, percent: Int?, downloadId: Int): Boolean {
         val notification = buildProgressNotification(title, text, percent, downloadId)
-        runCatching {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     FOREGROUND_NOTIFICATION_ID,
@@ -157,9 +218,8 @@ class WorkspaceDownloadService : Service() {
             } else {
                 startForeground(FOREGROUND_NOTIFICATION_ID, notification)
             }
-        }.onFailure {
-            stopSelf()
-        }
+            true
+        }.getOrDefault(false)
     }
 
     private fun updateProgressNotification(title: String, text: String, percent: Int?, downloadId: Int) {
@@ -185,9 +245,11 @@ class WorkspaceDownloadService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val cancelLabel = if (downloadId < 0) "Cancel all" else "Cancel"
+        val cancelReqCode = if (downloadId < 0) FOREGROUND_NOTIFICATION_ID + 1 else FOREGROUND_NOTIFICATION_ID + downloadId
         val cancelPending = PendingIntent.getService(
             this,
-            FOREGROUND_NOTIFICATION_ID + downloadId.coerceAtLeast(0),
+            cancelReqCode,
             Intent(this, WorkspaceDownloadService::class.java).apply {
                 action = ACTION_CANCEL
                 putExtra(EXTRA_DOWNLOAD_ID, downloadId)
@@ -204,7 +266,7 @@ class WorkspaceDownloadService : Service() {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, cancelLabel, cancelPending)
             .build()
     }
 
@@ -249,9 +311,18 @@ class WorkspaceDownloadService : Service() {
         }
     }
 
-    private fun finishService() {
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        stopSelf()
+    private fun finishService(startId: Int) {
+        val stopped = if (startId > 0) {
+            stopSelfResult(startId)
+        } else {
+            stopSelf()
+            true
+        }
+        if (stopped) {
+            stoppedCleanly = true
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { NotificationManagerCompat.from(this).cancel(FOREGROUND_NOTIFICATION_ID) }
+        }
     }
 
     companion object {

@@ -1,5 +1,58 @@
 package cc.westness.redstart
 
+import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
+import java.util.Locale
+
+internal fun loadTtsVoiceOptions(engine: TextToSpeech): List<TtsVoiceOption> {
+    val rawVoices = runCatching { engine.voices }.getOrNull().orEmpty()
+    if (rawVoices.isEmpty()) return emptyList()
+
+    val defaultLang = Locale.getDefault().language
+    val sameLang = rawVoices.filter { it.locale?.language.equals(defaultLang, ignoreCase = true) }
+    val pool = if (sameLang.isNotEmpty()) sameLang else rawVoices.toList()
+
+    // Prefer offline / high-quality voices and sort predictably by locale + variant.
+    return pool
+        .sortedWith(
+            compareByDescending<Voice> { !it.isNetworkConnectionRequired }
+                .thenByDescending { it.quality }
+                .thenBy { it.locale?.toLanguageTag().orEmpty() }
+                .thenBy { it.name },
+        )
+        .map { voice ->
+            val locale = voice.locale
+            val region = locale?.displayCountry?.takeIf { it.isNotBlank() }
+            val langName = locale?.displayLanguage?.takeIf { it.isNotBlank() } ?: "Voice"
+            val variantCode = extractTtsVoiceVariant(voice.name)
+            val qualityTag = when {
+                voice.quality >= Voice.QUALITY_VERY_HIGH -> "HD+"
+                voice.quality >= Voice.QUALITY_HIGH -> "HD"
+                else -> "Std"
+            }
+            val modeTag = if (voice.isNetworkConnectionRequired) "Network" else "On-device"
+            val title = if (region != null) "$langName ($region) · $variantCode" else "$langName · $variantCode"
+            TtsVoiceOption(
+                name = voice.name,
+                displayName = title,
+                detail = "$modeTag · $qualityTag",
+                isOffline = !voice.isNetworkConnectionRequired,
+                quality = voice.quality,
+            )
+        }
+}
+
+private fun extractTtsVoiceVariant(rawName: String): String {
+    val parts = rawName.split("-", "_").filter { it.isNotBlank() }
+    val filtered = parts.filterNot {
+        it.equals("local", ignoreCase = true) ||
+            it.equals("network", ignoreCase = true) ||
+            it.equals("x", ignoreCase = true) ||
+            it.equals("language", ignoreCase = true)
+    }
+    return filtered.lastOrNull()?.uppercase(Locale.US) ?: rawName
+}
+
 /**
  * Pure streaming Markdown-to-speech sentence chunker.
  * Strips fenced code blocks and Markdown syntax so Android TTS speaks clean prose sentence-by-sentence.

@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 
 private const val ACTION_ENTER_MS = 200
 private const val ACTION_EXIT_MS = 160
@@ -231,7 +232,12 @@ private fun Modifier.pttGestureInput(
         }
         val downAt = SystemClock.uptimeMillis()
         val started = onPress()
-        val up = waitForUpOrCancellation()
+        val up = try {
+            waitForUpOrCancellation()
+        } catch (ce: CancellationException) {
+            if (started) onRelease(false)
+            throw ce
+        }
         if (started) {
             val heldMs = SystemClock.uptimeMillis() - downAt
             when (resolvePttRelease(false, up != null, heldMs)) {

@@ -261,107 +261,6 @@ private fun MarkdownBlockItem(
 }
 
 @Composable
-private fun MarkdownTableCard(
-    table: MdBlock.TableBlock,
-    codeBg: Color,
-    primaryColor: Color,
-) {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val borderColor = if (isDark) Color(0xFF1E293B) else Color(0xFFD0D7DE)
-    val headerBg = if (isDark) Color(0xFF132036) else Color(0xFFEFF2F5)
-    val stripeBg = if (isDark) Color(0xFF0D1626) else Color(0xFFF8FAFC)
-    val colCount = table.headers.size
-    val context = LocalContext.current
-    val workspaceFileHandler = LocalWorkspaceFileHandler.current
-    val openUrl: (String) -> Unit = remember(context) {
-        { safeUrl ->
-            runCatching {
-                context.startActivity(
-                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)),
-                )
-            }
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, borderColor),
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            // Header row
-            Row(
-                modifier = Modifier
-                    .background(headerBg)
-                    .padding(vertical = 6.dp),
-            ) {
-                table.headers.forEachIndexed { c, cell ->
-                    val align = when (table.alignments.getOrElse(c) { TableAlign.LEFT }) {
-                        TableAlign.CENTER -> TextAlign.Center
-                        TableAlign.RIGHT -> TextAlign.End
-                        TableAlign.LEFT -> TextAlign.Start
-                    }
-                    val formatted = remember(cell, codeBg, primaryColor, workspaceFileHandler) {
-                        buildAnnotatedString {
-                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                                appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler)
-                            }
-                        }
-                    }
-                    Text(
-                        text = formatted,
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = align,
-                        modifier = Modifier
-                            .widthIn(min = 96.dp, max = 240.dp)
-                            .padding(horizontal = 10.dp),
-                    )
-                }
-            }
-            HorizontalDivider(color = borderColor)
-
-            // Data rows
-            table.rows.forEachIndexed { r, row ->
-                val bg = if (r % 2 == 1) stripeBg else Color.Transparent
-                Row(
-                    modifier = Modifier
-                        .background(bg)
-                        .padding(vertical = 6.dp),
-                ) {
-                    for (c in 0 until colCount) {
-                        val cell = row.getOrElse(c) { "" }
-                        val align = when (table.alignments.getOrElse(c) { TableAlign.LEFT }) {
-                            TableAlign.CENTER -> TextAlign.Center
-                            TableAlign.RIGHT -> TextAlign.End
-                            TableAlign.LEFT -> TextAlign.Start
-                        }
-                        val formatted = remember(cell, codeBg, primaryColor, workspaceFileHandler) {
-                            buildAnnotatedString {
-                                appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler)
-                            }
-                        }
-                        Text(
-                            text = formatted,
-                            style = MaterialTheme.typography.bodySmall,
-                            textAlign = align,
-                            modifier = Modifier
-                                .widthIn(min = 96.dp, max = 240.dp)
-                                .padding(horizontal = 10.dp),
-                        )
-                    }
-                }
-                if (r < table.rows.lastIndex) {
-                    HorizontalDivider(color = borderColor.copy(alpha = 0.55f))
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun MarkdownImageCard(alt: String, url: String) {
     val isInlineData = url.startsWith("data:image/", ignoreCase = true)
     var bitmap by remember(url) { mutableStateOf(MarkdownImageCache.get(url)) }
@@ -978,7 +877,7 @@ private fun AnnotatedString.Builder.tryAppendMarkdownLink(
     return closeParen + 1
 }
 
-private fun AnnotatedString.Builder.appendFormattedRuns(
+internal fun AnnotatedString.Builder.appendFormattedRuns(
     line: String,
     codeBg: Color,
     primaryColor: Color,
