@@ -14,12 +14,14 @@ const EMBEDDED_EMBLEM_PNG: &[u8] = include_bytes!("../../../assets/qr-emblem.png
 /// Embedded 128x128 Redstart icon PNG used for the `/pair` favicon.
 pub const EMBEDDED_FAVICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 
-/// Auto-detected Tailscale host identity from `tailscale status --self --json`.
+/// Auto-detected Tailscale host identity from `tailscale status --self --peers=false --json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailscaleHost {
     pub dns_name: String,
     pub host_name: String,
 }
+
+const MAX_TAILSCALE_STATUS_BYTES: u64 = 256 * 1024;
 
 /// Resolves the Tailscale CLI binary path across Linux, macOS, and Windows.
 #[must_use]
@@ -49,26 +51,39 @@ fn is_valid_dns_name(raw: &str) -> bool {
         && !raw.starts_with('-')
 }
 
-/// Attempts to query the local Tailscale daemon for this machine's `MagicDNS` name and hostname,
-/// timing out after 3 seconds so a hung `tailscaled` never stalls server startup.
-#[must_use]
-pub fn detect_tailscale_host() -> Option<TailscaleHost> {
-    let mut child = Command::new(tailscale_bin())
-        .args(["status", "--self", "--json"])
+fn run_command_stdout_bounded(
+    mut cmd: Command,
+    timeout: Duration,
+    max_bytes: u64,
+) -> Option<Vec<u8>> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let stdout_pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
                     return None;
                 }
-                break;
+                let stdout = reader.join().ok()?;
+                if u64::try_from(stdout.len()).unwrap_or(u64::MAX) > max_bytes {
+                    return None;
+                }
+                return Some(stdout);
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -78,17 +93,23 @@ pub fn detect_tailscale_host() -> Option<TailscaleHost> {
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(_) => return None,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
     }
+}
 
-    let mut stdout = Vec::new();
-    child
-        .stdout
-        .take()?
-        .take(256 * 1024)
-        .read_to_end(&mut stdout)
-        .ok()?;
+/// Attempts to query the local Tailscale daemon for this machine's `MagicDNS` name and hostname,
+/// timing out after 3 seconds so a hung `tailscaled` never stalls server startup.
+#[must_use]
+pub fn detect_tailscale_host() -> Option<TailscaleHost> {
+    let mut cmd = Command::new(tailscale_bin());
+    cmd.args(["status", "--self", "--peers=false", "--json"]);
+    let stdout =
+        run_command_stdout_bounded(cmd, Duration::from_secs(3), MAX_TAILSCALE_STATUS_BYTES)?;
     let parsed: Value = serde_json::from_slice(&stdout).ok()?;
     if parsed
         .get("BackendState")
@@ -350,5 +371,34 @@ mod tests {
         let html = render_pair_html(&uri).expect("pair html");
         assert!(html.contains("Pair with my-host"));
         assert!(html.contains("wss://my-host.tail12345.ts.net/acp"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drains_large_stdout_without_pipe_deadlock_and_enforces_bounds() {
+        // Emit 128 KiB (> Linux 64 KiB pipe buffer) to verify concurrent draining never deadlocks.
+        let mut big_cmd = Command::new("sh");
+        big_cmd.args([
+            "-c",
+            "dd if=/dev/zero bs=1024 count=128 2>/dev/null | tr '\\0' 'a'",
+        ]);
+        let out = run_command_stdout_bounded(big_cmd, Duration::from_secs(3), 256 * 1024)
+            .expect("128 KiB stdout should drain without deadlock");
+        assert_eq!(out.len(), 128 * 1024);
+
+        // Output exceeding max_bytes is rejected rather than returned truncated.
+        let mut over_cmd = Command::new("sh");
+        over_cmd.args([
+            "-c",
+            "dd if=/dev/zero bs=1024 count=64 2>/dev/null | tr '\\0' 'b'",
+        ]);
+        assert!(run_command_stdout_bounded(over_cmd, Duration::from_secs(3), 1024).is_none());
+
+        // Hung command is killed promptly at the timeout deadline.
+        let mut hang_cmd = Command::new("sleep");
+        hang_cmd.arg("10");
+        let start = Instant::now();
+        assert!(run_command_stdout_bounded(hang_cmd, Duration::from_millis(150), 1024).is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

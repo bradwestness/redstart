@@ -638,6 +638,7 @@ async fn run_once(
 ) -> Result<()> {
     let mut cmd = Command::new(command);
     cmd.args(args)
+        .env_remove("REDSTART_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

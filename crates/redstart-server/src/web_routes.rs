@@ -192,6 +192,11 @@ async fn auth_logout_handler(
     uri: Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &HashMap::new()) {
+        let mut resp = StatusCode::UNAUTHORIZED.into_response();
+        apply_security_headers(resp.headers_mut());
+        return resp;
+    }
     let prefix = prefix_from_uri(&uri);
     let redirect_target = if prefix.is_empty() { "/" } else { "/acp/ui" };
     let public_url = state.app.pairing.as_ref().map(|p| p.url.as_str());

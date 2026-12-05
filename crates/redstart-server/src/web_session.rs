@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,12 +11,16 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use tracing::warn;
 
+use crate::web_session_epoch::current_session_epoch;
+pub use crate::web_session_epoch::{
+    default_session_epoch_path, init_session_epoch_store, revoke_all_sessions,
+};
+
 pub const SESSION_COOKIE_NAME: &str = "redstart_session";
 const SESSION_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 const LOGIN_RATE_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_MAX_FAILURES_PER_WINDOW: usize = 10;
 
-static SESSION_REVOCATION_EPOCH: AtomicU64 = AtomicU64::new(1);
 static FAILED_LOGIN_TIMES: LazyLock<Mutex<VecDeque<Instant>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 
@@ -83,25 +86,18 @@ pub fn hardened_constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     bool::from(digest_a.ct_eq(&digest_b))
 }
 
-/// Mints an HMAC-SHA256 signed session cookie token (`v1.<exp>.<epoch>.<hex_sig>`).
-/// Never embeds the raw master `REDSTART_TOKEN` in the browser cookie.
-#[must_use]
-pub fn mint_session_cookie_value(expected_token: &str) -> String {
+pub(crate) fn mint_session_cookie_value_with_epoch(expected_token: &str, epoch: u64) -> String {
     let exp = now_unix_u64().saturating_add(SESSION_MAX_AGE_SECS);
-    let epoch = SESSION_REVOCATION_EPOCH.load(Ordering::Relaxed);
     let payload = format!("redstart-session:v1:{exp}:{epoch}");
     let sig = hex_encode(&hmac_sha256(expected_token.as_bytes(), payload.as_bytes()));
     format!("v1.{exp}.{epoch}.{sig}")
 }
 
-/// Immediately invalidates all previously issued browser session cookies server-side.
-pub fn revoke_all_sessions() {
-    SESSION_REVOCATION_EPOCH.fetch_add(1, Ordering::Relaxed);
-}
-
-/// Verifies a signed session cookie value against the active `expected_token`, expiry, and epoch.
-#[must_use]
-pub fn verify_session_cookie_value(raw: &str, expected_token: &str) -> bool {
+pub(crate) fn verify_session_cookie_value_with_epoch(
+    raw: &str,
+    expected_token: &str,
+    active_epoch: u64,
+) -> bool {
     let mut parts = raw.split('.');
     let (Some("v1"), Some(exp_s), Some(epoch_s), Some(sig_hex), None) = (
         parts.next(),
@@ -115,12 +111,25 @@ pub fn verify_session_cookie_value(raw: &str, expected_token: &str) -> bool {
     let (Ok(exp), Ok(epoch)) = (exp_s.parse::<u64>(), epoch_s.parse::<u64>()) else {
         return false;
     };
-    if exp < now_unix_u64() || epoch != SESSION_REVOCATION_EPOCH.load(Ordering::Relaxed) {
+    if exp < now_unix_u64() || epoch != active_epoch {
         return false;
     }
     let payload = format!("redstart-session:v1:{exp}:{epoch}");
     let expected_sig = hex_encode(&hmac_sha256(expected_token.as_bytes(), payload.as_bytes()));
     hardened_constant_time_eq(sig_hex.as_bytes(), expected_sig.as_bytes())
+}
+
+/// Mints an HMAC-SHA256 signed session cookie token (`v1.<exp>.<epoch>.<hex_sig>`).
+/// Never embeds the raw master `REDSTART_TOKEN` in the browser cookie.
+#[must_use]
+pub fn mint_session_cookie_value(expected_token: &str) -> String {
+    mint_session_cookie_value_with_epoch(expected_token, current_session_epoch())
+}
+
+/// Verifies a signed session cookie value against the active `expected_token`, expiry, and epoch.
+#[must_use]
+pub fn verify_session_cookie_value(raw: &str, expected_token: &str) -> bool {
+    verify_session_cookie_value_with_epoch(raw, expected_token, current_session_epoch())
 }
 
 /// Extracts all `redstart_session` cookie values from HTTP request headers (cookie-tossing safe).

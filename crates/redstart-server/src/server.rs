@@ -871,9 +871,7 @@ async fn workspace_download_handler(
     if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let has_explicit_token =
-        headers.contains_key(header::AUTHORIZATION) || query.contains_key("token");
-    if !crate::workspace_download::is_download_fetch_allowed(&headers, !has_explicit_token) {
+    if !crate::workspace_download::is_download_fetch_allowed(&headers) {
         return (
             StatusCode::FORBIDDEN,
             "cross-origin or subresource download blocked",

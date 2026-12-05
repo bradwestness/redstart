@@ -7,13 +7,14 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch};
 use tracing::{debug, warn};
 
 const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 64 * 1024;
 const MAX_OUTPUT_BYTE_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_CONCURRENT_TERMINALS: usize = 32;
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+const KILL_ALL_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug)]
 enum ExitState {
@@ -30,12 +31,34 @@ struct TerminalEntry {
     exit_rx: watch::Receiver<ExitState>,
 }
 
+struct ActiveTerminal {
+    entry: Arc<Mutex<TerminalEntry>>,
+    _slot_permit: Arc<OwnedSemaphorePermit>,
+}
+
+#[derive(Default)]
+struct TerminalState {
+    generation: u64,
+    entries: HashMap<String, ActiveTerminal>,
+}
+
 /// Workstation-side ACP `terminal/*` capability manager (`terminal/create`, `terminal/output`,
 /// `terminal/wait_for_exit`, `terminal/kill`, `terminal/release`).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TerminalManager {
     next_id: Arc<AtomicU64>,
-    entries: Arc<Mutex<HashMap<String, Arc<Mutex<TerminalEntry>>>>>,
+    slots: Arc<Semaphore>,
+    state: Arc<Mutex<TerminalState>>,
+}
+
+impl Default for TerminalManager {
+    fn default() -> Self {
+        Self {
+            next_id: Arc::new(AtomicU64::new(0)),
+            slots: Arc::new(Semaphore::new(MAX_CONCURRENT_TERMINALS)),
+            state: Arc::new(Mutex::new(TerminalState::default())),
+        }
+    }
 }
 
 impl TerminalManager {
@@ -55,18 +78,32 @@ impl TerminalManager {
         method.starts_with("terminal/") && value.get("id").is_some_and(|id| !id.is_null())
     }
 
-    /// Terminates and removes all active terminal subprocesses (e.g., on agent restart/shutdown).
+    /// Terminates and removes all active terminal subprocesses (e.g., on agent restart/shutdown),
+    /// waiting up to `KILL_ALL_WAIT_TIMEOUT` for their process trees to terminate and be reaped.
     pub async fn kill_all(&self) {
-        let entries: Vec<Arc<Mutex<TerminalEntry>>> = {
-            let mut map = self.entries.lock().await;
-            map.drain().map(|(_, entry)| entry).collect()
+        let entries: Vec<ActiveTerminal> = {
+            let mut state = self.state.lock().await;
+            state.generation = state.generation.wrapping_add(1);
+            state.entries.drain().map(|(_, active)| active).collect()
         };
-        for entry in entries {
-            let mut guard = entry.lock().await;
+        let mut exit_watchers = Vec::with_capacity(entries.len());
+        for active in entries {
+            let mut guard = active.entry.lock().await;
+            exit_watchers.push(guard.exit_rx.clone());
             if let Some(tx) = guard.kill_tx.take() {
                 let _ = tx.send(());
             }
+            drop(guard);
+            drop(active);
         }
+        let _ = tokio::time::timeout(KILL_ALL_WAIT_TIMEOUT, async {
+            for mut exit_rx in exit_watchers {
+                let _ = exit_rx
+                    .wait_for(|state| matches!(state, ExitState::Exited(_)))
+                    .await;
+            }
+        })
+        .await;
     }
 
     /// Checks if an outbound JSON-RPC line from the ACP agent is a `terminal/*` request.
@@ -109,11 +146,12 @@ impl TerminalManager {
 
     #[allow(clippy::too_many_lines)]
     async fn handle_create(&self, params: &Value) -> Result<Value, String> {
-        if self.entries.lock().await.len() >= MAX_CONCURRENT_TERMINALS {
-            return Err(format!(
+        let slot_permit = Arc::new(Arc::clone(&self.slots).try_acquire_owned().map_err(|_| {
+            format!(
                 "maximum concurrent terminals ({MAX_CONCURRENT_TERMINALS}) reached; release completed terminals first"
-            ));
-        }
+            )
+        })?);
+        let start_gen = self.state.lock().await.generation;
 
         let command = params
             .get("command")
@@ -140,10 +178,13 @@ impl TerminalManager {
 
         let mut cmd = Command::new(command);
         cmd.args(&args)
+            .env_remove("REDSTART_TOKEN")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
         if let Some(dir) = cwd
             && !dir.is_empty()
         {
@@ -163,6 +204,7 @@ impl TerminalManager {
         let mut child = cmd
             .spawn()
             .map_err(|err| format!("failed spawning `{command}`: {err}"))?;
+        let child_pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
@@ -180,10 +222,22 @@ impl TerminalManager {
             exit_rx,
         }));
 
-        self.entries
-            .lock()
-            .await
-            .insert(term_id.clone(), Arc::clone(&entry));
+        {
+            let mut state = self.state.lock().await;
+            if state.generation != start_gen {
+                drop(state);
+                terminate_child_tree(&mut child, child_pid).await;
+                let _ = child.wait().await;
+                return Err("terminal manager was reset while spawning command".to_owned());
+            }
+            state.entries.insert(
+                term_id.clone(),
+                ActiveTerminal {
+                    entry: Arc::clone(&entry),
+                    _slot_permit: Arc::clone(&slot_permit),
+                },
+            );
+        }
 
         debug!(terminal_id = %term_id, command, ?args, "Spawned ACP terminal command");
 
@@ -191,27 +245,20 @@ impl TerminalManager {
         let mut stderr_task = spawn_pipe_reader(stderr, Arc::clone(&entry), byte_limit);
 
         tokio::spawn(async move {
+            let monitor_permit = slot_permit;
             let status = tokio::select! {
                 res = child.wait() => res.ok(),
                 _ = &mut kill_rx => {
-                    let _ = child.kill().await;
+                    terminate_child_tree(&mut child, child_pid).await;
                     child.wait().await.ok()
                 }
             };
             // Give pipe readers a short bounded window to flush final output, then abort so a
             // detached grandchild holding stdout/stderr open cannot hang `wait_for_exit` forever.
-            if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut stdout_task)
-                .await
-                .is_err()
-            {
-                stdout_task.abort();
-            }
-            if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut stderr_task)
-                .await
-                .is_err()
-            {
-                stderr_task.abort();
-            }
+            tokio::join!(
+                drain_or_abort(&mut stdout_task),
+                drain_or_abort(&mut stderr_task),
+            );
             let exit_code = status.and_then(|s| s.code());
             {
                 let mut guard = entry.lock().await;
@@ -219,6 +266,7 @@ impl TerminalManager {
                 guard.exit_code = exit_code;
                 guard.kill_tx = None;
             }
+            drop(monitor_permit);
             let _ = exit_tx.send(ExitState::Exited(exit_code));
         });
 
@@ -283,9 +331,9 @@ impl TerminalManager {
 
     async fn handle_release(&self, params: &Value) -> Result<Value, String> {
         let term_id = extract_terminal_id(params)?;
-        let removed = self.entries.lock().await.remove(&term_id);
-        if let Some(entry) = removed {
-            let mut guard = entry.lock().await;
+        let removed = self.state.lock().await.entries.remove(&term_id);
+        if let Some(active) = removed {
+            let mut guard = active.entry.lock().await;
             if let Some(tx) = guard.kill_tx.take() {
                 let _ = tx.send(());
             }
@@ -296,13 +344,37 @@ impl TerminalManager {
     }
 
     async fn get_entry(&self, term_id: &str) -> Result<Arc<Mutex<TerminalEntry>>, String> {
-        self.entries
+        self.state
             .lock()
             .await
+            .entries
             .get(term_id)
-            .cloned()
+            .map(|active| Arc::clone(&active.entry))
             .ok_or_else(|| format!("unknown terminalId `{term_id}`"))
     }
+}
+
+async fn drain_or_abort(handle: &mut tokio::task::JoinHandle<()>) {
+    if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut *handle)
+        .await
+        .is_err()
+    {
+        handle.abort();
+    }
+}
+
+async fn terminate_child_tree(child: &mut tokio::process::Child, child_pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(raw_pid) = child_pid
+        .and_then(|id| i32::try_from(id).ok())
+        .filter(|&pid| pid > 1)
+        && let Some(pgid) = rustix::process::Pid::from_raw(raw_pid)
+    {
+        let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+    }
+    #[cfg(not(unix))]
+    let _ = child_pid;
+    let _ = child.kill().await;
 }
 
 fn extract_terminal_id(params: &Value) -> Result<String, String> {

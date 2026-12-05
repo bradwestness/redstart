@@ -1,13 +1,18 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
 
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+pub(crate) use crate::workspace_cmd::run_git_stdout_bounded;
+use crate::workspace_cmd::{GPU_COMMAND_TIMEOUT, run_command_stdout_bounded};
+
 const MAX_FILE_BYTES: usize = 128 * 1024;
 const MAX_RAW_MEDIA_BYTES: usize = 8 * 1024 * 1024;
+const MAX_GIT_STATUS_BYTES: usize = 2 * 1024 * 1024;
+const MAX_GIT_STATUS_FILES: usize = 2_000;
+const MAX_GPU_OUTPUT_BYTES: usize = 256 * 1024;
 const DEFAULT_FILE_LIMIT: usize = 1000;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -150,16 +155,7 @@ async fn read_regular_file_bounded(
     path: &Path,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, bool, u64), String> {
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|err| format!("failed opening file: {err}"))?;
-    let meta = file
-        .metadata()
-        .await
-        .map_err(|err| format!("failed reading metadata: {err}"))?;
-    if !meta.is_file() {
-        return Err("path is not a regular file".to_owned());
-    }
+    let (file, meta) = crate::workspace_download::open_regular_file_hardened(path).await?;
     let size_bytes = meta.len();
     let mut buf = Vec::with_capacity(
         usize::try_from(size_bytes)
@@ -178,92 +174,47 @@ async fn read_regular_file_bounded(
     Ok((buf, truncated, size_bytes))
 }
 
-pub(crate) async fn run_git_stdout_bounded(
-    mut cmd: Command,
-    max_bytes: usize,
-) -> Result<(Vec<u8>, bool), String> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| format!("failed spawning git: {err}"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "git stdout not piped".to_owned())?;
-    let stderr = child.stderr.take();
-
-    let stderr_task = tokio::spawn(async move {
-        let mut err_buf = Vec::new();
-        if let Some(s) = stderr {
-            let _ = s.take(16 * 1024).read_to_end(&mut err_buf).await;
-        }
-        err_buf
-    });
-
-    let mut out = Vec::new();
-    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
-    stdout
-        .take(limit)
-        .read_to_end(&mut out)
-        .await
-        .map_err(|err| format!("failed reading git stdout: {err}"))?;
-
-    let truncated = out.len() > max_bytes;
-    if truncated {
-        out.truncate(max_bytes);
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        stderr_task.abort();
-        return Ok((out, true));
-    }
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|err| format!("failed waiting for git: {err}"))?;
-    let err_bytes = stderr_task.await.unwrap_or_default();
-    if !status.success() {
-        return Err(String::from_utf8_lossy(&err_bytes).trim().to_owned());
-    }
-    Ok((out, false))
-}
-
 /// Collects git branch, ahead/behind counts, and changed file list with line stats.
 pub async fn git_status_summary(cwd: &Path) -> GitStatusResponse {
-    let Ok(out) = Command::new("git")
+    let mut status_cmd = Command::new("git");
+    status_cmd
         .arg("-C")
         .arg(cwd)
-        .args(["status", "--porcelain=v1", "-b"])
-        .output()
-        .await
+        .args(["status", "--porcelain=v1", "-b"]);
+    let Ok((stdout_bytes, status_truncated)) =
+        run_git_stdout_bounded(status_cmd, MAX_GIT_STATUS_BYTES).await
     else {
         return empty_git_status();
     };
-    if !out.status.success() {
-        return empty_git_status();
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let usable_status = if status_truncated {
+        stdout.rsplit_once('\n').map_or("", |(head, _)| head)
+    } else {
+        stdout.as_ref()
+    };
+    let mut parsed = parse_porcelain_status(usable_status);
+    if parsed.files.is_empty() {
+        return parsed;
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut parsed = parse_porcelain_status(&stdout);
 
     // Enrich with added/removed line counts from working tree + staged diffs.
     let mut numstats: HashMap<String, (u32, u32)> = HashMap::new();
     for args in [
-        vec!["diff", "--numstat"],
-        vec!["diff", "--cached", "--numstat"],
+        ["diff", "--numstat"].as_slice(),
+        ["diff", "--cached", "--numstat"].as_slice(),
     ] {
-        if let Ok(diff_out) = Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(&args)
-            .output()
-            .await
-            && diff_out.status.success()
+        let mut diff_cmd = Command::new("git");
+        diff_cmd.arg("-C").arg(cwd).args(args);
+        if let Ok((diff_bytes, diff_truncated)) =
+            run_git_stdout_bounded(diff_cmd, MAX_GIT_STATUS_BYTES).await
         {
-            let text = String::from_utf8_lossy(&diff_out.stdout);
-            for (path, (a, r)) in parse_numstat(&text) {
+            let text = String::from_utf8_lossy(&diff_bytes);
+            let usable_diff = if diff_truncated {
+                text.rsplit_once('\n').map_or("", |(head, _)| head)
+            } else {
+                text.as_ref()
+            };
+            for (path, (a, r)) in parse_numstat(usable_diff) {
                 let entry = numstats.entry(path).or_insert((0, 0));
                 entry.0 = entry.0.saturating_add(a);
                 entry.1 = entry.1.saturating_add(r);
@@ -567,6 +518,9 @@ pub(crate) fn parse_porcelain_status(output: &str) -> GitStatusResponse {
             }
             continue;
         }
+        if files.len() >= MAX_GIT_STATUS_FILES {
+            break;
+        }
         if line.len() < 4 || !line.is_char_boundary(2) || !line.is_char_boundary(3) {
             continue;
         }
@@ -787,16 +741,15 @@ pub(crate) fn parse_nvidia_smi_csv(stdout: &str) -> Vec<GpuStats> {
 
 async fn read_gpu_stats() -> Vec<GpuStats> {
     // 1. NVIDIA (cross-platform: Linux & Windows)
-    if let Ok(out) = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .await
-        && out.status.success()
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total",
+        "--format=csv,noheader,nounits",
+    ]);
+    if let Ok((stdout, _)) =
+        run_command_stdout_bounded(cmd, MAX_GPU_OUTPUT_BYTES, GPU_COMMAND_TIMEOUT).await
     {
-        let parsed = parse_nvidia_smi_csv(&String::from_utf8_lossy(&out.stdout));
+        let parsed = parse_nvidia_smi_csv(&String::from_utf8_lossy(&stdout));
         if !parsed.is_empty() {
             return parsed;
         }
@@ -857,12 +810,11 @@ async fn read_platform_gpu_stats() -> Vec<GpuStats> {
 #[cfg(target_os = "macos")]
 async fn read_platform_gpu_stats() -> Vec<GpuStats> {
     let mut gpus = Vec::new();
-    if let Ok(out) = Command::new("system_profiler")
-        .args(["SPDisplaysDataType", "-json"])
-        .output()
-        .await
-        && out.status.success()
-        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+    let mut cmd = Command::new("system_profiler");
+    cmd.args(["SPDisplaysDataType", "-json"]);
+    if let Ok((stdout, false)) =
+        run_command_stdout_bounded(cmd, MAX_GPU_OUTPUT_BYTES, GPU_COMMAND_TIMEOUT).await
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&stdout)
         && let Some(items) = val.get("SPDisplaysDataType").and_then(|v| v.as_array())
     {
         for item in items {
@@ -888,17 +840,16 @@ async fn read_platform_gpu_stats() -> Vec<GpuStats> {
 #[cfg(target_os = "windows")]
 async fn read_platform_gpu_stats() -> Vec<GpuStats> {
     let mut gpus = Vec::new();
-    if let Ok(out) = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name),$($_.AdapterRAM)\" }",
-        ])
-        .output()
-        .await
-        && out.status.success()
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-Command",
+        "Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name),$($_.AdapterRAM)\" }",
+    ]);
+    if let Ok((stdout, _)) =
+        run_command_stdout_bounded(cmd, MAX_GPU_OUTPUT_BYTES, GPU_COMMAND_TIMEOUT).await
     {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
+        for line in String::from_utf8_lossy(&stdout).lines() {
             let mut parts = line.splitn(2, ',');
             let name = parts.next().unwrap_or("").trim();
             if name.is_empty() {
@@ -1065,6 +1016,18 @@ R  old.rs -> new.rs
         assert!(parsed.files[1].staged);
         assert_eq!(parsed.files[2].status, "??");
         assert_eq!(parsed.files[3].path, "new.rs");
+    }
+
+    #[test]
+    fn caps_git_porcelain_file_list() {
+        use std::fmt::Write as _;
+        let mut sample = String::from("## main\n");
+        for i in 0..(MAX_GIT_STATUS_FILES + 500) {
+            let _ = writeln!(sample, "?? file_{i:05}.txt");
+        }
+        let parsed = parse_porcelain_status(&sample);
+        assert!(parsed.is_repo);
+        assert_eq!(parsed.files.len(), MAX_GIT_STATUS_FILES);
     }
 
     #[test]

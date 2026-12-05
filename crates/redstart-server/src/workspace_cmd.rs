@@ -1,0 +1,125 @@
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+pub(crate) const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const GPU_COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_STDERR_BYTES: usize = 16 * 1024;
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Executes an external command with `stdin` closed, `REDSTART_TOKEN` stripped, `kill_on_drop`,
+/// bounded stdout/stderr capture, and a hard wall-clock timeout that kills and reaps the child
+/// process tree on timeout, truncation, or I/O error.
+pub async fn run_command_stdout_bounded(
+    mut cmd: Command,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<(Vec<u8>, bool), String> {
+    cmd.env_remove("REDSTART_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("failed spawning command: {err}"))?;
+    let child_pid = child.id();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "command stdout not piped".to_owned())?;
+    let stderr = child.stderr.take();
+
+    let mut stderr_task = tokio::spawn(async move {
+        let mut err_buf = Vec::new();
+        if let Some(s) = stderr {
+            let _ = s
+                .take(u64::try_from(MAX_STDERR_BYTES).unwrap_or(16 * 1024))
+                .read_to_end(&mut err_buf)
+                .await;
+        }
+        err_buf
+    });
+
+    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
+    let mut out = Vec::new();
+
+    let wait_result = tokio::time::timeout(timeout, async {
+        stdout
+            .take(limit)
+            .read_to_end(&mut out)
+            .await
+            .map_err(|err| format!("failed reading command stdout: {err}"))?;
+
+        if out.len() > max_bytes {
+            out.truncate(max_bytes);
+            terminate_and_reap(&mut child, child_pid).await;
+            return Ok(None);
+        }
+
+        let status = child
+            .wait()
+            .await
+            .map_err(|err| format!("failed waiting for command: {err}"))?;
+        Ok(Some(status))
+    })
+    .await;
+
+    match wait_result {
+        Ok(Ok(None)) => {
+            stderr_task.abort();
+            Ok((out, true))
+        }
+        Ok(Ok(Some(status))) => {
+            let err_bytes = if let Ok(Ok(bytes)) =
+                tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task).await
+            {
+                bytes
+            } else {
+                stderr_task.abort();
+                Vec::new()
+            };
+            if !status.success() {
+                return Err(String::from_utf8_lossy(&err_bytes).trim().to_owned());
+            }
+            Ok((out, false))
+        }
+        Ok(Err(err)) => {
+            terminate_and_reap(&mut child, child_pid).await;
+            stderr_task.abort();
+            Err(err)
+        }
+        Err(_) => {
+            terminate_and_reap(&mut child, child_pid).await;
+            stderr_task.abort();
+            Err(format!("command timed out after {}ms", timeout.as_millis()))
+        }
+    }
+}
+
+pub(crate) async fn run_git_stdout_bounded(
+    cmd: Command,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    run_command_stdout_bounded(cmd, max_bytes, GIT_COMMAND_TIMEOUT).await
+}
+
+async fn terminate_and_reap(child: &mut tokio::process::Child, child_pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(raw_pid) = child_pid
+        .and_then(|id| i32::try_from(id).ok())
+        .filter(|&pid| pid > 1)
+        && let Some(pgid) = rustix::process::Pid::from_raw(raw_pid)
+    {
+        let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+    }
+    #[cfg(not(unix))]
+    let _ = child_pid;
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}

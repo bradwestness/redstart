@@ -45,6 +45,17 @@ async fn main() -> Result<()> {
 
     config.apply_env_file_fallbacks()?;
 
+    if let Some(epoch_path) =
+        redstart_server::web_session::default_session_epoch_path(config.env_file.as_deref())
+        && let Err(err) = redstart_server::web_session::init_session_epoch_store(&epoch_path)
+    {
+        warn!(
+            error = %err,
+            path = %epoch_path.display(),
+            "Failed initializing persistent session revocation epoch; using ephemeral random epoch"
+        );
+    }
+
     if std::env::args().any(|a| a == "--token" || a.starts_with("--token=")) {
         warn!(
             "Passing --token on the command line exposes secrets in process listings; prefer REDSTART_TOKEN or server.env"

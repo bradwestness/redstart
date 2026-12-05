@@ -14,12 +14,8 @@ const MAX_CONCURRENT_DOWNLOADS: usize = 16;
 
 static DOWNLOAD_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_DOWNLOADS);
 
-#[cfg(target_os = "linux")]
-const UNIX_SAFE_OPEN_FLAGS: i32 = 0x0000_0800 | 0x0002_0000; // O_NONBLOCK | O_NOFOLLOW
-#[cfg(target_os = "macos")]
-const UNIX_SAFE_OPEN_FLAGS: i32 = 0x0000_0004 | 0x0000_0100; // O_NONBLOCK | O_NOFOLLOW
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-const UNIX_SAFE_OPEN_FLAGS: i32 = 0;
+#[cfg(unix)]
+const UNIX_SAFE_OPEN_FLAGS: i32 = libc::O_NONBLOCK | libc::O_NOFOLLOW;
 
 /// Validated, open workspace file ready to stream as an HTTP attachment.
 pub struct OpenedWorkspaceDownload {
@@ -63,42 +59,27 @@ pub fn sanitize_download_filename(raw: &str) -> String {
 }
 
 /// Validates browser Fetch Metadata headers on `GET /workspace/download`:
-/// - Blocks subresource embeds (`<img>`, `<script>`, `<iframe>`, etc.) to prevent zero-click abuse.
-/// - When authenticated purely by session cookie (no explicit Bearer token), blocks cross-port
-///   `same-site` and `cross-site` drive-by downloads.
+/// - When `Sec-Fetch-Dest` is present, allows only top-level navigations (`document`) or
+///   programmatic fetches (`empty`), blocking subresource and frame embeds (`<img>`, `<iframe>`,
+///   `<frame>`, `<fencedframe>`, `<script>`, etc.).
+/// - When `Sec-Fetch-Site` is present, unconditionally requires `same-origin` or `none`, blocking
+///   cross-site and cross-port `same-site` drive-by downloads regardless of query parameters.
 #[must_use]
-pub fn is_download_fetch_allowed(headers: &HeaderMap, cookie_only_auth: bool) -> bool {
-    if let Some(dest) = headers
-        .get("sec-fetch-dest")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-    {
-        let low = dest.to_ascii_lowercase();
-        if matches!(
-            low.as_str(),
-            "image"
-                | "script"
-                | "style"
-                | "audio"
-                | "video"
-                | "font"
-                | "iframe"
-                | "object"
-                | "embed"
-                | "worker"
-                | "sharedworker"
-                | "serviceworker"
-        ) {
+pub fn is_download_fetch_allowed(headers: &HeaderMap) -> bool {
+    for raw in headers.get_all("sec-fetch-dest") {
+        let Ok(dest) = raw.to_str() else {
+            return false;
+        };
+        let low = dest.trim().to_ascii_lowercase();
+        if !matches!(low.as_str(), "document" | "empty") {
             return false;
         }
     }
-    if cookie_only_auth
-        && let Some(site) = headers
-            .get("sec-fetch-site")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-    {
-        let low = site.to_ascii_lowercase();
+    for raw in headers.get_all("sec-fetch-site") {
+        let Ok(site) = raw.to_str() else {
+            return false;
+        };
+        let low = site.trim().to_ascii_lowercase();
         if low != "same-origin" && low != "none" {
             return false;
         }
@@ -158,6 +139,38 @@ pub async fn resolve_contained_download_path(
     Ok(canonical_target)
 }
 
+/// Opens a canonicalized path strictly as a regular file: checks `symlink_metadata` before
+/// opening so FIFOs/sockets/devices are rejected early, opens with `O_NONBLOCK | O_NOFOLLOW` on
+/// Unix to prevent FIFO hangs and symlink TOCTOU, and re-verifies `is_file()` on the open handle.
+pub(crate) async fn open_regular_file_hardened(
+    target: &Path,
+) -> Result<(tokio::fs::File, std::fs::Metadata), String> {
+    let pre_meta = tokio::fs::symlink_metadata(target)
+        .await
+        .map_err(|_| "file not available in workspace".to_owned())?;
+    if !pre_meta.file_type().is_file() {
+        return Err("path is not a regular file".to_owned());
+    }
+
+    let mut open_opts = tokio::fs::OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(unix)]
+    open_opts.custom_flags(UNIX_SAFE_OPEN_FLAGS);
+    let file = open_opts
+        .open(target)
+        .await
+        .map_err(|_| "failed opening file".to_owned())?;
+
+    let meta = file
+        .metadata()
+        .await
+        .map_err(|_| "failed reading file metadata".to_owned())?;
+    if !meta.is_file() {
+        return Err("path is not a regular file".to_owned());
+    }
+    Ok((file, meta))
+}
+
 /// Opens a regular file strictly contained within `cwd` for streaming download, enforcing a
 /// concurrency semaphore, `O_NONBLOCK | O_NOFOLLOW` on Unix (preventing FIFO blocking and
 /// symlink TOCTOU), regular-file metadata checks, and [`MAX_DOWNLOAD_BYTES`].
@@ -179,44 +192,9 @@ pub async fn open_workspace_download(
         .await
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
 
-    // Check symlink metadata BEFORE opening so FIFOs/sockets/devices are rejected early.
-    let pre_meta = tokio::fs::symlink_metadata(&target).await.map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            "file not available in workspace".to_owned(),
-        )
-    })?;
-    if !pre_meta.file_type().is_file() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "path is not a regular file".to_owned(),
-        ));
-    }
-
-    let mut open_opts = tokio::fs::OpenOptions::new();
-    open_opts.read(true);
-    #[cfg(unix)]
-    if UNIX_SAFE_OPEN_FLAGS != 0 {
-        open_opts.custom_flags(UNIX_SAFE_OPEN_FLAGS);
-    }
-    let file = open_opts
-        .open(&target)
+    let (file, meta) = open_regular_file_hardened(&target)
         .await
-        .map_err(|_| (StatusCode::BAD_REQUEST, "failed opening file".to_owned()))?;
-
-    // Re-verify metadata on the opened file descriptor to close any TOCTOU window.
-    let meta = file.metadata().await.map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            "failed reading file metadata".to_owned(),
-        )
-    })?;
-    if !meta.is_file() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "path is not a regular file".to_owned(),
-        ));
-    }
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
     let size_bytes = meta.len();
     if size_bytes > MAX_DOWNLOAD_BYTES {
         return Err((
@@ -334,21 +312,41 @@ mod tests {
     }
 
     #[test]
-    fn fetch_metadata_blocks_subresource_and_same_site_cookie_downloads() {
+    fn fetch_metadata_blocks_subresource_frame_and_non_same_origin_downloads() {
         let mut img_hdrs = HeaderMap::new();
         img_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("image"));
-        assert!(!is_download_fetch_allowed(&img_hdrs, true));
+        assert!(!is_download_fetch_allowed(&img_hdrs));
+
+        let mut frame_hdrs = HeaderMap::new();
+        frame_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("frame"));
+        assert!(!is_download_fetch_allowed(&frame_hdrs));
+
+        let mut fenced_hdrs = HeaderMap::new();
+        fenced_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("fencedframe"));
+        assert!(!is_download_fetch_allowed(&fenced_hdrs));
 
         let mut same_site_hdrs = HeaderMap::new();
         same_site_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("document"));
         same_site_hdrs.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
-        assert!(!is_download_fetch_allowed(&same_site_hdrs, true));
-        assert!(is_download_fetch_allowed(&same_site_hdrs, false));
+        assert!(!is_download_fetch_allowed(&same_site_hdrs));
+
+        let mut cross_site_hdrs = HeaderMap::new();
+        cross_site_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("document"));
+        cross_site_hdrs.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!is_download_fetch_allowed(&cross_site_hdrs));
 
         let mut same_origin_hdrs = HeaderMap::new();
         same_origin_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("document"));
         same_origin_hdrs.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-        assert!(is_download_fetch_allowed(&same_origin_hdrs, true));
+        assert!(is_download_fetch_allowed(&same_origin_hdrs));
+
+        let mut direct_nav_hdrs = HeaderMap::new();
+        direct_nav_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("empty"));
+        direct_nav_hdrs.insert("sec-fetch-site", HeaderValue::from_static("none"));
+        assert!(is_download_fetch_allowed(&direct_nav_hdrs));
+
+        // Native clients omit Fetch Metadata headers entirely.
+        assert!(is_download_fetch_allowed(&HeaderMap::new()));
     }
 
     #[tokio::test]

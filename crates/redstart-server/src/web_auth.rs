@@ -119,12 +119,33 @@ pub(crate) fn serve_web_ui_with_auth(
         .unwrap_or(".");
     let public_url = state.app.pairing.as_ref().map(|p| p.url.as_str());
 
-    if let Some(expected) = state.app.token.as_deref() {
-        if let Some(provided) = query.get("token")
-            && !is_login_rate_limited()
-        {
-            if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-                let cookie = build_session_cookie(expected, headers, base_prefix, public_url);
+    if let Some(expected) = state.app.token.as_deref()
+        && !expected.trim().is_empty()
+    {
+        let expected_trimmed = expected.trim();
+        let empty_query = HashMap::new();
+        let header_authorized = is_authorized(Some(expected), headers, &empty_query);
+
+        if let Some(provided) = query.get("token") {
+            if is_login_rate_limited() {
+                if !header_authorized {
+                    warn!("Rate-limited ?token= unlock attempt");
+                    let mut resp = (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(header::RETRY_AFTER, "60")],
+                        render_unlock_page(
+                            host_name,
+                            base_prefix,
+                            Some("Too many failed unlock attempts. Please wait a minute and try again."),
+                        ),
+                    )
+                        .into_response();
+                    apply_security_headers(resp.headers_mut());
+                    return resp;
+                }
+            } else if constant_time_eq(provided.as_bytes(), expected_trimmed.as_bytes()) {
+                let cookie =
+                    build_session_cookie(expected_trimmed, headers, base_prefix, public_url);
                 let mut resp = StatusCode::SEE_OTHER.into_response();
                 if let Ok(loc) = HeaderValue::from_str(clean_redirect_path) {
                     resp.headers_mut().insert(header::LOCATION, loc);
@@ -134,12 +155,26 @@ pub(crate) fn serve_web_ui_with_auth(
                 }
                 apply_security_headers(resp.headers_mut());
                 return resp;
+            } else {
+                record_failed_login();
+                warn!("Rejected invalid ?token= unlock attempt");
+                if !header_authorized {
+                    let mut resp = (
+                        StatusCode::UNAUTHORIZED,
+                        render_unlock_page(
+                            host_name,
+                            base_prefix,
+                            Some("Invalid access token. Run `redstart-server pair` on your host to view or scan your token."),
+                        ),
+                    )
+                        .into_response();
+                    apply_security_headers(resp.headers_mut());
+                    return resp;
+                }
             }
-            record_failed_login();
-            warn!("Rejected invalid ?token= unlock attempt");
         }
 
-        if !is_authorized(Some(expected), headers, query) {
+        if !header_authorized {
             let mut resp = render_unlock_page(host_name, base_prefix, None).into_response();
             apply_security_headers(resp.headers_mut());
             return resp;
