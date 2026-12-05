@@ -341,9 +341,9 @@ function formatToolOutput(raw) {
     if (!raw.length) return '';
     const diffs = raw.filter((c) => c && c.type === 'diff').map((c) => {
       const p = c.path || 'file';
-      const oldLines = String(c.oldText || '').split('\n').slice(0, 20).map((l) => `-${l}`);
-      const newLines = String(c.newText || '').split('\n').slice(0, 20).map((l) => `+${l}`);
-      return `--- ${p}\n+++ ${p}\n${oldLines.join('\n')}\n${newLines.join('\n')}`;
+      const oldLines = c.oldText ? String(c.oldText).split('\n').slice(0, 20).map((l) => `-${l}`) : [];
+      const newLines = c.newText ? String(c.newText).split('\n').slice(0, 20).map((l) => `+${l}`) : [];
+      return [`--- ${p}`, `+++ ${p}`, ...oldLines, ...newLines].join('\n');
     });
     if (diffs.length) return diffs.join('\n');
     const texts = raw.map((c) => (typeof c === 'string' ? c : (c && (c.text || (c.content && c.content.text))))).filter(Boolean);

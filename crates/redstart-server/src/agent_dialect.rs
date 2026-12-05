@@ -3,59 +3,67 @@ use tracing::debug;
 
 const OVERSIZED_COMMANDS_UPDATE_BYTES: usize = 32 * 1024;
 
-/// Canonicalizes `params.cwd` on Unix for session lifecycle RPCs (`session/new`, `session/load`,
+/// Canonicalizes `params.cwd` for session lifecycle RPCs (`session/new`, `session/load`,
 /// `session/resume`, `session/fork`, `session/list`) when the path exists on disk.
 ///
-/// Prevents symlink-aliased homes (e.g. `/home/user/...` vs `/var/home/user/...` on ostree Linux
-/// or `/var` vs `/private/var` on macOS) from splitting per-`cwd` agent session stores like `qwen`.
+/// Resolves relative paths like `"."` (required by strict absolute-path agents such as
+/// `claude-agent-acp`, `codex-acp`, and `opencode`) and resolves Unix symlink-aliased homes
+/// (e.g. `/home/user/...` vs `/var/home/user/...` on ostree Linux or `/var` vs `/private/var`
+/// on macOS) so per-`cwd` agent session stores like `qwen` and `gemini` never split.
 #[must_use]
 pub(crate) fn canonicalize_session_cwd(line: String) -> String {
-    #[cfg(not(unix))]
-    {
-        line
+    if !line.contains("\"cwd\"") {
+        return line;
     }
+    let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
+        return line;
+    };
+    let is_session_rpc = matches!(
+        value.get("method").and_then(Value::as_str),
+        Some("session/new" | "session/load" | "session/resume" | "session/fork" | "session/list")
+    );
+    if !is_session_rpc {
+        return line;
+    }
+    let Some(raw_cwd) = value
+        .get("params")
+        .and_then(|p| p.get("cwd"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return line;
+    };
+    let Some(canon_str) = resolve_abs_cwd(&raw_cwd) else {
+        return line;
+    };
+    if canon_str == raw_cwd {
+        return line;
+    }
+    if let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) {
+        params.insert("cwd".to_owned(), Value::String(canon_str));
+        if let Ok(rewritten) = serde_json::to_string(&value) {
+            return rewritten;
+        }
+    }
+    line
+}
+
+fn resolve_abs_cwd(raw_cwd: &str) -> Option<String> {
     #[cfg(unix)]
     {
-        if !line.contains("\"cwd\"") {
-            return line;
+        let canon = std::fs::canonicalize(raw_cwd).ok()?;
+        canon.to_str().map(str::to_owned)
+    }
+    #[cfg(not(unix))]
+    {
+        let path = std::path::Path::new(raw_cwd);
+        if path.is_absolute() {
+            return None;
         }
-        let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
-            return line;
-        };
-        let is_session_rpc = matches!(
-            value.get("method").and_then(Value::as_str),
-            Some(
-                "session/new" | "session/load" | "session/resume" | "session/fork" | "session/list"
-            )
-        );
-        if !is_session_rpc {
-            return line;
-        }
-        let Some(raw_cwd) = value
-            .get("params")
-            .and_then(|p| p.get("cwd"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && *s != ".")
-            .map(str::to_owned)
-        else {
-            return line;
-        };
-        let Ok(canon) = std::fs::canonicalize(&raw_cwd) else {
-            return line;
-        };
-        let Some(canon_str) = canon.to_str() else {
-            return line;
-        };
-        if canon_str == raw_cwd {
-            return line;
-        }
-        if let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) {
-            params.insert("cwd".to_owned(), Value::String(canon_str.to_owned()));
-            if let Ok(rewritten) = serde_json::to_string(&value) {
-                return rewritten;
-            }
-        }
-        line
+        let abs = std::env::current_dir().ok()?.join(path);
+        abs.to_str().map(str::to_owned)
     }
 }
 
@@ -85,7 +93,10 @@ pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String>
     }
     let is_unsupported_client_surface = method.starts_with("craft/")
         || method.starts_with("qwen/control/")
-        || method.starts_with("fs/");
+        || method.starts_with("fs/")
+        || method.starts_with("elicitation/")
+        || method == "session/create_elicitation"
+        || method.starts_with('_');
     if !is_unsupported_client_surface {
         return None;
     }
@@ -148,6 +159,16 @@ mod tests {
         let parsed: Value = serde_json::from_str(&reply).expect("valid json");
         assert_eq!(parsed["id"], 0);
         assert_eq!(parsed["error"]["code"], -32601);
+
+        // Vendor `_`-prefixed reverse requests (e.g. Goose) and unadvertised elicitation also reply -32601.
+        let goose_req =
+            r#"{"jsonrpc":"2.0","id":7,"method":"_goose/unstable/recipe_params","params":{}}"#;
+        let goose_reply =
+            try_handle_unsupported_agent_request(goose_req).expect("goose ext should reply -32601");
+        assert!(goose_reply.contains("-32601"));
+        let elicit_req =
+            r#"{"jsonrpc":"2.0","id":8,"method":"session/create_elicitation","params":{}}"#;
+        assert!(try_handle_unsupported_agent_request(elicit_req).is_some());
 
         // Allowed client-handled / terminal-handled requests must NOT be intercepted.
         let perm = r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}}"#;

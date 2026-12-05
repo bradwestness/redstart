@@ -6,12 +6,8 @@ function handleWsMessage(raw) {
     if (pending) {
       state.pendingRpc.delete(msg.id);
       if (typeof applyUsageFromResult === 'function') applyUsageFromResult(msg.result);
-      if (msg.error) {
-        const d = msg.error.data && typeof msg.error.data.details === 'string' && msg.error.data.details.trim();
-        const m = (msg.error.message || '').trim();
-        const errText = (d && (!m || /^(internal error|server error|invalid params)$/i.test(m))) ? d : (m || d || JSON.stringify(msg.error));
-        pending.reject(new Error(errText));
-      } else pending.resolve(msg.result);
+      if (msg.error) pending.reject(new Error(formatRpcErrorMessage(msg.error)));
+      else pending.resolve(msg.result);
     } else if (msg.result) {
       if (typeof applyUsageFromResult === 'function') applyUsageFromResult(msg.result);
       if (msg.result.stopReason) {
@@ -303,6 +299,8 @@ function handleWsMessage(raw) {
         state.configOptions = u.configOptions;
         renderConfigOptions();
       }
+    } else if (kind === 'current_mode_update' && (u.currentModeId || u.modeId)) {
+      applyCurrentModeUpdate(u.currentModeId || u.modeId);
     } else if (kind === 'available_commands_update' && Array.isArray(u.availableCommands)) {
       state.slashCommands = u.availableCommands.map((c) => ({
         name: String(c.name || '').startsWith('/') ? String(c.name) : `/${c.name || ''}`,

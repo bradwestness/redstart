@@ -2336,6 +2336,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 activeClient.setConfigOption(sessionId, configId, value)
+            }.onSuccess {
+                _state.update { cur ->
+                    if (cur.sessionId != sessionId) cur
+                    else cur.copy(configOptions = AgentDialectHelpers.applyConfigOptionValue(cur.configOptions, configId, value))
+                }
             }.onFailure { err ->
                 _state.update { it.copy(bannerMessage = "Failed to update setting: ${err.message}") }
             }
@@ -2766,16 +2771,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             is RedstartEvent.SessionInfoUpdated -> {
-                _state.update { current ->
-                    val updated = current.sessions.map { s ->
-                        if (s.id == event.sessionId) s.copy(title = event.title) else s
-                    }
-                    val withSession = if (updated.any { it.id == event.sessionId }) {
-                        updated
-                    } else {
-                        listOf(SessionInfo(id = event.sessionId, title = event.title, cwd = current.cwd)) + updated
-                    }
-                    current.copy(sessions = withSession)
+                _state.update { cur ->
+                    cur.copy(sessions = AgentDialectHelpers.applySessionTitleUpdate(cur.sessions, event.sessionId, event.title, cur.cwd))
+                }
+            }
+            is RedstartEvent.CurrentModeUpdated -> {
+                if (bgIndexSessionId != null || !matchesActiveSession(event.sessionId)) return
+                _state.update { cur ->
+                    cur.copy(configOptions = AgentDialectHelpers.applyConfigOptionValue(cur.configOptions, "mode", event.modeId))
                 }
             }
             is RedstartEvent.TurnFinished -> {

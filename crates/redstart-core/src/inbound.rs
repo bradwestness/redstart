@@ -1,8 +1,8 @@
 use redstart_protocol::{
     McpServerSpec, format_rpc_error, parse_available_commands, parse_config_options,
-    parse_context_usage, parse_permission_request, parse_plan_update, parse_session_info_update,
-    parse_session_text_delta, parse_session_thought_delta, parse_stop_reason,
-    parse_tool_call_update, parse_user_text_delta,
+    parse_context_usage, parse_current_mode_update, parse_permission_request, parse_plan_update,
+    parse_session_info_update, parse_session_text_delta, parse_session_thought_delta,
+    parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -143,6 +143,11 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
         });
     } else if let Some((session_id, title)) = parse_session_info_update(value) {
         emit(RedstartEvent::SessionInfoUpdated { session_id, title });
+    } else if let Some((session_id, mode_id)) = parse_current_mode_update(value) {
+        emit(RedstartEvent::CurrentModeUpdated {
+            session_id,
+            mode_id,
+        });
     } else if let Some(usage) = parse_context_usage(value) {
         emit(usage_to_event(usage));
     } else if is_metadata_only_tool_update(value) {

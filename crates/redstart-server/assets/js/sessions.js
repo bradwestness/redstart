@@ -332,8 +332,12 @@ function renderConfigPopover() {
       const sid = state.sessionId;
       if (!sid || nextVal === curVal) return;
       try {
-        const r = await rpcCall('session/set_config_option', { sessionId: sid, configId: id, value: nextVal });
-        if (state.sessionId === sid && r && r.configOptions) { state.configOptions = r.configOptions.filter(isConfigOptionAvailable); renderConfigOptions(); }
+        const r = await setConfigOptionWithFallback(sid, id, nextVal);
+        if (state.sessionId === sid) {
+          if (r && r.configOptions) state.configOptions = r.configOptions.map(normalizeConfigOption).filter(Boolean);
+          else { const found = (state.configOptions || []).find((o) => o && String(o.id) === id); if (found) found.currentValue = nextVal; }
+          renderConfigOptions();
+        }
       } catch (err) {
         if (err && err.message) showTransientNotice(err.message);
       }

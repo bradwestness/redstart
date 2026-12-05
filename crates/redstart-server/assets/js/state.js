@@ -192,6 +192,63 @@ function rpcCall(method, params) {
   });
 }
 
+function formatRpcErrorMessage(err) {
+  if (!err || typeof err !== 'object') return String(err || 'RPC error');
+  const d = (typeof err.data === 'string' ? err.data : (err.data && typeof err.data.details === 'string' ? err.data.details : '')).trim();
+  const m = (err.message || '').trim();
+  if (d && (!m || /^(internal error|server error|invalid params)$/i.test(m))) return d;
+  return m || d || JSON.stringify(err);
+}
+
+function isConfigOptionAvailable(opt) {
+  if (!opt || typeof opt !== 'object') return false;
+  if (!opt._meta || typeof opt._meta !== 'object') return true;
+  return !Object.values(opt._meta).some((v) => v && typeof v === 'object' && v.available === false);
+}
+
+function normalizeConfigOption(opt) {
+  if (!isConfigOptionAvailable(opt)) return null;
+  const id = opt.id || opt.configId;
+  if (!id) return null;
+  if (typeof opt.currentValue === 'boolean' && (!Array.isArray(opt.options) || !opt.options.length)) {
+    return { ...opt, id, currentValue: String(opt.currentValue), options: [{ value: 'false', name: 'Off' }, { value: 'true', name: 'On' }] };
+  }
+  return opt.id ? opt : { ...opt, id };
+}
+
+function showTransientNotice(msg, ms = 3500) {
+  const pill = $('rs-activity-pill');
+  if (!pill || !msg) return;
+  pill.textContent = msg;
+  pill.hidden = false;
+  setTimeout(() => { if (!state.isGenerating) pill.hidden = true; }, ms);
+}
+
+function applyCurrentModeUpdate(modeId) {
+  const clean = String(modeId || '').trim();
+  if (!clean) return;
+  const list = state.isReplaying && Array.isArray(state.replayConfigOptions) ? state.replayConfigOptions : state.configOptions;
+  let changed = false;
+  for (const o of list || []) {
+    if (o && (o.id === 'mode' || o.category === 'mode')) { o.currentValue = clean; changed = true; }
+  }
+  if (changed && !state.isReplaying && typeof renderConfigOptions === 'function') renderConfigOptions();
+}
+
+async function setConfigOptionWithFallback(sid, id, nextVal) {
+  try {
+    return await rpcCall('session/set_config_option', { sessionId: sid, configId: id, value: nextVal });
+  } catch (err) {
+    const low = String((err && err.message) || '').toLowerCase();
+    if ((low.includes('method not found') || low.includes('not supported') || low.includes('-32601')) && (id === 'mode' || id === 'model')) {
+      return id === 'mode'
+        ? rpcCall('session/set_mode', { sessionId: sid, modeId: nextVal })
+        : rpcCall('session/set_model', { sessionId: sid, modelId: nextVal });
+    }
+    throw err;
+  }
+}
+
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }

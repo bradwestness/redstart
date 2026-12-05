@@ -1,17 +1,3 @@
-function isConfigOptionAvailable(opt) {
-  if (!opt || typeof opt !== 'object') return false;
-  if (!opt._meta || typeof opt._meta !== 'object') return true;
-  return !Object.values(opt._meta).some((v) => v && typeof v === 'object' && v.available === false);
-}
-
-function showTransientNotice(msg, ms = 3500) {
-  const pill = $('rs-activity-pill');
-  if (!pill || !msg) return;
-  pill.textContent = msg;
-  pill.hidden = false;
-  setTimeout(() => { if (!state.isGenerating) pill.hidden = true; }, ms);
-}
-
 async function fetchMergedAgentSessions(agentId) {
   const calls = [rpcCall('session/list', {}).catch(() => ({ sessions: [] }))];
   if (canonicalAgentBrand(agentId) === 'qwen' && state.cwd && state.cwd !== '.') {
@@ -32,7 +18,7 @@ async function fetchMergedAgentSessions(agentId) {
 function extractConfigOptions(res) {
   if (!res) return [];
   if (Array.isArray(res.configOptions) && res.configOptions.length) {
-    return res.configOptions.filter(isConfigOptionAvailable);
+    return res.configOptions.map(normalizeConfigOption).filter(Boolean);
   }
   const out = [];
   if (res.modes && Array.isArray(res.modes.availableModes) && res.modes.availableModes.length) {

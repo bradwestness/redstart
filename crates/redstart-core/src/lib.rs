@@ -12,8 +12,8 @@ use redstart_protocol::{
     build_list_sessions_request, build_list_sessions_request_for_cwd, build_permission_response,
     build_permission_response_with_answers, build_ping_request, build_prompt_request_full,
     build_resume_session_request, build_session_lifecycle_request, build_set_config_option_request,
-    format_rpc_error, parse_agent_capabilities, parse_agent_info, parse_context_usage,
-    parse_session_list, parse_stop_reason,
+    build_set_mode_request, build_set_model_request, format_rpc_error, parse_agent_capabilities,
+    parse_agent_info, parse_context_usage, parse_session_list, parse_stop_reason,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -262,6 +262,10 @@ pub enum RedstartEvent {
         session_id: String,
         title: String,
     },
+    CurrentModeUpdated {
+        session_id: String,
+        mode_id: String,
+    },
     TurnFinished {
         session_id: String,
         stop_reason: Option<String>,
@@ -345,6 +349,11 @@ fn random_initial_rpc_id() -> u64 {
     seed ^= seed >> 31;
     // Stay well below JS Number.MAX_SAFE_INTEGER (2^53 - 1) and never start at 0.
     (seed & 0x0000_FFFF_FFFF_FFFF).max(1)
+}
+
+fn is_method_not_found(reason: &str) -> bool {
+    let low = reason.to_ascii_lowercase();
+    low.contains("not supported") || low.contains("method not found") || low.contains("-32601")
 }
 
 fn is_loopback_ws_url(url: &str) -> bool {
@@ -903,6 +912,9 @@ impl RedstartClient {
     }
 
     /// Updates an ACP session config option (e.g., model, mode, or thinking effort).
+    ///
+    /// Automatically falls back to legacy `session/set_mode` or `session/set_model` when an
+    /// ACP agent (such as Gemini CLI) does not implement `session/set_config_option`.
     pub async fn set_config_option(
         &self,
         session_id: String,
@@ -910,12 +922,28 @@ impl RedstartClient {
         value: String,
     ) -> Result<(), RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (resp, ep) = self
+        let res = self
             .call_rpc(
                 id,
                 build_set_config_option_request(id, &session_id, &config_id, &value),
             )
-            .await?;
+            .await;
+        let (resp, ep) = match res {
+            Ok(pair) => pair,
+            Err(RedstartError::RequestFailed { reason })
+                if is_method_not_found(&reason)
+                    && matches!(config_id.as_str(), "mode" | "model") =>
+            {
+                let fb_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                let fb_req = if config_id == "mode" {
+                    build_set_mode_request(fb_id, &session_id, &value)
+                } else {
+                    build_set_model_request(fb_id, &session_id, &value)
+                };
+                self.call_rpc(fb_id, fb_req).await?
+            }
+            Err(err) => return Err(err),
+        };
         let opts = map_config_options(&resp);
         if !opts.is_empty() {
             self.emit(

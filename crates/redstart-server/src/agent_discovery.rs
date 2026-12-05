@@ -6,7 +6,7 @@ use crate::registry::AgentSpec;
 struct KnownAgent {
     id: &'static str,
     label: &'static str,
-    binary: &'static str,
+    binaries: &'static [&'static str],
     args: &'static [&'static str],
 }
 
@@ -14,43 +14,43 @@ const KNOWN_AGENTS: &[KnownAgent] = &[
     KnownAgent {
         id: "agy",
         label: "Antigravity",
-        binary: "agy",
+        binaries: &["agy"],
         args: &["acp"],
     },
     KnownAgent {
         id: "qwen",
         label: "Qwen Code",
-        binary: "qwen",
+        binaries: &["qwen"],
         args: &["--acp"],
     },
     KnownAgent {
         id: "claude",
         label: "Claude Code",
-        binary: "claude-code-acp",
+        binaries: &["claude-agent-acp", "claude-code-acp"],
         args: &[],
     },
     KnownAgent {
         id: "codex",
         label: "Codex",
-        binary: "codex-acp",
+        binaries: &["codex-acp"],
         args: &[],
     },
     KnownAgent {
         id: "gemini",
         label: "Gemini CLI",
-        binary: "gemini",
-        args: &["--experimental-acp"],
+        binaries: &["gemini"],
+        args: &["--acp"],
     },
     KnownAgent {
         id: "opencode",
         label: "OpenCode",
-        binary: "opencode",
+        binaries: &["opencode"],
         args: &["acp"],
     },
     KnownAgent {
         id: "goose",
         label: "Goose",
-        binary: "goose",
+        binaries: &["goose"],
         args: &["acp"],
     },
 ];
@@ -61,7 +61,11 @@ pub fn discover_local_agents(cwd: Option<&PathBuf>) -> Vec<AgentSpec> {
     let search_dirs = build_search_dirs();
     let mut found = Vec::new();
     for known in KNOWN_AGENTS {
-        if let Some(bin_path) = find_executable(known.binary, &search_dirs) {
+        if let Some(bin_path) = known
+            .binaries
+            .iter()
+            .find_map(|bin| find_executable(bin, &search_dirs))
+        {
             found.push(AgentSpec {
                 id: known.id.to_owned(),
                 label: known.label.to_owned(),

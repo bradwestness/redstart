@@ -1,5 +1,6 @@
 package cc.westness.redstart
 
+import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.RedstartClient
 import uniffi.redstart_core.SessionInfo
 
@@ -59,6 +60,33 @@ internal object AgentDialectHelpers {
             "Running ${effectiveTitle.take(24)}…"
         } else {
             "Working…"
+        }
+    }
+
+    fun applyConfigOptionValue(
+        options: List<ConfigOptionInfo>,
+        configId: String,
+        value: String,
+    ): List<ConfigOptionInfo> {
+        val clean = value.trim()
+        if (clean.isEmpty()) return options
+        return options.map { opt ->
+            val matches = opt.id == configId || (configId == "mode" && opt.category == "mode")
+            if (matches) opt.copy(currentValue = clean) else opt
+        }
+    }
+
+    fun applySessionTitleUpdate(
+        sessions: List<SessionInfo>,
+        sessionId: String,
+        title: String,
+        fallbackCwd: String,
+    ): List<SessionInfo> {
+        val updated = sessions.map { s -> if (s.id == sessionId) s.copy(title = title) else s }
+        return if (updated.any { it.id == sessionId }) {
+            updated
+        } else {
+            listOf(SessionInfo(id = sessionId, title = title, cwd = fallbackCwd)) + updated
         }
     }
 }
