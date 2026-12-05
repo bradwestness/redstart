@@ -43,8 +43,8 @@ use crate::web_auth::{
 };
 use crate::web_routes;
 use crate::workspace::{
-    collect_host_stats, git_file_diff, git_status_summary, list_host_directories,
-    list_workspace_files, read_workspace_file, read_workspace_raw_file,
+    git_file_diff, git_status_summary, list_host_directories, list_workspace_files,
+    read_workspace_file, read_workspace_raw_file,
 };
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -80,6 +80,7 @@ pub(crate) struct RouterState {
     pub(crate) scheduler: SchedulerHandle,
     pub(crate) prompt_queue: PromptQueueHandle,
     pub(crate) host_metrics: crate::host_metrics::HostMetricsHistory,
+    pub(crate) _maintenance: crate::db_maintenance::MaintenanceHandle,
 }
 
 impl RouterState {
@@ -124,7 +125,11 @@ struct UpsertScheduleRequest {
     enabled: Option<bool>,
 }
 
-fn init_router_state(state: AppState, db_override: Option<ServerDb>) -> RouterState {
+fn init_router_state(
+    state: AppState,
+    db_override: Option<ServerDb>,
+    uploads_dir: Option<PathBuf>,
+) -> RouterState {
     let (phone_action_tx, _) = broadcast::channel::<String>(256);
     let db = Arc::new(OnceCell::new_with(db_override));
     let queue_wake = Arc::new(tokio::sync::Notify::new());
@@ -143,6 +148,12 @@ fn init_router_state(state: AppState, db_override: Option<ServerDb>) -> RouterSt
         queue_wake,
     );
     let host_metrics = crate::host_metrics::HostMetricsHistory::spawn();
+    let maintenance = crate::db_maintenance::MaintenanceHandle::spawn(
+        db.clone(),
+        state.registry.clone(),
+        uploads_dir,
+        crate::db_maintenance::RetentionPolicy::from_env(),
+    );
     RouterState {
         app: state,
         phone_action_tx,
@@ -152,17 +163,22 @@ fn init_router_state(state: AppState, db_override: Option<ServerDb>) -> RouterSt
         scheduler,
         prompt_queue,
         host_metrics,
+        _maintenance: maintenance,
     }
 }
 
 /// Builds the Axum router serving WebSocket ACP upgrades, REST/MCP APIs, MASH Web UI, and `/pair`.
 pub fn build_router(state: AppState) -> Router {
-    build_router_inner(init_router_state(state, None))
+    build_router_inner(init_router_state(
+        state,
+        None,
+        Some(ServerDb::default_uploads_dir()),
+    ))
 }
 
 /// Builds the Axum router backed by an explicit `ServerDb` (e.g., in-memory DB for tests).
 pub fn build_router_with_db(state: AppState, db: ServerDb) -> Router {
-    build_router_inner(init_router_state(state, Some(db)))
+    build_router_inner(init_router_state(state, Some(db), None))
 }
 
 fn build_router_inner(router_state: RouterState) -> Router {
@@ -892,36 +908,6 @@ async fn workspace_download_handler(
     crate::workspace_download::handle_workspace_download(&cwd, path).await
 }
 
-pub(crate) fn query_prefers_dark_theme(query: &HashMap<String, String>) -> bool {
-    !query
-        .get("theme")
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("light"))
-}
-
-pub(crate) async fn collect_host_stats_with_charts(
-    state: &RouterState,
-    cwd: &std::path::Path,
-    dark: bool,
-) -> crate::workspace::HostStatsResponse {
-    let running_agents = state
-        .app
-        .registry
-        .list_agents()
-        .agents
-        .into_iter()
-        .filter(|a| a.running)
-        .map(|a| a.label)
-        .collect();
-    let mut host_stats = collect_host_stats(cwd, running_agents).await;
-    host_stats.cpu_usage_pct = state.host_metrics.latest_cpu_pct();
-    state.host_metrics.record_from_stats(&host_stats);
-    let samples = state.host_metrics.snapshot();
-    host_stats.sample_interval_secs = Some(crate::host_metrics::HOST_SAMPLE_INTERVAL_SECS);
-    host_stats.sample_count = Some(samples.len());
-    host_stats.charts = crate::host_charts_svg::render_host_charts(&host_stats, &samples, dark);
-    host_stats
-}
-
 async fn host_stats_handler(
     State(state): State<RouterState>,
     headers: HeaderMap,
@@ -931,8 +917,10 @@ async fn host_stats_handler(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
-    let dark = query_prefers_dark_theme(&query);
-    Json(collect_host_stats_with_charts(&state, &cwd, dark).await).into_response()
+    let dark = crate::web_host_partial::query_prefers_dark_theme(&query);
+    let window = crate::web_host_partial::query_metric_window(&query);
+    Json(crate::web_host_partial::collect_host_stats_with_charts(&state, &cwd, dark, window).await)
+        .into_response()
 }
 
 async fn health_handler(
@@ -1617,10 +1605,7 @@ async fn upload_file_handler(
         .unwrap_or("application/octet-stream")
         .to_owned();
 
-    let base_dir = ServerDb::default_path()
-        .parent()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
-        .join("uploads");
+    let base_dir = ServerDb::default_uploads_dir();
     if let Err(err) = tokio::fs::create_dir_all(&base_dir).await {
         warn!(error = %err, dir = %base_dir.display(), "Failed creating uploads directory");
         return (

@@ -365,6 +365,15 @@ impl AgentHandle {
         self.active_turns.has_active_turn(session_id)
     }
 
+    /// Returns whether `session_id` has any live in-flight activity (active turn, active
+    /// `session/load`, or open background tool) that must be protected from pruning/compaction.
+    #[must_use]
+    pub fn is_session_live(&self, session_id: &str) -> bool {
+        self.active_turns.has_active_turn(session_id)
+            || self.active_turns.has_active_load(session_id)
+            || self.interactive.has_open_background_tool(session_id)
+    }
+
     /// Short-circuits `session/load` requests for sessions with an active turn or open
     /// background tool (`run_workflow`, `invoke_subagent`, `schedule`).
     #[must_use]

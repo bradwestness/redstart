@@ -2,6 +2,7 @@ use serde::Serialize;
 
 use crate::host_chart_plot::{ChartPalette, LegendItem, PlotSeries, render_svg_frame};
 use crate::host_metrics::HostMetricSample;
+use crate::host_metrics_rollup::MetricWindow;
 use crate::render_svg::usize_to_f64;
 use crate::workspace::{GpuStats, HostStatsResponse};
 
@@ -14,20 +15,32 @@ pub struct HostChartSvg {
     pub svg: String,
 }
 
-/// Builds theme-aware time-series SVG charts for CPU, memory, and every detected GPU.
+/// Builds theme-aware time-series SVG charts for the default 3-minute window.
 #[must_use]
 pub fn render_host_charts(
     stats: &HostStatsResponse,
     samples: &[HostMetricSample],
     dark: bool,
 ) -> Vec<HostChartSvg> {
+    render_host_charts_for_window(stats, samples, MetricWindow::M3, dark)
+}
+
+/// Builds theme-aware time-series SVG charts for CPU, memory, and every detected GPU for `window`.
+#[must_use]
+pub fn render_host_charts_for_window(
+    stats: &HostStatsResponse,
+    samples: &[HostMetricSample],
+    window: MetricWindow,
+    dark: bool,
+) -> Vec<HostChartSvg> {
     let palette = ChartPalette::for_theme(dark);
+    let bucket_secs = window.bucket_secs();
     let mut charts = Vec::new();
 
-    if let Some(cpu_chart) = render_cpu_chart(stats, samples, palette) {
+    if let Some(cpu_chart) = render_cpu_chart(stats, samples, bucket_secs, palette) {
         charts.push(cpu_chart);
     }
-    if let Some(mem_chart) = render_memory_chart(stats, samples, palette) {
+    if let Some(mem_chart) = render_memory_chart(stats, samples, bucket_secs, palette) {
         charts.push(mem_chart);
     }
 
@@ -37,7 +50,7 @@ pub fn render_host_charts(
         stats.gpus.iter().collect()
     };
     for (idx, gpu) in gpus.iter().enumerate() {
-        if let Some(gpu_chart) = render_gpu_chart(idx, gpu, samples, palette) {
+        if let Some(gpu_chart) = render_gpu_chart(idx, gpu, samples, bucket_secs, palette) {
             charts.push(gpu_chart);
         }
     }
@@ -48,6 +61,7 @@ pub fn render_host_charts(
 fn render_cpu_chart(
     stats: &HostStatsResponse,
     samples: &[HostMetricSample],
+    bucket_secs: u64,
     palette: ChartPalette,
 ) -> Option<HostChartSvg> {
     let cpu_values: Vec<Option<f64>> = samples.iter().map(|s| s.cpu_pct).collect();
@@ -117,7 +131,7 @@ fn render_cpu_chart(
         });
     }
 
-    let svg = render_svg_frame(samples, &legend, &series, palette);
+    let svg = render_svg_frame(samples, bucket_secs, &legend, &series, palette);
     Some(HostChartSvg {
         id: "cpu".to_owned(),
         title: format!("CPU ({} cores)", stats.cpu_cores.max(1)),
@@ -130,6 +144,7 @@ fn render_cpu_chart(
 fn render_memory_chart(
     stats: &HostStatsResponse,
     samples: &[HostMetricSample],
+    bucket_secs: u64,
     palette: ChartPalette,
 ) -> Option<HostChartSvg> {
     let (used, total) = (stats.mem_used_mb?, stats.mem_total_mb?);
@@ -167,7 +182,7 @@ fn render_memory_chart(
 
     let used_gb = mb_to_gb(used);
     let total_gb = mb_to_gb(total);
-    let svg = render_svg_frame(samples, &legend, &series, palette);
+    let svg = render_svg_frame(samples, bucket_secs, &legend, &series, palette);
     Some(HostChartSvg {
         id: "memory".to_owned(),
         title: "Memory".to_owned(),
@@ -180,6 +195,7 @@ fn render_gpu_chart(
     idx: usize,
     gpu: &GpuStats,
     samples: &[HostMetricSample],
+    bucket_secs: u64,
     palette: ChartPalette,
 ) -> Option<HostChartSvg> {
     let has_vram = gpu.mem_used_mb.is_some() && gpu.mem_total_mb.is_some_and(|t| t > 0);
@@ -265,7 +281,7 @@ fn render_gpu_chart(
         });
     }
 
-    let svg = render_svg_frame(samples, &legend, &series, palette);
+    let svg = render_svg_frame(samples, bucket_secs, &legend, &series, palette);
     let subtitle = vram_header.unwrap_or_else(|| {
         if fallback_parts.is_empty() {
             "Active".to_owned()
@@ -318,6 +334,7 @@ mod tests {
             running_agents: vec!["Antigravity".to_owned()],
             sample_interval_secs: Some(3),
             sample_count: Some(12),
+            window: Some("3m".to_owned()),
             charts: vec![],
         }
     }
@@ -401,5 +418,8 @@ mod tests {
         assert_eq!(format_relative_span(60), "-1m");
         assert_eq!(format_relative_span(90), "-1m30s");
         assert_eq!(format_relative_span(180), "-3m");
+        assert_eq!(format_relative_span(3600), "-1h");
+        assert_eq!(format_relative_span(5400), "-1h30m");
+        assert_eq!(format_relative_span(86_400), "-24h");
     }
 }

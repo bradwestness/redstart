@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -25,9 +26,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,133 +44,54 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 private const val HOST_CHART_ASPECT_RATIO = 320f / 114f
-private const val DEFAULT_POLL_INTERVAL_MS = 3_000L
+private val hostChartRenderSemaphore = Semaphore(permits = 2)
 
-data class HostChartSvgUi(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val svg: String,
-)
-
-private fun JSONObject.optIntOrNull(key: String): Int? =
-    if (isNull(key)) null else optInt(key)
-
-private fun JSONObject.optLongOrNull(key: String): Long? =
-    if (isNull(key)) null else optLong(key)
-
-private fun JSONObject.optDoubleOrNull(key: String): Double? =
-    if (isNull(key)) null else optDouble(key).takeIf { it.isFinite() }
-
-private fun parseGpuStats(g: JSONObject): GpuStatsUi = GpuStatsUi(
-    name = g.optString("name", "GPU"),
-    tempC = g.optIntOrNull("temp_c"),
-    utilPct = g.optIntOrNull("util_pct"),
-    memUsedMb = g.optLongOrNull("mem_used_mb"),
-    memTotalMb = g.optLongOrNull("mem_total_mb"),
-)
-
-internal fun parseHostStatsResponse(json: JSONObject): HostStatsUi {
-    val loadArr = json.optJSONArray("load_avg")
-    val loads = buildList {
-        if (loadArr != null) {
-            for (i in 0 until loadArr.length()) add(loadArr.optDouble(i, 0.0))
-        }
-    }
-    val gpusArr = json.optJSONArray("gpus")
-    val gpus = buildList {
-        if (gpusArr != null) {
-            for (i in 0 until gpusArr.length()) {
-                gpusArr.optJSONObject(i)?.let { add(parseGpuStats(it)) }
-            }
-        }
-    }
-    val gpu = gpus.firstOrNull() ?: json.optJSONObject("gpu")?.let(::parseGpuStats)
-    val resolvedGpus = if (gpus.isNotEmpty()) gpus else listOfNotNull(gpu)
-    val agentsArr = json.optJSONArray("running_agents")
-    val runningAgents = buildList {
-        if (agentsArr != null) {
-            for (i in 0 until agentsArr.length()) {
-                agentsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-            }
-        }
-    }
-    return HostStatsUi(
-        hostname = json.optString("hostname", "workstation"),
-        os = json.optString("os", ""),
-        arch = json.optString("arch", ""),
-        uptimeSecs = json.optLongOrNull("uptime_secs"),
-        loadAvg = loads,
-        cpuCores = json.optInt("cpu_cores", 1),
-        cpuUsagePct = json.optDoubleOrNull("cpu_usage_pct"),
-        memUsedMb = json.optLongOrNull("mem_used_mb"),
-        memTotalMb = json.optLongOrNull("mem_total_mb"),
-        diskUsedGb = json.optDoubleOrNull("disk_used_gb"),
-        diskTotalGb = json.optDoubleOrNull("disk_total_gb"),
-        gpu = gpu,
-        gpus = resolvedGpus,
-        runningAgents = runningAgents,
-        sampleIntervalSecs = json.optIntOrNull("sample_interval_secs"),
-        charts = parseHostCharts(json),
-    )
-}
-
-internal fun parseHostCharts(json: JSONObject): List<HostChartSvgUi> {
-    val arr = json.optJSONArray("charts") ?: return emptyList()
-    return buildList {
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("id").trim()
-            val svg = obj.optString("svg")
-            if (id.isEmpty() || !isSafeHostSvg(svg)) continue
-            add(
-                HostChartSvgUi(
-                    id = id,
-                    title = obj.optString("title", id),
-                    subtitle = obj.optString("subtitle", ""),
-                    svg = svg,
-                ),
-            )
-        }
-    }
-}
+private fun HostStatsUi.forInitialTheme(isDark: Boolean): HostStatsUi =
+    if (isDark) this else copy(charts = emptyList())
 
 @Composable
 internal fun HostStatsTab(
     hostStats: HostStatsUi?,
     cwd: String = "",
-    onPollHostStats: ((isDark: Boolean) -> HostStatsUi?)? = null,
+    refreshTick: Int = 0,
+    onPollHostStats: ((isDark: Boolean, window: String) -> HostStatsUi?)? = null,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    var liveStats by remember { mutableStateOf(hostStats) }
+    var selectedWindow by rememberSaveable { mutableStateOf("3m") }
+    var liveStats by remember { mutableStateOf(hostStats?.forInitialTheme(isDark)) }
     val latestPoll by rememberUpdatedState(onPollHostStats)
 
-    LaunchedEffect(hostStats) {
-        if (hostStats != null && (liveStats == null || hostStats.charts.isNotEmpty())) {
-            liveStats = hostStats
+    LaunchedEffect(hostStats, isDark) {
+        if (hostStats != null && liveStats == null) {
+            liveStats = hostStats.forInitialTheme(isDark)
         }
     }
 
-    LaunchedEffect(cwd, isDark, onPollHostStats != null) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, cwd, isDark, selectedWindow, refreshTick, onPollHostStats != null) {
         val poll = latestPoll ?: return@LaunchedEffect
-        while (isActive) {
-            val fresh = withContext(Dispatchers.IO) { poll(isDark) }
-            if (fresh != null) {
-                liveStats = fresh
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                val fresh = withContext(Dispatchers.IO) { poll(isDark, selectedWindow) }
+                if (fresh != null) liveStats = fresh
+                val serverIntervalMs = fresh?.sampleIntervalSecs?.coerceIn(2, 60)?.times(1_000L)
+                delay(serverIntervalMs ?: defaultHostPollIntervalMs(selectedWindow))
             }
-            val intervalMs = ((fresh?.sampleIntervalSecs ?: 3).coerceIn(2, 30)) * 1_000L
-            delay(intervalMs.coerceAtLeast(DEFAULT_POLL_INTERVAL_MS))
         }
     }
 
-    val stats = liveStats ?: hostStats
+    val stats = liveStats ?: hostStats?.forInitialTheme(isDark)
     if (stats == null) {
         Text(
             text = "Loading workstation telemetry…",
@@ -178,6 +102,21 @@ internal fun HostStatsTab(
         return
     }
 
+    HostStatsContent(
+        stats = stats,
+        isDark = isDark,
+        selectedWindow = selectedWindow,
+        onSelectWindow = { selectedWindow = it },
+    )
+}
+
+@Composable
+private fun HostStatsContent(
+    stats: HostStatsUi,
+    isDark: Boolean,
+    selectedWindow: String,
+    onSelectWindow: (String) -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -187,8 +126,14 @@ internal fun HostStatsTab(
     ) {
         HostSummaryCard(stats, isDark = isDark)
         if (stats.charts.isNotEmpty()) {
+            HostWindowChipRow(
+                selectedWindow = selectedWindow,
+                onSelectWindow = onSelectWindow,
+            )
             stats.charts.forEach { chart ->
-                HostMetricChartCard(chart = chart)
+                key(chart.id) {
+                    HostMetricChartCard(chart = chart)
+                }
             }
         } else {
             HostMemoryCard(stats)
@@ -202,6 +147,31 @@ internal fun HostStatsTab(
                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HostWindowChipRow(
+    selectedWindow: String,
+    onSelectWindow: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HOST_METRIC_WINDOWS.forEach { win ->
+            FilterChip(
+                selected = selectedWindow == win,
+                onClick = { onSelectWindow(win) },
+                label = {
+                    Text(
+                        text = win,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    )
+                },
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -303,8 +273,10 @@ private fun HostMetricChartCard(chart: HostChartSvgUi) {
     var bitmap by remember(chart.id) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(chart.svg, density) {
-        val rendered = withContext(Dispatchers.Default) {
-            rasterizeHostSvg(chart.svg, scale = density.coerceIn(1.5f, 3f))?.asImageBitmap()
+        val rendered = hostChartRenderSemaphore.withPermit {
+            withContext(Dispatchers.Default) {
+                rasterizeHostSvg(chart.svg, scale = density.coerceIn(1.5f, 3f))?.asImageBitmap()
+            }
         }
         if (rendered != null) {
             bitmap = rendered

@@ -1,6 +1,48 @@
+use std::collections::HashMap;
+use std::path::Path;
+
 use maud::{Markup, PreEscaped, html};
 
-use crate::workspace::{GpuStats, HostStatsResponse};
+use crate::host_charts_svg::render_host_charts_for_window;
+use crate::host_metrics_rollup::MetricWindow;
+use crate::server::RouterState;
+use crate::workspace::{GpuStats, HostStatsResponse, collect_host_stats};
+
+pub(crate) fn query_prefers_dark_theme(query: &HashMap<String, String>) -> bool {
+    !query
+        .get("theme")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("light"))
+}
+
+pub(crate) fn query_metric_window(query: &HashMap<String, String>) -> MetricWindow {
+    MetricWindow::parse(query.get("window").map(String::as_str))
+}
+
+pub(crate) async fn collect_host_stats_with_charts(
+    state: &RouterState,
+    cwd: &Path,
+    dark: bool,
+    window: MetricWindow,
+) -> HostStatsResponse {
+    let running_agents = state
+        .app
+        .registry
+        .list_agents()
+        .agents
+        .into_iter()
+        .filter(|a| a.running)
+        .map(|a| a.label)
+        .collect();
+    let mut host_stats = collect_host_stats(cwd, running_agents).await;
+    host_stats.cpu_usage_pct = state.host_metrics.latest_cpu_pct();
+    state.host_metrics.record_from_stats(&host_stats);
+    let samples = state.host_metrics.snapshot_for_window(window);
+    host_stats.sample_interval_secs = Some(window.poll_interval_secs());
+    host_stats.sample_count = Some(samples.len());
+    host_stats.window = Some(window.as_str().to_owned());
+    host_stats.charts = render_host_charts_for_window(&host_stats, &samples, window, dark);
+    host_stats
+}
 
 fn mb_to_gb(mb: u64) -> f64 {
     let tenths = mb.saturating_mul(10) / 1024;
@@ -17,7 +59,10 @@ pub fn render_host_panel(h: &HostStatsResponse) -> Markup {
     } else {
         h.gpus.iter().collect()
     };
-    let interval_secs = h.sample_interval_secs.unwrap_or(3);
+    let active_window = MetricWindow::parse(h.window.as_deref());
+    let interval_secs = h
+        .sample_interval_secs
+        .unwrap_or_else(|| active_window.poll_interval_secs());
     let uptime_label = h.uptime_secs.map(|secs| {
         let hours = secs / 3600;
         let mins = (secs % 3600) / 60;
@@ -46,6 +91,17 @@ pub fn render_host_panel(h: &HostStatsResponse) -> Markup {
             }
         }
         @if !h.charts.is_empty() {
+            div class="rs-host-window-bar" role="group" aria-label="Host telemetry time range" {
+                @for w in MetricWindow::ALL {
+                    @let is_active = w == active_window;
+                    button type="button"
+                        class=(if is_active { "rs-chip active" } else { "rs-chip" })
+                        data-host-window=(w.as_str())
+                        aria-pressed=(if is_active { "true" } else { "false" }) {
+                        (w.as_str())
+                    }
+                }
+            }
             @for chart in &h.charts {
                 div class="rs-stat-card rs-host-chart-card" data-chart-id=(chart.id) {
                     div class="rs-host-card-hdr" {
@@ -159,6 +215,7 @@ mod tests {
             running_agents: vec!["agy".to_owned()],
             sample_interval_secs: None,
             sample_count: None,
+            window: None,
             charts: vec![],
         };
         let rendered = render_host_panel(&stats).into_string();
@@ -187,6 +244,7 @@ mod tests {
             running_agents: vec!["Antigravity".to_owned()],
             sample_interval_secs: Some(3),
             sample_count: Some(5),
+            window: Some("15m".to_owned()),
             charts: vec![],
         };
         let hist = HostMetricsHistory::new();
@@ -195,6 +253,8 @@ mod tests {
 
         let rendered = render_host_panel(&stats).into_string();
         assert!(rendered.contains("rs-host-live-badge"));
+        assert!(rendered.contains("rs-host-window-bar"));
+        assert!(rendered.contains(r#"data-host-window="15m" aria-pressed="true""#));
         assert!(rendered.contains("rs-host-chart-card"));
         assert!(rendered.contains(r#"data-chart-id="cpu""#));
         assert!(rendered.contains(r#"data-chart-id="memory""#));

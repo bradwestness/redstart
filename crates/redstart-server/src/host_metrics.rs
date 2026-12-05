@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
+use crate::host_metrics_rollup::{MetricWindow, MultiWindowRollups};
 use crate::workspace::{GpuStats, HostStatsResponse, read_gpu_stats};
 
 /// Sampling cadence for the live host telemetry ring buffer.
@@ -40,8 +41,74 @@ pub struct HostMetricSample {
     pub gpus: Vec<GpuMetricSample>,
 }
 
+struct MetricsStore {
+    raw: VecDeque<HostMetricSample>,
+    rollups: MultiWindowRollups,
+}
+
+impl MetricsStore {
+    fn new() -> Self {
+        Self {
+            raw: VecDeque::with_capacity(HOST_HISTORY_CAPACITY),
+            rollups: MultiWindowRollups::new(),
+        }
+    }
+
+    fn push(&mut self, sample: HostMetricSample) {
+        self.rollups.ingest(&sample);
+        if self.raw.len() >= HOST_HISTORY_CAPACITY {
+            self.raw.pop_front();
+        }
+        self.raw.push_back(sample);
+    }
+
+    /// Records a live sample, coalescing rapid updates within `MIN_PUSH_GAP_SECS` without
+    /// double-weighting rollups and trimming future-dated tail samples on backward clock steps.
+    fn record_sample(&mut self, sample: HostMetricSample) {
+        if let Some(last) = self.raw.back()
+            && sample.timestamp_secs.saturating_add(MIN_PUSH_GAP_SECS) <= last.timestamp_secs
+        {
+            while self
+                .raw
+                .back()
+                .is_some_and(|s| s.timestamp_secs > sample.timestamp_secs)
+            {
+                self.raw.pop_back();
+            }
+        }
+
+        if let Some(last) = self.raw.back_mut()
+            && sample.timestamp_secs < last.timestamp_secs.saturating_add(MIN_PUSH_GAP_SECS)
+        {
+            let prev = last.clone();
+            if sample.cpu_pct.is_some() {
+                last.cpu_pct = sample.cpu_pct;
+            }
+            if sample.load_1m.is_some() {
+                last.load_1m = sample.load_1m;
+            }
+            if sample.cpu_cores > 0 {
+                last.cpu_cores = sample.cpu_cores;
+            }
+            if sample.mem_pct.is_some() {
+                last.mem_pct = sample.mem_pct;
+                last.mem_used_mb = sample.mem_used_mb;
+                last.mem_total_mb = sample.mem_total_mb;
+            }
+            if !sample.gpus.is_empty() {
+                last.gpus = sample.gpus;
+            }
+            let updated = last.clone();
+            self.rollups.backfill_missing(&prev, &updated);
+            return;
+        }
+
+        self.push(sample);
+    }
+}
+
 struct HostMetricsInner {
-    samples: Mutex<VecDeque<HostMetricSample>>,
+    store: Mutex<MetricsStore>,
     last_viewer_secs: AtomicU64,
     has_gpu_hint: AtomicBool,
     gpu_probed: AtomicBool,
@@ -65,7 +132,7 @@ impl HostMetricsHistory {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(HostMetricsInner {
-                samples: Mutex::new(VecDeque::with_capacity(HOST_HISTORY_CAPACITY)),
+                store: Mutex::new(MetricsStore::new()),
                 last_viewer_secs: AtomicU64::new(0),
                 has_gpu_hint: AtomicBool::new(false),
                 gpu_probed: AtomicBool::new(false),
@@ -94,21 +161,19 @@ impl HostMetricsHistory {
             .store(now_unix_secs(), Ordering::Relaxed);
     }
 
-    /// Pushes a sample into the bounded ring buffer.
+    /// Pushes a sample into the bounded ring buffer and updates all coarser rollup tiers.
     pub fn push_sample(&self, sample: HostMetricSample) {
-        if let Ok(mut guard) = self.inner.samples.lock() {
+        if let Ok(mut guard) = self.inner.store.lock() {
             if !sample.gpus.is_empty() {
                 self.inner.has_gpu_hint.store(true, Ordering::Relaxed);
             }
-            if guard.len() >= HOST_HISTORY_CAPACITY {
-                guard.pop_front();
-            }
-            guard.push_back(sample);
+            guard.push(sample);
         }
     }
 
-    /// Synchronizes an on-demand [`HostStatsResponse`] into the ring buffer so charts always match
-    /// the latest headline numbers even before the first background tick completes.
+    /// Synchronizes an on-demand [`HostStatsResponse`] into the ring buffer so charts have an
+    /// immediate initial sample before the first background tick completes, while letting the
+    /// background sampler remain the authoritative 3-second cadence driver once running.
     pub fn record_from_stats(&self, stats: &HostStatsResponse) {
         self.mark_viewed();
         let now = now_unix_secs();
@@ -119,32 +184,33 @@ impl HostMetricsHistory {
         let mem_pct = compute_ratio_pct(stats.mem_used_mb, stats.mem_total_mb);
         let load_1m = stats.load_avg.map(|l| l[0]);
 
-        if let Ok(mut guard) = self.inner.samples.lock() {
-            let prev_cpu = guard.back().and_then(|s| s.cpu_pct);
-            let cpu_pct = stats.cpu_usage_pct.or(prev_cpu);
-            if let Some(last) = guard.back_mut()
-                && now.saturating_sub(last.timestamp_secs) < MIN_PUSH_GAP_SECS
+        if let Ok(mut guard) = self.inner.store.lock() {
+            let stale_gap = HOST_SAMPLE_INTERVAL_SECS.saturating_mul(2);
+            if let Some(last) = guard.raw.back_mut()
+                && now < last.timestamp_secs.saturating_add(stale_gap)
             {
-                if cpu_pct.is_some() {
-                    last.cpu_pct = cpu_pct;
+                let prev = last.clone();
+                if last.cpu_pct.is_none() && stats.cpu_usage_pct.is_some() {
+                    last.cpu_pct = stats.cpu_usage_pct;
                 }
-                if load_1m.is_some() {
+                if last.load_1m.is_none() && load_1m.is_some() {
                     last.load_1m = load_1m;
                 }
-                if mem_pct.is_some() {
+                if last.mem_pct.is_none() && mem_pct.is_some() {
                     last.mem_pct = mem_pct;
                     last.mem_used_mb = stats.mem_used_mb;
                     last.mem_total_mb = stats.mem_total_mb;
                 }
-                if !gpus.is_empty() {
+                if last.gpus.is_empty() && !gpus.is_empty() {
                     last.gpus = gpus;
                 }
+                let updated = last.clone();
+                guard.rollups.backfill_missing(&prev, &updated);
                 return;
             }
-            if guard.len() >= HOST_HISTORY_CAPACITY {
-                guard.pop_front();
-            }
-            guard.push_back(HostMetricSample {
+            let prev_cpu = guard.raw.back().and_then(|s| s.cpu_pct);
+            let cpu_pct = stats.cpu_usage_pct.or(prev_cpu);
+            guard.record_sample(HostMetricSample {
                 timestamp_secs: now,
                 cpu_pct,
                 load_1m,
@@ -161,19 +227,26 @@ impl HostMetricsHistory {
     #[must_use]
     pub fn latest_cpu_pct(&self) -> Option<f64> {
         self.inner
-            .samples
+            .store
             .lock()
             .ok()
-            .and_then(|g| g.back().and_then(|s| s.cpu_pct))
+            .and_then(|g| g.raw.back().and_then(|s| s.cpu_pct))
     }
 
-    /// Returns a cloned snapshot of all retained samples ordered oldest-to-newest.
+    /// Returns a cloned snapshot of retained samples for the default 3-minute window.
     #[must_use]
     pub fn snapshot(&self) -> Vec<HostMetricSample> {
-        self.inner
-            .samples
-            .lock()
-            .map_or_default(|g| g.iter().cloned().collect())
+        self.snapshot_for_window(MetricWindow::M3)
+    }
+
+    /// Returns a cloned snapshot of retained samples ordered oldest-to-newest for `window`.
+    #[must_use]
+    pub fn snapshot_for_window(&self, window: MetricWindow) -> Vec<HostMetricSample> {
+        self.inner.store.lock().map_or_default(|g| {
+            g.rollups
+                .snapshot(window)
+                .unwrap_or_else(|| g.raw.iter().cloned().collect())
+        })
     }
 }
 
@@ -278,8 +351,9 @@ async fn run_sampler_loop(weak: Weak<HostMetricsInner>) {
             continue;
         };
 
-        let now = now_unix_secs();
-        let viewer_active = now.saturating_sub(inner.last_viewer_secs.load(Ordering::Relaxed))
+        let probe_now = now_unix_secs();
+        let viewer_active = probe_now
+            .saturating_sub(inner.last_viewer_secs.load(Ordering::Relaxed))
             <= ACTIVE_VIEWER_LEASE_SECS;
         let first_probe = !inner.gpu_probed.swap(true, Ordering::Relaxed);
         let should_poll_gpu = first_probe
@@ -295,9 +369,10 @@ async fn run_sampler_loop(weak: Weak<HostMetricsInner>) {
             last_gpus = polled.iter().map(gpu_sample_from_stats).collect();
         }
 
+        let sample_now = now_unix_secs();
         let mem_pct = compute_ratio_pct(mem_used_mb, mem_total_mb);
         let sample = HostMetricSample {
-            timestamp_secs: now,
+            timestamp_secs: sample_now,
             cpu_pct,
             load_1m,
             cpu_cores,
@@ -307,90 +382,13 @@ async fn run_sampler_loop(weak: Weak<HostMetricsInner>) {
             gpus: last_gpus.clone(),
         };
 
-        if let Ok(mut guard) = inner.samples.lock() {
-            if let Some(last) = guard.back_mut()
-                && now.saturating_sub(last.timestamp_secs) < MIN_PUSH_GAP_SECS
-            {
-                // Keep freshly merged sample up to date with accurate CPU delta.
-                if sample.cpu_pct.is_some() {
-                    last.cpu_pct = sample.cpu_pct;
-                }
-            } else {
-                if guard.len() >= HOST_HISTORY_CAPACITY {
-                    guard.pop_front();
-                }
-                guard.push_back(sample);
-            }
+        if let Ok(mut guard) = inner.store.lock() {
+            guard.record_sample(sample);
         }
         tick_count = tick_count.wrapping_add(1);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_at(ts: u64, cpu: f64, mem: f64) -> HostMetricSample {
-        HostMetricSample {
-            timestamp_secs: ts,
-            cpu_pct: Some(cpu),
-            load_1m: Some(1.2),
-            cpu_cores: 8,
-            mem_pct: Some(mem),
-            mem_used_mb: Some(8192),
-            mem_total_mb: Some(16384),
-            gpus: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn ring_buffer_caps_at_capacity_and_preserves_order() {
-        let hist = HostMetricsHistory::new();
-        for i in 0..80u64 {
-            #[allow(clippy::cast_precision_loss)]
-            hist.push_sample(sample_at(1000 + i * 3, (i % 100) as f64, 50.0));
-        }
-        let snap = hist.snapshot();
-        assert_eq!(snap.len(), HOST_HISTORY_CAPACITY);
-        assert_eq!(snap.first().map(|s| s.timestamp_secs), Some(1000 + 20 * 3));
-        assert_eq!(snap.last().map(|s| s.timestamp_secs), Some(1000 + 79 * 3));
-    }
-
-    #[test]
-    fn record_from_stats_populates_initial_sample_and_latest_cpu() {
-        let hist = HostMetricsHistory::new();
-        let stats = HostStatsResponse {
-            hostname: "lab".to_owned(),
-            os: "linux".to_owned(),
-            arch: "x86_64".to_owned(),
-            uptime_secs: Some(3600),
-            load_avg: Some([1.5, 1.2, 0.9]),
-            cpu_cores: 16,
-            cpu_usage_pct: Some(37.5),
-            mem_used_mb: Some(16_384),
-            mem_total_mb: Some(65_536),
-            disk_used_gb: Some(120.0),
-            disk_total_gb: Some(1000.0),
-            gpu: None,
-            gpus: vec![GpuStats {
-                name: "RTX 4090".to_owned(),
-                temp_c: Some(54),
-                util_pct: Some(42),
-                mem_used_mb: Some(12_288),
-                mem_total_mb: Some(24_576),
-            }],
-            running_agents: vec![],
-            sample_interval_secs: None,
-            sample_count: None,
-            charts: vec![],
-        };
-        hist.record_from_stats(&stats);
-        assert_eq!(hist.latest_cpu_pct(), Some(37.5));
-        let snap = hist.snapshot();
-        assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].mem_pct, Some(25.0));
-        assert_eq!(snap[0].gpus.len(), 1);
-        assert_eq!(snap[0].gpus[0].vram_pct, Some(50.0));
-        assert_eq!(snap[0].gpus[0].util_pct, Some(42.0));
-    }
-}
+#[path = "host_metrics_tests.rs"]
+mod tests;

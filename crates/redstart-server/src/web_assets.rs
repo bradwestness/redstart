@@ -22,6 +22,7 @@ const JS_MODULES: &[(&str, &str)] = &[
     ("sessions", include_str!("../assets/js/sessions.js")),
     ("history", include_str!("../assets/js/history.js")),
     ("viewer", include_str!("../assets/js/viewer.js")),
+    ("host_stats", include_str!("../assets/js/host_stats.js")),
     ("inspector", include_str!("../assets/js/inspector.js")),
     ("schedules", include_str!("../assets/js/schedules.js")),
     ("mentions", include_str!("../assets/js/mentions.js")),

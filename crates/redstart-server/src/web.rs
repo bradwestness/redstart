@@ -201,7 +201,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             div class="rs-inspector-panel" id="rs-inspector-panel-history" data-panel="history" hidden {
                                 div class="rs-muted" { "Loading git history…" }
                             }
-                            div class="rs-inspector-panel" id="rs-inspector-panel-host" data-panel="host" hidden {
+                            div class="rs-inspector-panel" id="rs-inspector-panel-host" data-panel="host" hx-sync="this:replace" hidden {
                                 div class="rs-muted" { "Loading host stats…" }
                             }
                         }

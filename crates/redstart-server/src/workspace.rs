@@ -104,6 +104,8 @@ pub struct HostStatsResponse {
     pub sample_interval_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sample_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub charts: Vec<crate::host_charts_svg::HostChartSvg>,
 }
@@ -483,6 +485,7 @@ pub async fn collect_host_stats(cwd: &Path, running_agents: Vec<String>) -> Host
         running_agents,
         sample_interval_secs: None,
         sample_count: None,
+        window: None,
         charts: Vec::new(),
     }
 }

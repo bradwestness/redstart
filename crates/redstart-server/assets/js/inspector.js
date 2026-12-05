@@ -1,52 +1,6 @@
 const RAIL_COLORS = ['#f05a28', '#38bdf8', '#4ade80', '#c084fc', '#fbbf24', '#f472b6', '#2dd4bf', '#a3e635'];
 
 let inspectorDelegated = false;
-let hostPollTimer = null;
-let hostPollInFlight = false;
-let hostPollFallbackTimer = null;
-
-function currentHostTheme() {
-  return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-}
-
-function isHostPanelVisible() {
-  if (document.hidden || state.inspectorTab !== 'host') return false;
-  if (!shell) return false;
-  return window.innerWidth <= 1024
-    ? shell.classList.contains('show-mobile-inspector')
-    : !shell.classList.contains('hide-inspector');
-}
-
-function syncHostLivePolling() {
-  if (isHostPanelVisible()) {
-    if (!hostPollTimer) {
-      hostPollTimer = setInterval(() => {
-        if (!isHostPanelVisible()) {
-          syncHostLivePolling();
-          return;
-        }
-        if (!hostPollInFlight) loadHtmxPanel('host');
-      }, 3000);
-    }
-  } else if (hostPollTimer) {
-    clearInterval(hostPollTimer);
-    hostPollTimer = null;
-  }
-}
-
-function refreshHostPanelForTheme() {
-  state.inspectorPanelSigs.host = '';
-  if (isHostPanelVisible() && !hostPollInFlight) {
-    loadHtmxPanel('host');
-  }
-}
-
-document.addEventListener('visibilitychange', () => {
-  syncHostLivePolling();
-  if (isHostPanelVisible() && !hostPollInFlight) {
-    loadHtmxPanel('host');
-  }
-});
 
 function ensureInspectorPanels() {
   const body = $('rs-inspector-body');
@@ -62,14 +16,20 @@ function ensureInspectorPanels() {
       p.id = `rs-inspector-panel-${tab}`;
       p.className = 'rs-inspector-panel';
       p.dataset.panel = tab;
-      p.hidden = tab !== state.inspectorTab;
       body.appendChild(p);
     }
+    if (tab === 'host') p.setAttribute('hx-sync', 'this:replace');
+    p.hidden = tab !== state.inspectorTab;
     panels[tab] = p;
   }
   if (!inspectorDelegated) {
     inspectorDelegated = true;
     body.addEventListener('click', (ev) => {
+      const winBtn = ev.target.closest('button[data-host-window]');
+      if (winBtn) {
+        selectHostWindow(winBtn.dataset.hostWindow);
+        return;
+      }
       const clearBtn = ev.target.closest('[data-clear-history-path]');
       if (clearBtn) {
         state.historyPath = null;
@@ -89,20 +49,8 @@ function ensureInspectorPanels() {
       if (ev.detail && ev.detail.target && ev.detail.target.id === 'rs-inspector-panel-changes') {
         syncGitStatusFromChangesDom(ev.detail.target);
       }
-      if (ev.detail && ev.detail.target && ev.detail.target.id === 'rs-inspector-panel-host') {
-        hostPollInFlight = false;
-        clearTimeout(hostPollFallbackTimer);
-      }
     });
-    const clearHostInFlight = (ev) => {
-      if (ev.detail && ev.detail.target && ev.detail.target.id === 'rs-inspector-panel-host') {
-        hostPollInFlight = false;
-        clearTimeout(hostPollFallbackTimer);
-      }
-    };
-    body.addEventListener('htmx:afterRequest', clearHostInFlight);
-    body.addEventListener('htmx:sendError', clearHostInFlight);
-    body.addEventListener('htmx:responseError', clearHostInFlight);
+    bindHostPanelEvents(body);
   }
   return panels;
 }
@@ -130,10 +78,14 @@ function filesPanelSignature() {
   return `files:${state.cwd}:${state.wsFiles.length}:${state.wsFiles[0] || ''}:${state.wsFiles[state.wsFiles.length - 1] || ''}:${g && g.files ? g.files.map((f) => `${f.path}:${f.status}`).join('|') : ''}`;
 }
 
-function loadHtmxPanel(tab) {
+function loadHtmxPanel(tab, force = false) {
   const panels = ensureInspectorPanels();
   const panel = panels[tab];
   if (!panel || !window.htmx) return;
+  if (tab === 'host') {
+    requestHostPanel(panel, force);
+    return;
+  }
   const cwdParam = encodeURIComponent(state.cwd);
   let url = null;
   if (tab === 'changes') {
@@ -141,17 +93,11 @@ function loadHtmxPanel(tab) {
   } else if (tab === 'history') {
     const pathParam = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
     url = `${basePrefix}/partials/git-history?cwd=${cwdParam}${pathParam}`;
-  } else if (tab === 'host') {
-    const theme = currentHostTheme();
-    url = `${basePrefix}/partials/host?cwd=${cwdParam}&theme=${encodeURIComponent(theme)}`;
-    hostPollInFlight = true;
-    clearTimeout(hostPollFallbackTimer);
-    hostPollFallbackTimer = setTimeout(() => { hostPollInFlight = false; }, 10000);
   }
   if (!url) return;
-  const hostSigExtra = tab === 'host' ? currentHostTheme() : '';
-  state.inspectorPanelSigs[tab] = `${tab}:${state.cwd}:${tab === 'history' ? (state.historyPath || '') : hostSigExtra}`;
-  window.htmx.ajax('GET', url, { target: `#rs-inspector-panel-${tab}`, swap: 'innerHTML' });
+  state.inspectorPanelSigs[tab] = `${tab}:${state.cwd}:${tab === 'history' ? (state.historyPath || '') : ''}`;
+  const req = window.htmx.ajax('GET', url, { source: panel, target: panel, swap: 'innerHTML' });
+  if (req && typeof req.catch === 'function') req.catch(() => {});
 }
 
 function loadHistory(pathFilter) {
@@ -185,14 +131,14 @@ function switchInspectorTab(nextTab) {
       renderFilesPanel(panels.files);
     }
   } else if (nextTab === 'host') {
-    if (!hostPollInFlight) loadHtmxPanel('host');
+    loadHtmxPanel('host', true);
   } else {
     const expectedSig = `${nextTab}:${state.cwd}:${nextTab === 'history' ? (state.historyPath || '') : ''}`;
     if (state.inspectorPanelSigs[nextTab] !== expectedSig) {
       loadHtmxPanel(nextTab);
     }
   }
-  syncHostLivePolling();
+  syncHostLivePolling(nextTab === 'host');
   if (bodyEl) bodyEl.scrollTop = state.inspectorScroll[nextTab] || 0;
 }
 
@@ -224,7 +170,7 @@ async function refreshInspector() {
   // Always refresh git-changes via HTMX so #rs-branch-pill stays synced out-of-band.
   loadHtmxPanel('changes');
   if (state.inspectorTab === 'history' || state.inspectorTab === 'host') {
-    loadHtmxPanel(state.inspectorTab);
+    loadHtmxPanel(state.inspectorTab, true);
   } else {
     // Mark inactive HTMX tabs stale so switching to them fetches fresh server markup.
     state.inspectorPanelSigs.history = '';

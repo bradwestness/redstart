@@ -13,14 +13,14 @@ use crate::db::UpsertScheduledTask;
 use crate::git_graph::git_history_graph;
 use crate::mcp::{broadcast_client_refresh, generate_schedule_id};
 use crate::scheduler::compute_next_run;
-use crate::server::{
-    RouterState, collect_host_stats_with_charts, constant_time_eq, is_authorized,
-    query_prefers_dark_theme, resolve_query_cwd,
-};
+use crate::server::{RouterState, constant_time_eq, is_authorized, resolve_query_cwd};
 use crate::web_assets;
 use crate::web_auth::{
     apply_security_headers, build_clear_cookie, build_session_cookie, is_login_rate_limited,
     record_failed_login, render_unlock_page, revoke_all_sessions,
+};
+use crate::web_host_partial::{
+    collect_host_stats_with_charts, query_metric_window, query_prefers_dark_theme,
 };
 use crate::web_partials::{
     render_dirs_partial, render_git_changes_panel, render_git_history_panel, render_host_panel,
@@ -245,7 +245,8 @@ async fn partial_host_handler(
     }
     let cwd = resolve_query_cwd(&query);
     let dark = query_prefers_dark_theme(&query);
-    let host_stats = collect_host_stats_with_charts(&state, &cwd, dark).await;
+    let window = query_metric_window(&query);
+    let host_stats = collect_host_stats_with_charts(&state, &cwd, dark, window).await;
     render_host_panel(&host_stats).into_response()
 }
 

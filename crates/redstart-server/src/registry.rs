@@ -376,6 +376,17 @@ impl AgentRegistry {
             .any(|handle| handle.has_active_load(session_id))
     }
 
+    /// Returns whether any spawned agent process currently has live activity (an active turn,
+    /// active `session/load`, or open background tool) on `session_id`.
+    #[must_use]
+    pub fn is_session_live(&self, session_id: &str) -> bool {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|handle| handle.is_session_live(session_id))
+    }
+
     /// Shuts down all spawned agent processes.
     pub fn shutdown_all(&self) {
         let guard = self

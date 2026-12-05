@@ -58,6 +58,9 @@ impl ServerDb {
             .await
             .with_context(|| format!("failed opening sqlite db at {}", path.display()))?;
         let db = Self { pool };
+        let _ = sqlx::query("PRAGMA auto_vacuum = INCREMENTAL")
+            .execute(&db.pool)
+            .await;
         db.migrate().await?;
         Ok(db)
     }
@@ -70,6 +73,9 @@ impl ServerDb {
             .connect_with(opts)
             .await?;
         let db = Self { pool };
+        let _ = sqlx::query("PRAGMA auto_vacuum = INCREMENTAL")
+            .execute(&db.pool)
+            .await;
         db.migrate().await?;
         Ok(db)
     }
@@ -93,6 +99,15 @@ impl ServerDb {
                 .join("redstart.db");
         }
         PathBuf::from("redstart.db")
+    }
+
+    /// Returns the default uploads directory sibling to [`Self::default_path`].
+    #[must_use]
+    pub fn default_uploads_dir() -> PathBuf {
+        Self::default_path()
+            .parent()
+            .map_or_else(|| PathBuf::from("."), PathBuf::from)
+            .join("uploads")
     }
 
     /// Exposes the underlying `SQLite` connection pool for companion storage modules.

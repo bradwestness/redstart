@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use crate::host_metrics::{HOST_SAMPLE_INTERVAL_SECS, HostMetricSample};
+use crate::host_metrics::HostMetricSample;
 use crate::render_svg::{usize_to_f64, xml_escape};
 
 const CHART_W: f64 = 320.0;
@@ -87,6 +87,7 @@ pub(crate) struct PlotSeries<'a> {
 /// Renders a complete, self-contained `<svg>` time-series plot canvas.
 pub(crate) fn render_svg_frame(
     samples: &[HostMetricSample],
+    bucket_secs: u64,
     legend: &[LegendItem<'_>],
     series: &[PlotSeries<'_>],
     palette: ChartPalette,
@@ -109,7 +110,7 @@ pub(crate) fn render_svg_frame(
     );
 
     write_legend(&mut svg, legend, palette.legend_text);
-    write_grid_and_axes(&mut svg, samples, palette);
+    write_grid_and_axes(&mut svg, samples, bucket_secs, palette);
 
     let slot_count = samples.len().max(MIN_DISPLAY_SLOTS);
     for s in series {
@@ -182,7 +183,12 @@ fn write_legend(svg: &mut String, legend: &[LegendItem<'_>], text_color: &str) {
     }
 }
 
-fn write_grid_and_axes(svg: &mut String, samples: &[HostMetricSample], palette: ChartPalette) {
+fn write_grid_and_axes(
+    svg: &mut String,
+    samples: &[HostMetricSample],
+    bucket_secs: u64,
+    palette: ChartPalette,
+) {
     let ticks: [(f64, &str, bool); 3] = [
         (PLOT_TOP, "100%", true),
         (f64::midpoint(PLOT_TOP, PLOT_BOTTOM), "50%", true),
@@ -210,7 +216,7 @@ fn write_grid_and_axes(svg: &mut String, samples: &[HostMetricSample], palette: 
         );
     }
 
-    let window_secs = compute_window_secs(samples);
+    let window_secs = compute_window_secs(samples, bucket_secs);
     let left_label = format_relative_span(window_secs);
     let mid_label = format_relative_span(window_secs / 2);
     let axis_y = CHART_H - 7.5;
@@ -348,28 +354,39 @@ fn write_endpoint_dot(svg: &mut String, x: f64, y: f64, color: &str, primary: bo
     }
 }
 
-fn compute_window_secs(samples: &[HostMetricSample]) -> u64 {
+fn compute_window_secs(samples: &[HostMetricSample], bucket_secs: u64) -> u64 {
+    let step = bucket_secs.max(1);
     let slot_count = samples.len().max(MIN_DISPLAY_SLOTS);
     let fallback = u64::try_from(slot_count.saturating_sub(1))
         .unwrap_or(1)
-        .saturating_mul(HOST_SAMPLE_INTERVAL_SECS);
+        .saturating_mul(step);
     if samples.len() >= MIN_DISPLAY_SLOTS
         && let (Some(first), Some(last)) = (samples.first(), samples.last())
     {
         let span = last.timestamp_secs.saturating_sub(first.timestamp_secs);
-        if span >= HOST_SAMPLE_INTERVAL_SECS {
+        if span >= step {
             return span;
         }
     }
-    fallback.max(HOST_SAMPLE_INTERVAL_SECS)
+    fallback.max(step)
 }
 
 pub(crate) fn format_relative_span(secs: u64) -> String {
     if secs < 60 {
         format!("-{secs}s")
-    } else if secs.is_multiple_of(60) {
-        format!("-{}m", secs / 60)
+    } else if secs < 3600 {
+        if secs.is_multiple_of(60) {
+            format!("-{}m", secs / 60)
+        } else {
+            format!("-{}m{}s", secs / 60, secs % 60)
+        }
     } else {
-        format!("-{}m{}s", secs / 60, secs % 60)
+        let hours = secs / 3600;
+        let rem_mins = (secs % 3600) / 60;
+        if rem_mins == 0 {
+            format!("-{hours}h")
+        } else {
+            format!("-{hours}h{rem_mins}m")
+        }
     }
 }

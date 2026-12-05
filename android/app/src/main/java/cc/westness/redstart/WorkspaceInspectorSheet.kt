@@ -114,11 +114,12 @@ fun WorkspaceInspectorBottomSheet(
     onClosePreview: () -> Unit,
     onAttachFile: (String) -> Unit,
     onDownloadFile: (String) -> Unit = {},
-    onPollHostStats: ((isDark: Boolean) -> HostStatsUi?)? = null,
+    onPollHostStats: ((isDark: Boolean, window: String) -> HostStatsUi?)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var hostRefreshTick by remember { mutableIntStateOf(0) }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -178,7 +179,12 @@ fun WorkspaceInspectorBottomSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = onRefresh) {
+                    IconButton(
+                        onClick = {
+                            hostRefreshTick += 1
+                            onRefresh()
+                        },
+                    ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh workspace")
                     }
                 }
@@ -254,6 +260,7 @@ fun WorkspaceInspectorBottomSheet(
                     else -> HostStatsTab(
                         hostStats = hostStats,
                         cwd = cwd,
+                        refreshTick = hostRefreshTick,
                         onPollHostStats = onPollHostStats,
                     )
                 }

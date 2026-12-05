@@ -46,6 +46,7 @@ data class HostStatsUi(
     val gpus: List<GpuStatsUi> = listOfNotNull(gpu),
     val runningAgents: List<String>,
     val sampleIntervalSecs: Int? = null,
+    val window: String = "3m",
     val charts: List<HostChartSvgUi> = emptyList(),
 )
 
@@ -595,9 +596,15 @@ object WorkspaceClient {
         return Result.failure(IllegalStateException(lastError))
     }
 
-    fun fetchHostStats(wsUrl: String, token: String?, cwd: String, isDark: Boolean = true): HostStatsUi? {
+    fun fetchHostStats(
+        wsUrl: String,
+        token: String?,
+        cwd: String,
+        isDark: Boolean = true,
+        window: String = "3m",
+    ): HostStatsUi? {
         val theme = if (isDark) "dark" else "light"
-        val qs = "cwd=${enc(cwd)}&theme=$theme"
+        val qs = "cwd=${enc(cwd)}&theme=$theme&window=${enc(window)}"
         val json = getJson(wsUrl, token, "/host/stats", qs) ?: return null
         return parseHostStatsResponse(json)
     }

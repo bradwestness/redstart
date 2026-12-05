@@ -170,15 +170,6 @@ internal object HostSvgClient {
     }
 }
 
-private val DISALLOWED_SVG_TOKENS = listOf("<!doctype", "<!entity", "<script", "<foreignobject", "<use")
-
-internal fun isSafeHostSvg(xml: String): Boolean {
-    val trimmed = xml.trimStart()
-    if (!trimmed.startsWith("<svg")) return false
-    val lower = trimmed.lowercase()
-    return DISALLOWED_SVG_TOKENS.none { lower.contains(it) }
-}
-
 private object HostSvgCache {
     private const val MAX_CACHE_KB = 12 * 1024
     private const val MAX_NEGATIVE_ENTRIES = 128
