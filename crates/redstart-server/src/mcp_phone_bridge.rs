@@ -3,18 +3,25 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::process::Command;
+use tokio::sync::Semaphore;
 use tracing::info;
 
 use crate::homelab::is_safe_service_name;
 use crate::homelab_telemetry::{collect_gpu_processes, collect_tailnet_peers};
 use crate::mcp::McpContext;
+use crate::workspace_cmd::run_command_stdout_bounded;
 use crate::workspace_download::{
-    MAX_DOWNLOAD_BYTES, resolve_contained_download_path, sanitize_download_filename,
+    MAX_DOWNLOAD_BYTES, open_regular_file_hardened, resolve_contained_download_path,
+    sanitize_download_filename,
 };
 
 const TAILDROP_TIMEOUT: Duration = Duration::from_secs(60);
+const TAILDROP_MAX_OUTPUT_BYTES: usize = 32 * 1024;
+const MAX_CONCURRENT_TAILDROPS: usize = 4;
 const MAX_SPEAK_CHARS: usize = 1000;
 const MAX_CLIPBOARD_CHARS: usize = 16 * 1024;
+
+static TAILDROP_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_TAILDROPS);
 
 /// Additional Homelab & Phone-Bridge MCP tool definitions merged into `tools/list`.
 #[must_use]
@@ -126,16 +133,13 @@ async fn handle_send_file_to_phone(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "missing required `path` argument".to_owned())?;
 
+    let canonical_file = resolve_contained_download_path(cwd, raw_path).await?;
     let canonical_cwd = tokio::fs::canonicalize(cwd)
         .await
         .map_err(|_| "invalid workspace directory".to_owned())?;
-    let canonical_file = resolve_contained_download_path(&canonical_cwd, raw_path).await?;
-    let meta = tokio::fs::metadata(&canonical_file)
+    let (_file, meta) = open_regular_file_hardened(&canonical_file)
         .await
-        .map_err(|_| "file not available in workspace".to_owned())?;
-    if !meta.is_file() {
-        return Err("path must refer to a regular file".to_owned());
-    }
+        .map_err(|_| "path must refer to a regular file".to_owned())?;
     let size_bytes = meta.len();
     if size_bytes > MAX_DOWNLOAD_BYTES {
         return Err(format!(
@@ -171,22 +175,19 @@ async fn handle_send_file_to_phone(
         if !is_safe_service_name(target) {
             return Err("invalid `taildrop_target` hostname or IP".to_owned());
         }
+        let _permit = TAILDROP_SEMAPHORE
+            .try_acquire()
+            .map_err(|_| "too many concurrent Taildrop transfers; retry shortly".to_owned())?;
         let dest = format!("{target}:");
         let mut cmd = Command::new("tailscale");
         cmd.arg("file")
             .arg("cp")
             .arg("--")
             .arg(&canonical_file)
-            .arg(&dest)
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(TAILDROP_TIMEOUT, cmd.output())
+            .arg(&dest);
+        run_command_stdout_bounded(cmd, TAILDROP_MAX_OUTPUT_BYTES, TAILDROP_TIMEOUT)
             .await
-            .map_err(|_| "tailscale file cp timed out".to_owned())?
-            .map_err(|e| format!("tailscale CLI unavailable: {e}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(format!("tailscale file cp failed: {stderr}"));
-        }
+            .map_err(|err| format!("tailscale file cp failed: {err}"))?;
         taildrop_note = format!(" Sent via Taildrop to `{target}`.");
     }
 
@@ -365,5 +366,54 @@ mod tests {
         assert!(err.contains("workspace"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn send_file_to_phone_accepts_contained_absolute_path_in_symlinked_workspace() {
+        let base = std::env::temp_dir().join(format!(
+            "redstart-mcp-symlink-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let real_repo = base.join("real/repo");
+        let link_repo = base.join("link-repo");
+        std::fs::create_dir_all(&real_repo).expect("mkdir");
+        std::fs::write(real_repo.join("app-debug.apk"), b"apk-bytes").expect("write");
+        std::os::unix::fs::symlink(&real_repo, &link_repo).expect("symlink");
+
+        let (tx, mut rx) = broadcast::channel(8);
+        let ctx = McpContext {
+            default_cwd: &link_repo,
+            running_agents: vec![],
+            phone_action_tx: &tx,
+            db: None,
+            scheduler: None,
+            registry: None,
+        };
+
+        let abs_via_symlink = link_repo
+            .join("app-debug.apk")
+            .to_string_lossy()
+            .into_owned();
+        let res = try_call_extra_tool(
+            "send_file_to_phone",
+            &json!({"path": abs_via_symlink}),
+            &link_repo,
+            &ctx,
+        )
+        .await
+        .expect("handled")
+        .expect("contained absolute path through symlinked cwd must succeed");
+        assert!(res.contains("app-debug.apk"));
+
+        let frame: Value = serde_json::from_str(&rx.recv().await.expect("rx")).expect("json");
+        assert_eq!(frame["params"]["action"], "receive_file");
+        assert_eq!(frame["params"]["path"], "app-debug.apk");
+        assert_eq!(frame["params"]["filename"], "app-debug.apk");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1,23 +1,20 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::db::{ServerDb, UpsertScheduledTask};
 use crate::homelab::{
     collect_homelab_services, list_active_previews, start_tailscale_preview, stop_tailscale_preview,
 };
+use crate::mcp_delegate::handle_delegate_prompt;
 use crate::registry::AgentRegistry;
-use crate::scheduler::{
-    SchedulerHandle, compute_next_run, prepare_agent_session, send_and_collect_prompt,
-};
+use crate::scheduler::{SchedulerHandle, compute_next_run};
 use crate::workspace::{collect_host_stats, git_file_diff, git_status_summary};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
-static DELEGATE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Shared runtime services available to MCP tool handlers.
 pub struct McpContext<'a> {
@@ -842,121 +839,6 @@ async fn handle_read_session_history(args: &Value, ctx: &McpContext<'_>) -> Resu
     .map_err(|e| e.to_string())
 }
 
-#[allow(clippy::too_many_lines)]
-async fn handle_delegate_prompt(
-    args: &Value,
-    cwd: &Path,
-    ctx: &McpContext<'_>,
-) -> Result<String, String> {
-    let registry = ctx
-        .registry
-        .ok_or_else(|| "agent registry unavailable for delegate_prompt".to_owned())?;
-    let prompt = args
-        .get("prompt")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "missing required `prompt` argument".to_owned())?
-        .to_owned();
-    let requested_agent = args
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let (agent_id, agent_handle) = if let Some(aid) = requested_agent {
-        let handle = registry.get_or_spawn(aid).ok_or_else(|| {
-            format!("unknown ACP agent `{aid}` (call `list_agents` to see available agents)")
-        })?;
-        (aid.to_owned(), handle)
-    } else {
-        let def_id = registry.list_agents().default;
-        (def_id, registry.default_agent())
-    };
-    let existing_sid = args
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let title = args
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| truncate_mcp_text(s, 120));
-    let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(true);
-    let timeout_secs = args
-        .get("timeout_secs")
-        .and_then(Value::as_u64)
-        .unwrap_or(180)
-        .clamp(10, 600);
-
-    let seq = DELEGATE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let prefix = format!("delegate-{seq}");
-    let cwd_str = cwd.to_string_lossy().into_owned();
-    let (session_id, mut rx) =
-        prepare_agent_session(&agent_handle, existing_sid, &cwd_str, &prefix).await?;
-
-    if let Some(db) = ctx.db
-        && (existing_sid.is_none() || title.is_some())
-    {
-        let _ = db
-            .upsert_meta(&session_id, None, None, title.as_deref(), Some(&cwd_str))
-            .await;
-    }
-    broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
-
-    if !wait {
-        let bg_sid = session_id.clone();
-        let bg_agent_id = agent_id.clone();
-        let bg_tx = ctx.phone_action_tx.clone();
-        tokio::spawn(async move {
-            match send_and_collect_prompt(
-                &agent_handle,
-                &mut rx,
-                &bg_sid,
-                &prompt,
-                &prefix,
-                Duration::from_secs(timeout_secs),
-            )
-            .await
-            {
-                Ok(_) => {
-                    broadcast_client_refresh(&bg_tx, "refresh_sessions");
-                }
-                Err(err) => {
-                    warn!(agent = %bg_agent_id, session_id = %bg_sid, error = %err, "Async delegated prompt failed");
-                }
-            }
-        });
-        return serde_json::to_string_pretty(&json!({
-            "status": "started",
-            "agent_id": agent_id,
-            "session_id": session_id,
-            "cwd": cwd_str
-        }))
-        .map_err(|e| e.to_string());
-    }
-
-    let reply = send_and_collect_prompt(
-        &agent_handle,
-        &mut rx,
-        &session_id,
-        &prompt,
-        &prefix,
-        Duration::from_secs(timeout_secs),
-    )
-    .await?;
-    broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
-    serde_json::to_string_pretty(&json!({
-        "status": "completed",
-        "agent_id": agent_id,
-        "session_id": session_id,
-        "cwd": cwd_str,
-        "reply": truncate_mcp_text(&reply, 16_000)
-    }))
-    .map_err(|e| e.to_string())
-}
-
 pub(crate) fn broadcast_client_refresh(phone_action_tx: &broadcast::Sender<String>, action: &str) {
     let frame = json!({
         "jsonrpc": "2.0",
@@ -1000,7 +882,7 @@ fn is_valid_http_url(url: &str) -> bool {
     !host.is_empty() && !host.starts_with('.')
 }
 
-fn truncate_mcp_text(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_mcp_text(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_owned()
     } else {

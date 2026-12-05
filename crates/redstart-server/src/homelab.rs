@@ -1,20 +1,18 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 use tokio::process::Command;
-use tracing::{info, warn};
+
+pub use crate::homelab_preview::{
+    ActivePreview, cleanup_all_tailscale_previews, list_active_previews, start_tailscale_preview,
+    stop_tailscale_preview, validate_preview_ports,
+};
+use crate::workspace_cmd::run_command_output_bounded;
 
 const MAX_LOG_BYTES: usize = 16 * 1024;
-const PREVIEW_PORT_MIN: u16 = 8445;
-const PREVIEW_PORT_MAX: u16 = 8999;
-
-static PREVIEW_GEN: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_PREVIEWS: LazyLock<Mutex<HashMap<u16, ActivePreview>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+const MAX_LIST_CMD_BYTES: usize = 1024 * 1024;
+const MAX_LOG_CMD_BYTES: usize = 64 * 1024;
 
 /// A single `systemd` service row reported by `homelab_services`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -48,25 +46,6 @@ pub struct HomelabServicesSnapshot {
     pub logs: Option<String>,
 }
 
-/// An active ephemeral Tailscale Serve preview managed by `expose_preview`.
-#[derive(Debug, Clone, Serialize)]
-pub struct ActivePreview {
-    pub https_port: u16,
-    pub local_port: u16,
-    pub url: String,
-    pub label: String,
-    pub started_at: u64,
-    pub expires_at: u64,
-    #[serde(skip_serializing)]
-    generation: u64,
-}
-
-fn unix_now_u64() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// Strictly validates a systemd unit or container name before passing it as a CLI argument.
 #[must_use]
 pub fn is_safe_service_name(name: &str) -> bool {
@@ -77,21 +56,6 @@ pub fn is_safe_service_name(name: &str) -> bool {
         && trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | ':' | '-'))
-}
-
-/// Validates local and preview HTTPS ports for `expose_preview`.
-pub fn validate_preview_ports(local_port: u16, https_port: Option<u16>) -> Result<(), String> {
-    if local_port < 1024 {
-        return Err("local_port must be an unprivileged port (1024..=65535)".to_owned());
-    }
-    if let Some(hp) = https_port
-        && !(PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX).contains(&hp)
-    {
-        return Err(format!(
-            "https_port must be in {PREVIEW_PORT_MIN}..={PREVIEW_PORT_MAX} (reserving 443 and 8444)"
-        ));
-    }
-    Ok(())
 }
 
 /// Parses `systemctl list-units --type=service --all --no-pager --no-legend --plain` stdout.
@@ -225,6 +189,7 @@ pub async fn collect_homelab_services(
             "--plain",
         ],
         Duration::from_secs(5),
+        MAX_LIST_CMD_BYTES,
     )
     .await
     {
@@ -243,6 +208,7 @@ pub async fn collect_homelab_services(
                 "--plain",
             ],
             Duration::from_secs(5),
+            MAX_LIST_CMD_BYTES,
         )
         .await
     {
@@ -255,6 +221,7 @@ pub async fn collect_homelab_services(
             runtime,
             &["ps", "-a", "--format", "json"],
             Duration::from_secs(5),
+            MAX_LIST_CMD_BYTES,
         )
         .await
         {
@@ -295,6 +262,7 @@ pub async fn collect_homelab_services(
                     &c.runtime,
                     &["logs", "--tail", &n_str, target_name],
                     Duration::from_secs(5),
+                    MAX_LOG_CMD_BYTES,
                 )
                 .await
             {
@@ -314,6 +282,7 @@ pub async fn collect_homelab_services(
                 "journalctl",
                 &[scope_flag, "-u", &svc.unit, "-n", &n_str, "--no-pager"],
                 Duration::from_secs(5),
+                MAX_LOG_CMD_BYTES,
             )
             .await
             {
@@ -329,174 +298,21 @@ pub async fn collect_homelab_services(
     })
 }
 
-/// Lists all currently tracked ephemeral Tailscale Serve previews.
-#[must_use]
-pub fn list_active_previews() -> Vec<ActivePreview> {
-    let now = unix_now_u64();
-    let mut guard = ACTIVE_PREVIEWS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.retain(|_, p| p.expires_at > now);
-    let mut items: Vec<ActivePreview> = guard.values().cloned().collect();
-    items.sort_by_key(|p| p.https_port);
-    items
-}
-
-/// Exposes a local loopback port (`127.0.0.1:<local_port>`) over private Tailscale Serve HTTPS
-/// with automatic TTL cleanup.
-pub async fn start_tailscale_preview(
-    local_port: u16,
-    requested_https_port: Option<u16>,
-    ttl_minutes: u64,
-    label: Option<&str>,
-) -> Result<ActivePreview, String> {
-    validate_preview_ports(local_port, requested_https_port)?;
-    let ttl_mins = ttl_minutes.clamp(1, 240);
-    let dns_name = detect_tailscale_dns_name().await?;
-
-    let https_port = if let Some(p) = requested_https_port {
-        p
-    } else {
-        let guard = ACTIVE_PREVIEWS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX)
-            .find(|p| !guard.contains_key(p))
-            .ok_or_else(|| "no free preview HTTPS ports available".to_owned())?
-    };
-
-    let https_arg = format!("--https={https_port}");
-    let target_url = format!("http://127.0.0.1:{local_port}");
-    run_cmd_timeout(
-        "tailscale",
-        &["serve", "--bg", &https_arg, &target_url],
-        Duration::from_secs(10),
-    )
-    .await
-    .map_err(|err| format!("tailscale serve failed: {err}"))?;
-
-    let now = unix_now_u64();
-    let expires_at = now.saturating_add(ttl_mins.saturating_mul(60));
-    let url = format!("https://{dns_name}:{https_port}/");
-    let generation = PREVIEW_GEN.fetch_add(1, Ordering::Relaxed);
-    let preview = ActivePreview {
-        https_port,
-        local_port,
-        url,
-        label: label
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| format!("Preview :{local_port}"), ToOwned::to_owned),
-        started_at: now,
-        expires_at,
-        generation,
-    };
-
-    {
-        let mut guard = ACTIVE_PREVIEWS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(https_port, preview.clone());
-    }
-
-    info!(
-        https_port,
-        local_port,
-        ttl_mins,
-        url = %preview.url,
-        "Started ephemeral Tailscale Serve preview"
-    );
-
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(ttl_mins.saturating_mul(60))).await;
-        let should_stop = {
-            let mut guard = ACTIVE_PREVIEWS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match guard.get(&https_port) {
-                Some(cur) if cur.generation == generation => {
-                    guard.remove(&https_port);
-                    true
-                }
-                _ => false,
-            }
-        };
-        if should_stop {
-            let flag = format!("--https={https_port}");
-            if let Err(err) = run_cmd_timeout(
-                "tailscale",
-                &["serve", &flag, "off"],
-                Duration::from_secs(10),
-            )
-            .await
-            {
-                warn!(https_port, error = %err, "Failed cleaning up expired Tailscale preview");
-            } else {
-                info!(https_port, "Cleaned up expired Tailscale Serve preview");
-            }
-        }
-    });
-
-    Ok(preview)
-}
-
-/// Stops an active ephemeral Tailscale Serve preview on `https_port`.
-pub async fn stop_tailscale_preview(https_port: u16) -> Result<bool, String> {
-    if !(PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX).contains(&https_port) {
-        return Err(format!(
-            "refusing to stop non-preview port {https_port} (allowed range {PREVIEW_PORT_MIN}..={PREVIEW_PORT_MAX})"
-        ));
-    }
-    let removed = {
-        let mut guard = ACTIVE_PREVIEWS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.remove(&https_port).is_some()
-    };
-    let flag = format!("--https={https_port}");
-    run_cmd_timeout(
-        "tailscale",
-        &["serve", &flag, "off"],
-        Duration::from_secs(10),
-    )
-    .await
-    .map_err(|err| format!("tailscale serve off failed: {err}"))?;
-    info!(https_port, "Stopped Tailscale Serve preview");
-    Ok(removed)
-}
-
-async fn detect_tailscale_dns_name() -> Result<String, String> {
-    let stdout = run_cmd_timeout(
-        "tailscale",
-        &["status", "--self", "--json"],
-        Duration::from_secs(5),
-    )
-    .await
-    .map_err(|err| format!("failed querying tailscale status: {err}"))?;
-    let val: Value =
-        serde_json::from_str(&stdout).map_err(|err| format!("invalid tailscale json: {err}"))?;
-    val.get("Self")
-        .and_then(|s| s.get("DNSName"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().trim_end_matches('.').to_owned())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "tailscale status missing Self.DNSName (is MagicDNS enabled?)".to_owned())
-}
-
-async fn run_cmd_timeout(bin: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
+pub(crate) async fn run_cmd_timeout(
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<String, String> {
     let mut cmd = Command::new(bin);
     cmd.args(args);
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| format!("`{bin}` timed out"))?
-        .map_err(|err| format!("failed spawning `{bin}`: {err}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(stderr.trim().to_owned());
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if stdout.trim().is_empty() && !output.stderr.is_empty() {
-        Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+    let (stdout_bytes, stderr_bytes, _truncated) =
+        run_command_output_bounded(cmd, max_bytes, max_bytes, timeout)
+            .await
+            .map_err(|err| format!("`{bin}`: {err}"))?;
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    if stdout.trim().is_empty() && !stderr_bytes.is_empty() {
+        Ok(String::from_utf8_lossy(&stderr_bytes).into_owned())
     } else {
         Ok(stdout.into_owned())
     }
@@ -560,5 +376,34 @@ broken.service          loaded failed failed  Broken background worker
         assert!(validate_preview_ports(80, None).is_err());
         assert!(validate_preview_ports(5173, Some(8444)).is_err());
         assert!(validate_preview_ports(5173, Some(443)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_cmd_timeout_bounds_output_and_reaps_timed_out_child() {
+        let out = run_cmd_timeout(
+            "sh",
+            &["-c", "printf '%s' \"${REDSTART_TOKEN:-stripped}\""],
+            Duration::from_secs(2),
+            1024,
+        )
+        .await
+        .expect("env check");
+        assert_eq!(out, "stripped");
+
+        let capped = run_cmd_timeout(
+            "sh",
+            &["-c", "head -c 4096 /dev/zero | tr '\\0' 'x'"],
+            Duration::from_secs(2),
+            128,
+        )
+        .await
+        .expect("bounded output");
+        assert_eq!(capped.len(), 128);
+
+        let err = run_cmd_timeout("sh", &["-c", "sleep 30"], Duration::from_millis(80), 1024)
+            .await
+            .expect_err("must time out");
+        assert!(err.contains("timed out"));
     }
 }

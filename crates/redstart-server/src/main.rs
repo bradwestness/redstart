@@ -122,6 +122,7 @@ async fn main() -> Result<()> {
     if let Some(advertiser) = mdns {
         advertiser.shutdown();
     }
+    redstart_server::homelab::cleanup_all_tailscale_previews().await;
     registry.shutdown_all();
     Ok(())
 }

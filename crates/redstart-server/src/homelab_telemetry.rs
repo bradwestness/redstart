@@ -1,11 +1,17 @@
-use std::collections::HashMap;
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 use tokio::process::Command;
 
+pub use crate::homelab_gpu::{
+    GpuDeviceSummary, GpuProcessEntry, GpuProcessesSnapshot, collect_gpu_processes,
+    parse_nvidia_gpu_processes, parse_rocm_gpu_processes,
+};
+use crate::workspace_cmd::run_command_stdout_bounded;
+
 const CLI_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_TAILSCALE_STATUS_BYTES: usize = 1024 * 1024;
 
 /// Summary of a single Tailscale node (self or peer) returned by `tailnet_peers`.
 #[allow(clippy::struct_excessive_bools)]
@@ -41,60 +47,14 @@ pub struct TailnetPeersSnapshot {
     pub peers: Vec<TailnetPeerEntry>,
 }
 
-/// Summary of a GPU device returned by `gpu_processes`.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct GpuDeviceSummary {
-    pub index: u32,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vram_used_mb: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vram_total_mb: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub utilization_pct: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub temperature_c: Option<i32>,
-}
-
-/// A single active GPU compute or graphics process returned by `gpu_processes`.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct GpuProcessEntry {
-    pub pid: u32,
-    pub process_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gpu_index: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gpu_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub used_vram_mb: Option<u64>,
-    pub kind: String,
-}
-
-/// Live GPU VRAM & process breakdown returned by `gpu_processes`.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct GpuProcessesSnapshot {
-    pub vendor: String,
-    pub gpus: Vec<GpuDeviceSummary>,
-    pub processes: Vec<GpuProcessEntry>,
-}
-
 async fn run_cli_stdout(program: &str, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new(program);
-    cmd.args(args).kill_on_drop(true);
-    let output = tokio::time::timeout(CLI_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| format!("{program} timed out"))?
-        .map_err(|err| format!("{program} unavailable: {err}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        let detail = if stderr.is_empty() {
-            format!("exit status {}", output.status)
-        } else {
-            stderr
-        };
-        return Err(format!("{program} failed: {detail}"));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    cmd.args(args);
+    let (stdout, _truncated) =
+        run_command_stdout_bounded(cmd, MAX_TAILSCALE_STATUS_BYTES, CLI_TIMEOUT)
+            .await
+            .map_err(|detail| format!("{program} failed: {detail}"))?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
 fn opt_non_empty(obj: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
@@ -230,218 +190,6 @@ pub async fn collect_tailnet_peers(
     parse_tailscale_status_json(&stdout, online_only, filter)
 }
 
-fn parse_u64_field(raw: &str) -> Option<u64> {
-    let clean = raw
-        .trim()
-        .trim_end_matches("MiB")
-        .trim_end_matches("MB")
-        .trim();
-    clean
-        .parse::<u64>()
-        .ok()
-        .or_else(|| clean.split('.').next()?.parse::<u64>().ok())
-}
-
-fn parse_i32_field(raw: &str) -> Option<i32> {
-    let clean = raw.trim();
-    clean
-        .parse::<i32>()
-        .ok()
-        .or_else(|| clean.split('.').next()?.parse::<i32>().ok())
-}
-
-fn sort_gpu_processes(processes: &mut [GpuProcessEntry]) {
-    processes.sort_by(|a, b| {
-        b.used_vram_mb
-            .unwrap_or(0)
-            .cmp(&a.used_vram_mb.unwrap_or(0))
-            .then_with(|| a.pid.cmp(&b.pid))
-    });
-}
-
-fn merge_nvidia_pmon(
-    pmon: &str,
-    idx_map: &HashMap<u32, String>,
-    seen_pids: &mut HashMap<(u32, Option<u32>), usize>,
-    processes: &mut Vec<GpuProcessEntry>,
-) {
-    for line in pmon
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 10 {
-            continue;
-        }
-        let (Ok(gpu_idx), Ok(pid)) = (cols[0].parse::<u32>(), cols[1].parse::<u32>()) else {
-            continue;
-        };
-        let kind = match cols[2] {
-            "C" => "compute",
-            "G" => "graphics",
-            "C+G" => "compute+graphics",
-            other => other,
-        };
-        let fb_mb = parse_u64_field(cols[8]);
-        if let Some(&pos) = seen_pids.get(&(pid, Some(gpu_idx))) {
-            if processes[pos].used_vram_mb.is_none() {
-                processes[pos].used_vram_mb = fb_mb;
-            }
-            if kind != "compute" {
-                kind.clone_into(&mut processes[pos].kind);
-            }
-        } else {
-            seen_pids.insert((pid, Some(gpu_idx)), processes.len());
-            processes.push(GpuProcessEntry {
-                pid,
-                process_name: cols[9..].join(" "),
-                gpu_index: Some(gpu_idx),
-                gpu_name: idx_map.get(&gpu_idx).cloned(),
-                used_vram_mb: fb_mb,
-                kind: kind.to_owned(),
-            });
-        }
-    }
-}
-
-/// Parses `nvidia-smi` GPU summary CSV + compute-apps CSV into a `GpuProcessesSnapshot`.
-#[must_use]
-pub fn parse_nvidia_gpu_processes(
-    gpu_csv: &str,
-    compute_csv: &str,
-    pmon_out: Option<&str>,
-) -> GpuProcessesSnapshot {
-    let (mut gpus, mut uuid_map, mut idx_map) = (Vec::new(), HashMap::new(), HashMap::new());
-    for line in gpu_csv.lines() {
-        let cols: Vec<&str> = line.split(',').map(str::trim).collect();
-        if cols.len() < 7 {
-            continue;
-        }
-        let Ok(index) = cols[0].parse::<u32>() else {
-            continue;
-        };
-        let name = cols[2].to_owned();
-        uuid_map.insert(cols[1].to_owned(), (index, name.clone()));
-        idx_map.insert(index, name.clone());
-        gpus.push(GpuDeviceSummary {
-            index,
-            name,
-            vram_used_mb: parse_u64_field(cols[3]),
-            vram_total_mb: parse_u64_field(cols[4]),
-            utilization_pct: parse_u64_field(cols[5]).and_then(|v| u32::try_from(v).ok()),
-            temperature_c: parse_i32_field(cols[6]),
-        });
-    }
-    let (mut processes, mut seen_pids) = (Vec::new(), HashMap::new());
-    for line in compute_csv.lines() {
-        let cols: Vec<&str> = line.split(',').map(str::trim).collect();
-        if cols.len() < 4 {
-            continue;
-        }
-        let Ok(pid) = cols[0].parse::<u32>() else {
-            continue;
-        };
-        let (gpu_index, gpu_name) = uuid_map
-            .get(cols[3])
-            .map_or((None, None), |(i, n)| (Some(*i), Some(n.clone())));
-        seen_pids.insert((pid, gpu_index), processes.len());
-        processes.push(GpuProcessEntry {
-            pid,
-            process_name: cols[1].to_owned(),
-            gpu_index,
-            gpu_name,
-            used_vram_mb: parse_u64_field(cols[2]),
-            kind: "compute".to_owned(),
-        });
-    }
-    if let Some(pmon) = pmon_out {
-        merge_nvidia_pmon(pmon, &idx_map, &mut seen_pids, &mut processes);
-    }
-    sort_gpu_processes(&mut processes);
-    GpuProcessesSnapshot {
-        vendor: "nvidia".to_owned(),
-        gpus,
-        processes,
-    }
-}
-
-/// Parses `rocm-smi --showpids --json` stdout into a `GpuProcessesSnapshot`.
-#[must_use]
-pub fn parse_rocm_gpu_processes(pids_json: &str) -> GpuProcessesSnapshot {
-    let mut processes = Vec::new();
-    if let Ok(Value::Object(root)) = serde_json::from_str::<Value>(pids_json)
-        && let Some(system) = root.get("system").and_then(Value::as_object)
-    {
-        for (key, val) in system {
-            let Some(pid_str) = key.strip_prefix("PID") else {
-                continue;
-            };
-            let Ok(pid) = pid_str.trim().parse::<u32>() else {
-                continue;
-            };
-            let raw = val.as_str().unwrap_or("");
-            let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
-            let process_name = (*parts.first().unwrap_or(&"unknown")).to_owned();
-            let used_vram_mb = parts
-                .get(2)
-                .and_then(|b| b.parse::<u64>().ok())
-                .map(|bytes| bytes / (1024 * 1024));
-            processes.push(GpuProcessEntry {
-                pid,
-                process_name,
-                gpu_index: None,
-                gpu_name: None,
-                used_vram_mb,
-                kind: "compute".to_owned(),
-            });
-        }
-    }
-    sort_gpu_processes(&mut processes);
-    GpuProcessesSnapshot {
-        vendor: "amd-rocm".to_owned(),
-        gpus: Vec::new(),
-        processes,
-    }
-}
-
-/// Collects live GPU VRAM & process breakdown via `nvidia-smi` (falling back to `rocm-smi`).
-pub async fn collect_gpu_processes() -> Result<GpuProcessesSnapshot, String> {
-    if let Ok(gpu_csv) = run_cli_stdout(
-        "nvidia-smi",
-        &[
-            "--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu",
-            "--format=csv,noheader,nounits",
-        ],
-    )
-    .await
-    {
-        let compute_csv = run_cli_stdout(
-            "nvidia-smi",
-            &[
-                "--query-compute-apps=pid,process_name,used_gpu_memory,gpu_uuid",
-                "--format=csv,noheader,nounits",
-            ],
-        )
-        .await
-        .unwrap_or_default();
-        let pmon = run_cli_stdout("nvidia-smi", &["pmon", "-c", "1", "-s", "m"])
-            .await
-            .ok();
-        return Ok(parse_nvidia_gpu_processes(
-            &gpu_csv,
-            &compute_csv,
-            pmon.as_deref(),
-        ));
-    }
-
-    if let Ok(rocm_json) = run_cli_stdout("rocm-smi", &["--showpids", "--json"]).await {
-        return Ok(parse_rocm_gpu_processes(&rocm_json));
-    }
-
-    Err("No supported GPU CLI found (`nvidia-smi` and `rocm-smi` are unavailable)".to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,37 +204,5 @@ mod tests {
         let online = parse_tailscale_status_json(sample, true, Some("android")).expect("ok");
         assert_eq!(online.peers.len(), 1);
         assert_eq!(online.peers[0].host_name, "pixel-11");
-    }
-
-    #[test]
-    fn parses_nvidia_and_rocm_gpu_processes() {
-        let gpus = "0, GPU-abc, NVIDIA RTX 5090, 14200, 32768, 42, 61.5\n";
-        let compute = "4210, /usr/bin/ollama, 12000, GPU-abc\n";
-        let pmon = "# gpu pid type sm mem enc dec jpg ofa fb command\n0 4210 C 30 20 - - - - 12000 ollama\n0 900 G 2 1 - - - - 340 kwin_wayland\n";
-        let snap = parse_nvidia_gpu_processes(gpus, compute, Some(pmon));
-        assert_eq!((snap.gpus.len(), snap.gpus[0].temperature_c), (1, Some(61)));
-        assert_eq!(
-            (
-                snap.processes.len(),
-                snap.processes[0].pid,
-                snap.processes[0].used_vram_mb
-            ),
-            (2, 4210, Some(12000))
-        );
-        assert_eq!(
-            (snap.processes[1].pid, snap.processes[1].kind.as_str()),
-            (900, "graphics")
-        );
-
-        let rsnap =
-            parse_rocm_gpu_processes(r#"{"system":{"PID 777":"llama-server, 1, 4294967296"}}"#);
-        assert_eq!(
-            (
-                rsnap.vendor.as_str(),
-                rsnap.processes[0].pid,
-                rsnap.processes[0].used_vram_mb
-            ),
-            ("amd-rocm", 777, Some(4096))
-        );
     }
 }

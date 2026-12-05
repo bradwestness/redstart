@@ -3,198 +3,72 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{Datelike, Local, TimeZone, Timelike};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::{OnceCell, broadcast};
 use tracing::{info, warn};
 
 use crate::agent::AgentHandle;
 use crate::db::{ScheduledTask, ServerDb};
 use crate::registry::AgentRegistry;
+pub use crate::scheduler_cron::{CronSchedule, compute_next_run};
+use crate::scheduler_rpc::{
+    MAX_SCHEDULER_PREVIEW_CHARS, SessionLoadPolicy, prepare_agent_session, send_and_collect_prompt,
+};
 
 const TICK_INTERVAL: Duration = Duration::from_secs(15);
-const RPC_SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 const PROMPT_EXEC_TIMEOUT: Duration = Duration::from_mins(15);
-const MAX_REPLY_PREVIEW_CHARS: usize = 2000;
 
-/// Parsed 5-field cron schedule (`minute hour day-of-month month day-of-week`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CronSchedule {
-    minutes: Vec<u32>,
-    hours: Vec<u32>,
-    days_of_month: Vec<u32>,
-    months: Vec<u32>,
-    days_of_week: Vec<u32>,
-    dom_is_wildcard: bool,
-    dow_is_wildcard: bool,
+/// RAII guard owning membership in `SchedulerHandle::running_ids` so future cancellation before
+/// spawning or panics during execution can never permanently strand a schedule ID.
+struct RunningTaskGuard {
+    running_ids: Arc<Mutex<HashSet<String>>>,
+    task_id: String,
 }
 
-impl CronSchedule {
-    /// Parses standard 5-field cron expressions and common `@` aliases (`@hourly`, `@daily`,
-    /// `@midnight`, `@weekly`, `@monthly`).
-    pub fn parse(expr: &str) -> Result<Self, String> {
-        let trimmed = expr.trim();
-        let expanded = match trimmed.to_ascii_lowercase().as_str() {
-            "@hourly" => "0 * * * *",
-            "@daily" | "@midnight" => "0 0 * * *",
-            "@weekly" => "0 0 * * 0",
-            "@monthly" => "0 0 1 * *",
-            _ => trimmed,
-        };
-        let fields: Vec<&str> = expanded.split_whitespace().collect();
-        if fields.len() != 5 {
-            return Err(
-                "cron expression must have 5 fields: minute hour day-of-month month day-of-week"
-                    .to_owned(),
-            );
+impl RunningTaskGuard {
+    fn try_acquire(running_ids: &Arc<Mutex<HashSet<String>>>, task_id: &str) -> Option<Self> {
+        let mut guard = running_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.insert(task_id.to_owned()) {
+            return None;
         }
-        let minutes = parse_cron_field(fields[0], 0, 59, false)?;
-        let hours = parse_cron_field(fields[1], 0, 23, false)?;
-        let days_of_month = parse_cron_field(fields[2], 1, 31, false)?;
-        let months = parse_cron_field(fields[3], 1, 12, false)?;
-        let days_of_week = parse_cron_field(fields[4], 0, 7, true)?;
-
-        Ok(Self {
-            minutes,
-            hours,
-            days_of_month,
-            months,
-            days_of_week,
-            dom_is_wildcard: fields[2] == "*",
-            dow_is_wildcard: fields[4] == "*",
+        Some(Self {
+            running_ids: Arc::clone(running_ids),
+            task_id: task_id.to_owned(),
         })
     }
+}
 
-    /// Computes the next local wall-clock occurrence strictly after `after_unix_secs`, returned as
-    /// a UTC Unix timestamp.
-    #[must_use]
-    pub fn next_after(&self, after_unix_secs: i64) -> Option<i64> {
-        let start_utc = after_unix_secs - after_unix_secs.rem_euclid(60) + 60;
-        let max_minutes: i64 = 366 * 24 * 60;
-        let mut ts = start_utc;
-        for _ in 0..max_minutes {
-            if let Some(dt) = Local.timestamp_opt(ts, 0).single() {
-                let month = dt.month();
-                let dom = dt.day();
-                let dow = dt.weekday().num_days_from_sunday();
-                let hour = dt.hour();
-                let minute = dt.minute();
-
-                if !self.months.contains(&month) {
-                    // Advance by roughly a day when month doesn't match.
-                    ts += 24 * 60 * 60;
-                    ts -= ts.rem_euclid(60);
-                    continue;
-                }
-                let day_of_month_ok = self.days_of_month.contains(&dom);
-                let weekday_ok = self.days_of_week.contains(&dow);
-                let day_matches = match (self.dom_is_wildcard, self.dow_is_wildcard) {
-                    (true, true) => true,
-                    (true, false) => weekday_ok,
-                    (false, true) => day_of_month_ok,
-                    (false, false) => day_of_month_ok || weekday_ok,
-                };
-                if !day_matches {
-                    let secs_left_in_day =
-                        i64::from((23 - hour) * 3600 + (60 - minute) * 60).max(60);
-                    ts += secs_left_in_day;
-                    continue;
-                }
-                if !self.hours.contains(&hour) {
-                    let secs_left_in_hour = i64::from((60 - minute) * 60).max(60);
-                    ts += secs_left_in_hour;
-                    continue;
-                }
-                if self.minutes.contains(&minute) {
-                    return Some(ts);
-                }
-            }
-            ts += 60;
-        }
-        None
+impl Drop for RunningTaskGuard {
+    fn drop(&mut self) {
+        let mut running = self
+            .running_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        running.remove(&self.task_id);
     }
 }
 
-fn parse_cron_field(
-    field: &str,
-    min: u32,
-    max: u32,
-    wrap_sunday: bool,
-) -> Result<Vec<u32>, String> {
-    let mut values = Vec::new();
-    for part in field.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            return Err(format!("empty segment in cron field `{field}`"));
-        }
-        let (range_part, step) = if let Some((lhs, rhs)) = part.split_once('/') {
-            let s: u32 = rhs
-                .parse()
-                .map_err(|_| format!("invalid step `{rhs}` in `{field}`"))?;
-            if s == 0 {
-                return Err(format!("step cannot be zero in `{field}`"));
-            }
-            (lhs, s)
-        } else {
-            (part, 1)
-        };
-
-        let (start, end) = if range_part == "*" {
-            (min, if wrap_sunday { 6 } else { max })
-        } else if let Some((a, b)) = range_part.split_once('-') {
-            let lo: u32 = a
-                .parse()
-                .map_err(|_| format!("invalid range start `{a}` in `{field}`"))?;
-            let hi: u32 = b
-                .parse()
-                .map_err(|_| format!("invalid range end `{b}` in `{field}`"))?;
-            if lo < min || hi > max || lo > hi {
-                return Err(format!(
-                    "range `{range_part}` out of bounds ({min}..={max}) in `{field}`"
-                ));
-            }
-            (lo, hi)
-        } else {
-            let single: u32 = range_part
-                .parse()
-                .map_err(|_| format!("invalid value `{range_part}` in `{field}`"))?;
-            if single < min || single > max {
-                return Err(format!(
-                    "value `{single}` out of bounds ({min}..={max}) in `{field}`"
-                ));
-            }
-            if part.contains('/') {
-                (single, if wrap_sunday { 6 } else { max })
-            } else {
-                (single, single)
-            }
-        };
-
-        let mut v = start;
-        while v <= end {
-            let normalized = if wrap_sunday && v == 7 { 0 } else { v };
-            if !values.contains(&normalized) {
-                values.push(normalized);
-            }
-            match v.checked_add(step) {
-                Some(next) => v = next,
-                None => break,
-            }
-        }
+/// Computes the post-run `next_run_at` value from the *current* SQLite schedule row so concurrent
+/// pauses, re-enables, cron edits, or manual `run_now` runs are never clobbered by stale state.
+fn compute_post_run_next_run(
+    current: &ScheduledTask,
+    advance_schedule: bool,
+    now: i64,
+) -> Option<i64> {
+    if !current.enabled {
+        return None;
     }
-    values.sort_unstable();
-    if values.is_empty() {
-        return Err(format!("cron field `{field}` matched no values"));
+    if !advance_schedule {
+        return current
+            .next_run_at
+            .or_else(|| compute_next_run(&current.cron_expr, now).ok());
     }
-    Ok(values)
-}
-
-/// Validates a cron expression and returns the next local run timestamp (UTC Unix seconds).
-pub fn compute_next_run(expr: &str, now_unix: i64) -> Result<i64, String> {
-    let parsed = CronSchedule::parse(expr)?;
-    parsed
-        .next_after(now_unix)
-        .ok_or_else(|| format!("cron expression `{expr}` has no upcoming run within 1 year"))
+    current
+        .next_run_at
+        .filter(|&ts| ts > now)
+        .or_else(|| compute_next_run(&current.cron_expr, now).ok())
 }
 
 /// Background cron scheduler supervising scheduled ACP prompts and pushing completion alerts.
@@ -298,15 +172,8 @@ impl SchedulerHandle {
         task: ScheduledTask,
         advance_schedule: bool,
     ) -> Result<(), String> {
-        {
-            let mut running = self
-                .running_ids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !running.insert(task.id.clone()) {
-                return Err("schedule is already running".to_owned());
-            }
-        }
+        let running_guard = RunningTaskGuard::try_acquire(&self.running_ids, &task.id)
+            .ok_or_else(|| "schedule is already running".to_owned())?;
         let now = unix_now();
         let next_run = if task.enabled {
             if advance_schedule {
@@ -323,12 +190,21 @@ impl SchedulerHandle {
         let handle = self.clone();
         let run_seq = self.run_counter.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
-            handle.execute_task(db, task, run_seq).await;
+            handle
+                .execute_task(db, task, run_seq, advance_schedule, running_guard)
+                .await;
         });
         Ok(())
     }
 
-    async fn execute_task(&self, db: ServerDb, task: ScheduledTask, run_seq: u64) {
+    async fn execute_task(
+        &self,
+        db: ServerDb,
+        task: ScheduledTask,
+        run_seq: u64,
+        advance_schedule: bool,
+        _running_guard: RunningTaskGuard,
+    ) {
         let task_id = task.id.clone();
         let agent_label = task
             .agent_id
@@ -347,34 +223,45 @@ impl SchedulerHandle {
             Err(format!("unknown ACP agent `{agent_label}`"))
         };
 
-        let next_run = if task.enabled {
-            compute_next_run(&task.cron_expr, unix_now()).ok()
-        } else {
-            None
-        };
+        // Re-read the latest DB row so concurrent edits/pauses/enables/deletes are respected.
+        let latest = db.get_scheduled_task(&task_id).await.ok().flatten();
+        let display_name = latest
+            .as_ref()
+            .map_or_else(|| task.name.clone(), |t| t.name.clone());
+        let next_run = latest
+            .as_ref()
+            .and_then(|cur| compute_post_run_next_run(cur, advance_schedule, unix_now()));
 
         match outcome {
             Ok((session_id, reply_preview)) => {
                 let clean_snippet = clean_preview_snippet(&reply_preview);
                 let _ = db
-                    .upsert_meta(&session_id, None, None, Some(&task.name), Some(&task.cwd))
-                    .await;
-                let _ = db
-                    .record_schedule_result(
-                        &task_id,
-                        "ok",
+                    .upsert_meta(
+                        &session_id,
                         None,
-                        Some(&session_id),
-                        Some(&clean_snippet),
-                        next_run,
+                        None,
+                        Some(&display_name),
+                        Some(&task.cwd),
                     )
                     .await;
+                if latest.is_some() {
+                    let _ = db
+                        .record_schedule_result(
+                            &task_id,
+                            "ok",
+                            None,
+                            Some(&session_id),
+                            Some(&clean_snippet),
+                            next_run,
+                        )
+                        .await;
+                }
                 let notify = json!({
                     "jsonrpc": "2.0",
                     "method": "redstart/phone_action",
                     "params": {
                         "action": "notify",
-                        "title": task.name,
+                        "title": display_name,
                         "body": clean_snippet,
                         "sessionId": session_id,
                         "scheduleId": task_id,
@@ -385,15 +272,17 @@ impl SchedulerHandle {
             }
             Err(err) => {
                 warn!(task_id = %task_id, error = %err, "Scheduled prompt failed");
-                let _ = db
-                    .record_schedule_result(&task_id, "error", Some(&err), None, None, next_run)
-                    .await;
+                if latest.is_some() {
+                    let _ = db
+                        .record_schedule_result(&task_id, "error", Some(&err), None, None, next_run)
+                        .await;
+                }
                 let notify = json!({
                     "jsonrpc": "2.0",
                     "method": "redstart/phone_action",
                     "params": {
                         "action": "notify",
-                        "title": format!("{} (failed)", task.name),
+                        "title": format!("{display_name} (failed)"),
                         "body": err,
                         "scheduleId": task_id,
                     }
@@ -401,121 +290,7 @@ impl SchedulerHandle {
                 let _ = self.phone_action_tx.send(notify.to_string());
             }
         }
-
-        let mut running = self
-            .running_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        running.remove(&task_id);
     }
-}
-
-pub(crate) async fn prepare_agent_session(
-    agent: &AgentHandle,
-    existing_session_id: Option<&str>,
-    cwd: &str,
-    prefix: &str,
-) -> Result<(String, broadcast::Receiver<crate::agent::OutboundFrame>), String> {
-    let mut rx = agent.subscribe();
-
-    // 1. Ensure ACP initialize has completed (reuses cached response if already initialized).
-    let init_id = format!("{prefix}-init");
-    let init_req = crate::agent_rpc_waiter::build_host_initialize_request(&init_id);
-    if agent
-        .try_handle_initialize_coalesced(&init_req)
-        .await
-        .is_none()
-        && let Err(err) = agent
-            .call_internal_rpc(&init_id, init_req, RPC_SETUP_TIMEOUT)
-            .await
-    {
-        agent.cancel_pending_init(&init_id);
-        return Err(format!("failed initialize: {err}"));
-    }
-
-    // 2. Reuse previous session if requested, otherwise open a fresh session.
-    let mut session_id = None;
-    if let Some(prev_sid) = existing_session_id.filter(|s| !s.is_empty()) {
-        let load_id = format!("{prefix}-load");
-        let load_req = json!({
-            "jsonrpc": "2.0",
-            "id": load_id,
-            "method": "session/load",
-            "params": {
-                "sessionId": prev_sid,
-                "cwd": cwd,
-                "mcpServers": []
-            }
-        })
-        .to_string();
-        let loaded_ok = agent.try_handle_active_session_load(&load_req).is_some()
-            || (agent.send_line(load_req).await.is_ok()
-                && wait_for_rpc_response(&mut rx, &load_id, None, RPC_SETUP_TIMEOUT)
-                    .await
-                    .is_ok());
-        if loaded_ok {
-            session_id = Some(prev_sid.to_owned());
-        }
-    }
-
-    let session_id = if let Some(sid) = session_id {
-        sid
-    } else {
-        let new_id = format!("{prefix}-new");
-        let new_req = json!({
-            "jsonrpc": "2.0",
-            "id": new_id,
-            "method": "session/new",
-            "params": {
-                "cwd": cwd,
-                "mcpServers": []
-            }
-        })
-        .to_string();
-        agent
-            .send_line(new_req)
-            .await
-            .map_err(|err| format!("failed sending session/new: {err}"))?;
-        let session_reply =
-            wait_for_rpc_response(&mut rx, &new_id, None, RPC_SETUP_TIMEOUT).await?;
-        session_reply
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| "session/new response missing sessionId".to_owned())?
-    };
-
-    Ok((session_id, rx))
-}
-
-pub(crate) async fn send_and_collect_prompt(
-    agent: &AgentHandle,
-    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
-    session_id: &str,
-    prompt: &str,
-    prefix: &str,
-    timeout: Duration,
-) -> Result<String, String> {
-    let prompt_id = format!("{prefix}-prompt");
-    let prompt_req = json!({
-        "jsonrpc": "2.0",
-        "id": prompt_id,
-        "method": "session/prompt",
-        "params": {
-            "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": prompt }]
-        }
-    })
-    .to_string();
-    agent
-        .send_line(prompt_req)
-        .await
-        .map_err(|err| format!("failed sending session/prompt: {err}"))?;
-
-    let mut reply_buf = String::new();
-    let _ =
-        wait_for_rpc_response(rx, &prompt_id, Some((session_id, &mut reply_buf)), timeout).await?;
-    Ok(reply_buf)
 }
 
 async fn run_acp_prompt(
@@ -529,63 +304,25 @@ async fn run_acp_prompt(
     } else {
         None
     };
-    let (session_id, mut rx) = prepare_agent_session(agent, existing, &task.cwd, &prefix).await?;
+    let prepared = prepare_agent_session(
+        agent,
+        existing,
+        &task.cwd,
+        &prefix,
+        SessionLoadPolicy::FallbackToNew,
+    )
+    .await?;
+    let session_id = prepared.session_id.clone();
     let reply_buf = send_and_collect_prompt(
         agent,
-        &mut rx,
-        &session_id,
+        prepared,
         &task.prompt,
         &prefix,
         PROMPT_EXEC_TIMEOUT,
+        MAX_SCHEDULER_PREVIEW_CHARS,
     )
     .await?;
     Ok((session_id, reply_buf))
-}
-
-async fn wait_for_rpc_response(
-    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
-    expected_id: &str,
-    mut capture_text: Option<(&str, &mut String)>,
-    timeout: Duration,
-) -> Result<Value, String> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Err(format!("timed out waiting for `{expected_id}` response"));
-        }
-        let frame = match tokio::time::timeout(remaining, rx.recv()).await {
-            Ok(Ok(f)) => f,
-            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-            Ok(Err(broadcast::error::RecvError::Closed)) => {
-                return Err("agent stream closed before response".to_owned());
-            }
-            Err(_) => return Err(format!("timed out waiting for `{expected_id}` response")),
-        };
-
-        let Ok(val) = serde_json::from_str::<Value>(&frame.line) else {
-            continue;
-        };
-
-        if let Some((target_sid, buf)) = capture_text.as_mut()
-            && buf.len() < MAX_REPLY_PREVIEW_CHARS
-            && let Some((sid, delta)) = redstart_protocol::parse_session_text_delta(&val)
-            && sid == *target_sid
-        {
-            buf.push_str(&delta);
-        }
-
-        if val.get("id").and_then(Value::as_str) == Some(expected_id) {
-            if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
-                let msg = err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| err.to_string(), ToOwned::to_owned);
-                return Err(msg);
-            }
-            return Ok(val.get("result").cloned().unwrap_or(Value::Null));
-        }
-    }
 }
 
 fn clean_preview_snippet(raw: &str) -> String {
@@ -618,24 +355,25 @@ fn unix_now() -> i64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_standard_cron_expressions_and_aliases() {
-        let hourly = CronSchedule::parse("@hourly").expect("@hourly");
-        assert_eq!(hourly.minutes, vec![0]);
-        assert_eq!(hourly.hours.len(), 24);
-
-        let weekdays = CronSchedule::parse("30 8 * * 1-5").expect("weekdays");
-        assert_eq!(weekdays.minutes, vec![30]);
-        assert_eq!(weekdays.hours, vec![8]);
-        assert_eq!(weekdays.days_of_week, vec![1, 2, 3, 4, 5]);
-
-        let stepped = CronSchedule::parse("*/15 * * * 0,7").expect("stepped + sunday 7");
-        assert_eq!(stepped.minutes, vec![0, 15, 30, 45]);
-        assert_eq!(stepped.days_of_week, vec![0]);
-
-        assert!(CronSchedule::parse("invalid").is_err());
-        assert!(CronSchedule::parse("60 * * * *").is_err());
-        assert!(CronSchedule::parse("*/0 * * * *").is_err());
+    fn sample_task(enabled: bool, cron_expr: &str, next_run_at: Option<i64>) -> ScheduledTask {
+        ScheduledTask {
+            id: "sched-test".to_owned(),
+            name: "Test".to_owned(),
+            prompt: "ping".to_owned(),
+            cron_expr: cron_expr.to_owned(),
+            agent_id: None,
+            cwd: "/tmp".to_owned(),
+            reuse_session: false,
+            enabled,
+            last_run_at: None,
+            last_status: None,
+            last_error: None,
+            last_session_id: None,
+            last_preview: None,
+            next_run_at,
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_000,
+        }
     }
 
     #[test]
@@ -645,5 +383,54 @@ mod tests {
         assert!(next > now);
         assert!(next <= now + 6 * 60);
         assert_eq!(next.rem_euclid(60), 0);
+    }
+
+    #[test]
+    fn running_task_guard_releases_id_on_drop_or_unwind() {
+        let running = Arc::new(Mutex::new(HashSet::new()));
+        let g1 = RunningTaskGuard::try_acquire(&running, "sched-1").expect("first acquire");
+        assert!(
+            RunningTaskGuard::try_acquire(&running, "sched-1").is_none(),
+            "duplicate acquire must fail while guard is held"
+        );
+        drop(g1);
+        assert!(
+            RunningTaskGuard::try_acquire(&running, "sched-1").is_some(),
+            "dropping guard must release task id"
+        );
+    }
+
+    #[test]
+    fn post_run_next_run_respects_concurrent_pause_enable_edit_and_manual_run() {
+        let now = 1_700_000_000;
+        let future = now + 3600;
+
+        // Paused mid-run -> None.
+        let paused = sample_task(false, "*/5 * * * *", Some(future));
+        assert_eq!(compute_post_run_next_run(&paused, true, now), None);
+
+        // Re-enabled mid-run (or edited to a new future time) -> preserves future next_run_at.
+        let reenabled = sample_task(true, "0 9 * * 1-5", Some(future));
+        assert_eq!(
+            compute_post_run_next_run(&reenabled, false, now),
+            Some(future)
+        );
+        assert_eq!(
+            compute_post_run_next_run(&reenabled, true, now),
+            Some(future)
+        );
+
+        // Manual run (`advance_schedule = false`) crossing a due timestamp preserves it.
+        let due_manual = sample_task(true, "*/5 * * * *", Some(now - 10));
+        assert_eq!(
+            compute_post_run_next_run(&due_manual, false, now),
+            Some(now - 10)
+        );
+
+        // Scheduled run (`advance_schedule = true`) whose stored next_run_at already passed
+        // recomputes strictly after `now`.
+        let overdue_sched = sample_task(true, "*/5 * * * *", Some(now - 10));
+        let recomputed = compute_post_run_next_run(&overdue_sched, true, now).expect("recompute");
+        assert!(recomputed > now);
     }
 }

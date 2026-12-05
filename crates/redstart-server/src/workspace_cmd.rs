@@ -13,10 +13,24 @@ const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 /// bounded stdout/stderr capture, and a hard wall-clock timeout that kills and reaps the child
 /// process tree on timeout, truncation, or I/O error.
 pub async fn run_command_stdout_bounded(
-    mut cmd: Command,
+    cmd: Command,
     max_bytes: usize,
     timeout: Duration,
 ) -> Result<(Vec<u8>, bool), String> {
+    let (stdout, _stderr, truncated) =
+        run_command_output_bounded(cmd, max_bytes, MAX_STDERR_BYTES, timeout).await?;
+    Ok((stdout, truncated))
+}
+
+/// Executes an external command with `stdin` closed, `REDSTART_TOKEN` stripped, `kill_on_drop`,
+/// bounded stdout and stderr capture, and a hard wall-clock timeout that kills and reaps the
+/// child process tree on timeout, stdout truncation, or I/O error.
+pub async fn run_command_output_bounded(
+    mut cmd: Command,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>, bool), String> {
     cmd.env_remove("REDSTART_TOKEN")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -35,18 +49,16 @@ pub async fn run_command_stdout_bounded(
         .ok_or_else(|| "command stdout not piped".to_owned())?;
     let stderr = child.stderr.take();
 
+    let stderr_limit = u64::try_from(max_stderr_bytes).unwrap_or(16 * 1024);
     let mut stderr_task = tokio::spawn(async move {
         let mut err_buf = Vec::new();
         if let Some(s) = stderr {
-            let _ = s
-                .take(u64::try_from(MAX_STDERR_BYTES).unwrap_or(16 * 1024))
-                .read_to_end(&mut err_buf)
-                .await;
+            let _ = s.take(stderr_limit).read_to_end(&mut err_buf).await;
         }
         err_buf
     });
 
-    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
+    let limit = u64::try_from(max_stdout_bytes.saturating_add(1)).unwrap_or(u64::MAX);
     let mut out = Vec::new();
 
     let wait_result = tokio::time::timeout(timeout, async {
@@ -56,8 +68,8 @@ pub async fn run_command_stdout_bounded(
             .await
             .map_err(|err| format!("failed reading command stdout: {err}"))?;
 
-        if out.len() > max_bytes {
-            out.truncate(max_bytes);
+        if out.len() > max_stdout_bytes {
+            out.truncate(max_stdout_bytes);
             terminate_and_reap(&mut child, child_pid).await;
             return Ok(None);
         }
@@ -73,7 +85,7 @@ pub async fn run_command_stdout_bounded(
     match wait_result {
         Ok(Ok(None)) => {
             stderr_task.abort();
-            Ok((out, true))
+            Ok((out, Vec::new(), true))
         }
         Ok(Ok(Some(status))) => {
             let err_bytes = if let Ok(Ok(bytes)) =
@@ -85,9 +97,15 @@ pub async fn run_command_stdout_bounded(
                 Vec::new()
             };
             if !status.success() {
-                return Err(String::from_utf8_lossy(&err_bytes).trim().to_owned());
+                let err_msg = String::from_utf8_lossy(&err_bytes).trim().to_owned();
+                let detail = if err_msg.is_empty() {
+                    format!("exit status {status}")
+                } else {
+                    err_msg
+                };
+                return Err(detail);
             }
-            Ok((out, false))
+            Ok((out, err_bytes, false))
         }
         Ok(Err(err)) => {
             terminate_and_reap(&mut child, child_pid).await;

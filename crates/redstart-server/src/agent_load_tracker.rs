@@ -31,6 +31,7 @@ const RESERVED_HOST_RPC_PREFIXES: &[&str] = &[
     "qload-",
     "qprompt-",
     "sched-",
+    "delegate-",
 ];
 
 /// Returns `true` if `id_str` uses a reserved host-internal JSON-RPC ID prefix.
