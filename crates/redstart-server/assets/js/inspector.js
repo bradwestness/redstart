@@ -1,6 +1,52 @@
 const RAIL_COLORS = ['#f05a28', '#38bdf8', '#4ade80', '#c084fc', '#fbbf24', '#f472b6', '#2dd4bf', '#a3e635'];
 
 let inspectorDelegated = false;
+let hostPollTimer = null;
+let hostPollInFlight = false;
+let hostPollFallbackTimer = null;
+
+function currentHostTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+}
+
+function isHostPanelVisible() {
+  if (document.hidden || state.inspectorTab !== 'host') return false;
+  if (!shell) return false;
+  return window.innerWidth <= 1024
+    ? shell.classList.contains('show-mobile-inspector')
+    : !shell.classList.contains('hide-inspector');
+}
+
+function syncHostLivePolling() {
+  if (isHostPanelVisible()) {
+    if (!hostPollTimer) {
+      hostPollTimer = setInterval(() => {
+        if (!isHostPanelVisible()) {
+          syncHostLivePolling();
+          return;
+        }
+        if (!hostPollInFlight) loadHtmxPanel('host');
+      }, 3000);
+    }
+  } else if (hostPollTimer) {
+    clearInterval(hostPollTimer);
+    hostPollTimer = null;
+  }
+}
+
+function refreshHostPanelForTheme() {
+  state.inspectorPanelSigs.host = '';
+  if (isHostPanelVisible() && !hostPollInFlight) {
+    loadHtmxPanel('host');
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  syncHostLivePolling();
+  if (isHostPanelVisible() && !hostPollInFlight) {
+    loadHtmxPanel('host');
+  }
+});
 
 function ensureInspectorPanels() {
   const body = $('rs-inspector-body');
@@ -43,7 +89,20 @@ function ensureInspectorPanels() {
       if (ev.detail && ev.detail.target && ev.detail.target.id === 'rs-inspector-panel-changes') {
         syncGitStatusFromChangesDom(ev.detail.target);
       }
+      if (ev.detail && ev.detail.target && ev.detail.target.id === 'rs-inspector-panel-host') {
+        hostPollInFlight = false;
+        clearTimeout(hostPollFallbackTimer);
+      }
     });
+    const clearHostInFlight = (ev) => {
+      if (ev.detail && ev.detail.target && ev.detail.target.id === 'rs-inspector-panel-host') {
+        hostPollInFlight = false;
+        clearTimeout(hostPollFallbackTimer);
+      }
+    };
+    body.addEventListener('htmx:afterRequest', clearHostInFlight);
+    body.addEventListener('htmx:sendError', clearHostInFlight);
+    body.addEventListener('htmx:responseError', clearHostInFlight);
   }
   return panels;
 }
@@ -83,10 +142,15 @@ function loadHtmxPanel(tab) {
     const pathParam = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
     url = `${basePrefix}/partials/git-history?cwd=${cwdParam}${pathParam}`;
   } else if (tab === 'host') {
-    url = `${basePrefix}/partials/host?cwd=${cwdParam}`;
+    const theme = currentHostTheme();
+    url = `${basePrefix}/partials/host?cwd=${cwdParam}&theme=${encodeURIComponent(theme)}`;
+    hostPollInFlight = true;
+    clearTimeout(hostPollFallbackTimer);
+    hostPollFallbackTimer = setTimeout(() => { hostPollInFlight = false; }, 10000);
   }
   if (!url) return;
-  state.inspectorPanelSigs[tab] = `${tab}:${state.cwd}:${tab === 'history' ? (state.historyPath || '') : ''}`;
+  const hostSigExtra = tab === 'host' ? currentHostTheme() : '';
+  state.inspectorPanelSigs[tab] = `${tab}:${state.cwd}:${tab === 'history' ? (state.historyPath || '') : hostSigExtra}`;
   window.htmx.ajax('GET', url, { target: `#rs-inspector-panel-${tab}`, swap: 'innerHTML' });
 }
 
@@ -120,12 +184,15 @@ function switchInspectorTab(nextTab) {
     if (state.inspectorPanelSigs.files !== filesPanelSignature()) {
       renderFilesPanel(panels.files);
     }
+  } else if (nextTab === 'host') {
+    if (!hostPollInFlight) loadHtmxPanel('host');
   } else {
     const expectedSig = `${nextTab}:${state.cwd}:${nextTab === 'history' ? (state.historyPath || '') : ''}`;
     if (state.inspectorPanelSigs[nextTab] !== expectedSig) {
       loadHtmxPanel(nextTab);
     }
   }
+  syncHostLivePolling();
   if (bodyEl) bodyEl.scrollTop = state.inspectorScroll[nextTab] || 0;
 }
 

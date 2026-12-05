@@ -245,7 +245,7 @@ private object HostSvgCache {
 private const val MAX_SVG_BITMAP_DIM = 1400
 private const val MAX_SVG_BITMAP_PIXELS = 1_000_000f
 
-private fun rasterizeHostSvg(svgXml: String, scale: Float): Bitmap? {
+internal fun rasterizeHostSvg(svgXml: String, scale: Float): Bitmap? {
     if (!isSafeHostSvg(svgXml)) return null
     return runCatching {
         SVG.setInternalEntitiesEnabled(false)

@@ -5,7 +5,8 @@ use maud::{Markup, PreEscaped, html};
 
 use crate::git_graph::{GitGraphCommit, GitHistoryResponse};
 use crate::web::{ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_FOLDER, lucide};
-use crate::workspace::{DirectoryListResponse, GitStatusResponse, GpuStats, HostStatsResponse};
+pub use crate::web_host_partial::render_host_panel;
+use crate::workspace::{DirectoryListResponse, GitStatusResponse};
 
 const RAIL_COLORS: [&str; 8] = [
     "#f05a28", "#38bdf8", "#4ade80", "#c084fc", "#fbbf24", "#f472b6", "#2dd4bf", "#a3e635",
@@ -33,94 +34,6 @@ fn format_local_date(unix_secs: i64) -> String {
         .timestamp_opt(unix_secs, 0)
         .single()
         .map_or_else(String::new, |dt| dt.format("%Y-%m-%d").to_string())
-}
-
-fn mb_to_gb(mb: u64) -> f64 {
-    let tenths = mb.saturating_mul(10) / 1024;
-    let whole = tenths / 10;
-    let frac = tenths % 10;
-    format!("{whole}.{frac}").parse::<f64>().unwrap_or(0.0)
-}
-
-/// Renders the Host Stats inspector panel partial.
-#[must_use]
-pub fn render_host_panel(h: &HostStatsResponse) -> Markup {
-    let gpus: Vec<&GpuStats> = if h.gpus.is_empty() {
-        h.gpu.iter().collect()
-    } else {
-        h.gpus.iter().collect()
-    };
-
-    html! {
-        div class="rs-stat-card" {
-            strong { (h.hostname) }
-            div class="rs-muted rs-mono" {
-                (h.os) "/" (h.arch) " · " (h.cpu_cores) " cores"
-            }
-            @if let Some(load) = h.load_avg {
-                div class="rs-mono" {
-                    "Load: " (format!("{:.2}  {:.2}  {:.2}", load[0], load[1], load[2]))
-                }
-            }
-        }
-        @if let (Some(used), Some(total)) = (h.mem_used_mb, h.mem_total_mb) {
-            @if total > 0 {
-                div class="rs-stat-card" {
-                    strong { "Memory" }
-                    div class="rs-mono" {
-                        (format!("{:.1} / {:.1} GB", mb_to_gb(used), mb_to_gb(total)))
-                    }
-                    progress value=(used) max=(total) {}
-                }
-            }
-        }
-        @if let (Some(used), Some(total)) = (h.disk_used_gb, h.disk_total_gb) {
-            @if total > 0.0 {
-                div class="rs-stat-card" {
-                    strong { "Disk" }
-                    div class="rs-mono" { (format!("{used:.0} / {total:.0} GB")) }
-                    progress value=(format!("{used:.1}")) max=(format!("{total:.1}")) {}
-                }
-            }
-        }
-        @for g in gpus {
-            (render_gpu_card(g))
-        }
-    }
-}
-
-fn render_gpu_card(g: &GpuStats) -> Markup {
-    let mut parts = Vec::new();
-    if let Some(temp) = g.temp_c {
-        parts.push(format!("{temp}°C"));
-    }
-    if let Some(util) = g.util_pct {
-        parts.push(format!("{util}%"));
-    }
-    if let (Some(used), Some(total)) = (g.mem_used_mb, g.mem_total_mb)
-        && total > 0
-    {
-        parts.push(format!("{:.1} / {:.1} GB", mb_to_gb(used), mb_to_gb(total)));
-    }
-    let summary = if parts.is_empty() {
-        "Active".to_owned()
-    } else {
-        parts.join(" · ")
-    };
-
-    html! {
-        div class="rs-stat-card" {
-            strong { (g.name) }
-            div class="rs-mono" { (summary) }
-            @if let (Some(used), Some(total)) = (g.mem_used_mb, g.mem_total_mb) {
-                @if total > 0 {
-                    progress value=(used) max=(total) {}
-                }
-            } @else if let Some(util) = g.util_pct {
-                progress value=(util) max="100" {}
-            }
-        }
-    }
 }
 
 /// Renders the Git Changes inspector panel partial plus an HTMX OOB update for `#rs-branch-pill`.
@@ -371,36 +284,6 @@ pub fn render_dirs_partial(
 mod tests {
     use super::*;
     use crate::workspace::{DirectoryEntry, GitFileChange};
-
-    #[test]
-    fn host_panel_renders_memory_disk_and_gpu_cards() {
-        let stats = HostStatsResponse {
-            hostname: "homelab".to_owned(),
-            os: "linux".to_owned(),
-            arch: "x86_64".to_owned(),
-            uptime_secs: Some(3600),
-            load_avg: Some([0.42, 0.35, 0.28]),
-            cpu_cores: 16,
-            mem_used_mb: Some(8192),
-            mem_total_mb: Some(32768),
-            disk_used_gb: Some(120.0),
-            disk_total_gb: Some(500.0),
-            gpu: None,
-            gpus: vec![GpuStats {
-                name: "RTX 4090".to_owned(),
-                temp_c: Some(41),
-                util_pct: Some(12),
-                mem_used_mb: Some(2048),
-                mem_total_mb: Some(24576),
-            }],
-            running_agents: vec!["agy".to_owned()],
-        };
-        let rendered = render_host_panel(&stats).into_string();
-        assert!(rendered.contains("homelab"));
-        assert!(rendered.contains("16 cores"));
-        assert!(rendered.contains("RTX 4090"));
-        assert!(rendered.contains("<progress"));
-    }
 
     #[test]
     fn git_changes_partial_emits_oob_branch_pill_and_rows() {

@@ -111,6 +111,7 @@ function syncWorkspaceToggleIcon() {
   btn.innerHTML = lucideSvg(isOpen ? 'panelRightClose' : 'panelRightOpen', 18);
   btn.title = isOpen ? 'Hide workspace panel' : 'Show workspace panel';
   btn.setAttribute('aria-label', btn.title);
+  if (typeof syncHostLivePolling === 'function') syncHostLivePolling();
 }
 $('rs-ws-refresh-btn').onclick = refreshInspector;
 $('rs-ws-toggle-btn').onclick = toggleWorkspacePanel;
@@ -246,6 +247,7 @@ function applyThemePref(pref) {
     });
   }
   if (typeof refreshAllSvgCardsForTheme === 'function') refreshAllSvgCardsForTheme();
+  if (typeof refreshHostPanelForTheme === 'function') refreshHostPanelForTheme();
 }
 const themeChipsEl = $('rs-theme-chips');
 if (themeChipsEl) {

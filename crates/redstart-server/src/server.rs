@@ -79,6 +79,7 @@ pub(crate) struct RouterState {
     pub(crate) session_loads: crate::session_replay::SessionLoadCoordinator,
     pub(crate) scheduler: SchedulerHandle,
     pub(crate) prompt_queue: PromptQueueHandle,
+    pub(crate) host_metrics: crate::host_metrics::HostMetricsHistory,
 }
 
 impl RouterState {
@@ -141,6 +142,7 @@ fn init_router_state(state: AppState, db_override: Option<ServerDb>) -> RouterSt
         db.clone(),
         queue_wake,
     );
+    let host_metrics = crate::host_metrics::HostMetricsHistory::spawn();
     RouterState {
         app: state,
         phone_action_tx,
@@ -149,6 +151,7 @@ fn init_router_state(state: AppState, db_override: Option<ServerDb>) -> RouterSt
         session_loads: crate::session_replay::SessionLoadCoordinator::default(),
         scheduler,
         prompt_queue,
+        host_metrics,
     }
 }
 
@@ -889,15 +892,17 @@ async fn workspace_download_handler(
     crate::workspace_download::handle_workspace_download(&cwd, path).await
 }
 
-async fn host_stats_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let cwd = resolve_query_cwd(&query);
+pub(crate) fn query_prefers_dark_theme(query: &HashMap<String, String>) -> bool {
+    !query
+        .get("theme")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("light"))
+}
+
+pub(crate) async fn collect_host_stats_with_charts(
+    state: &RouterState,
+    cwd: &std::path::Path,
+    dark: bool,
+) -> crate::workspace::HostStatsResponse {
     let running_agents = state
         .app
         .registry
@@ -907,7 +912,27 @@ async fn host_stats_handler(
         .filter(|a| a.running)
         .map(|a| a.label)
         .collect();
-    Json(collect_host_stats(&cwd, running_agents).await).into_response()
+    let mut host_stats = collect_host_stats(cwd, running_agents).await;
+    host_stats.cpu_usage_pct = state.host_metrics.latest_cpu_pct();
+    state.host_metrics.record_from_stats(&host_stats);
+    let samples = state.host_metrics.snapshot();
+    host_stats.sample_interval_secs = Some(crate::host_metrics::HOST_SAMPLE_INTERVAL_SECS);
+    host_stats.sample_count = Some(samples.len());
+    host_stats.charts = crate::host_charts_svg::render_host_charts(&host_stats, &samples, dark);
+    host_stats
+}
+
+async fn host_stats_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let cwd = resolve_query_cwd(&query);
+    let dark = query_prefers_dark_theme(&query);
+    Json(collect_host_stats_with_charts(&state, &cwd, dark).await).into_response()
 }
 
 async fn health_handler(

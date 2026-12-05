@@ -37,6 +37,7 @@ data class HostStatsUi(
     val uptimeSecs: Long?,
     val loadAvg: List<Double>,
     val cpuCores: Int,
+    val cpuUsagePct: Double? = null,
     val memUsedMb: Long?,
     val memTotalMb: Long?,
     val diskUsedGb: Double?,
@@ -44,6 +45,8 @@ data class HostStatsUi(
     val gpu: GpuStatsUi?,
     val gpus: List<GpuStatsUi> = listOfNotNull(gpu),
     val runningAgents: List<String>,
+    val sampleIntervalSecs: Int? = null,
+    val charts: List<HostChartSvgUi> = emptyList(),
 )
 
 data class CommitFileStatUi(
@@ -592,58 +595,11 @@ object WorkspaceClient {
         return Result.failure(IllegalStateException(lastError))
     }
 
-    fun fetchHostStats(wsUrl: String, token: String?, cwd: String): HostStatsUi? {
-        val qs = "cwd=${enc(cwd)}"
+    fun fetchHostStats(wsUrl: String, token: String?, cwd: String, isDark: Boolean = true): HostStatsUi? {
+        val theme = if (isDark) "dark" else "light"
+        val qs = "cwd=${enc(cwd)}&theme=$theme"
         val json = getJson(wsUrl, token, "/host/stats", qs) ?: return null
-        val loadArr = json.optJSONArray("load_avg")
-        val loads = buildList {
-            if (loadArr != null) {
-                for (i in 0 until loadArr.length()) {
-                    add(loadArr.optDouble(i, 0.0))
-                }
-            }
-        }
-        fun parseGpu(g: JSONObject) = GpuStatsUi(
-            name = g.optString("name", "GPU"),
-            tempC = if (g.isNull("temp_c")) null else g.optInt("temp_c"),
-            utilPct = if (g.isNull("util_pct")) null else g.optInt("util_pct"),
-            memUsedMb = if (g.isNull("mem_used_mb")) null else g.optLong("mem_used_mb"),
-            memTotalMb = if (g.isNull("mem_total_mb")) null else g.optLong("mem_total_mb"),
-        )
-        val gpusArr = json.optJSONArray("gpus")
-        val gpus = buildList {
-            if (gpusArr != null) {
-                for (i in 0 until gpusArr.length()) {
-                    gpusArr.optJSONObject(i)?.let { add(parseGpu(it)) }
-                }
-            }
-        }
-        val gpuObj = json.optJSONObject("gpu")
-        val gpu = gpus.firstOrNull() ?: gpuObj?.let(::parseGpu)
-        val resolvedGpus = if (gpus.isNotEmpty()) gpus else listOfNotNull(gpu)
-        val agentsArr = json.optJSONArray("running_agents")
-        val runningAgents = buildList {
-            if (agentsArr != null) {
-                for (i in 0 until agentsArr.length()) {
-                    agentsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-                }
-            }
-        }
-        return HostStatsUi(
-            hostname = json.optString("hostname", "workstation"),
-            os = json.optString("os", ""),
-            arch = json.optString("arch", ""),
-            uptimeSecs = if (json.isNull("uptime_secs")) null else json.optLong("uptime_secs"),
-            loadAvg = loads,
-            cpuCores = json.optInt("cpu_cores", 1),
-            memUsedMb = if (json.isNull("mem_used_mb")) null else json.optLong("mem_used_mb"),
-            memTotalMb = if (json.isNull("mem_total_mb")) null else json.optLong("mem_total_mb"),
-            diskUsedGb = if (json.isNull("disk_used_gb")) null else json.optDouble("disk_used_gb"),
-            diskTotalGb = if (json.isNull("disk_total_gb")) null else json.optDouble("disk_total_gb"),
-            gpu = gpu,
-            gpus = resolvedGpus,
-            runningAgents = runningAgents,
-        )
+        return parseHostStatsResponse(json)
     }
 
     fun fetchSessionMeta(wsUrl: String, token: String?): Pair<Set<String>, Set<String>>? {

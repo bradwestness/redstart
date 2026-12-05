@@ -91,6 +91,8 @@ pub struct HostStatsResponse {
     pub uptime_secs: Option<u64>,
     pub load_avg: Option<[f64; 3]>,
     pub cpu_cores: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_usage_pct: Option<f64>,
     pub mem_used_mb: Option<u64>,
     pub mem_total_mb: Option<u64>,
     pub disk_used_gb: Option<f64>,
@@ -98,6 +100,12 @@ pub struct HostStatsResponse {
     pub gpu: Option<GpuStats>,
     pub gpus: Vec<GpuStats>,
     pub running_agents: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_interval_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub charts: Vec<crate::host_charts_svg::HostChartSvg>,
 }
 
 /// Validates that `rel_path` is a safe relative path with no traversal (`..`), drive prefixes,
@@ -465,6 +473,7 @@ pub async fn collect_host_stats(cwd: &Path, running_agents: Vec<String>) -> Host
         uptime_secs,
         load_avg,
         cpu_cores,
+        cpu_usage_pct: None,
         mem_used_mb,
         mem_total_mb,
         disk_used_gb,
@@ -472,6 +481,9 @@ pub async fn collect_host_stats(cwd: &Path, running_agents: Vec<String>) -> Host
         gpu,
         gpus,
         running_agents,
+        sample_interval_secs: None,
+        sample_count: None,
+        charts: Vec::new(),
     }
 }
 
@@ -739,7 +751,7 @@ pub(crate) fn parse_nvidia_smi_csv(stdout: &str) -> Vec<GpuStats> {
     gpus
 }
 
-async fn read_gpu_stats() -> Vec<GpuStats> {
+pub(crate) async fn read_gpu_stats() -> Vec<GpuStats> {
     // 1. NVIDIA (cross-platform: Linux & Windows)
     let mut cmd = Command::new("nvidia-smi");
     cmd.args([

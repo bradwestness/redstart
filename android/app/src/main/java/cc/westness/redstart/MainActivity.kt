@@ -1676,6 +1676,7 @@ fun RedstartApp(
                         onClosePreview = vm::closeFilePreview,
                         onAttachFile = vm::attachWorkspaceFileToPrompt,
                         onDownloadFile = triggerHostFileDownload,
+                        onPollHostStats = { isDark -> WorkspaceClient.fetchHostStats(state.url.trim(), state.token, state.cwd, isDark) },
                         onDismiss = { showWorkspaceSheet = false },
                     )
                 }

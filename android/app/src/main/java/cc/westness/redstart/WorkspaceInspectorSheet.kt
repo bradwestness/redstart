@@ -114,6 +114,7 @@ fun WorkspaceInspectorBottomSheet(
     onClosePreview: () -> Unit,
     onAttachFile: (String) -> Unit,
     onDownloadFile: (String) -> Unit = {},
+    onPollHostStats: ((isDark: Boolean) -> HostStatsUi?)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -250,7 +251,11 @@ fun WorkspaceInspectorBottomSheet(
                         onClearPath = { onOpenHistory(null) },
                         onOpenCommit = onOpenCommit,
                     )
-                    else -> HostStatsTab(hostStats = hostStats)
+                    else -> HostStatsTab(
+                        hostStats = hostStats,
+                        cwd = cwd,
+                        onPollHostStats = onPollHostStats,
+                    )
                 }
             }
         }
