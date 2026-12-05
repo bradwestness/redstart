@@ -1,0 +1,170 @@
+function applyAuthCapabilitiesFromInit(initResult) {
+  const rsAuth = initResult && initResult._meta && initResult._meta.redstart && initResult._meta.redstart.auth;
+  const methods = (rsAuth && Array.isArray(rsAuth.methods))
+    ? rsAuth.methods
+    : (Array.isArray(initResult && initResult.authMethods) ? initResult.authMethods : []);
+  const supportsLogout = Boolean(
+    (rsAuth && rsAuth.supportsLogout)
+    || (initResult && initResult.agentCapabilities && initResult.agentCapabilities.auth && initResult.agentCapabilities.auth.logout)
+  );
+  state.authCaps = { supportsLogout, methods };
+  renderPrefsAuthSection();
+}
+
+function renderPrefsAuthSection() {
+  const sec = $('rs-pref-auth-section');
+  if (!sec) return;
+  const caps = state.authCaps || { supportsLogout: false, methods: [] };
+  if (!caps.supportsLogout && !(caps.methods && caps.methods.length)) {
+    sec.hidden = true;
+    sec.innerHTML = '';
+    return;
+  }
+  sec.hidden = false;
+  const methodsHtml = (caps.methods || []).map((m) => {
+    const id = m.id || '';
+    const name = m.name || id;
+    const desc = m.description ? `<span class="rs-muted" style="font-size:0.76rem;">${escapeHtml(m.description)}</span>` : '';
+    return `<button type="button" class="outline secondary rs-sm-btn rs-auth-method-btn" data-method-id="${escapeHtml(id)}" style="display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:0.15rem;padding:0.4rem 0.6rem;"><strong>${escapeHtml(name)}</strong>${desc}</button>`;
+  }).join('');
+  sec.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
+      <strong style="display:inline-flex;align-items:center;gap:0.4rem;">${lucideSvg('keyRound', 14)}<span>Agent Authentication</span></strong>
+      ${caps.supportsLogout ? `<button type="button" class="outline secondary rs-sm-btn" id="rs-auth-logout-btn" style="display:inline-flex;align-items:center;gap:0.3rem;">${lucideSvg('logOut', 13)}<span>Sign Out</span></button>` : ''}
+    </div>
+    ${methodsHtml ? `<div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.45rem;">${methodsHtml}</div>` : ''}
+    <div id="rs-auth-status-note" class="rs-muted" style="font-size:0.78rem;margin-top:0.35rem;" hidden></div>
+  `;
+  const noteEl = $('rs-auth-status-note');
+  const setNote = (msg) => {
+    if (!noteEl) return;
+    noteEl.textContent = msg;
+    noteEl.hidden = !msg;
+  };
+  const logoutBtn = $('rs-auth-logout-btn');
+  if (logoutBtn) {
+    logoutBtn.onclick = async () => {
+      setNote('Signing out…');
+      try {
+        await rpcCall('auth/logout', {});
+        setNote('Signed out of agent session.');
+      } catch (err) {
+        setNote(`Sign out failed: ${(err && err.message) || err}`);
+      }
+    };
+  }
+  sec.querySelectorAll('.rs-auth-method-btn').forEach((btn) => {
+    btn.onclick = async () => {
+      const mid = btn.dataset.methodId;
+      if (!mid) return;
+      setNote(`Starting ${mid}…`);
+      try {
+        await rpcCall('authenticate', { methodId: mid });
+        setNote(`Authenticated via ${mid}.`);
+      } catch (err) {
+        setNote(`Authentication failed: ${(err && err.message) || err}`);
+      }
+    };
+  });
+}
+
+function handleSubagentUpdate(sid, u) {
+  const subagentId = u.subagentId || u.childSessionId || u.id;
+  if (!subagentId) return;
+  const patch = {
+    type: 'subagent',
+    subagentId,
+    role: u.role || u.title || u.name || 'Subagent',
+    agentType: u.agentType || u.typeName || '',
+    model: u.model || '',
+    status: u.status || 'running',
+    summary: u.summary || u.prompt || '',
+    toolCount: Number(u.toolCount ?? u.stepCount ?? 0),
+  };
+  const upsert = (list) => {
+    const existing = list.find((it) => it.type === 'subagent' && it.subagentId === subagentId);
+    if (existing) Object.assign(existing, patch);
+    else list.push(patch);
+  };
+  if (!sid || sid === state.sessionId) {
+    const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
+    upsert(targetItems);
+    scheduleRenderTimeline();
+  } else {
+    const bgCache = state.sessionCache.get(sid);
+    if (bgCache) upsert(bgCache.items);
+  }
+}
+
+function buildSubagentCardNode(item) {
+  const d = document.createElement('details');
+  d.className = 'rs-tool-card';
+  const st = String(item.status || 'running').toLowerCase();
+  const isDone = st === 'completed' || st === 'done';
+  const isErr = st === 'failed' || st === 'error' || st === 'cancelled';
+  const statusColor = isErr ? '#f87171' : (isDone ? '#4ade80' : 'var(--rs-accent)');
+  const statusText = isErr ? 'Failed' : (isDone ? 'Done' : 'Running…');
+  const stepsPill = item.toolCount > 0 ? `<span class="rs-branch-pill rs-mono">${item.toolCount} ${item.toolCount === 1 ? 'step' : 'steps'}</span>` : '';
+  const typePill = item.agentType ? `<span class="rs-branch-pill rs-mono">${escapeHtml(item.agentType)}</span>` : '';
+  const modelPill = item.model ? `<span class="rs-branch-pill rs-mono">${escapeHtml(item.model)}</span>` : '';
+  const summaryEl = document.createElement('summary');
+  summaryEl.style.cssText = 'display:flex;align-items:center;gap:0.45rem;';
+  summaryEl.innerHTML = `<span style="color:var(--rs-accent);display:inline-flex;">${lucideSvg('bot', 14)}</span><strong style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.role || 'Subagent')}</strong>${stepsPill}<span class="rs-mono" style="font-size:0.74rem;color:${statusColor};">${statusText}</span>`;
+  d.appendChild(summaryEl);
+  const body = document.createElement('div');
+  body.style.cssText = 'padding:0.45rem 0.65rem;display:flex;flex-direction:column;gap:0.35rem;font-size:0.82rem;';
+  const pillsHtml = [typePill, modelPill].filter(Boolean).join(' ');
+  body.innerHTML = `${pillsHtml ? `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${pillsHtml}</div>` : ''}${item.summary ? `<div class="rs-muted" style="white-space:pre-wrap;">${escapeHtml(item.summary)}</div>` : '<div class="rs-muted">Working in child session…</div>'}`;
+  d.appendChild(body);
+  return d;
+}
+
+function handleAuthRequiredUpdate(u) {
+  const message = (u && u.message) || 'Authentication required for this agent.';
+  const methods = (u && Array.isArray(u.methods) && u.methods.length)
+    ? u.methods
+    : ((state.authCaps && state.authCaps.methods) || []);
+  const item = { type: 'auth_required', id: `auth-${Date.now()}`, message, methods, resolved: null };
+  notifyBrowserAttention('Redstart · Authentication required', message, state.sessionId, { kind: 'attention' });
+  const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
+  targetItems.push(item);
+  scheduleRenderTimeline();
+}
+
+function buildAuthRequiredCardNode(item) {
+  const div = document.createElement('div');
+  div.className = 'rs-perm-card';
+  div.innerHTML = `<div style="display:flex;align-items:center;gap:0.45rem;color:var(--rs-accent);">${lucideSvg('keyRound', 15)}<strong>Authentication Required</strong></div><div>${escapeHtml(item.message)}</div>`;
+  if (item.resolved) {
+    div.innerHTML += `<div class="rs-muted">${escapeHtml(item.resolved)}</div>`;
+    return div;
+  }
+  const row = document.createElement('div');
+  row.className = 'rs-chips';
+  for (const m of (item.methods || [])) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'rs-sm-btn';
+    b.textContent = m.name || m.id;
+    b.title = m.description || '';
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await rpcCall('authenticate', { methodId: m.id });
+        item.resolved = `Authenticated (${m.name || m.id})`;
+      } catch (err) {
+        item.resolved = `Auth failed: ${(err && err.message) || err}`;
+      }
+      renderTimeline();
+    };
+    row.appendChild(b);
+  }
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'outline secondary rs-sm-btn';
+  dismiss.textContent = 'Dismiss';
+  dismiss.onclick = () => { item.resolved = 'Dismissed'; renderTimeline(); };
+  row.appendChild(dismiss);
+  div.appendChild(row);
+  return div;
+}

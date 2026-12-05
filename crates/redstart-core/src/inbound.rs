@@ -1,19 +1,20 @@
 use redstart_protocol::{
-    McpServerSpec, format_rpc_error, parse_available_commands, parse_compaction_update,
-    parse_config_options, parse_context_usage, parse_current_mode_update,
-    parse_elicitation_complete, parse_elicitation_request, parse_permission_request,
-    parse_plan_update, parse_queue_update, parse_session_info_update, parse_session_text_delta,
-    parse_session_thought_delta, parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
+    AuthMethod, McpServerSpec, format_rpc_error, parse_auth_required_update,
+    parse_available_commands, parse_compaction_update, parse_config_options, parse_context_usage,
+    parse_current_mode_update, parse_elicitation_complete, parse_elicitation_request,
+    parse_permission_request, parse_plan_update, parse_queue_update, parse_session_info_update,
+    parse_session_text_delta, parse_session_thought_delta, parse_stop_reason,
+    parse_subagent_update, parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::{
-    ConfigOptionChoice, ConfigOptionInfo, ElicitationFieldInfo, ElicitationOptionInfo,
-    EventEnvelope, MAX_FFI_ERROR_CHARS, MAX_FFI_RAW_NOTIFICATION_CHARS, McpServerConfig,
-    PendingMap, PermissionOption, PlanStep, QueuedPromptSnapshot, RedstartEvent, SlashCommandInfo,
-    UserQuestionInfo, UserQuestionOptionInfo, truncate_chars,
+    AuthMethodInfo, ConfigOptionChoice, ConfigOptionInfo, ElicitationFieldInfo,
+    ElicitationOptionInfo, EventEnvelope, MAX_FFI_ERROR_CHARS, MAX_FFI_RAW_NOTIFICATION_CHARS,
+    McpServerConfig, PendingMap, PermissionOption, PlanStep, QueuedPromptSnapshot, RedstartEvent,
+    SlashCommandInfo, UserQuestionInfo, UserQuestionOptionInfo, truncate_chars,
 };
 
 pub(crate) fn handle_inbound_frame(
@@ -98,10 +99,8 @@ fn handle_response_frame(value: Value, pending: &PendingMap, emit: &impl Fn(Reds
     }
 }
 
-fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEvent)) {
-    if let Some(prompt) = parse_permission_request(value) {
-        emit(permission_prompt_to_event(prompt));
-    } else if let Some(elicit) = parse_elicitation_request(value) {
+fn try_handle_extension_notification(value: &Value, emit: &impl Fn(RedstartEvent)) -> bool {
+    if let Some(elicit) = parse_elicitation_request(value) {
         emit(elicitation_prompt_to_event(elicit));
     } else if let Some((session_id, elicitation_id)) = parse_elicitation_complete(value) {
         emit(RedstartEvent::ElicitationCompleted {
@@ -127,6 +126,33 @@ fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEv
             summary: compact.summary,
             freed_tokens: compact.freed_tokens,
         });
+    } else if let Some(sa) = parse_subagent_update(value) {
+        emit(RedstartEvent::SubagentUpdated {
+            session_id: sa.session_id,
+            subagent_id: sa.subagent_id,
+            role: sa.role,
+            agent_type: sa.agent_type,
+            model: sa.model,
+            status: sa.status,
+            summary: sa.summary,
+            tool_count: sa.tool_count,
+        });
+    } else if let Some((message, methods)) = parse_auth_required_update(value) {
+        emit(RedstartEvent::AuthRequired {
+            message,
+            methods: map_auth_methods(methods),
+        });
+    } else {
+        return false;
+    }
+    true
+}
+
+fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEvent)) {
+    if let Some(prompt) = parse_permission_request(value) {
+        emit(permission_prompt_to_event(prompt));
+    } else if try_handle_extension_notification(value, emit) {
+        // Handled by Redstart ACP v1 extension parser above.
     } else if let Some((session_id, text)) = parse_session_text_delta(value) {
         if !text.is_empty() {
             emit(RedstartEvent::TextDelta { session_id, text });
@@ -200,6 +226,18 @@ fn is_metadata_only_tool_update(value: &Value) -> bool {
             .and_then(|u| u.get("sessionUpdate"))
             .and_then(Value::as_str)
             == Some("tool_call_update")
+}
+
+pub(crate) fn map_auth_methods(methods: Vec<AuthMethod>) -> Vec<AuthMethodInfo> {
+    methods
+        .into_iter()
+        .map(|m| AuthMethodInfo {
+            id: m.id,
+            name: m.name,
+            description: m.description,
+            auth_type: m.auth_type,
+        })
+        .collect()
 }
 
 pub(crate) fn map_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerSpec> {

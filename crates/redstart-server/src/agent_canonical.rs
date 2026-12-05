@@ -14,6 +14,7 @@ use crate::agent_dialect_config::{
     parse_set_config_request, resolve_set_config_response,
 };
 use crate::agent_phase2::Phase2State;
+use crate::agent_phase3::Phase3State;
 
 const MAX_PENDING_CONFIG_REQS: usize = 32;
 
@@ -33,6 +34,7 @@ struct CanonicalState {
     supports_native_steering: bool,
     fast_model: FastModelTracker,
     phase2: Phase2State,
+    phase3: Phase3State,
     negotiated_version: u32,
     pending_init_ids: Vec<(Value, u32)>,
     pending_new_ids: Vec<(Value, Option<String>)>,
@@ -275,6 +277,10 @@ impl CanonicalSessionTracker {
             return CanonicalStdoutAction::Forward(out_line);
         }
 
+        if let Some(sidecar) = guard.phase3.maybe_build_auth_required_sidecar(&value) {
+            return CanonicalStdoutAction::ForwardWithSidecar(line, sidecar);
+        }
+
         CanonicalStdoutAction::Forward(line)
     }
 
@@ -292,12 +298,13 @@ impl CanonicalSessionTracker {
             .and_then(|p| p.get("update"))
             .and_then(|u| u.get("sessionUpdate"))
             .and_then(Value::as_str)
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_owned();
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match kind {
+        match kind.as_str() {
             "config_option_update" => {
                 if let Some(opts) = value
                     .get_mut("params")
@@ -346,6 +353,15 @@ impl CanonicalSessionTracker {
             }
             _ => {}
         }
+        if let Some(sidecar) = guard.phase3.observe_session_update(&sid, &kind, value) {
+            let out_line = serde_json::to_string(value).unwrap_or(line);
+            return CanonicalStdoutAction::ForwardWithSidecar(out_line, sidecar);
+        }
+        if kind == "subagent_update"
+            && let Ok(rewritten) = serde_json::to_string(value)
+        {
+            return CanonicalStdoutAction::Forward(rewritten);
+        }
         CanonicalStdoutAction::Forward(line)
     }
 
@@ -372,48 +388,35 @@ impl CanonicalSessionTracker {
         )
     }
 
-    #[must_use]
-    pub(crate) fn default_cwd(&self) -> Option<String> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CanonicalState> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .default_cwd
-            .clone()
+    }
+
+    #[must_use]
+    pub(crate) fn default_cwd(&self) -> Option<String> {
+        self.lock().default_cwd.clone()
     }
 
     #[must_use]
     pub(crate) fn cached_config_options(&self, sid: &str) -> Option<Vec<Value>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .configs
-            .get(sid)
+        self.lock().configs.get(sid)
     }
 
     #[must_use]
     pub(crate) fn supports_native_steering(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .supports_native_steering
+        self.lock().supports_native_steering
     }
 
     #[must_use]
     pub(crate) fn rewrite_inbound_phase2(&self, line: String) -> String {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .phase2
-            .rewrite_inbound_line(line)
+        self.lock().phase2.rewrite_inbound_line(line)
     }
 
     #[must_use]
     pub(crate) fn cached_available_commands(&self) -> Vec<Value> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .phase2
-            .cached_commands()
+        self.lock().phase2.cached_commands()
     }
 
     #[must_use]
@@ -421,11 +424,7 @@ impl CanonicalSessionTracker {
         let Ok(mut val) = serde_json::from_str::<Value>(&resp) else {
             return resp;
         };
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.phase2.augment_session_response(&mut val, true)
+        if self.lock().phase2.augment_session_response(&mut val, true)
             && let Ok(rewritten) = serde_json::to_string(&val)
         {
             return rewritten;
@@ -434,12 +433,10 @@ impl CanonicalSessionTracker {
     }
 
     pub(crate) fn reset(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         guard.supports_native_steering = false;
         guard.phase2.reset();
+        guard.phase3.reset();
         guard.pending_init_ids.clear();
         guard.pending_new_ids.clear();
         guard.pending_load_ids.clear();
@@ -468,6 +465,7 @@ fn apply_init_response(
         guard.supports_native_steering = crate::agent_elicitation::detect_native_steering(result);
         guard.phase2.observe_init_result(result);
         stamp_canonical_init_meta(result, negotiated);
+        guard.phase3.observe_and_stamp_init_auth(result);
         if let Ok(rewritten) = serde_json::to_string(value) {
             return CanonicalStdoutAction::Forward(rewritten);
         }

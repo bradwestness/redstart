@@ -151,7 +151,7 @@ private class ToolGroupCounts {
         when (item) {
             is TimelineItem.Tool -> recordTool(item)
             is TimelineItem.Chat -> if (item.thought.isNotBlank()) thoughts++
-            is TimelineItem.Permission, is TimelineItem.Elicitation, is TimelineItem.SystemDivider -> Unit
+            is TimelineItem.Permission, is TimelineItem.Elicitation, is TimelineItem.SystemDivider, is TimelineItem.Subagent -> Unit
         }
     }
 
@@ -268,7 +268,7 @@ internal fun groupTimelineItems(
 
     items.forEachIndexed { idx, item ->
         when (item) {
-            is TimelineItem.Permission, is TimelineItem.Elicitation, is TimelineItem.SystemDivider -> {
+            is TimelineItem.Permission, is TimelineItem.Elicitation, is TimelineItem.SystemDivider, is TimelineItem.Subagent -> {
                 flushRun()
                 out.add(TimelineDisplayEntry.Single(IndexedTimelineItem(idx, item)))
             }
@@ -421,7 +421,7 @@ internal fun ToolGroupCard(
                                             onToggleSpeak = null,
                                         )
                                     }
-                                    is TimelineItem.Permission, is TimelineItem.Elicitation, is TimelineItem.SystemDivider -> Unit
+                                    is TimelineItem.Permission, is TimelineItem.Elicitation, is TimelineItem.SystemDivider, is TimelineItem.Subagent -> Unit
                                 }
                             }
                         }

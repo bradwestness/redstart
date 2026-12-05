@@ -2,7 +2,7 @@ mod inbound;
 mod types;
 
 pub use types::{
-    AgentCapabilitiesInfo, ConfigOptionChoice, ConfigOptionInfo, ConnectionState,
+    AgentCapabilitiesInfo, AuthMethodInfo, ConfigOptionChoice, ConfigOptionInfo, ConnectionState,
     ElicitationFieldInfo, ElicitationOptionInfo, McpServerConfig, PairingConfig, PermissionOption,
     PlanStep, PromptAudioAttachment, PromptImageAttachment, PromptResourceAttachment,
     QueuedPromptSnapshot, RedstartError, RedstartEvent, RedstartEventListener, SessionInfo,
@@ -16,15 +16,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{
-    PairingUri, PromptAudio, PromptImage, PromptResource, build_cancel_notification,
-    build_close_session_request, build_compact_session_request, build_elicitation_response,
-    build_fork_session_request, build_initialize_request, build_list_sessions_request,
-    build_list_sessions_request_for_cwd, build_new_session_request_with_system_prompt,
-    build_permission_response, build_permission_response_with_answers, build_ping_request,
+    PairingUri, PromptAudio, PromptImage, PromptResource, build_authenticate_request,
+    build_cancel_notification, build_close_session_request, build_compact_session_request,
+    build_elicitation_response, build_fork_session_request, build_initialize_request,
+    build_list_sessions_request, build_list_sessions_request_for_cwd, build_logout_request,
+    build_new_session_request_with_system_prompt, build_permission_response,
+    build_permission_response_with_answers, build_ping_request,
     build_prompt_request_with_queue_mode, build_resume_session_request,
     build_session_lifecycle_request, build_set_config_option_request, build_set_mode_request,
     build_set_model_request, format_rpc_error, parse_agent_capabilities, parse_agent_info,
-    parse_context_usage, parse_inline_available_commands, parse_session_list, parse_stop_reason,
+    parse_auth_capabilities, parse_context_usage, parse_inline_available_commands,
+    parse_session_list, parse_stop_reason,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -34,7 +36,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use crate::inbound::{handle_inbound_frame, map_config_options, map_mcp_servers};
+use crate::inbound::{handle_inbound_frame, map_auth_methods, map_config_options, map_mcp_servers};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -443,6 +445,16 @@ impl RedstartClient {
                 },
             },
         );
+        let auth_caps = parse_auth_capabilities(&resp);
+        if auth_caps.supports_logout || !auth_caps.methods.is_empty() {
+            self.emit(
+                Some(ep),
+                RedstartEvent::AuthCapabilitiesUpdated {
+                    supports_logout: auth_caps.supports_logout,
+                    methods: map_auth_methods(auth_caps.methods),
+                },
+            );
+        }
         self.flush_events().await;
         Ok(resp.to_string())
     }
@@ -700,6 +712,22 @@ impl RedstartClient {
             .await?;
         self.flush_events().await;
         Ok(resp.to_string())
+    }
+
+    /// Initiates ACP authentication using `method_id` (`authenticate` RPC).
+    pub async fn authenticate(&self, method_id: String) -> Result<String, RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (resp, _ep) = self
+            .call_rpc(id, build_authenticate_request(id, &method_id))
+            .await?;
+        Ok(resp.to_string())
+    }
+
+    /// Terminates active agent authentication via stabilized ACP `auth/logout`.
+    pub async fn logout(&self) -> Result<(), RedstartError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self.call_rpc(id, build_logout_request(id)).await?;
+        Ok(())
     }
 
     /// Updates an ACP session config option (e.g., model, mode, or thinking effort).

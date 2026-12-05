@@ -88,6 +88,10 @@ internal fun formatTranscriptMarkdown(
                 appendLine("_${item.label}_")
                 appendLine()
             }
+            is TimelineItem.Subagent -> {
+                appendLine("> **Subagent (`${item.status}`):** ${item.role}")
+                appendLine()
+            }
         }
     }
 }.trimEnd() + "\n"

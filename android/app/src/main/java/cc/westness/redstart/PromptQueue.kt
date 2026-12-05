@@ -101,6 +101,17 @@ sealed interface TimelineItem {
         override val id: String,
         val label: String,
     ) : TimelineItem
+
+    data class Subagent(
+        override val id: String,
+        val subagentId: String,
+        val role: String,
+        val agentType: String? = null,
+        val model: String? = null,
+        val status: String = "running",
+        val summary: String? = null,
+        val toolCount: Int = 0,
+    ) : TimelineItem
 }
 
 data class ServerAgentInfo(

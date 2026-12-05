@@ -97,4 +97,42 @@ class ElicitationCardTest {
         assertEquals(1, snap.availableCommands.size)
         assertEquals("/compact", snap.availableCommands[0].name)
     }
+
+    @Test
+    fun upsertsSubagentItemsInPlacePreservingId() {
+        val list = mutableListOf<TimelineItem>()
+        ElicitationStateReducers.upsertSubagentItem(
+            list,
+            "sa-first",
+            uniffi.redstart_core.RedstartEvent.SubagentUpdated(
+                sessionId = "s-1",
+                subagentId = "tc-1",
+                role = "Security Auditor",
+                agentType = "research",
+                model = "pro",
+                status = "running",
+                summary = "Auditing auth",
+                toolCount = 0u,
+            ),
+        )
+        ElicitationStateReducers.upsertSubagentItem(
+            list,
+            "sa-second",
+            uniffi.redstart_core.RedstartEvent.SubagentUpdated(
+                sessionId = "s-1",
+                subagentId = "tc-1",
+                role = "Security Auditor",
+                agentType = "research",
+                model = "pro",
+                status = "completed",
+                summary = "All checks passed",
+                toolCount = 3u,
+            ),
+        )
+        assertEquals(1, list.size)
+        val sa = list[0] as TimelineItem.Subagent
+        assertEquals("sa-first", sa.id)
+        assertEquals("completed", sa.status)
+        assertEquals(3, sa.toolCount)
+    }
 }

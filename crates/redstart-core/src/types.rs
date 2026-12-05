@@ -165,6 +165,15 @@ pub struct QueuedPromptSnapshot {
     pub attachment_count: u32,
 }
 
+/// An authentication method advertised by the connected ACP agent.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AuthMethodInfo {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub auth_type: Option<String>,
+}
+
 /// A selectable option on an ACP `session/request_permission` card.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PermissionOption {
@@ -281,6 +290,24 @@ pub enum RedstartEvent {
         session_id: String,
         summary: String,
         freed_tokens: Option<u64>,
+    },
+    SubagentUpdated {
+        session_id: String,
+        subagent_id: String,
+        role: String,
+        agent_type: Option<String>,
+        model: Option<String>,
+        status: String,
+        summary: Option<String>,
+        tool_count: u32,
+    },
+    AuthCapabilitiesUpdated {
+        supports_logout: bool,
+        methods: Vec<AuthMethodInfo>,
+    },
+    AuthRequired {
+        message: String,
+        methods: Vec<AuthMethodInfo>,
     },
     RawNotification {
         json: String,

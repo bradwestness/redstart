@@ -80,6 +80,8 @@ pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: 
                     "session_compact",
                     "system_prompt",
                     "inline_commands",
+                    "subagents",
+                    "auth_lifecycle",
                 ],
             }),
         );

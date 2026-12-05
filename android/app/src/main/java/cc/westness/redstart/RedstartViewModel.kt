@@ -253,74 +253,62 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectVoice(voiceName: String?) {
-        prefs.edit().apply {
-            if (voiceName.isNullOrBlank()) remove("tts_voice_name") else putString("tts_voice_name", voiceName)
-        }.apply()
+        prefs.edit().apply { if (voiceName.isNullOrBlank()) remove("tts_voice_name") else putString("tts_voice_name", voiceName) }.apply()
         _state.update { it.copy(selectedVoiceName = voiceName) }
         voice.setVoice(voiceName, preview = true)
     }
 
     fun setSpeechRate(rate: Float) {
-        val clamped = rate.coerceIn(0.75f, 1.75f)
-        prefs.edit().putFloat("tts_speech_rate", clamped).apply()
-        _state.update { it.copy(speechRate = clamped) }
-        voice.setSpeechRate(clamped)
+        val c = rate.coerceIn(0.75f, 1.75f); prefs.edit().putFloat("tts_speech_rate", c).apply(); _state.update { it.copy(speechRate = c) }; voice.setSpeechRate(c)
     }
 
     fun setSpeechPitch(pitch: Float) {
-        val clamped = pitch.coerceIn(0.80f, 1.25f)
-        prefs.edit().putFloat("tts_speech_pitch", clamped).apply()
-        _state.update { it.copy(speechPitch = clamped) }
-        voice.setSpeechPitch(clamped)
+        val c = pitch.coerceIn(0.80f, 1.25f); prefs.edit().putFloat("tts_speech_pitch", c).apply(); _state.update { it.copy(speechPitch = c) }; voice.setSpeechPitch(c)
     }
 
     fun previewVoice() = voice.previewVoice()
 
     fun toggleVoiceReplies() {
         val next = !_state.value.voiceRepliesEnabled
-        prefs.edit().putBoolean("voice_replies_enabled", next).apply {
-            if (!next) putBoolean("hands_free_loop", false)
-        }.apply()
+        prefs.edit().putBoolean("voice_replies_enabled", next).apply { if (!next) putBoolean("hands_free_loop", false) }.apply()
         if (!next) voice.stopSpeaking()
-        _state.update {
-            it.copy(
-                voiceRepliesEnabled = next,
-                handsFreeEnabled = if (!next) false else it.handsFreeEnabled,
-                speakingItemId = if (!next) null else it.speakingItemId,
-            )
-        }
+        _state.update { ElicitationStateReducers.applyToggleVoiceReplies(it, next) }
     }
 
     fun setHandsFreeEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("hands_free_loop", enabled).apply {
-            if (enabled) putBoolean("voice_replies_enabled", true)
-        }.apply()
+        prefs.edit().putBoolean("hands_free_loop", enabled).apply { if (enabled) putBoolean("voice_replies_enabled", true) }.apply()
         if (!enabled) voice.cancelListening()
         _state.update { it.copy(handsFreeEnabled = enabled, voiceRepliesEnabled = enabled || it.voiceRepliesEnabled) }
     }
 
-    fun setRawAudioPromptsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("raw_audio_prompts", enabled).apply()
-        _state.update { it.copy(rawAudioPromptsEnabled = enabled) }
+    private inline fun updateBoolPref(key: String, enabled: Boolean, crossinline updater: (RedstartUiState) -> RedstartUiState) {
+        prefs.edit().putBoolean(key, enabled).apply()
+        _state.update { updater(it) }
     }
 
-    fun setVolumeKeyPttEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("volume_key_ptt_enabled", enabled).apply()
-        _state.update { it.copy(volumeKeyPttEnabled = enabled) }
-    }
-
-    fun setMediaButtonEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("media_button_enabled", enabled).apply()
-        _state.update { it.copy(mediaButtonEnabled = enabled) }
-        mediaButton.setEnabled(enabled)
-    }
-
-    fun setPttAutoSendEnabled(enabled: Boolean) { prefs.edit().putBoolean("ptt_auto_send", enabled).apply(); _state.update { it.copy(pttAutoSendEnabled = enabled) } }
-    fun setEnterToSendEnabled(enabled: Boolean) { prefs.edit().putBoolean("enter_to_send", enabled).apply(); _state.update { it.copy(enterToSendEnabled = enabled) } }
-    fun setConciseModeEnabled(enabled: Boolean) { prefs.edit().putBoolean("concise_mode_enabled", enabled).apply(); _state.update { it.copy(conciseModeEnabled = enabled) } }
+    fun setRawAudioPromptsEnabled(enabled: Boolean) = updateBoolPref("raw_audio_prompts", enabled) { it.copy(rawAudioPromptsEnabled = enabled) }
+    fun setVolumeKeyPttEnabled(enabled: Boolean) = updateBoolPref("volume_key_ptt_enabled", enabled) { it.copy(volumeKeyPttEnabled = enabled) }
+    fun setMediaButtonEnabled(enabled: Boolean) { updateBoolPref("media_button_enabled", enabled) { it.copy(mediaButtonEnabled = enabled) }; mediaButton.setEnabled(enabled) }
+    fun setPttAutoSendEnabled(enabled: Boolean) = updateBoolPref("ptt_auto_send", enabled) { it.copy(pttAutoSendEnabled = enabled) }
+    fun setEnterToSendEnabled(enabled: Boolean) = updateBoolPref("enter_to_send", enabled) { it.copy(enterToSendEnabled = enabled) }
+    fun setConciseModeEnabled(enabled: Boolean) = updateBoolPref("concise_mode_enabled", enabled) { it.copy(conciseModeEnabled = enabled) }
 
     private fun currentSystemPromptAppend(): String? =
         if (_state.value.conciseModeEnabled) ElicitationStateReducers.CONCISE_MODE_SYSTEM_PROMPT else null
+
+    fun dismissAuthPrompt() { _state.update { it.copy(pendingAuthPrompt = null) } }
+
+    private fun runAuthOp(successMsg: String, failPrefix: String, op: suspend (RedstartClient) -> Unit) {
+        val activeClient = client ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching { op(activeClient) }
+            val msg = if (res.isSuccess) successMsg else "$failPrefix: ${formatError(res.exceptionOrNull()!!)}"
+            _state.update { it.copy(pendingAuthPrompt = null, bannerMessage = msg, bannerSessionId = null) }
+        }
+    }
+
+    fun authenticateAgent(methodId: String) = runAuthOp("Authenticated ($methodId)", "Auth failed") { it.authenticate(methodId) }
+    fun logoutAgent() = runAuthOp("Signed out of agent", "Sign out failed") { it.logout() }
 
     fun compactCurrentSession() {
         val activeClient = client ?: return
@@ -2843,6 +2831,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val div = TimelineItem.SystemDivider("cmp-${nextLocalId.getAndIncrement()}", ElicitationStateReducers.formatCompactionLabel(event.summary, event.freedTokens))
                 mutateTimeline(eventSessionId = event.sessionId, mutator = { it.add(div) }, uiUpdater = { cur, list -> cur.copy(items = list) })
             }
+            is RedstartEvent.SubagentUpdated -> {
+                val saId = "sa-${event.subagentId}-${nextLocalId.getAndIncrement()}"
+                mutateTimeline(eventSessionId = event.sessionId, mutator = { ElicitationStateReducers.upsertSubagentItem(it, saId, event) }, uiUpdater = { cur, list -> cur.copy(items = list) })
+            }
+            is RedstartEvent.AuthCapabilitiesUpdated -> _state.update { it.copy(authSupportsLogout = event.supportsLogout, authMethods = event.methods) }
+            is RedstartEvent.AuthRequired -> _state.update { it.copy(pendingAuthPrompt = PendingAuthPrompt(event.message, event.methods.ifEmpty { it.authMethods })) }
             is RedstartEvent.ProtocolError -> {
                 if (bgIndexSessionId != null) return
                 val peId = "pe-${nextLocalId.getAndIncrement()}"

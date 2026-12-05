@@ -1,6 +1,7 @@
 mod elicitation;
 mod pairing;
 mod phase2;
+mod phase3;
 mod tool_detail;
 mod usage;
 
@@ -13,6 +14,11 @@ pub use pairing::PairingUri;
 pub use phase2::{
     CompactionEvent, build_compact_session_request, build_new_session_request_with_system_prompt,
     parse_compaction_update, parse_inline_available_commands,
+};
+pub use phase3::{
+    AuthCapabilities, AuthMethod, SubagentActivity, build_authenticate_request,
+    build_logout_request, is_auth_required_error, parse_auth_capabilities,
+    parse_auth_methods_array, parse_auth_required_update, parse_subagent_update,
 };
 use tool_detail::extract_tool_detail;
 pub use usage::{ContextUsage, parse_context_usage};

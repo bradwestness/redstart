@@ -28,7 +28,8 @@ use crate::agent_prompt_queue_ext::{
     try_handle_redstart_queue_rpc,
 };
 use crate::agent_prompt_retry::{
-    execute_client_prompt_with_recovery, is_internal_host_rpc_frame, parse_client_prompt_request,
+    ClientLoadTracker, execute_client_prompt_with_recovery, is_internal_host_rpc_frame,
+    parse_client_prompt_request,
 };
 use crate::db::{ServerDb, UpsertScheduledTask};
 use crate::git_graph::{git_commit_diff, git_history_graph};
@@ -1187,65 +1188,6 @@ async fn replay_missed_events(
     Some(last_seq)
 }
 
-/// Tracks in-flight `session/load` requests initiated by a single WebSocket connection so
-/// historical `session/update` replay bursts triggered by background queue runners, schedulers,
-/// or other connected devices are never broadcast into unrelated live client timelines.
-#[derive(Default)]
-struct ClientLoadTracker {
-    loads: std::collections::HashMap<String, Vec<serde_json::Value>>,
-}
-
-impl ClientLoadTracker {
-    fn observe_inbound(&mut self, line: &str) {
-        if !line.contains("\"session/load\"") {
-            return;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            return;
-        };
-        if value.get("method").and_then(serde_json::Value::as_str) != Some("session/load") {
-            return;
-        }
-        let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
-            return;
-        };
-        let Some(sid) = value
-            .get("params")
-            .and_then(|p| p.get("sessionId"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        let ids = self.loads.entry(sid.to_owned()).or_default();
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-
-    fn should_forward(&mut self, frame: &crate::agent::OutboundFrame) -> bool {
-        if let Some(ref load_sid) = frame.loading_session_id {
-            return self.loads.contains_key(load_sid);
-        }
-        if !self.loads.is_empty()
-            && frame.line.contains("\"id\"")
-            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&frame.line)
-            && value.get("method").is_none()
-            && let Some(resp_id) = value.get("id")
-        {
-            self.loads.retain(|_, ids| {
-                ids.retain(|id| id != resp_id);
-                !ids.is_empty()
-            });
-        }
-        true
-    }
-
-    fn clear(&mut self) {
-        self.loads.clear();
-    }
-}
-
 #[allow(
     clippy::too_many_lines,
     clippy::cognitive_complexity,
@@ -1478,7 +1420,22 @@ async fn handle_socket(
                 }
             }
             Some(host_reply) = host_reply_rx.recv() => {
-                if ws_tx.send(Message::Text(host_reply.into())).await.is_err() {
+                // Flush any already-queued agent stdout frames (e.g., final text chunks)
+                // before delivering the host-managed session/prompt completion reply.
+                let mut send_failed = false;
+                while let Ok(frame) = agent_rx.try_recv() {
+                    if !client_loads.should_forward(&frame)
+                        || is_internal_host_rpc_frame(&frame.line)
+                        || frame.seq.is_some_and(|s| s <= replayed_up_to)
+                    {
+                        continue;
+                    }
+                    if ws_tx.send(Message::Text(frame.line.into())).await.is_err() {
+                        send_failed = true;
+                        break;
+                    }
+                }
+                if send_failed || ws_tx.send(Message::Text(host_reply.into())).await.is_err() {
                     break;
                 }
             }

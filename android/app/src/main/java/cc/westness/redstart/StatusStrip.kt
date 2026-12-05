@@ -423,6 +423,8 @@ fun SessionAudioBottomSheet(
     busySendMode: BusySendMode,
     themePreference: ThemePreference,
     agentSupportsAudio: Boolean,
+    authSupportsLogout: Boolean,
+    authMethodsCount: Int,
     isSpeaking: Boolean,
     onToggleVoiceReplies: () -> Unit,
     onConciseModeChange: (Boolean) -> Unit,
@@ -435,6 +437,7 @@ fun SessionAudioBottomSheet(
     onBusySendModeChange: (BusySendMode) -> Unit,
     onThemePreferenceChange: (ThemePreference) -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenAuth: () -> Unit,
     onStopSpeaking: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -664,6 +667,14 @@ fun SessionAudioBottomSheet(
                 }
                 Switch(checked = conciseModeEnabled, onCheckedChange = onConciseModeChange)
             }
+            AgentAuthSettingRow(
+                supportsLogout = authSupportsLogout,
+                methodsCount = authMethodsCount,
+                onOpenAuth = {
+                    onDismiss()
+                    onOpenAuth()
+                },
+            )
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
             Row(
                 modifier = Modifier

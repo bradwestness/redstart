@@ -164,6 +164,8 @@ async fn spawn_upstream_mock(
             "session_compact",
             "system_prompt",
             "inline_commands",
+            "subagents",
+            "auth_lifecycle",
         ])
     );
     (agent, client, events)

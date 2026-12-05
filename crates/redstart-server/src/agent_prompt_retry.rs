@@ -306,6 +306,65 @@ fn build_error_response(req_id: &Value, code: i64, message: &str) -> Option<Stri
     .ok()
 }
 
+/// Tracks in-flight `session/load` requests initiated by a single WebSocket connection so
+/// historical `session/update` replay bursts triggered by background queue runners, schedulers,
+/// or other connected devices are never broadcast into unrelated live client timelines.
+#[derive(Default)]
+pub(crate) struct ClientLoadTracker {
+    loads: std::collections::HashMap<String, Vec<Value>>,
+}
+
+impl ClientLoadTracker {
+    pub(crate) fn observe_inbound(&mut self, line: &str) {
+        if !line.contains("\"session/load\"") {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if value.get("method").and_then(Value::as_str) != Some("session/load") {
+            return;
+        }
+        let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
+            return;
+        };
+        let Some(sid) = value
+            .get("params")
+            .and_then(|p| p.get("sessionId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let ids = self.loads.entry(sid.to_owned()).or_default();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+
+    pub(crate) fn should_forward(&mut self, frame: &crate::agent::OutboundFrame) -> bool {
+        if let Some(ref load_sid) = frame.loading_session_id {
+            return self.loads.contains_key(load_sid);
+        }
+        if !self.loads.is_empty()
+            && frame.line.contains("\"id\"")
+            && let Ok(value) = serde_json::from_str::<Value>(&frame.line)
+            && value.get("method").is_none()
+            && let Some(resp_id) = value.get("id")
+        {
+            self.loads.retain(|_, ids| {
+                ids.retain(|id| id != resp_id);
+                !ids.is_empty()
+            });
+        }
+        true
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.loads.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

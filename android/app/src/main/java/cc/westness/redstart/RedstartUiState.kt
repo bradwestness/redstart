@@ -2,6 +2,7 @@ package cc.westness.redstart
 
 import cc.westness.redstart.ui.theme.ThemePreference
 import uniffi.redstart_core.AgentCapabilitiesInfo
+import uniffi.redstart_core.AuthMethodInfo
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.PlanStep
 import uniffi.redstart_core.PromptResourceAttachment
@@ -26,6 +27,9 @@ data class RedstartUiState(
     val availableAgents: List<ServerAgentInfo> = emptyList(),
     val activeAgentId: String? = null,
     val agentCapabilities: AgentCapabilitiesInfo? = null,
+    val authSupportsLogout: Boolean = false,
+    val authMethods: List<AuthMethodInfo> = emptyList(),
+    val pendingAuthPrompt: PendingAuthPrompt? = null,
     val configOptions: List<ConfigOptionInfo> = emptyList(),
     val usedTokens: ULong? = null,
     val maxTokens: ULong? = null,

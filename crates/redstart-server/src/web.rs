@@ -403,6 +403,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
                         }
                         input type="checkbox" role="switch" id="rs-pref-concise-mode";
                     }
+                    div class="rs-pref-sub" id="rs-pref-auth-section" hidden {}
                     div class="rs-pref-sub" id="rs-pref-tts-controls" {
                         label style="margin:0;font-size:0.82rem;" {
                             "Voice"

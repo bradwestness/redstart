@@ -487,6 +487,7 @@ fun RedstartApp(
     var showVoiceSettingsSheet by remember { mutableStateOf(false) }
     var showSchedulesSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
+    var showAuthSheet by remember { mutableStateOf(false) }
     val appVersion = remember(context) {
         runCatching {
             @Suppress("DEPRECATION")
@@ -1566,6 +1567,7 @@ fun RedstartApp(
                                                             },
                                                         )
                                                         is TimelineItem.SystemDivider -> SystemDividerRow(label = item.label)
+                                                        is TimelineItem.Subagent -> SubagentActivityCard(item = item)
                                                     }
                                                 }
                                             }
@@ -1687,6 +1689,8 @@ fun RedstartApp(
                         busySendMode = state.busySendMode,
                         themePreference = state.themePreference,
                         agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
+                        authSupportsLogout = state.authSupportsLogout,
+                        authMethodsCount = state.authMethods.size,
                         isSpeaking = state.isSpeaking,
                         onToggleVoiceReplies = vm::toggleVoiceReplies,
                         onConciseModeChange = vm::setConciseModeEnabled,
@@ -1699,6 +1703,7 @@ fun RedstartApp(
                         onBusySendModeChange = vm::setBusySendMode,
                         onThemePreferenceChange = vm::setThemePreference,
                         onOpenAbout = { showAboutSheet = true },
+                        onOpenAuth = { showAuthSheet = true },
                         onStopSpeaking = vm::stopSpeaking,
                         onOpenVoiceSettings = { showVoiceSettingsSheet = true },
                         onDismiss = { showSessionAudioSheet = false },
@@ -1769,6 +1774,22 @@ fun RedstartApp(
                         versionName = appVersion,
                         birdDrawableRes = birdRes,
                         onDismiss = { showAboutSheet = false },
+                    )
+                }
+
+                val activeAuthPrompt = state.pendingAuthPrompt
+                if (activeAuthPrompt != null || showAuthSheet) {
+                    AuthLifecycleDialog(
+                        title = if (activeAuthPrompt != null) "Authentication Required" else "Agent Authentication",
+                        message = activeAuthPrompt?.message ?: "Choose an authentication method or sign out of the current agent.",
+                        supportsLogout = state.authSupportsLogout,
+                        methods = activeAuthPrompt?.methods?.ifEmpty { state.authMethods } ?: state.authMethods,
+                        onAuthenticate = vm::authenticateAgent,
+                        onLogout = vm::logoutAgent,
+                        onDismiss = {
+                            showAuthSheet = false
+                            vm.dismissAuthPrompt()
+                        },
                     )
                 }
 

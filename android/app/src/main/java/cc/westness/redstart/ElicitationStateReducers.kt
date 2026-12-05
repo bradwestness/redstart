@@ -15,6 +15,25 @@ internal object ElicitationStateReducers {
         return "$base · freed ${formatCompactTokens(freed)} tok"
     }
 
+    fun upsertSubagentItem(
+        list: MutableList<TimelineItem>,
+        fallbackId: String,
+        event: RedstartEvent.SubagentUpdated,
+    ) {
+        val idx = list.indexOfFirst { it is TimelineItem.Subagent && it.subagentId == event.subagentId }
+        val updated = TimelineItem.Subagent(
+            id = if (idx >= 0) list[idx].id else fallbackId,
+            subagentId = event.subagentId,
+            role = event.role,
+            agentType = event.agentType,
+            model = event.model,
+            status = event.status,
+            summary = event.summary,
+            toolCount = event.toolCount.toInt(),
+        )
+        if (idx >= 0) list[idx] = updated else list.add(updated)
+    }
+
     fun resolveElicitation(
         current: RedstartUiState,
         requestIdJson: String,
@@ -127,6 +146,12 @@ internal object ElicitationStateReducers {
             messages.add(sender to text)
         }
     }
+
+    fun applyToggleVoiceReplies(current: RedstartUiState, next: Boolean): RedstartUiState = current.copy(
+        voiceRepliesEnabled = next,
+        handsFreeEnabled = if (!next) false else current.handsFreeEnabled,
+        speakingItemId = if (!next) null else current.speakingItemId,
+    )
 
     fun applyBackgroundAttention(
         current: RedstartUiState,
