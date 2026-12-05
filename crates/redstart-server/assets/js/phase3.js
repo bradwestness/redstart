@@ -247,17 +247,11 @@ function buildAuthRequiredCardNode(item) {
 
 function getActivePendingElicitation() {
   if (!state.sessionId) return null;
-  for (let i = state.items.length - 1; i >= 0; i -= 1) {
-    const it = state.items[i];
-    if (it && it.type === 'elicitation' && !it.resolved) return it;
-  }
-  const tracked = state.pendingElicitations && state.pendingElicitations.get(state.sessionId);
-  if (Array.isArray(tracked)) {
-    for (let i = tracked.length - 1; i >= 0; i -= 1) {
-      if (tracked[i] && !tracked[i].resolved) return tracked[i];
-    }
-  }
-  return null;
+  const isOpenQ = (it) => Boolean(it && !it.resolved && (it.type === 'elicitation' || (it.type === 'permission' && Array.isArray(it.questions) && it.questions.length)));
+  const lastMatch = (arr) => (Array.isArray(arr) ? arr.slice().reverse().find(isOpenQ) || null : null);
+  return lastMatch(state.items)
+    || lastMatch(state.pendingElicitations && state.pendingElicitations.get(state.sessionId))
+    || lastMatch(state.pendingPermissions && state.pendingPermissions.get(state.sessionId));
 }
 
 function hydratePendingInteractiveFromSnapshot(sid, snapshot) {
@@ -440,14 +434,53 @@ function buildComposerElicitationContent(item, rawText) {
   return content;
 }
 
+function buildComposerPermissionAnswers(item, rawText) {
+  const ans = String(rawText || '').trim();
+  const qs = Array.isArray(item && item.questions) ? item.questions : [];
+  if (!ans || !qs.length) return null;
+  const matchQ = (q, text) => {
+    const opts = (q.options || []).map((o) => ({ value: o.label, label: o.label }));
+    return matchElicitationOptionValue({ options: opts }, text) || text;
+  };
+  const answers = {};
+  if (qs.length === 1) {
+    answers['0'] = matchQ(qs[0], ans);
+  } else {
+    const lines = ans.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const hasNum = lines.length >= 2 && lines.every((l) => /^\d+[\.\)\:]\s*/.test(l));
+    if (hasNum || lines.length === qs.length) {
+      lines.forEach((line, idx) => {
+        const m = line.match(/^(\d+)[\.\)\:]\s*(.*)$/);
+        const ti = m ? (Number.parseInt(m[1], 10) - 1) : idx;
+        const clean = m ? m[2].trim() : line;
+        if (ti >= 0 && ti < qs.length && clean) answers[String(ti)] = matchQ(qs[ti], clean);
+      });
+    } else if (/\b(all\s+)?recommended\b/i.test(ans)) {
+      qs.forEach((q, qi) => { answers[String(qi)] = matchQ(q, 'recommended'); });
+    } else {
+      answers['0'] = ans;
+    }
+  }
+  return Object.keys(answers).length ? answers : null;
+}
+
 function trySubmitPendingElicitationFromComposer(text, images, files) {
   const item = getActivePendingElicitation();
   if (!item) return null;
   if (!images.length && !files.length && text) {
-    const content = buildComposerElicitationContent(item, text);
-    if (content && typeof respondElicitation === 'function') {
-      respondElicitation(item, 'accept', content);
-      return 'submitted';
+    if (item.type === 'permission' && typeof respondPermission === 'function') {
+      const answers = buildComposerPermissionAnswers(item, text);
+      if (answers) {
+        const submitOpt = (item.options || []).find((o) => String(o.kind || '').includes('allow')) || (item.options || [])[0] || null;
+        respondPermission(item, submitOpt, answers);
+        return 'submitted';
+      }
+    } else {
+      const content = buildComposerElicitationContent(item, text);
+      if (content && typeof respondElicitation === 'function') {
+        respondElicitation(item, 'accept', content);
+        return 'submitted';
+      }
     }
   }
   const tl = $('rs-timeline');

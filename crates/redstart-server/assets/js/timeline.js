@@ -165,6 +165,63 @@ function renderTimeline(forceReset = false) {
       div.innerHTML = `<span class="rs-user-chev">${lucideSvg('chevronRight', 15)}</span><span>${escapeHtml(item.body)}</span>`;
       return div;
     }
+    const buildQuestionSection = (q, groupName, qIdx, defaultFirst) => {
+      const fs = document.createElement('div');
+      fs.className = 'rs-q-section';
+      const promptRow = document.createElement('div');
+      promptRow.className = 'rs-q-prompt-row';
+      if (q.header) {
+        const pill = document.createElement('span');
+        pill.className = 'rs-branch-pill rs-mono';
+        pill.textContent = q.header;
+        promptRow.appendChild(pill);
+      }
+      const promptEl = document.createElement('div');
+      promptEl.className = 'rs-q-prompt';
+      promptEl.textContent = q.question || '';
+      promptRow.appendChild(promptEl);
+      fs.appendChild(promptRow);
+
+      const optsWrap = document.createElement('div');
+      optsWrap.className = 'rs-q-options';
+      const inputType = q.multiSelect ? 'checkbox' : 'radio';
+      (q.options || []).forEach((opt, oIdx) => {
+        const lbl = document.createElement('label');
+        lbl.className = 'rs-q-option';
+        const inp = document.createElement('input');
+        inp.type = inputType;
+        inp.name = groupName;
+        inp.value = opt.label;
+        if (defaultFirst && !q.multiSelect && oIdx === 0) inp.checked = true;
+        const body = document.createElement('span');
+        body.className = 'rs-q-option-body';
+        body.innerHTML = `<span class="rs-q-option-title">${escapeHtml(opt.label)}</span>${opt.description ? `<span class="rs-q-option-desc">${escapeHtml(opt.description)}</span>` : ''}`;
+        const keyBadge = document.createElement('span');
+        keyBadge.className = 'rs-q-key';
+        keyBadge.textContent = String(oIdx + 1);
+        lbl.append(inp, body, keyBadge);
+        optsWrap.appendChild(lbl);
+      });
+
+      const otherLbl = document.createElement('label');
+      otherLbl.className = 'rs-q-option rs-q-other';
+      const otherToggle = document.createElement('input');
+      otherToggle.type = inputType;
+      otherToggle.name = groupName;
+      otherToggle.value = '__other__';
+      const otherInput = document.createElement('input');
+      otherInput.type = 'text';
+      otherInput.className = 'rs-q-other-input';
+      otherInput.dataset.other = String(qIdx);
+      otherInput.placeholder = 'Other (type custom answer)…';
+      otherInput.onfocus = () => { otherToggle.checked = true; };
+      otherInput.oninput = () => { if (otherInput.value.trim()) otherToggle.checked = true; };
+      otherLbl.append(otherToggle, otherInput);
+      optsWrap.appendChild(otherLbl);
+      fs.appendChild(optsWrap);
+      return fs;
+    };
+
     if (item.type === 'tool') {
       const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
       const hasLiveElicitation = typeof getActivePendingElicitation === 'function' && Boolean(getActivePendingElicitation());
@@ -172,53 +229,16 @@ function renderTimeline(forceReset = false) {
       if (qList && !qAnswered) {
         const div = document.createElement('div');
         div.className = 'rs-perm-card';
-        div.innerHTML = `<strong>${qList.length === 1 ? 'Question' : `Questions (${qList.length})`}</strong>`;
+        div.innerHTML = `<div class="rs-q-header"><span class="rs-q-kicker">${lucideSvg('helpCircle', 14)}${qList.length === 1 ? 'Question' : `Questions (${qList.length})`}</span></div>`;
         const form = document.createElement('form');
-        form.style.cssText = 'display:flex;flex-direction:column;gap:0.65rem;margin:0;';
-        qList.forEach((q, qIdx) => {
-          const fs = document.createElement('div');
-          fs.style.cssText = 'display:flex;flex-direction:column;gap:0.35rem;';
-          const headerHtml = q.header ? `<span class="rs-branch-pill rs-mono" style="align-self:flex-start">${escapeHtml(q.header)}</span>` : '';
-          fs.innerHTML = `${headerHtml}<div><strong>${escapeHtml(q.question)}</strong></div>`;
-          const inputType = q.multiSelect ? 'checkbox' : 'radio';
-          const groupName = `rs-tq-${idx}-${qIdx}`;
-          (q.options || []).forEach((opt, oIdx) => {
-            const lbl = document.createElement('label');
-            lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.45rem;padding:0.4rem 0.55rem;border:1px solid var(--rs-border);border-radius:8px;cursor:pointer;margin:0;';
-            const inp = document.createElement('input');
-            inp.type = inputType;
-            inp.name = groupName;
-            inp.value = opt.label;
-            inp.style.margin = '0.2rem 0 0 0';
-            if (!q.multiSelect && oIdx === 0) inp.checked = true;
-            const txt = document.createElement('span');
-            txt.innerHTML = `<span>${escapeHtml(opt.label)}</span>${opt.description ? `<div class="rs-muted" style="font-size:0.78rem">${escapeHtml(opt.description)}</div>` : ''}`;
-            lbl.appendChild(inp);
-            lbl.appendChild(txt);
-            fs.appendChild(lbl);
-          });
-          const otherLbl = document.createElement('label');
-          otherLbl.style.cssText = 'display:flex;align-items:center;gap:0.45rem;padding:0.4rem 0.55rem;border:1px solid var(--rs-border);border-radius:8px;cursor:pointer;margin:0;';
-          const otherInp = document.createElement('input');
-          otherInp.type = inputType;
-          otherInp.name = groupName;
-          otherInp.value = '__other__';
-          otherInp.style.margin = '0';
-          const otherText = document.createElement('input');
-          otherText.type = 'text';
-          otherText.placeholder = 'Other…';
-          otherText.style.cssText = 'margin:0;padding:0.2rem 0.45rem;font-size:0.84rem;height:auto;flex:1;';
-          otherText.onfocus = () => { otherInp.checked = true; };
-          otherLbl.appendChild(otherInp);
-          otherLbl.appendChild(otherText);
-          fs.appendChild(otherLbl);
-          form.appendChild(fs);
-        });
+        form.className = 'rs-q-form';
+        qList.forEach((q, qIdx) => form.appendChild(buildQuestionSection(q, `rs-tq-${idx}-${qIdx}`, qIdx, true)));
         const actions = document.createElement('div');
-        actions.style.cssText = 'display:flex;gap:0.5rem;';
+        actions.className = 'rs-q-actions';
         const submitBtn = document.createElement('button');
         submitBtn.type = 'submit';
-        submitBtn.textContent = 'Send Answer';
+        submitBtn.className = 'rs-q-submit';
+        submitBtn.innerHTML = `${lucideSvg('send', 13)}<span>Send Answer</span>`;
         actions.appendChild(submitBtn);
         form.appendChild(actions);
         form.onsubmit = (e) => {
@@ -227,15 +247,9 @@ function renderTimeline(forceReset = false) {
           qList.forEach((q, qIdx) => {
             const groupName = `rs-tq-${idx}-${qIdx}`;
             const checked = [...form.querySelectorAll(`input[name="${groupName}"]:checked`)];
-            const vals = [];
-            for (const c of checked) {
-              if (c.value === '__other__') {
-                const custom = c.parentElement.querySelector('input[type="text"]').value.trim();
-                if (custom) vals.push(custom);
-              } else {
-                vals.push(c.value);
-              }
-            }
+            const vals = checked.map((c) => (c.value === '__other__'
+              ? (form.querySelector(`input[data-other="${qIdx}"]`).value || '').trim()
+              : c.value)).filter(Boolean);
             if (vals.length) {
               const ans = q.multiSelect ? vals.join(', ') : vals[vals.length - 1];
               parts.push(qList.length === 1 ? ans : `${qIdx + 1}. ${ans}`);
@@ -263,57 +277,31 @@ function renderTimeline(forceReset = false) {
       div.className = 'rs-perm-card';
       const qs = Array.isArray(item.questions) ? item.questions : [];
       if (qs.length > 0) {
-        div.innerHTML = `<strong>${qs.length === 1 ? 'Question' : `Questions (${qs.length})`}</strong>`;
+        div.innerHTML = `<div class="rs-q-header"><span class="rs-q-kicker">${lucideSvg('helpCircle', 14)}${qs.length === 1 ? 'Question' : `Questions (${qs.length})`}</span></div>`;
         if (item.resolved) {
-          div.innerHTML += `<div class="rs-muted">Answered: ${escapeHtml(item.resolved)}</div>`;
+          div.innerHTML += `<div class="rs-q-resolved">${lucideSvg('checkCircle', 14)}<span>Answered: ${escapeHtml(item.resolved)}</span></div>`;
         } else {
           const form = document.createElement('form');
-          form.style.cssText = 'display:flex;flex-direction:column;gap:0.65rem;margin:0;';
-          qs.forEach((q, qIdx) => {
-            const fs = document.createElement('div');
-            fs.style.cssText = 'display:flex;flex-direction:column;gap:0.35rem;';
-            const headerHtml = q.header ? `<span class="rs-branch-pill rs-mono" style="align-self:flex-start">${escapeHtml(q.header)}</span>` : '';
-            fs.innerHTML = `${headerHtml}<div><strong>${escapeHtml(q.question)}</strong></div>`;
-            const inputType = q.multiSelect ? 'checkbox' : 'radio';
-            const fieldName = `q_${qIdx}`;
-            (q.options || []).forEach((opt, oIdx) => {
-              const lbl = document.createElement('label');
-              lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.5rem;padding:0.4rem 0.55rem;border:1px solid var(--rs-border);border-radius:0.5rem;cursor:pointer;margin:0;';
-              lbl.innerHTML = `<input type="${inputType}" name="${fieldName}" value="${escapeHtml(opt.label)}" ${!q.multiSelect && oIdx === 0 ? 'checked' : ''} style="margin-top:0.2rem"><span><strong>${escapeHtml(opt.label)}</strong>${opt.description ? `<br><small class="rs-muted">${escapeHtml(opt.description)}</small>` : ''}</span>`;
-              fs.appendChild(lbl);
-            });
-            const otherWrap = document.createElement('div');
-            otherWrap.style.cssText = 'display:flex;align-items:center;gap:0.5rem;';
-            otherWrap.innerHTML = `<input type="${inputType}" name="${fieldName}" value="__other__" style="margin:0"><input type="text" data-other="${qIdx}" placeholder="Other (type custom answer)…" style="margin:0;padding:0.3rem 0.5rem;font-size:0.85rem;">`;
-            const otherInput = otherWrap.querySelector('input[type="text"]');
-            const otherToggle = otherWrap.querySelector(`input[type="${inputType}"]`);
-            otherInput.onfocus = () => { otherToggle.checked = true; };
-            fs.appendChild(otherWrap);
-            form.appendChild(fs);
-          });
+          form.className = 'rs-q-form';
+          qs.forEach((q, qIdx) => form.appendChild(buildQuestionSection(q, `q_${qIdx}`, qIdx, true)));
           const row = document.createElement('div');
-          row.className = 'rs-chips';
+          row.className = 'rs-q-actions';
           const submitOpt = (item.options || []).find((o) => String(o.kind || '').includes('allow')) || (item.options || [])[0];
           const cancelOpt = (item.options || []).find((o) => String(o.kind || '').includes('reject') || o.optionId === 'cancel') || null;
-          const submitBtn = document.createElement('button');
-          submitBtn.type = 'submit'; submitBtn.className = 'rs-sm-btn'; submitBtn.textContent = (submitOpt && submitOpt.name) || 'Submit';
           const cancelBtn = document.createElement('button');
-          cancelBtn.type = 'button'; cancelBtn.className = 'outline secondary rs-sm-btn'; cancelBtn.textContent = (cancelOpt && cancelOpt.name) || 'Cancel';
+          cancelBtn.type = 'button'; cancelBtn.className = 'outline secondary rs-q-cancel'; cancelBtn.textContent = (cancelOpt && cancelOpt.name) || 'Cancel';
           cancelBtn.onclick = () => respondPermission(item, cancelOpt);
-          row.appendChild(submitBtn);
-          row.appendChild(cancelBtn);
+          const submitBtn = document.createElement('button');
+          submitBtn.type = 'submit'; submitBtn.className = 'rs-q-submit'; submitBtn.innerHTML = `${lucideSvg('check', 14)}<span>${escapeHtml((submitOpt && submitOpt.name) || 'Submit')}</span>`;
+          row.append(cancelBtn, submitBtn);
           form.appendChild(row);
           form.onsubmit = (ev) => {
             ev.preventDefault();
             const answers = {};
             qs.forEach((q, qIdx) => {
-              const fieldName = `q_${qIdx}`;
-              const checked = Array.from(form.querySelectorAll(`input[name="${fieldName}"]:checked`)).map((el) => {
-                if (el.value === '__other__') {
-                  return (form.querySelector(`input[data-other="${qIdx}"]`).value || '').trim();
-                }
-                return el.value;
-              }).filter(Boolean);
+              const checked = Array.from(form.querySelectorAll(`input[name="q_${qIdx}"]:checked`)).map((el) => (
+                el.value === '__other__' ? (form.querySelector(`input[data-other="${qIdx}"]`).value || '').trim() : el.value
+              )).filter(Boolean);
               if (checked.length) answers[String(qIdx)] = q.multiSelect ? checked.join(', ') : checked[checked.length - 1];
             });
             respondPermission(item, submitOpt, answers);
@@ -321,25 +309,25 @@ function renderTimeline(forceReset = false) {
           div.appendChild(form);
         }
       } else {
-        div.innerHTML = `<strong>Permission Requested</strong><div class="rs-mono">${escapeHtml(item.title)}</div>`;
+        div.innerHTML = `<div class="rs-q-header"><span class="rs-q-kicker">${lucideSvg('shieldCheck', 14)}Permission Requested</span></div><div class="rs-mono" style="font-size:0.86rem;">${escapeHtml(item.title)}</div>`;
         if (item.resolved) {
-          div.innerHTML += `<div class="rs-muted">Decision: ${escapeHtml(item.resolved)}</div>`;
+          div.innerHTML += `<div class="rs-q-resolved">${lucideSvg('checkCircle', 14)}<span>Decision: ${escapeHtml(item.resolved)}</span></div>`;
         } else {
           const row = document.createElement('div');
-          row.className = 'rs-chips';
+          row.className = 'rs-q-actions';
           const hasReject = (item.options || []).some((o) => String(o.kind || '').includes('reject') || o.optionId === 'cancel');
+          if (!hasReject) {
+            const deny = document.createElement('button');
+            deny.type = 'button'; deny.className = 'outline secondary rs-q-cancel'; deny.textContent = 'Deny';
+            deny.onclick = () => respondPermission(item, null);
+            row.appendChild(deny);
+          }
           for (const opt of item.options || []) {
             const b = document.createElement('button');
             const isReject = String(opt.kind || '').includes('reject') || opt.optionId === 'cancel';
-            b.type = 'button'; b.className = isReject ? 'outline secondary rs-sm-btn' : 'rs-sm-btn'; b.textContent = opt.name;
+            b.type = 'button'; b.className = isReject ? 'outline secondary rs-q-cancel' : 'rs-q-submit'; b.textContent = opt.name;
             b.onclick = () => respondPermission(item, opt);
             row.appendChild(b);
-          }
-          if (!hasReject) {
-            const deny = document.createElement('button');
-            deny.type = 'button'; deny.className = 'outline secondary rs-sm-btn'; deny.textContent = 'Deny';
-            deny.onclick = () => respondPermission(item, null);
-            row.appendChild(deny);
           }
           div.appendChild(row);
         }
@@ -460,14 +448,6 @@ function setLiveActivity(label) {
     stopBtn.setAttribute('aria-hidden', nextGen ? 'false' : 'true');
   }
   if (bar) bar.hidden = !nextGen;
-  const promptInp = $('rs-prompt-input');
-  if (promptInp) {
-    promptInp.placeholder = nextGen
-      ? 'Queue a follow-up message…'
-      : ((typeof prefs !== 'undefined' && !prefs.enterToSend)
-        ? 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)'
-        : 'Message, /command, or @file…');
-  }
   if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   if (pill) {
     pill.hidden = !nextGen;

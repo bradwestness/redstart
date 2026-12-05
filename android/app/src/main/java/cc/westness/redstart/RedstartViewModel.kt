@@ -2145,8 +2145,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val imagesToSend = overrideImages ?: currentState.pendingImages
         val resourcesToSend = overrideResources ?: currentState.pendingResources
         if (!hasPromptContent(trimmed, imagesToSend, resourcesToSend, audioClip)) return
-        ElicitationReplyHelper.resolveComposerReply(currentState.items, trimmed, imagesToSend, resourcesToSend, audioClip)?.let { (reqId, content) ->
-            handleComposerElicitationReply(currentState.sessionId, reqId, content); return
+        ElicitationReplyHelper.resolveComposerReply(currentState.items, trimmed, imagesToSend, resourcesToSend, audioClip)?.let { reply ->
+            handleComposerElicitationReply(currentState.sessionId, reply); return
         }
         if (tryEnqueueActivePrompt(trimmed, imagesToSend, resourcesToSend, audioClip, interrupt)) return
 
@@ -2994,13 +2994,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (matchesActiveSession(event.sessionId)) _state.update { it.copy(queuedPrompts = replaced) }
     }
 
-    private fun handleComposerElicitationReply(sessionId: String?, reqIdJson: String, contentJson: String?) {
-        if (contentJson != null) {
-            sessionId?.let { draftsBySession.remove(it) }
-            _state.update { it.copy(composerDraft = "") }
-            respondToElicitation(reqIdJson, "accept", contentJson)
-        } else {
+    private fun handleComposerElicitationReply(sessionId: String?, reply: ComposerQuestionReply) {
+        if (reply is ComposerQuestionReply.Blocked) {
             showBannerNotice("Agent is waiting for the input card above — submit or decline it first.")
+            return
+        }
+        sessionId?.let { draftsBySession.remove(it) }
+        _state.update { it.copy(composerDraft = "") }
+        when (reply) {
+            is ComposerQuestionReply.ElicitationAnswer -> respondToElicitation(reply.requestIdJson, "accept", reply.contentJson)
+            is ComposerQuestionReply.PermissionAnswer -> respondToPermission(reply.requestId, reply.option, reply.answers)
+            ComposerQuestionReply.Blocked -> Unit
         }
     }
 

@@ -66,6 +66,7 @@ function respondPermission(item, opt, answers) {
   }
   if (opt || (answers && Object.keys(answers).length)) setLiveActivity('Working…');
   else if (typeof syncTabStatus === 'function') syncTabStatus();
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   renderTimeline();
 }
 

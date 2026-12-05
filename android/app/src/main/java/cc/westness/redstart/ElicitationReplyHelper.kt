@@ -13,26 +13,66 @@ private val NUMBERED_LINE_RE = Regex("^(\\d+)[.\\):]\\s*(.*)$")
 private val INTEGER_RE = Regex("^[+-]?\\d+$")
 private val ALL_RECOMMENDED_RE = Regex("\\b(all\\s+)?recommended\\b", RegexOption.IGNORE_CASE)
 
+internal sealed interface ComposerQuestionReply {
+    data class ElicitationAnswer(val requestIdJson: String, val contentJson: String) : ComposerQuestionReply
+    data class PermissionAnswer(val requestId: ULong, val option: PermissionOption?, val answers: Map<String, String>) : ComposerQuestionReply
+    data object Blocked : ComposerQuestionReply
+}
+
 internal object ElicitationReplyHelper {
+    private fun isOpenQuestionItem(item: TimelineItem): Boolean =
+        (item is TimelineItem.Elicitation && item.resolvedLabel == null) ||
+            (item is TimelineItem.Permission && item.resolvedLabel == null && item.questions.isNotEmpty())
 
-    fun hasPendingElicitation(items: List<TimelineItem>): Boolean =
-        items.any { it is TimelineItem.Elicitation && it.resolvedLabel == null }
+    fun hasPendingElicitation(items: List<TimelineItem>): Boolean = items.any(::isOpenQuestionItem)
 
-    fun latestPendingElicitation(items: List<TimelineItem>): TimelineItem.Elicitation? =
-        items.lastOrNull { it is TimelineItem.Elicitation && it.resolvedLabel == null } as? TimelineItem.Elicitation
-
-    /** Returns `null` when no elicitation is pending, `Pair(reqIdJson, contentJson)` when answered, or `Pair(reqIdJson, null)` when blocked. */
     fun resolveComposerReply(
         items: List<TimelineItem>,
         trimmed: String,
         images: List<PendingImageAttachment>,
         resources: List<PromptResourceAttachment>,
         audioClip: RecordedAudioClip?,
-    ): Pair<String, String?>? {
-        val pending = latestPendingElicitation(items) ?: return null
+    ): ComposerQuestionReply? {
+        val pending = items.lastOrNull(::isOpenQuestionItem) ?: return null
         val hasAttachments = images.isNotEmpty() || resources.isNotEmpty() || audioClip != null
-        val content = if (!hasAttachments && trimmed.isNotEmpty()) buildComposerElicitationContentJson(pending, trimmed) else null
-        return pending.requestIdJson to content
+        if (hasAttachments || trimmed.isEmpty()) return ComposerQuestionReply.Blocked
+        return when (pending) {
+            is TimelineItem.Elicitation -> buildComposerElicitationContentJson(pending, trimmed)
+                ?.let { ComposerQuestionReply.ElicitationAnswer(pending.requestIdJson, it) }
+                ?: ComposerQuestionReply.Blocked
+            is TimelineItem.Permission -> buildComposerPermissionAnswers(pending, trimmed)?.let { ans ->
+                val opt = pending.options.firstOrNull { it.kind?.contains("allow", ignoreCase = true) == true }
+                    ?: pending.options.firstOrNull()
+                ComposerQuestionReply.PermissionAnswer(pending.requestId, opt, ans)
+            } ?: ComposerQuestionReply.Blocked
+            else -> null
+        }
+    }
+
+    fun buildComposerPermissionAnswers(item: TimelineItem.Permission, rawText: String): Map<String, String>? {
+        val ans = rawText.trim()
+        val qs = item.questions
+        if (ans.isEmpty() || qs.isEmpty()) return null
+        val out = LinkedHashMap<String, String>()
+        if (qs.size == 1) {
+            out["0"] = matchPermissionOption(qs[0], ans)
+        } else {
+            val lines = ans.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val allNumbered = lines.size >= 2 && lines.all { NUMBERED_LINE_RE.containsMatchIn(it) }
+            when {
+                allNumbered || lines.size == qs.size -> lines.forEachIndexed { idx, line ->
+                    val m = NUMBERED_LINE_RE.matchEntire(line)
+                    val ti = m?.groupValues?.get(1)?.toIntOrNull()?.minus(1) ?: idx
+                    val clean = m?.groupValues?.get(2)?.trim() ?: line
+                    if (ti in qs.indices && clean.isNotEmpty()) out[ti.toString()] = matchPermissionOption(qs[ti], clean)
+                }
+                ALL_RECOMMENDED_RE.containsMatchIn(ans) -> qs.forEachIndexed { idx, q ->
+                    out[idx.toString()] = matchPermissionOption(q, "recommended")
+                }
+                else -> out["0"] = ans
+            }
+        }
+        return out.takeIf { it.isNotEmpty() }
     }
 
     fun composerPlaceholder(state: RedstartUiState): String = when {
@@ -238,6 +278,15 @@ private fun parseBoolAnswer(ans: String): Boolean? = when (ans.lowercase()) {
     "true", "yes", "y", "1", "on" -> true
     "false", "no", "n", "0", "off" -> false
     else -> null
+}
+
+private fun matchPermissionOption(q: UserQuestionInfo, rawAnswer: String): String {
+    val field = ElicitationFieldInfo(
+        name = "q", title = q.question, description = null, fieldType = "enum", required = false,
+        options = q.options.map { ElicitationOptionInfo(it.label, it.label, it.description) },
+        defaultValue = null,
+    )
+    return matchOptionValue(field, rawAnswer) ?: rawAnswer.trim()
 }
 
 private fun matchOptionValue(field: ElicitationFieldInfo, rawAnswer: String): String? {

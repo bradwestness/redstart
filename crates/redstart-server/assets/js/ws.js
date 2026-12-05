@@ -107,6 +107,7 @@ function handleWsMessage(raw) {
       const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
       targetItems.push(permItem);
       if (!state.isReplaying) setLiveActivity('Waiting for input…');
+      if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
       scheduleRenderTimeline();
     }
     return;

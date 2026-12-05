@@ -202,9 +202,10 @@ function buildElicitationCardNode(item, idx) {
   const div = document.createElement('div');
   div.className = 'rs-perm-card';
   const badge = item.mode === 'url' ? 'External Auth / Link' : 'Input Requested';
-  div.innerHTML = `<div style="display:flex;align-items:center;gap:0.45rem;"><strong>${badge}</strong></div><div>${escapeHtml(item.message)}</div>`;
+  const icon = item.mode === 'url' ? 'externalLink' : 'helpCircle';
+  div.innerHTML = `<div class="rs-q-header"><span class="rs-q-kicker">${lucideSvg(icon, 14)}${badge}</span></div><div class="rs-q-prompt">${escapeHtml(item.message)}</div>`;
   if (item.resolved) {
-    div.innerHTML += `<div class="rs-muted">${escapeHtml(item.resolved)}</div>`;
+    div.innerHTML += `<div class="rs-q-resolved">${lucideSvg('checkCircle', 14)}<span>${escapeHtml(item.resolved)}</span></div>`;
     return div;
   }
   if (item.mode === 'url') {
@@ -230,60 +231,66 @@ function buildElicitationCardNode(item, idx) {
       div.appendChild(warn);
     }
     const row = document.createElement('div');
-    row.className = 'rs-chips';
-    const ok = document.createElement('button');
-    ok.type = 'button'; ok.className = 'rs-sm-btn'; ok.textContent = 'Continue';
-    ok.onclick = () => respondElicitation(item, 'accept');
-    const dec = document.createElement('button');
-    dec.type = 'button'; dec.className = 'outline secondary rs-sm-btn'; dec.textContent = 'Decline';
-    dec.onclick = () => respondElicitation(item, 'decline');
+    row.className = 'rs-q-actions';
     const can = document.createElement('button');
-    can.type = 'button'; can.className = 'outline secondary rs-sm-btn'; can.textContent = 'Cancel';
+    can.type = 'button'; can.className = 'outline secondary rs-q-cancel'; can.textContent = 'Cancel';
     can.onclick = () => respondElicitation(item, 'cancel');
-    row.append(ok, dec, can);
+    const dec = document.createElement('button');
+    dec.type = 'button'; dec.className = 'outline secondary rs-q-cancel'; dec.textContent = 'Decline';
+    dec.onclick = () => respondElicitation(item, 'decline');
+    const ok = document.createElement('button');
+    ok.type = 'button'; ok.className = 'rs-q-submit'; ok.innerHTML = `${lucideSvg('check', 14)}<span>Continue</span>`;
+    ok.onclick = () => respondElicitation(item, 'accept');
+    row.append(can, dec, ok);
     div.appendChild(row);
     return div;
   }
 
   const form = document.createElement('form');
   form.noValidate = true;
-  form.style.cssText = 'display:flex;flex-direction:column;gap:0.65rem;margin:0;';
+  form.className = 'rs-q-form';
   const errEl = document.createElement('div');
   errEl.style.cssText = 'color:#f87171;font-size:0.8rem;';
   errEl.hidden = true;
   const getters = [];
   (item.fields || []).forEach((f, fIdx) => {
     const fs = document.createElement('div');
-    fs.style.cssText = 'display:flex;flex-direction:column;gap:0.3rem;';
+    fs.className = 'rs-q-section';
     const reqMark = f.required ? ' *' : '';
-    fs.innerHTML = `<label style="margin:0;font-weight:600;font-size:0.86rem;">${escapeHtml(f.title)}${reqMark}</label>${f.description ? `<small class="rs-muted">${escapeHtml(f.description)}</small>` : ''}`;
+    fs.innerHTML = `<label class="rs-q-prompt" style="margin:0;font-size:0.9rem;">${escapeHtml(f.title)}${reqMark}</label>${f.description ? `<small class="rs-muted">${escapeHtml(f.description)}</small>` : ''}`;
     if (f.fieldType === 'boolean') {
       const lbl = document.createElement('label');
-      lbl.style.cssText = 'display:flex;align-items:center;gap:0.5rem;margin:0;cursor:pointer;';
+      lbl.className = 'rs-q-option rs-q-other';
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = f.defaultValue === true || String(f.defaultValue || '').toLowerCase() === 'true';
-      cb.style.margin = '0';
       lbl.append(cb, document.createTextNode('Enabled'));
       fs.appendChild(lbl);
       getters.push(() => ({ name: f.name, hasValue: true, value: cb.checked }));
     } else if (f.fieldType === 'enum') {
       const grp = `rs-el-${idx}-${fIdx}`;
       const optMap = new Map();
+      const wrap = document.createElement('div');
+      wrap.className = 'rs-q-options';
       f.options.forEach((opt, oIdx) => {
         const key = String(oIdx);
         optMap.set(key, opt.rawValue !== undefined ? opt.rawValue : opt.value);
         const lbl = document.createElement('label');
-        lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.45rem;padding:0.35rem 0.5rem;border:1px solid var(--rs-border);border-radius:8px;cursor:pointer;margin:0;';
+        lbl.className = 'rs-q-option';
         const r = document.createElement('input');
-        r.type = 'radio'; r.name = grp; r.value = key; r.style.marginTop = '0.2rem';
+        r.type = 'radio'; r.name = grp; r.value = key;
         if (f.required) r.required = true;
         if ((f.defaultValue != null && String(f.defaultValue) === opt.value) || (f.required && f.defaultValue == null && oIdx === 0)) r.checked = true;
         const txt = document.createElement('span');
-        txt.innerHTML = `<span>${escapeHtml(opt.label)}</span>${opt.description ? `<div class="rs-muted" style="font-size:0.78rem">${escapeHtml(opt.description)}</div>` : ''}`;
-        lbl.append(r, txt);
-        fs.appendChild(lbl);
+        txt.className = 'rs-q-option-body';
+        txt.innerHTML = `<span class="rs-q-option-title">${escapeHtml(opt.label)}</span>${opt.description ? `<span class="rs-q-option-desc">${escapeHtml(opt.description)}</span>` : ''}`;
+        const keyBadge = document.createElement('span');
+        keyBadge.className = 'rs-q-key';
+        keyBadge.textContent = String(oIdx + 1);
+        lbl.append(r, txt, keyBadge);
+        wrap.appendChild(lbl);
       });
+      fs.appendChild(wrap);
       getters.push(() => {
         const sel = form.querySelector(`input[name="${grp}"]:checked`);
         if (!sel) return f.required ? { error: `Please select ${f.title}.` } : { name: f.name, hasValue: false };
@@ -293,17 +300,23 @@ function buildElicitationCardNode(item, idx) {
       const grp = `rs-elm-${idx}-${fIdx}`;
       const optMap = new Map();
       const defArr = Array.isArray(f.defaultValue) ? new Set(f.defaultValue.map(String)) : new Set();
+      const wrap = document.createElement('div');
+      wrap.className = 'rs-q-options';
       f.options.forEach((opt, oIdx) => {
         const key = String(oIdx);
         optMap.set(key, opt.rawValue !== undefined ? opt.rawValue : opt.value);
         const lbl = document.createElement('label');
-        lbl.style.cssText = 'display:flex;align-items:flex-start;gap:0.45rem;padding:0.35rem 0.5rem;border:1px solid var(--rs-border);border-radius:8px;cursor:pointer;margin:0;';
+        lbl.className = 'rs-q-option';
         const cb = document.createElement('input');
-        cb.type = 'checkbox'; cb.name = grp; cb.value = key; cb.style.marginTop = '0.2rem';
+        cb.type = 'checkbox'; cb.name = grp; cb.value = key;
         if (defArr.has(opt.value)) cb.checked = true;
-        lbl.append(cb, document.createTextNode(opt.label));
-        fs.appendChild(lbl);
+        const txt = document.createElement('span');
+        txt.className = 'rs-q-option-body';
+        txt.innerHTML = `<span class="rs-q-option-title">${escapeHtml(opt.label)}</span>${opt.description ? `<span class="rs-q-option-desc">${escapeHtml(opt.description)}</span>` : ''}`;
+        lbl.append(cb, txt);
+        wrap.appendChild(lbl);
       });
+      fs.appendChild(wrap);
       getters.push(() => {
         const vals = Array.from(form.querySelectorAll(`input[name="${grp}"]:checked`)).map((el) => optMap.get(el.value));
         if (f.required && !vals.length) return { error: `Please select at least one option for ${f.title}.` };
@@ -312,11 +325,11 @@ function buildElicitationCardNode(item, idx) {
     } else {
       const inp = document.createElement('input');
       inp.type = (f.fieldType === 'number' || f.fieldType === 'integer') ? 'number' : 'text';
+      inp.className = 'rs-q-text-input';
       if (f.fieldType === 'integer') inp.step = '1';
       else if (f.fieldType === 'number') inp.step = 'any';
       if (f.required) inp.required = true;
       if (f.defaultValue != null) inp.value = String(f.defaultValue);
-      inp.style.cssText = 'margin:0;padding:0.35rem 0.55rem;font-size:0.86rem;';
       fs.appendChild(inp);
       getters.push(() => {
         const raw = inp.value.trim();
@@ -339,16 +352,16 @@ function buildElicitationCardNode(item, idx) {
   });
   form.appendChild(errEl);
   const row = document.createElement('div');
-  row.className = 'rs-chips';
-  const sub = document.createElement('button');
-  sub.type = 'submit'; sub.className = 'rs-sm-btn'; sub.textContent = 'Submit';
-  const dec = document.createElement('button');
-  dec.type = 'button'; dec.className = 'outline secondary rs-sm-btn'; dec.textContent = 'Decline';
-  dec.onclick = () => respondElicitation(item, 'decline');
+  row.className = 'rs-q-actions';
   const can = document.createElement('button');
-  can.type = 'button'; can.className = 'outline secondary rs-sm-btn'; can.textContent = 'Cancel';
+  can.type = 'button'; can.className = 'outline secondary rs-q-cancel'; can.textContent = 'Cancel';
   can.onclick = () => respondElicitation(item, 'cancel');
-  row.append(sub, dec, can);
+  const dec = document.createElement('button');
+  dec.type = 'button'; dec.className = 'outline secondary rs-q-cancel'; dec.textContent = 'Decline';
+  dec.onclick = () => respondElicitation(item, 'decline');
+  const sub = document.createElement('button');
+  sub.type = 'submit'; sub.className = 'rs-q-submit'; sub.innerHTML = `${lucideSvg('check', 14)}<span>Submit</span>`;
+  row.append(can, dec, sub);
   form.appendChild(row);
   form.onsubmit = (ev) => {
     ev.preventDefault();

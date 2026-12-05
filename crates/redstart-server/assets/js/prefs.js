@@ -22,9 +22,11 @@ function syncComposerActionButton() {
   if (promptInputEl) {
     promptInputEl.placeholder = awaitingElicit
       ? 'Reply to agent\'s question…'
-      : (prefs.enterToSend
-        ? 'Message, /command, or @file…'
-        : 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)');
+      : (state.isGenerating
+        ? (prefs.busySendMode === 'interrupt' ? 'Interrupt & steer…' : 'Queue a follow-up message…')
+        : (prefs.enterToSend
+          ? 'Message, /command, or @file…'
+          : 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)'));
   }
   if (mode === 'recording') {
     if (prevMode !== 'recording') btn.innerHTML = lucideSvg('square', 19);

@@ -294,5 +294,26 @@ class ElicitationCardTest {
             "Reply to agent's question…",
             ElicitationReplyHelper.composerPlaceholder(RedstartUiState(isGenerating = true, items = snap.items)),
         )
+
+        val permQ = TimelineItem.Permission(
+            id = "p-7",
+            requestId = 7u,
+            title = "AskUserQuestion",
+            options = listOf(uniffi.redstart_core.PermissionOption("allow", "Submit", "allow_once")),
+            questions = listOf(
+                uniffi.redstart_core.UserQuestionInfo(
+                    question = "Which build tool?",
+                    header = "Build tool",
+                    options = listOf(
+                        uniffi.redstart_core.UserQuestionOptionInfo("cargo", "Rust"),
+                        uniffi.redstart_core.UserQuestionOptionInfo("npm", "Node"),
+                    ),
+                    multiSelect = false,
+                ),
+            ),
+        )
+        val permReply = ElicitationReplyHelper.resolveComposerReply(listOf(permQ), "1", emptyList(), emptyList(), null)
+        assertTrue(permReply is ComposerQuestionReply.PermissionAnswer)
+        assertEquals("cargo", (permReply as ComposerQuestionReply.PermissionAnswer).answers["0"])
     }
 }
