@@ -107,24 +107,31 @@ async fn get_or_init_db(db_cell: &Arc<OnceCell<ServerDb>>) -> Option<&ServerDb> 
         .ok()
 }
 
+fn broadcast_phone_action(phone_action_tx: &broadcast::Sender<String>, params: &Value) {
+    let frame = json!({ "jsonrpc": "2.0", "method": "redstart/phone_action", "params": params });
+    let _ = phone_action_tx.send(frame.to_string());
+}
+
+fn broadcast_active_turns_changed(phone_action_tx: &broadcast::Sender<String>, session_id: &str) {
+    if !session_id.trim().is_empty() {
+        broadcast_phone_action(
+            phone_action_tx,
+            &json!({ "action": "active_turns_changed", "sessionId": session_id }),
+        );
+    }
+}
+
 fn broadcast_turn_finished(
     phone_action_tx: &broadcast::Sender<String>,
     session_id: &str,
     stop_reason: &str,
 ) {
-    if session_id.trim().is_empty() {
-        return;
+    if !session_id.trim().is_empty() {
+        broadcast_phone_action(
+            phone_action_tx,
+            &json!({ "action": "turn_finished", "sessionId": session_id, "stopReason": stop_reason }),
+        );
     }
-    let frame = json!({
-        "jsonrpc": "2.0",
-        "method": "redstart/phone_action",
-        "params": {
-            "action": "turn_finished",
-            "sessionId": session_id,
-            "stopReason": stop_reason,
-        }
-    });
-    let _ = phone_action_tx.send(frame.to_string());
 }
 
 async fn process_event(
@@ -143,21 +150,17 @@ async fn process_event(
         return;
     };
     match ev {
-        IndexEvent::Inbound(raw) => {
-            if let Some(compact) = IndexEvent::from_inbound_line(&raw) {
-                match compact {
-                    IndexEvent::InboundPrompt { session_id, body } => {
-                        index_inbound_prompt(db, buf, &session_id, &body).await;
-                    }
-                    IndexEvent::InboundCancel { session_id } => {
-                        index_inbound_cancel(db, buf, &session_id).await;
-                    }
-                    _ => {}
-                }
+        IndexEvent::Inbound(raw) => match IndexEvent::from_inbound_line(&raw) {
+            Some(IndexEvent::InboundPrompt { session_id, body }) => {
+                index_inbound_prompt(db, phone_action_tx, buf, &session_id, &body).await;
             }
-        }
+            Some(IndexEvent::InboundCancel { session_id }) => {
+                index_inbound_cancel(db, buf, &session_id).await;
+            }
+            _ => {}
+        },
         IndexEvent::InboundPrompt { session_id, body } => {
-            index_inbound_prompt(db, buf, &session_id, &body).await;
+            index_inbound_prompt(db, phone_action_tx, buf, &session_id, &body).await;
         }
         IndexEvent::InboundCancel { session_id } => {
             index_inbound_cancel(db, buf, &session_id).await;
@@ -214,7 +217,13 @@ async fn process_event(
     }
 }
 
-async fn index_inbound_prompt(db: &ServerDb, buf: &mut IndexerBuffer, sid: &str, body: &str) {
+async fn index_inbound_prompt(
+    db: &ServerDb,
+    phone_action_tx: &broadcast::Sender<String>,
+    buf: &mut IndexerBuffer,
+    sid: &str,
+    body: &str,
+) {
     buf.mark_inbound_user_prompt(db, sid).await;
     let _ = db.clear_plan_event(sid).await;
     if !body.is_empty() {
@@ -223,6 +232,7 @@ async fn index_inbound_prompt(db: &ServerDb, buf: &mut IndexerBuffer, sid: &str,
             let _ = db.index_turn(sid, "You", body).await;
         }
     }
+    broadcast_active_turns_changed(phone_action_tx, sid);
 }
 
 async fn index_inbound_cancel(db: &ServerDb, buf: &mut IndexerBuffer, sid: &str) {
@@ -306,10 +316,15 @@ async fn index_outbound_frame(
     if is_loading {
         return;
     }
-    index_live_session_update(db, buf, &val).await;
+    index_live_session_update(db, phone_action_tx, buf, &val).await;
 }
 
-async fn index_live_session_update(db: &ServerDb, buf: &mut IndexerBuffer, val: &Value) {
+async fn index_live_session_update(
+    db: &ServerDb,
+    phone_action_tx: &broadcast::Sender<String>,
+    buf: &mut IndexerBuffer,
+    val: &Value,
+) {
     if let Some((sid, text)) = parse_user_text_delta(val) {
         buf.push_user_chunk(db, &sid, &text).await;
         return;
@@ -358,6 +373,13 @@ async fn index_live_session_update(db: &ServerDb, buf: &mut IndexerBuffer, val: 
                 raw_json.as_deref(),
             )
             .await;
+        let tool_name = update
+            .and_then(|u| u.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if crate::agent_prompt_wait::bg_tool_label(tool_name, &tc.title).is_some() {
+            broadcast_active_turns_changed(phone_action_tx, &tc.session_id);
+        }
         return;
     }
     if val.get("method").and_then(Value::as_str) == Some("session/update")
@@ -463,6 +485,10 @@ mod tests {
         assert_eq!(events[0].body, "Run checks");
         assert_eq!(events[1].status.as_deref(), Some("failed"));
 
+        let first_notif = phone_rx.try_recv().unwrap();
+        assert!(
+            first_notif.contains("\"active_turns_changed\"") && first_notif.contains("\"s-idx\"")
+        );
         let notif = phone_rx.try_recv().unwrap();
         assert!(notif.contains("\"turn_finished\"") && notif.contains("\"s-idx\""));
 

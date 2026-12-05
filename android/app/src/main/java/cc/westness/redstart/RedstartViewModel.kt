@@ -59,6 +59,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
     private var selectSessionJob: Job? = null
+    private var silentSnapshotJob: Job? = null
     private val selectSessionGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var workspaceRefreshJob: Job? = null
     private var workspaceFileSearchJob: Job? = null
@@ -808,6 +809,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             )
         } else if (s.url.isNotBlank() && s.isConnected) {
             syncActiveTurns()
+            refreshCurrentSessionSnapshotSilently()
         }
     }
 
@@ -820,23 +822,31 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val turns = WorkspaceClient.fetchActiveTurns(reqUrl, s.token) ?: return@launch
             if (myEpoch != connectionEpoch.get() || _state.value.url.trim() != reqUrl) return@launch
             val turnMap = turns.associateBy { it.sessionId }
+            var shouldCatchUp = false
             _state.update { cur ->
-                val match = cur.sessionId?.let { turnMap[it] }
-                val hasLocalPrompt = activePromptJob?.isActive == true && activePromptSessionId == cur.sessionId
-                when {
-                    match != null -> cur.copy(
-                        activeTurns = turnMap,
-                        isGenerating = true,
-                        activityLabel = if (cur.isLoadingSession) cur.activityLabel else match.label.ifBlank { "Working…" },
-                    )
-                    !hasLocalPrompt && !cur.isLoadingSession -> cur.copy(
-                        activeTurns = turnMap,
-                        isGenerating = false,
-                        activityLabel = null,
-                    )
-                    else -> cur.copy(activeTurns = turnMap)
-                }
+                val hasLocal = activePromptJob?.isActive == true && activePromptSessionId == cur.sessionId
+                val res = SessionForegroundSync.applyActiveTurnsResult(cur, turnMap, hasLocal)
+                shouldCatchUp = res.shouldSilentCatchUp
+                res.state
             }
+            if (shouldCatchUp) refreshCurrentSessionSnapshotSilently()
+        }
+    }
+
+    private fun refreshCurrentSessionSnapshotSilently() {
+        val s = _state.value
+        val reqUrl = s.url.trim()
+        val sid = s.sessionId?.trim().orEmpty()
+        if (reqUrl.isEmpty() || sid.isEmpty() || s.isLoadingSession || silentSnapshotJob?.isActive == true) return
+        val myEpoch = connectionEpoch.get()
+        silentSnapshotJob = viewModelScope.launch(Dispatchers.IO) {
+            val snap = SessionHostApi.fetchSnapshot(reqUrl, s.token, sid, s.activeAgentId) ?: return@launch
+            if (myEpoch != connectionEpoch.get() || _state.value.sessionId != sid) return@launch
+            _state.update { cur ->
+                val hasLocal = activePromptJob?.isActive == true && activePromptSessionId == cur.sessionId
+                SessionForegroundSync.applySilentSnapshot(cur, snap, hasLocal)
+            }
+            searchIndex.indexSession(sid, _state.value.items)
         }
     }
 
@@ -2860,43 +2870,25 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val title = params.optString("title", "Redstart")
                 val body = params.optString("body", "")
                 val sid = params.optString("sessionId").takeIf { it.isNotBlank() }
-                if (sid != null) {
-                    val isActive = matchesActiveSession(sid)
-                    if (!isActive) {
-                        _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention + sid) }
+                val isActive = sid != null && matchesActiveSession(sid)
+                val fg = TurnActionBridge.isAppInForeground
+                _state.update { SessionForegroundSync.applyNotifyBanner(it, title, body, sid, isActive, fg) }
+                when {
+                    sid != null -> {
+                        RedstartNotifications.notifyAwaitingResponse(getApplication(), sid, title, body, false, isActive)
+                        refreshSessions()
+                        refreshSchedules()
                     }
-                    RedstartNotifications.notifyAwaitingResponse(
-                        context = getApplication(),
-                        sessionId = sid,
-                        sessionTitle = title,
-                        messagePreview = body,
-                        isQuestion = false,
-                        isActiveSession = isActive,
-                    )
-                    if (TurnActionBridge.isAppInForeground && !isActive) {
-                        _state.update {
-                            it.copy(
-                                bannerMessage = if (body.isNotBlank()) "$title: $body" else title,
-                                bannerSessionId = sid,
-                                hapticEventSeq = it.hapticEventSeq + 1,
-                            )
-                        }
-                    }
-                    refreshSessions()
-                    refreshSchedules()
-                } else if (TurnActionBridge.isAppInForeground) {
-                    RedstartHaptics.vibrateAttention(getApplication())
-                    _state.update {
-                        it.copy(
-                            bannerMessage = if (body.isNotBlank()) "$title: $body" else title,
-                            hapticEventSeq = it.hapticEventSeq + 1,
-                        )
-                    }
-                } else {
-                    RedstartNotifications.notifyTurnCompleted(getApplication(), title, body)
+                    fg -> RedstartHaptics.vibrateAttention(getApplication())
+                    else -> RedstartNotifications.notifyTurnCompleted(getApplication(), title, body)
                 }
             }
             "turn_finished" -> onRemoteTurnFinished(params)
+            "active_turns_changed" -> {
+                syncActiveTurns()
+                val targetSid = params.optString("sessionId")
+                if (targetSid.isNotBlank() && targetSid == _state.value.sessionId) refreshCurrentSessionSnapshotSilently()
+            }
             "refresh_sessions" -> {
                 refreshSessions()
                 syncActiveTurns()
@@ -2937,6 +2929,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             _state.update { SessionHistoryReconciler.applyTurnFinished(it, reason) }
             refreshWorkspace()
             refreshQueueForSession(sid)
+            refreshCurrentSessionSnapshotSilently()
         } else if (sid.isNotBlank()) {
             _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention + sid) }
         }

@@ -87,6 +87,24 @@ object SessionHostApi {
         return parseSnapshotJson(obj, sessionId)
     }
 
+    fun fetchSnapshot(
+        wsUrl: String,
+        token: String?,
+        sessionId: String,
+        agentId: String?,
+    ): SessionSnapshotUi? {
+        if (wsUrl.isBlank() || sessionId.isBlank()) return null
+        val query = agentId?.trim()?.takeIf { it.isNotEmpty() }?.let { "agent=${enc(it)}" }.orEmpty()
+        val obj = WorkspaceClient.getJson(
+            wsUrl,
+            token,
+            "/api/sessions/${enc(sessionId)}/snapshot",
+            query,
+            CATALOG_READ_TIMEOUT_MS,
+        ) ?: return null
+        return parseSnapshotJson(obj, sessionId)
+    }
+
     fun parseCatalogJson(obj: JSONObject): SessionCatalogUi {
         val agentId = obj.optCleanString("agent_id").orEmpty()
         val pinned = HashSet<String>()

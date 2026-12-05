@@ -1,21 +1,22 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
 use crate::agent_load_tracker::{MAX_RPC_ID_BYTES, MAX_RPC_SESSION_ID_BYTES, is_valid_rpc_id};
+use crate::agent_prompt_wait::BgToolRegistry;
+#[cfg(test)]
+pub(crate) use crate::agent_prompt_wait::{BG_TOOL_TTL, MAX_BG_TOOL_SESSIONS};
 use crate::agent_rpc_waiter::{
     extract_error_detail, extract_param_session_id, extract_turn_finish_info,
     is_session_not_found_error,
 };
+use crate::agent_turn_coord::ActiveTurnInfo;
 
 const MAX_LOADED_SESSIONS: usize = 256;
 const MAX_PENDING_SESSION_RPCS: usize = 128;
-pub(crate) const MAX_BG_TOOL_SESSIONS: usize = 128;
-const MAX_BG_TOOLS_PER_SESSION: usize = 32;
 const MAX_PENDING_INTERACTIVE: usize = 64;
-pub(crate) const BG_TOOL_TTL: Duration = Duration::from_hours(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InteractiveKind {
@@ -51,8 +52,6 @@ struct PendingInteractiveEntry {
     frame: Value,
 }
 
-type BgToolMap = HashMap<String, HashMap<String, Instant>>;
-
 #[derive(Default)]
 struct InteractiveState {
     loaded_set: HashSet<String>,
@@ -61,7 +60,7 @@ struct InteractiveState {
     pending_new_ids: VecDeque<(Value, bool)>,
     pending_load_ids: VecDeque<(Value, String)>,
     pending_prompt_ids: VecDeque<(Value, String)>,
-    bg_tools: BgToolMap,
+    bg_tools: BgToolRegistry,
     pending_interactive: VecDeque<PendingInteractiveEntry>,
 }
 
@@ -114,9 +113,7 @@ impl AgentInteractiveTracker {
                     MAX_PENDING_SESSION_RPCS,
                 );
             }
-            ("session/cancel", _, Some(s)) => {
-                st.pending_interactive.retain(|e| e.session_id != s);
-            }
+            ("session/cancel", _, Some(s)) => st.pending_interactive.retain(|e| e.session_id != s),
             _ => {}
         }
     }
@@ -272,23 +269,9 @@ impl AgentInteractiveTracker {
         );
         let name = upd.get("name").and_then(Value::as_str).unwrap_or("");
         let title = upd.get("title").and_then(Value::as_str).unwrap_or("");
-
-        let mut st = self.lock();
-        prune_expired_bg_tools(&mut st.bg_tools, now, BG_TOOL_TTL);
-        if is_terminal {
-            if let Some(tools) = st.bg_tools.get_mut(sid) {
-                tools.remove(tool_id);
-                if tools.is_empty() {
-                    st.bg_tools.remove(sid);
-                }
-            }
-            return;
-        }
-        if let Some(ts) = st.bg_tools.get_mut(sid).and_then(|t| t.get_mut(tool_id)) {
-            *ts = now;
-        } else if is_background_capable_tool(name, title) {
-            insert_bg_tool(&mut st.bg_tools, sid, tool_id, now);
-        }
+        self.lock()
+            .bg_tools
+            .observe(sid, tool_id, name, title, is_terminal, now);
     }
 
     /// Resolves a tracked pending elicitation/permission when any client sends a JSON-RPC response
@@ -343,23 +326,31 @@ impl AgentInteractiveTracker {
     }
 
     #[must_use]
+    pub(crate) fn has_pending_interactive(&self, session_id: &str) -> bool {
+        self.lock()
+            .pending_interactive
+            .iter()
+            .any(|e| e.session_id == session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn open_background_turns(&self) -> Vec<ActiveTurnInfo> {
+        self.open_background_turns_at(Instant::now())
+    }
+
+    #[must_use]
+    pub(crate) fn open_background_turns_at(&self, now: Instant) -> Vec<ActiveTurnInfo> {
+        self.lock().bg_tools.open_turns_at(now)
+    }
+
+    #[must_use]
     pub(crate) fn has_open_background_tool(&self, session_id: &str) -> bool {
         self.has_open_background_tool_at(session_id, Instant::now())
     }
 
     #[must_use]
     pub(crate) fn has_open_background_tool_at(&self, session_id: &str, now: Instant) -> bool {
-        let mut st = self.lock();
-        let Some(tools) = st.bg_tools.get_mut(session_id) else {
-            return false;
-        };
-        tools.retain(|_, ts| now.saturating_duration_since(*ts) < BG_TOOL_TTL);
-        if tools.is_empty() {
-            st.bg_tools.remove(session_id);
-            false
-        } else {
-            true
-        }
+        self.lock().bg_tools.has_open_at(session_id, now)
     }
 
     #[must_use]
@@ -400,23 +391,6 @@ pub(crate) fn build_interactive_resolved_frame(resolved: &ResolvedInteractive) -
     .to_string()
 }
 
-fn is_background_capable_tool(name: &str, title: &str) -> bool {
-    let norm_name = name.trim().to_ascii_lowercase();
-    let norm_title = title.trim().to_ascii_lowercase();
-    matches!(
-        norm_name.as_str(),
-        "run_workflow" | "invoke_subagent" | "schedule"
-    ) || matches!(
-        norm_title.as_str(),
-        "run run_workflow"
-            | "run_workflow"
-            | "run invoke_subagent"
-            | "invoke_subagent"
-            | "run schedule"
-            | "schedule"
-    )
-}
-
 fn handle_session_rpc_result(st: &mut InteractiveState, sid: &str, val: &Value, has_err: bool) {
     if has_err {
         if let Some(err) = val.get("error")
@@ -427,28 +401,6 @@ fn handle_session_rpc_result(st: &mut InteractiveState, sid: &str, val: &Value, 
     } else {
         mark_loaded(st, sid, false);
     }
-}
-
-fn insert_bg_tool(bg_tools: &mut BgToolMap, sid: &str, tool_id: &str, now: Instant) {
-    if !bg_tools.contains_key(sid)
-        && bg_tools.len() >= MAX_BG_TOOL_SESSIONS
-        && let Some(oldest_sid) = bg_tools
-            .iter()
-            .min_by_key(|(_, tools)| tools.values().copied().max())
-            .map(|(k, _)| k.clone())
-    {
-        bg_tools.remove(&oldest_sid);
-    }
-    let tools = bg_tools.entry(sid.to_owned()).or_default();
-    if tools.len() >= MAX_BG_TOOLS_PER_SESSION
-        && let Some(oldest_tid) = tools
-            .iter()
-            .min_by_key(|(_, ts)| **ts)
-            .map(|(k, _)| k.clone())
-    {
-        tools.remove(&oldest_tid);
-    }
-    tools.insert(tool_id.to_owned(), now);
 }
 
 fn mark_loaded(st: &mut InteractiveState, session_id: &str, is_native_new: bool) {
@@ -472,15 +424,8 @@ fn evict_session(st: &mut InteractiveState, sid: &str) {
     st.loaded_set.remove(sid);
     st.native_new_set.remove(sid);
     st.loaded_order.retain(|s| s != sid);
-    st.bg_tools.remove(sid);
+    st.bg_tools.remove_session(sid);
     st.pending_interactive.retain(|e| e.session_id != sid);
-}
-
-fn prune_expired_bg_tools(bg_tools: &mut BgToolMap, now: Instant, ttl: Duration) {
-    bg_tools.retain(|_, tools| {
-        tools.retain(|_, ts| now.saturating_duration_since(*ts) < ttl);
-        !tools.is_empty()
-    });
 }
 
 fn push_bounded_deque<T>(deque: &mut VecDeque<T>, item: T, max: usize) {

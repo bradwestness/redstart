@@ -8,6 +8,10 @@ use tracing::{info, warn};
 
 use crate::agent::{AgentHandle, PromptSendError, SteerTransitionGuard};
 use crate::agent_load_tracker::LoadingSessionGuard;
+use crate::agent_prompt_wait::{
+    LIVENESS_POLL_INTERVAL, PROMPT_IDLE_TIMEOUT, PROMPT_MAX_DURATION, WaitReplyOutcome,
+    await_prompt_reply_with_liveness,
+};
 use crate::agent_rpc_waiter::{
     CANCEL_SWEEP_RETRY_WINDOW, build_host_initialize_request, extract_error_detail,
     is_retryable_busy_error, is_session_not_found_error,
@@ -206,59 +210,52 @@ pub(crate) async fn await_queue_rpc_reply(
     start_gen: u64,
     my_preempt_gen: u64,
     dispatch_started: Instant,
-    timeout: Duration,
+    idle_timeout: Duration,
 ) -> PromptOutcome {
-    if *gen_rx.borrow() != start_gen {
-        agent.remove_internal_rpc(req_id);
-        return PromptOutcome::ChildRestarted;
-    }
-    if *preempt_rx.borrow() != my_preempt_gen {
-        agent.remove_internal_rpc(req_id);
-        return PromptOutcome::Preempted;
-    }
-    tokio::select! {
-        res = tokio::time::timeout(timeout, rpc_rx) => match res {
-            Ok(Ok(val)) => {
-                if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
-                    let detail = extract_error_detail(err);
-                    if is_session_not_found_error(&detail) {
-                        return PromptOutcome::SessionNotFound;
-                    }
-                    if is_retryable_busy_error(&detail, dispatch_started.elapsed()) {
-                        return PromptOutcome::Busy;
-                    }
-                    return PromptOutcome::Failed(detail);
+    match await_prompt_reply_with_liveness(
+        rpc_rx,
+        gen_rx,
+        start_gen,
+        Some((preempt_rx, my_preempt_gen)),
+        idle_timeout,
+        PROMPT_MAX_DURATION,
+        LIVENESS_POLL_INTERVAL,
+        || agent.is_prompt_still_alive(session_id, idle_timeout),
+    )
+    .await
+    {
+        WaitReplyOutcome::Reply(val) => {
+            if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+                let detail = extract_error_detail(err);
+                if is_session_not_found_error(&detail) {
+                    return PromptOutcome::SessionNotFound;
                 }
-                let stop_reason = val
-                    .get("result")
-                    .and_then(|r| r.get("stopReason"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                PromptOutcome::Done(stop_reason)
-            }
-            Ok(Err(_)) => {
-                if *gen_rx.borrow() == start_gen {
-                    agent.unregister_pending_prompt(session_id, &Value::String(req_id.to_owned()));
-                    PromptOutcome::Failed("internal RPC waiter closed unexpectedly".to_owned())
-                } else {
-                    PromptOutcome::ChildRestarted
+                if is_retryable_busy_error(&detail, dispatch_started.elapsed()) {
+                    return PromptOutcome::Busy;
                 }
+                return PromptOutcome::Failed(detail);
             }
-            Err(_) => {
-                agent.remove_internal_rpc(req_id);
-                agent.unregister_pending_prompt(session_id, &Value::String(req_id.to_owned()));
-                PromptOutcome::Failed("timed out waiting for queued prompt".to_owned())
-            }
-        },
-        changed = gen_rx.changed() => {
-            agent.remove_internal_rpc(req_id);
-            if changed.is_err() || *gen_rx.borrow() != start_gen {
-                PromptOutcome::ChildRestarted
-            } else {
-                PromptOutcome::Failed("agent generation watch closed".to_owned())
-            }
+            let stop_reason = val
+                .get("result")
+                .and_then(|r| r.get("stopReason"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            PromptOutcome::Done(stop_reason)
         }
-        _ = preempt_rx.changed() => {
+        WaitReplyOutcome::ChannelClosed => {
+            agent.unregister_pending_prompt(session_id, &Value::String(req_id.to_owned()));
+            PromptOutcome::Failed("internal RPC waiter closed unexpectedly".to_owned())
+        }
+        WaitReplyOutcome::TimedOut => {
+            agent.remove_internal_rpc(req_id);
+            agent.unregister_pending_prompt(session_id, &Value::String(req_id.to_owned()));
+            PromptOutcome::Failed("timed out waiting for idle queued prompt".to_owned())
+        }
+        WaitReplyOutcome::ChildRestarted => {
+            agent.remove_internal_rpc(req_id);
+            PromptOutcome::ChildRestarted
+        }
+        WaitReplyOutcome::Preempted => {
             agent.remove_internal_rpc(req_id);
             PromptOutcome::Preempted
         }
@@ -466,7 +463,7 @@ pub(crate) async fn dispatch_single_attempt(
         start_gen,
         my_preempt_gen,
         dispatch_started,
-        Duration::from_secs(600),
+        PROMPT_IDLE_TIMEOUT,
     )
     .await
     {

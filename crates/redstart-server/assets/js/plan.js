@@ -301,12 +301,19 @@ async function syncActiveTurns() {
       if (!state.isReplaying) renderSessions();
     }
     if (state.sessionId) {
+      const wasGen = state.isGenerating;
       const match = nextMap.get(state.sessionId);
       if (match) {
         setLiveActivity(match.label || 'Working…');
+        if (!wasGen && !state.localPromptSessions.has(state.sessionId)
+          && typeof refreshCurrentSessionSnapshotSilently === 'function') {
+          refreshCurrentSessionSnapshotSilently();
+        }
       } else if (!state.localPromptSessions.has(state.sessionId)) {
-        const wasGen = state.isGenerating;
         setLiveActivity(null);
+        if (wasGen && typeof refreshCurrentSessionSnapshotSilently === 'function') {
+          refreshCurrentSessionSnapshotSilently();
+        }
         if (wasGen && typeof notifyTurnReady === 'function') notifyTurnReady(state.sessionId, 'end_turn');
         if (wasGen && typeof drainPromptQueue === 'function') drainPromptQueue(state.sessionId);
       }
@@ -357,6 +364,9 @@ function finishTurnForSession(sid, stopReason) {
     }
     setLiveActivity(null);
     renderPlanBar();
+    if (typeof refreshCurrentSessionSnapshotSilently === 'function') {
+      refreshCurrentSessionSnapshotSilently();
+    }
   }
   if (wasActive && typeof notifyTurnReady === 'function') {
     notifyTurnReady(sid, stopReason);
@@ -384,4 +394,16 @@ function saveSessionCache() {
     const oldest = state.sessionCache.keys().next().value;
     state.sessionCache.delete(oldest);
   }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    syncActiveTurns();
+    if (typeof refreshSessions === 'function') refreshSessions();
+    if (state.sessionId && !state.isReplaying && typeof refreshCurrentSessionSnapshotSilently === 'function') {
+      refreshCurrentSessionSnapshotSilently();
+    }
+  });
 }

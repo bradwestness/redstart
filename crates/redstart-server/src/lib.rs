@@ -14,6 +14,7 @@ pub mod agent_phase2;
 pub mod agent_phase3;
 pub mod agent_prompt_queue_ext;
 pub mod agent_prompt_retry;
+pub mod agent_prompt_wait;
 pub mod agent_rpc_waiter;
 pub mod agent_state;
 pub mod agent_turn_coord;

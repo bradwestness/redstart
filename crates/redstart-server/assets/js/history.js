@@ -378,3 +378,86 @@ async function startNewSession(targetCwd) {
   renderTimeline(true);
   refreshInspector();
 }
+
+function silentSnapshotSignature(items) {
+  return items.map((it) => {
+    if (!it) return '';
+    const key = it.toolCallId || it.requestId || it.elicitationId || '';
+    const len = typeof it.text === 'string' ? it.text.length : 0;
+    const dlen = typeof it.detail === 'string' ? it.detail.length : 0;
+    return `${it.type || ''}:${key}:${it.status || ''}:${len}:${dlen}`;
+  }).join('|');
+}
+
+function shouldApplySilentSnapshotItems(current, next) {
+  if (!Array.isArray(next) || !next.length) return false;
+  if (!Array.isArray(current) || !current.length) return true;
+  if (next.length > current.length) return true;
+  if (next.length < current.length) return false;
+  return silentSnapshotSignature(next) !== silentSnapshotSignature(current);
+}
+
+async function refreshCurrentSessionSnapshotSilently() {
+  if (!state.sessionId || state.isReplaying || state.silentSnapshotInFlight) return;
+  const sid = state.sessionId;
+  const seq = state.loadSeq;
+  const agentId = state.activeAgentId || '';
+  state.silentSnapshotInFlight = true;
+  try {
+    const q = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
+    const snapshot = await apiGet(`/api/sessions/${encodeURIComponent(sid)}/snapshot${q}`);
+    if (!snapshot || state.sessionId !== sid || state.loadSeq !== seq || state.isReplaying) return;
+    if (typeof hydratePendingInteractiveFromSnapshot === 'function') {
+      hydratePendingInteractiveFromSnapshot(sid, snapshot);
+    }
+    const snapItems = Array.isArray(snapshot.items)
+      ? snapshot.items.map(snapshotItemToTimelineItem).filter(Boolean)
+      : [];
+    const ephemerals = state.items.filter((it) => it && (
+      it.type === 'divider'
+      || it.type === 'subagent'
+      || (it.type === 'auth_required' && !it.resolved)
+    ));
+    let merged = appendLiveDeltaItems(snapItems, ephemerals);
+    merged = attachPendingPermissions(merged, sid);
+    if (typeof attachPendingElicitations === 'function') {
+      merged = attachPendingElicitations(merged, sid);
+    }
+    let changed = false;
+    if (shouldApplySilentSnapshotItems(state.items, merged)) {
+      state.items = merged;
+      changed = true;
+    } else if (state.items.length) {
+      const withInteractive = typeof attachPendingElicitations === 'function'
+        ? attachPendingElicitations(attachPendingPermissions(state.items.slice(), sid), sid)
+        : attachPendingPermissions(state.items.slice(), sid);
+      if (silentSnapshotSignature(withInteractive) !== silentSnapshotSignature(state.items)) {
+        state.items = withInteractive;
+        changed = true;
+      }
+    }
+    if (Array.isArray(snapshot.plan) && snapshot.plan.length) {
+      const nextPlan = snapshot.plan
+        .map((st) => ({ title: st.content || st.title || '', status: st.status || 'pending' }))
+        .filter((st) => st.title);
+      if (nextPlan.length && typeof applyPlanSteps === 'function') applyPlanSteps(nextPlan);
+    }
+    if (snapshot.usage && typeof applyUsageUpdate === 'function') {
+      applyUsageUpdate(snapshot.usage);
+      if (typeof renderUsagePill === 'function') renderUsagePill();
+    }
+    if (snapshot.active_turn) {
+      setSessionActiveTurn(sid, snapshot.active_turn.label || 'Working…', snapshot.active_turn.agent_id || state.activeAgentId);
+      setLiveActivity(snapshot.active_turn.label || 'Working…');
+    } else if (!state.localPromptSessions.has(sid)) {
+      setLiveActivity(null);
+    }
+    if (changed) {
+      scheduleRenderTimeline();
+      saveSessionCache();
+    }
+    if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+  } catch {} finally {
+    state.silentSnapshotInFlight = false;
+  }
+}

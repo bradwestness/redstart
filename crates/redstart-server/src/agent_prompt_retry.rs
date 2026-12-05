@@ -15,6 +15,10 @@ use crate::agent_load_tracker::{
 pub use crate::agent_load_tracker::{
     is_internal_host_rpc_frame, reject_reserved_client_rpc_id, validate_client_rpc_metadata,
 };
+use crate::agent_prompt_wait::{
+    LIVENESS_POLL_INTERVAL, PROMPT_IDLE_TIMEOUT, PROMPT_MAX_DURATION, WaitReplyOutcome,
+    await_prompt_reply_with_liveness,
+};
 use crate::agent_rpc_waiter::{
     CANCEL_SWEEP_RETRY_WINDOW, extract_error_detail, is_retryable_busy_error,
 };
@@ -22,11 +26,9 @@ pub use crate::agent_rpc_waiter::{is_session_not_found_error, is_transient_busy_
 use crate::db::ServerDb;
 
 const BUSY_RETRY_DELAYS_MS: [u64; 8] = [250, 400, 650, 1000, 1300, 1600, 2000, 2500];
-const PROMPT_REPLY_TIMEOUT: Duration = Duration::from_mins(15);
 const RELOAD_REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 static PROMPT_BATCH_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Builds a JSON-RPC `-32000` error when the host client-prompt concurrency cap is saturated.
 #[must_use]
 pub(crate) fn build_prompt_busy_error(req_id: &Value) -> String {
     build_error_response(
@@ -313,7 +315,6 @@ async fn dispatch_client_prompt_once(
         session_id,
         internal_id,
         start_gen,
-        PROMPT_REPLY_TIMEOUT,
         turn_guard,
     )
     .await
@@ -321,14 +322,10 @@ async fn dispatch_client_prompt_once(
 }
 
 fn format_if_connected(
-    disconnect_rx: &watch::Receiver<bool>,
+    rx: &watch::Receiver<bool>,
     build: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
-    if *disconnect_rx.borrow() {
-        None
-    } else {
-        build()
-    }
+    if *rx.borrow() { None } else { build() }
 }
 
 fn is_cancel_swept_response(resp: &Value, dispatch_started: tokio::time::Instant) -> bool {
@@ -452,32 +449,37 @@ async fn await_internal_reply(
     session_id: &str,
     internal_id: &str,
     start_gen: u64,
-    timeout: Duration,
     turn_guard: &SteerTransitionGuard,
 ) -> Option<Value> {
-    if *gen_rx.borrow() != start_gen {
-        agent.remove_internal_rpc(internal_id);
-        return None;
-    }
-    tokio::select! {
-        res = tokio::time::timeout(timeout, rpc_rx) => match res {
-            Ok(Ok(val)) => Some(val),
-            Ok(Err(_)) => {
-                if *gen_rx.borrow() == start_gen {
-                    agent.unregister_pending_prompt(session_id, &Value::String(internal_id.to_owned()));
-                    turn_guard.set_suppressed_finish("error", true);
-                }
-                None
-            }
-            Err(_) => {
-                agent.remove_internal_rpc(internal_id);
-                agent.unregister_pending_prompt(session_id, &Value::String(internal_id.to_owned()));
-                turn_guard.set_suppressed_finish("error", true);
-                warn!(internal_id, "Timed out waiting for host-managed prompt reply");
-                None
-            }
-        },
-        _ = gen_rx.changed() => {
+    match await_prompt_reply_with_liveness(
+        rpc_rx,
+        gen_rx,
+        start_gen,
+        None,
+        PROMPT_IDLE_TIMEOUT,
+        PROMPT_MAX_DURATION,
+        LIVENESS_POLL_INTERVAL,
+        || agent.is_prompt_still_alive(session_id, PROMPT_IDLE_TIMEOUT),
+    )
+    .await
+    {
+        WaitReplyOutcome::Reply(val) => Some(val),
+        WaitReplyOutcome::ChannelClosed => {
+            agent.unregister_pending_prompt(session_id, &Value::String(internal_id.to_owned()));
+            turn_guard.set_suppressed_finish("error", true);
+            None
+        }
+        WaitReplyOutcome::TimedOut => {
+            agent.remove_internal_rpc(internal_id);
+            agent.unregister_pending_prompt(session_id, &Value::String(internal_id.to_owned()));
+            turn_guard.set_suppressed_finish("error", true);
+            warn!(
+                internal_id,
+                session_id, "Timed out waiting for idle host-managed prompt reply"
+            );
+            None
+        }
+        WaitReplyOutcome::ChildRestarted | WaitReplyOutcome::Preempted => {
             agent.remove_internal_rpc(internal_id);
             None
         }

@@ -51,6 +51,13 @@ function handleWsMessage(raw) {
       if (dlg && dlg.open) refreshSchedules();
     } else if (action === 'turn_finished') {
       finishTurnForSession(msg.params.sessionId || null, msg.params.stopReason);
+    } else if (action === 'active_turns_changed') {
+      syncActiveTurns();
+      const targetSid = msg.params.sessionId || null;
+      if (targetSid && targetSid === state.sessionId && !state.localPromptSessions.has(targetSid)
+        && typeof refreshCurrentSessionSnapshotSilently === 'function') {
+        refreshCurrentSessionSnapshotSilently();
+      }
     } else if (action === 'refresh_sessions') {
       refreshSessions();
       syncActiveTurns();

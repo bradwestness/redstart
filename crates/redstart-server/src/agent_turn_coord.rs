@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_load_tracker::{STALE_LOAD_IDLE_THRESHOLD, SessionLoadTracker};
+pub use crate::agent_prompt_wait::ActiveTurnInfo;
+use crate::agent_prompt_wait::now_unix_secs;
 use crate::agent_rpc_waiter::{
     compute_update_activity_label, extract_param_session_id, extract_turn_finish_info,
 };
@@ -18,15 +19,6 @@ use crate::indexer_queue::{IndexerSlot, emit_index};
 const MAX_TRACKED_SESSIONS: usize = 512;
 const MAX_IDS_PER_SESSION: usize = 64;
 
-/// Snapshot of an in-flight ACP prompt turn tracked on the server so reconnecting Web/Mobile
-/// clients immediately recover live working/thinking status after refresh or backgrounding.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct ActiveTurnInfo {
-    pub session_id: String,
-    pub label: String,
-    pub started_at: u64,
-}
-
 #[derive(Debug, Clone)]
 struct ActiveTurnEntry {
     prompt_ids: Vec<Value>,
@@ -34,12 +26,7 @@ struct ActiveTurnEntry {
     suppressed_finish: Option<(String, bool)>,
     label: String,
     started_at: u64,
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    last_activity: Instant,
 }
 
 impl ActiveTurnEntry {
@@ -49,7 +36,8 @@ impl ActiveTurnEntry {
             steer_pending: 0,
             suppressed_finish: None,
             label: label.to_owned(),
-            started_at: now_secs(),
+            started_at: now_unix_secs(),
+            last_activity: Instant::now(),
         }
     }
 
@@ -92,6 +80,7 @@ impl ActiveTurnState {
             .entry(sid.to_owned())
             .or_insert_with(|| ActiveTurnEntry::new(label));
         label.clone_into(&mut entry.label);
+        entry.last_activity = Instant::now();
         entry
     }
 }
@@ -147,12 +136,14 @@ impl ActiveTurnTracker {
     }
 
     fn emit_turn_finished(&self, session_id: String, stop_reason: String, is_error: bool) {
-        let ev = IndexEvent::TurnFinished {
-            session_id,
-            stop_reason,
-            is_error,
-        };
-        emit_index(&self.indexer_tx, ev);
+        emit_index(
+            &self.indexer_tx,
+            IndexEvent::TurnFinished {
+                session_id,
+                stop_reason,
+                is_error,
+            },
+        );
     }
 
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, ActiveTurnState> {
@@ -171,14 +162,12 @@ impl ActiveTurnTracker {
 
     pub(crate) fn begin_transition(&self, sid: &str, is_steer: bool) -> SteerTransitionGuard {
         let mut state = self.lock_inner();
-        let entry = state.upsert_entry(
-            sid,
-            if is_steer {
-                "Steering…"
-            } else {
-                "Thinking…"
-            },
-        );
+        let label = if is_steer {
+            "Steering…"
+        } else {
+            "Thinking…"
+        };
+        let entry = state.upsert_entry(sid, label);
         entry.steer_pending = entry.steer_pending.saturating_add(1);
         self.make_guard(sid, state.reset_gen)
     }
@@ -351,6 +340,7 @@ impl ActiveTurnTracker {
         let Some(entry) = state.entries.get_mut(sid) else {
             return;
         };
+        entry.last_activity = Instant::now();
         match method {
             "session/update" => {
                 if let Some(update) = value.get("params").and_then(|p| p.get("update"))
@@ -467,6 +457,13 @@ impl ActiveTurnTracker {
 
     pub(crate) fn has_active_turn(&self, session_id: &str) -> bool {
         self.lock_inner().entries.contains_key(session_id)
+    }
+
+    pub(crate) fn last_activity(&self, session_id: &str) -> Option<Instant> {
+        self.lock_inner()
+            .entries
+            .get(session_id)
+            .map(|e| e.last_activity)
     }
 
     pub(crate) fn try_commit_load_if_idle(

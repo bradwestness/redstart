@@ -329,10 +329,12 @@ impl AgentHandle {
         self.replay_ring.latest_seq()
     }
 
-    /// Returns currently in-flight prompt turns for this agent process.
     #[must_use]
     pub fn active_turns(&self) -> Vec<ActiveTurnInfo> {
-        self.active_turns.snapshot()
+        crate::agent_prompt_wait::merge_active_and_bg_turns(
+            self.active_turns.snapshot(),
+            self.interactive.open_background_turns(),
+        )
     }
 
     /// Returns whether `session_id` currently has an in-flight `session/load` replay.
@@ -363,6 +365,16 @@ impl AgentHandle {
     #[must_use]
     pub fn has_active_turn(&self, session_id: &str) -> bool {
         self.active_turns.has_active_turn(session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn is_prompt_still_alive(&self, session_id: &str, idle_window: Duration) -> bool {
+        self.interactive.has_open_background_tool(session_id)
+            || self.interactive.has_pending_interactive(session_id)
+            || self
+                .active_turns
+                .last_activity(session_id)
+                .is_some_and(|t| t.elapsed() < idle_window)
     }
 
     /// Returns whether `session_id` has any live in-flight activity (active turn, active

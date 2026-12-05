@@ -383,3 +383,43 @@ fn interactive_tracker_distinguishes_native_new_and_bounds_bg_tools() {
         tracker.has_open_background_tool_at(&format!("s-lru-{}", MAX_BG_TOOL_SESSIONS + 3), t_end,)
     );
 }
+
+#[test]
+fn open_background_turns_surfaces_workflow_label_and_tracks_pending_interactive() {
+    use crate::agent_interactive::AgentInteractiveTracker;
+    use std::time::Instant;
+
+    let tracker = AgentInteractiveTracker::default();
+    let t0 = Instant::now();
+    tracker.observe_stdout_line_at(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-bg","update":{"sessionUpdate":"tool_call","toolCallId":"wf-1","name":"run_workflow","status":"in_progress"}}}"#,
+        false,
+        t0,
+    );
+    let turns = tracker.open_background_turns_at(t0);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].session_id, "s-bg");
+    assert_eq!(turns[0].label, "Running workflow…");
+
+    tracker.observe_stdout_line_at(
+        r#"{"jsonrpc":"2.0","id":"el-1","method":"elicitation/create","params":{"sessionId":"s-bg","message":"Approve?"}}"#,
+        false,
+        t0,
+    );
+    assert!(tracker.has_pending_interactive("s-bg"));
+    assert!(
+        tracker
+            .resolve_by_client_response(
+                r#"{"jsonrpc":"2.0","id":"el-1","result":{"action":"accept"}}"#
+            )
+            .is_some()
+    );
+    assert!(!tracker.has_pending_interactive("s-bg"));
+
+    tracker.observe_stdout_line_at(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-bg","update":{"sessionUpdate":"tool_call_update","toolCallId":"wf-1","status":"completed"}}}"#,
+        false,
+        t0,
+    );
+    assert_eq!(tracker.open_background_turns_at(t0).len(), 0);
+}
