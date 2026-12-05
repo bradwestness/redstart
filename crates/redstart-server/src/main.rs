@@ -123,7 +123,6 @@ async fn main() -> Result<()> {
         .await
         .context("HTTP server error")?;
 
-    redstart_server::prompt_queue_drain_guard::pause_queue_draining_for_shutdown();
     if let Some(advertiser) = mdns {
         advertiser.shutdown();
     }
@@ -373,5 +372,6 @@ async fn shutdown_signal() {
         () = ctrl_c => {}
         () = terminate => {}
     }
-    info!("Shutdown signal received");
+    redstart_server::prompt_queue_drain_guard::pause_queue_draining_for_shutdown();
+    info!("Shutdown signal received; paused prompt queue draining");
 }
