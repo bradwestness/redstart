@@ -382,7 +382,7 @@ async function connectAgent(agentId) {
     if (state.ws !== ws) return;
     $('rs-continue-banner').hidden = true;
     try {
-      const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' } });
+      const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' }, _meta: { redstart: { supportedCanonicalVersions: [1] } } });
       if (state.ws !== ws) return;
       const info = init.agentInfo || {};
       $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
@@ -432,7 +432,7 @@ async function ensureSessionConnectedForSend() {
       if (state.ws !== ws) { finish(false); return; }
       $('rs-continue-banner').hidden = true;
       try {
-        const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' } });
+        const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: 'redstart-web', version: '0.1.0' }, _meta: { redstart: { supportedCanonicalVersions: [1] } } });
         if (state.ws !== ws) { finish(false); return; }
         const info = init.agentInfo || {};
         $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();

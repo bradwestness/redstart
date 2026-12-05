@@ -2,7 +2,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tracing::{debug, info};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tracing::{debug, info, warn};
 
 const REPLAY_RING_CAPACITY: usize = 512;
 const REPLAY_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -113,12 +114,16 @@ impl InitCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(result) = &guard.cached_result {
-            debug!(?id, "Serving cached ACP initialize response");
+            let mut stamped = result.clone();
+            let versions = crate::agent_dialect::extract_client_canonical_versions(line);
+            let negotiated = crate::agent_dialect::negotiate_canonical_version(&versions);
+            crate::agent_dialect::stamp_canonical_init_meta(&mut stamped, negotiated);
+            debug!(?id, negotiated, "Serving cached ACP initialize response");
             return Some(
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": result,
+                    "result": stamped,
                 })
                 .to_string(),
             );
@@ -375,6 +380,60 @@ impl LiveEmptySessionCache {
         guard.empty_sessions.clear();
         guard.insertion_order.clear();
     }
+}
+
+/// Reads a single newline-delimited line from `reader` without exceeding `max_bytes` in memory.
+pub(crate) async fn read_bounded_line_lossy<R>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>>
+where
+    R: AsyncBufRead + Unpin,
+{
+    buf.clear();
+    let mut truncated = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() && !truncated {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk = &available[..nl_pos];
+            if !truncated {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                if chunk.len() <= remaining {
+                    buf.extend_from_slice(chunk);
+                } else {
+                    buf.extend_from_slice(&chunk[..remaining]);
+                    truncated = true;
+                }
+            }
+            reader.consume(nl_pos + 1);
+            break;
+        }
+        if !truncated {
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if available.len() <= remaining {
+                buf.extend_from_slice(available);
+            } else {
+                buf.extend_from_slice(&available[..remaining]);
+                truncated = true;
+            }
+        }
+        let len = available.len();
+        reader.consume(len);
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    if truncated {
+        warn!(max_bytes, "Truncated oversized line from ACP child process");
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
 }
 
 #[cfg(test)]

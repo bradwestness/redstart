@@ -332,15 +332,12 @@ function renderConfigPopover() {
       const sid = state.sessionId;
       if (!sid || nextVal === curVal) return;
       try {
-        const r = await setConfigOptionWithFallback(sid, id, nextVal);
+        const r = await rpcCall('session/set_config_option', { sessionId: sid, configId: id, value: nextVal });
         if (state.sessionId === sid) {
           if (r && r.configOptions) state.configOptions = r.configOptions.map(normalizeConfigOption).filter(Boolean);
-          else { const found = (state.configOptions || []).find((o) => o && String(o.id) === id); if (found) found.currentValue = nextVal; }
           renderConfigOptions();
         }
-      } catch (err) {
-        if (err && err.message) showTransientNotice(err.message);
-      }
+      } catch (err) { if (err && err.message) showTransientNotice(err.message); }
     };
   });
 }
@@ -477,12 +474,13 @@ async function refreshSessions() {
   const ws = state.ws;
   const agentId = state.activeAgentId;
   const reqSeq = ++state.refreshSessionsSeq;
-  const [nextList, metaRes] = await Promise.all([
-    fetchMergedAgentSessions(agentId),
+  const [listRes, metaRes] = await Promise.all([
+    rpcCall('session/list', {}).catch(() => ({ sessions: [] })),
     apiGet('/api/meta').catch(() => []),
   ]);
   if (reqSeq !== state.refreshSessionsSeq || state.ws !== ws || state.activeAgentId !== agentId) return;
   const prevById = new Map(state.sessions.map((s) => [s.sessionId, s]));
+  const nextList = ((listRes && listRes.sessions) || []).map(normalizeSession).filter(Boolean);
   state.meta = {};
   for (const m of metaRes || []) state.meta[m.session_id] = m;
   // Preserve newly created active session if the ACP agent hasn't persisted it to session/list yet.

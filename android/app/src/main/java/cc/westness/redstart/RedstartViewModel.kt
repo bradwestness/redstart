@@ -668,7 +668,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }.getOrNull()
                     if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
                     if (newId != null) {
-                        val sessions = AgentDialectHelpers.fetchMergedSessions(activeClient, _state.value.activeAgentId, _state.value.url, targetCwd).ifEmpty { _state.value.sessions }
+                        val sessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
                         _state.update { SessionHistoryReconciler.resetForFreshSession(it, newId, targetCwd, sessions) }
                         payload.prompt?.let { text ->
                             withContext(Dispatchers.Main) {
@@ -1144,8 +1144,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 if (epoch != connectionEpoch.get()) throw CancellationException()
                 val currentAgentId = _state.value.activeAgentId ?: ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl)
-                val listCwdHint = remoteState?.activeCwd?.takeIf { it.isNotBlank() } ?: _state.value.cwd
-                val sessions = AgentDialectHelpers.fetchMergedSessions(nextClient, currentAgentId, trimmedUrl, listCwdHint)
+                val sessions = runCatching { nextClient.listSessionsParsed() }.getOrDefault(emptyList())
                 if (epoch != connectionEpoch.get()) throw CancellationException()
                 applyRemoteBusySendMode(remoteState?.busySendMode)
                 val remotePreferred = remoteState?.let { rs ->
@@ -1252,7 +1251,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 if (epoch != connectionEpoch.get()) throw CancellationException()
                 val updatedSessions = mergeSessionsPreservingActive(
-                    remote = AgentDialectHelpers.fetchMergedSessions(nextClient, currentAgentId, trimmedUrl, _state.value.cwd).ifEmpty { sessions },
+                    remote = runCatching { nextClient.listSessionsParsed() }.getOrDefault(sessions),
                     existing = _state.value.sessions,
                     activeSessionId = activeSession,
                     activeCwd = _state.value.cwd,
@@ -1601,8 +1600,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val activeClient = client ?: return
         val myEpoch = connectionEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
-            val s = _state.value
-            val list = AgentDialectHelpers.fetchMergedSessions(activeClient, s.activeAgentId, s.url, s.cwd)
+            val list = runCatching { activeClient.listSessionsParsed() }.getOrNull() ?: return@launch
             if (myEpoch != connectionEpoch.get()) return@launch
             _state.update { cur ->
                 cur.copy(
@@ -1897,7 +1895,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 val id = activeClient.newSessionFull(cleanCwd, parsedAdditionalDirs(), parsedMcpServers())
                 if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
-                val remoteSessions = AgentDialectHelpers.fetchMergedSessions(activeClient, _state.value.activeAgentId, _state.value.url, cleanCwd).ifEmpty { _state.value.sessions }
+                val remoteSessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
                 val sessions = mergeSessionsPreservingActive(remoteSessions, _state.value.sessions, id, cleanCwd)
                 persistConnection(_state.value.url, _state.value.hostName, cleanCwd, _state.value.token, id)
                 _state.update { SessionHistoryReconciler.resetForFreshSession(it, id, cleanCwd, sessions) }
@@ -1921,7 +1919,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 val forkedId = activeClient.forkSession(session.id, targetCwd, parsedAdditionalDirs(), parsedMcpServers())
                 if (myGen != selectSessionGen.get() || myEpoch != connectionEpoch.get()) return@launch
-                val remoteSessions = AgentDialectHelpers.fetchMergedSessions(activeClient, _state.value.activeAgentId, _state.value.url, targetCwd).ifEmpty { _state.value.sessions }
+                val remoteSessions = runCatching { activeClient.listSessionsParsed() }.getOrDefault(_state.value.sessions)
                 val sessions = mergeSessionsPreservingActive(remoteSessions, _state.value.sessions, forkedId, targetCwd)
                 persistConnection(_state.value.url, _state.value.hostName, targetCwd, _state.value.token, forkedId)
                 if (session.id == prevSid) {
@@ -2323,7 +2321,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 RedstartNotifications.notifyTurnCompleted(getApplication(), sessionTitleFor(sessionId), replyText, sessionId, isStillActive)
             }
         }
-        val refreshed = AgentDialectHelpers.fetchMergedSessions(activeClient, _state.value.activeAgentId, _state.value.url, _state.value.cwd)
+        val refreshed = runCatching { activeClient.listSessionsParsed() }.getOrDefault(emptyList())
         if (myEpoch == connectionEpoch.get() && refreshed.isNotEmpty()) {
             _state.update { cur -> cur.copy(sessions = mergeSessionsPreservingActive(refreshed, cur.sessions, cur.sessionId, cur.cwd)) }
         }

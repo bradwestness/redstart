@@ -1,6 +1,9 @@
 pub mod agent;
+pub mod agent_canonical;
 pub mod agent_dialect;
+pub mod agent_dialect_config;
 pub mod agent_discovery;
+pub mod agent_list_fanout;
 pub mod agent_state;
 pub mod config;
 pub mod db;

@@ -1,20 +1,3 @@
-async function fetchMergedAgentSessions(agentId) {
-  const calls = [rpcCall('session/list', {}).catch(() => ({ sessions: [] }))];
-  if (canonicalAgentBrand(agentId) === 'qwen' && state.cwd && state.cwd !== '.') {
-    calls.push(rpcCall('session/list', { cwd: state.cwd }).catch(() => ({ sessions: [] })));
-  }
-  const results = await Promise.all(calls);
-  const seen = new Set();
-  const out = [];
-  for (const res of results) {
-    for (const raw of ((res && res.sessions) || [])) {
-      const s = normalizeSession(raw);
-      if (s && !seen.has(s.sessionId)) { seen.add(s.sessionId); out.push(s); }
-    }
-  }
-  return out;
-}
-
 function extractConfigOptions(res) {
   if (!res) return [];
   if (Array.isArray(res.configOptions) && res.configOptions.length) {

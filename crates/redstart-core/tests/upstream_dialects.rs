@@ -138,115 +138,134 @@ async fn spawn_upstream_mock(
         }),
     );
     client.connect().await.expect("connect");
-    client.initialize().await.expect("initialize");
+    let init_json = client.initialize().await.expect("initialize");
+    let init_v: serde_json::Value = serde_json::from_str(&init_json).expect("init json");
+    assert_eq!(init_v["result"]["_meta"]["redstart"]["canonicalVersion"], 1);
+    assert_eq!(init_v["result"]["_meta"]["redstart"]["normalized"], true);
     (agent, client, events)
 }
 
 #[tokio::test]
-async fn upstream_dialects_handle_legacy_set_mode_relative_cwd_mode_updates_and_vendor_rpcs() {
-    // 1. Gemini CLI: legacy modes/models fall back from session/set_config_option to set_mode & set_model.
-    {
-        let (agent, client, _events) = spawn_upstream_mock("gemini").await;
-        let sid = client
-            .new_session("/tmp".to_owned())
-            .await
-            .expect("gemini new");
-        client
-            .set_config_option(sid.clone(), "mode".to_owned(), "plan".to_owned())
-            .await
-            .expect("gemini set_mode fallback");
-        client
-            .set_config_option(sid, "model".to_owned(), "gemini-2.5-flash".to_owned())
-            .await
-            .expect("gemini set_model fallback");
-        client.disconnect().await;
-        agent.shutdown();
-    }
+async fn upstream_dialect_gemini_host_normalizes_config_and_legacy_set_fallback() {
+    let (agent, client, events) = spawn_upstream_mock("gemini").await;
+    let sid = client
+        .new_session("/tmp".to_owned())
+        .await
+        .expect("gemini new");
+    client
+        .set_config_option(sid.clone(), "mode".to_owned(), "plan".to_owned())
+        .await
+        .expect("gemini host set_mode fallback");
+    client
+        .set_config_option(sid, "model".to_owned(), "gemini-2.5-flash".to_owned())
+        .await
+        .expect("gemini host set_model fallback");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let evs = events.lock().expect("lock").clone();
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        RedstartEvent::ConfigOptionsUpdated { options }
+            if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
+                && options.iter().any(|o| o.id == "model" && o.current_value == "gemini-2.5-flash")
+    )));
+    client.disconnect().await;
+    agent.shutdown();
+}
 
-    // 2. Claude: relative "." cwd canonicalizes to absolute path, current_mode_update + integer resetsAt work.
-    {
-        let (agent, client, events) = spawn_upstream_mock("claude").await;
-        let sid = client
-            .new_session(".".to_owned())
-            .await
-            .expect("claude abs cwd");
-        client
-            .send_prompt(sid, "hi".to_owned())
-            .await
-            .expect("claude prompt");
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        let evs = events.lock().expect("lock").clone();
-        assert!(evs.iter().any(
-            |e| matches!(e, RedstartEvent::CurrentModeUpdated { mode_id, .. } if mode_id == "plan")
-        ));
-        assert!(evs.iter().any(|e| matches!(e, RedstartEvent::UsageUpdated { rate_limit_resets_at: Some(r), .. } if r == "1700000000")));
-        client.disconnect().await;
-        agent.shutdown();
-    }
+#[tokio::test]
+async fn upstream_dialect_claude_and_codex_normalize_mode_usage_and_v2_config() {
+    // Claude: relative "." cwd canonicalizes, current_mode_update -> config_option_update, integer resetsAt.
+    let (agent, client, events) = spawn_upstream_mock("claude").await;
+    let sid = client
+        .new_session(".".to_owned())
+        .await
+        .expect("claude abs cwd");
+    client
+        .send_prompt(sid, "hi".to_owned())
+        .await
+        .expect("claude prompt");
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let evs = events.lock().expect("lock").clone();
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        RedstartEvent::ConfigOptionsUpdated { options }
+            if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
+    )));
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        RedstartEvent::UsageUpdated { rate_limit_resets_at: Some(r), .. } if r == "1700000000"
+    )));
+    client.disconnect().await;
+    agent.shutdown();
 
-    // 3. Codex: v2 configId + boolean config option parsed cleanly.
-    {
-        let (agent, client, events) = spawn_upstream_mock("codex").await;
-        let _ = client
-            .new_session("/tmp".to_owned())
-            .await
-            .expect("codex new");
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-        let evs = events.lock().expect("lock").clone();
-        assert!(evs.iter().any(|e| matches!(e, RedstartEvent::ConfigOptionsUpdated { options } if options.iter().any(|o| o.id == "fast_mode" && o.options.len() == 2))));
-        client.disconnect().await;
-        agent.shutdown();
-    }
+    // Codex: v2 configId + boolean config option normalized cleanly.
+    let (agent, client, events) = spawn_upstream_mock("codex").await;
+    let _ = client
+        .new_session("/tmp".to_owned())
+        .await
+        .expect("codex new");
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let evs = events.lock().expect("lock").clone();
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        RedstartEvent::ConfigOptionsUpdated { options }
+            if options.iter().any(|o| o.id == "fast_mode" && o.options.len() == 2)
+    )));
+    client.disconnect().await;
+    agent.shutdown();
+}
 
-    // 4. OpenCode: relative "." cwd canonicalizes + id=0 permission request works.
-    {
-        let (agent, client, events) = spawn_upstream_mock("opencode").await;
-        let sid = client
-            .new_session(".".to_owned())
-            .await
-            .expect("opencode abs cwd");
-        client
-            .send_prompt(sid, "hi".to_owned())
-            .await
-            .expect("opencode prompt");
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        let evs = events.lock().expect("lock").clone();
-        assert!(
-            evs.iter()
-                .any(|e| matches!(e, RedstartEvent::PermissionRequest { request_id: 0, .. }))
-        );
-        client.disconnect().await;
-        agent.shutdown();
-    }
+#[tokio::test]
+async fn upstream_dialect_opencode_and_goose_normalize_permissions_errors_and_vendor_rpcs() {
+    // OpenCode: relative "." cwd canonicalizes + id=0 permission request works.
+    let (agent, client, events) = spawn_upstream_mock("opencode").await;
+    let sid = client
+        .new_session(".".to_owned())
+        .await
+        .expect("opencode abs cwd");
+    client
+        .send_prompt(sid, "hi".to_owned())
+        .await
+        .expect("opencode prompt");
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let evs = events.lock().expect("lock").clone();
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, RedstartEvent::PermissionRequest { request_id: 0, .. }))
+    );
+    client.disconnect().await;
+    agent.shutdown();
 
-    // 5. Goose: plain-string error.data surfaces clearly + _goose/* agent request handled by server.
-    {
-        let (agent, client, events) = spawn_upstream_mock("goose").await;
-        let sid = client
-            .new_session("/tmp".to_owned())
-            .await
-            .expect("goose new");
-        let err = client
-            .set_config_option(sid.clone(), "provider".to_owned(), "bad".to_owned())
-            .await
-            .expect_err("goose error");
-        assert!(
-            err.to_string().contains("Provider model unavailable"),
-            "unexpected err: {err}"
-        );
-        client
-            .send_prompt(sid, "hi".to_owned())
-            .await
-            .expect("goose prompt");
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        let evs = events.lock().expect("lock").clone();
-        assert!(evs.iter().any(
-            |e| matches!(e, RedstartEvent::CurrentModeUpdated { mode_id, .. } if mode_id == "plan")
-        ));
-        assert!(!evs.iter().any(
+    // Goose: plain-string error.data promoted into error.message + _goose/* auto-replied by host.
+    let (agent, client, events) = spawn_upstream_mock("goose").await;
+    let sid = client
+        .new_session("/tmp".to_owned())
+        .await
+        .expect("goose new");
+    let err = client
+        .set_config_option(sid.clone(), "provider".to_owned(), "bad".to_owned())
+        .await
+        .expect_err("goose error");
+    assert!(
+        err.to_string().contains("Provider model unavailable"),
+        "unexpected err: {err}"
+    );
+    client
+        .send_prompt(sid, "hi".to_owned())
+        .await
+        .expect("goose prompt");
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let evs = events.lock().expect("lock").clone();
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        RedstartEvent::ConfigOptionsUpdated { options }
+            if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
+    )));
+    assert!(
+        !evs.iter().any(
             |e| matches!(e, RedstartEvent::RawNotification { json } if json.contains("_goose/"))
-        ));
-        client.disconnect().await;
-        agent.shutdown();
-    }
+        )
+    );
+    client.disconnect().await;
+    agent.shutdown();
 }

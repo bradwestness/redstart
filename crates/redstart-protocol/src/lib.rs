@@ -116,7 +116,8 @@ pub struct PermissionPrompt {
     pub questions: Vec<UserQuestion>,
 }
 
-/// Builds a JSON-RPC 2.0 `initialize` request for ACP protocol version 1.
+/// Builds a JSON-RPC 2.0 `initialize` request for ACP protocol version 1,
+/// advertising Redstart's supported canonical ACP versions for host negotiation.
 #[must_use]
 pub fn build_initialize_request(id: u64, client_name: &str, client_version: &str) -> String {
     json!({
@@ -131,6 +132,11 @@ pub fn build_initialize_request(id: u64, client_name: &str, client_version: &str
             "clientInfo": {
                 "name": client_name,
                 "version": client_version
+            },
+            "_meta": {
+                "redstart": {
+                    "supportedCanonicalVersions": [1]
+                }
             }
         }
     })

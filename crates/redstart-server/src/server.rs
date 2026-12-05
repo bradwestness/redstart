@@ -21,6 +21,7 @@ use tracing::{debug, info, warn};
 
 use crate::agent::{ActiveTurnInfo, AgentHandle};
 use crate::agent_dialect::canonicalize_session_cwd;
+use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
 use crate::db::{PersistedSessionEvent, ServerDb, UpsertScheduledTask};
 use crate::git_graph::{git_commit_diff, git_history_graph};
 use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, handle_mcp_request};
@@ -1086,11 +1087,13 @@ fn upgrade_for_agent(
 
     let phone_action_rx = state.phone_action_tx.subscribe();
     let connected_clients = state.app.connected_clients;
+    let db_cell = Arc::clone(&state.db);
 
     ws.on_upgrade(move |socket| {
         handle_socket(
             socket,
             agent,
+            db_cell,
             connected_clients,
             replay_after,
             phone_action_rx,
@@ -1296,6 +1299,7 @@ impl ClientLoadTracker {
 async fn handle_socket(
     socket: WebSocket,
     agent: AgentHandle,
+    db_cell: Arc<OnceCell<ServerDb>>,
     connected_clients: Arc<AtomicUsize>,
     replay_after: Option<u64>,
     mut phone_action_rx: broadcast::Receiver<String>,
@@ -1374,6 +1378,23 @@ async fn handle_socket(
                             }
                             continue;
                         }
+                        if line.contains("\"session/list\"") {
+                            let hints = collect_cwd_hints(&db_cell).await;
+                            if let Some((req_id, extra_cwds)) =
+                                agent.plan_session_list_fanout(&line, &hints)
+                                && let Some(merged_resp) =
+                                    execute_session_list_fanout(&agent, req_id, extra_cwds).await
+                            {
+                                if ws_tx
+                                    .send(Message::Text(merged_resp.into()))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
                         client_loads.observe_inbound(&line);
                         if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
@@ -1411,7 +1432,9 @@ async fn handle_socket(
                             let _ = gen_rx.borrow_and_update();
                             client_loads.clear();
                         }
-                        if !client_loads.should_forward(&frame) {
+                        if !client_loads.should_forward(&frame)
+                            || frame.line.contains("\"rs-list-")
+                        {
                             continue;
                         }
                         if let Some(seq) = frame.seq

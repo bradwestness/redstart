@@ -235,20 +235,6 @@ function applyCurrentModeUpdate(modeId) {
   if (changed && !state.isReplaying && typeof renderConfigOptions === 'function') renderConfigOptions();
 }
 
-async function setConfigOptionWithFallback(sid, id, nextVal) {
-  try {
-    return await rpcCall('session/set_config_option', { sessionId: sid, configId: id, value: nextVal });
-  } catch (err) {
-    const low = String((err && err.message) || '').toLowerCase();
-    if ((low.includes('method not found') || low.includes('not supported') || low.includes('-32601')) && (id === 'mode' || id === 'model')) {
-      return id === 'mode'
-        ? rpcCall('session/set_mode', { sessionId: sid, modeId: nextVal })
-        : rpcCall('session/set_model', { sessionId: sid, modelId: nextVal });
-    }
-    throw err;
-  }
-}
-
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }

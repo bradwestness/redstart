@@ -4,6 +4,12 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
+- **Host-side thin-client offloading & ACP v2 GA readiness** — Continue moving shared session/UI complexity from Web JS and Android Kotlin onto `redstart-server` so both clients stay thin renderers and future CLI changes never require an APK release:
+  - **Host-owned session open & history reconciliation** — Replace duplicated client-side replay buffering and fuzzy suffix merges (`history.js`, `SessionHistoryReconciler.kt`) with a single host snapshot (`items`, `plan`, `configOptions`, `usage`, `pendingPermissions`, `activeTurn`, `replaySeq`).
+  - **Host-merged session catalog (`GET /api/sessions`)** — Return ACP sessions already merged with SQLite pin/archive/title/cwd metadata and live active-turn badges in one call.
+  - **Host-enriched tool & plan classification** — Classify `AskUserQuestion`, checklist plans, media previews, and structured KV summaries once on the host so Web and Android render identical cards without duplicated regexes.
+  - **Host-managed prompt retries & missing-session recovery** — Move transient busy-turn backoff and `"session not found"` reload retries onto `redstart-server`.
+  - **Canonical ACP v2 upgrade (once `schema-v2.0.0` reaches GA)** — Use the `_meta.redstart.supportedCanonicalVersions` handshake seam in `initialize` to negotiate v2 natively with v2-capable agents (non-blocking steering, subagents, background work) while continuing to serve canonical v1 to older Play Store APKs.
 - **End-to-end encrypted, agent-blind PTY terminal passthrough** — Add a direct human-only interactive shell (`portable-pty` over a dedicated `/ws/pty` endpoint with ephemeral ECDH + AEAD frame encryption on top of Tailscale TLS) across both Web UI (vendored `xterm.js`) and Android (pure-Rust VT100 state in `redstart-core` + Compose terminal grid with an extra-key toolbar). Never touches ACP agents, SQLite transcripts, FTS5, or logs—ideal for running `keytool`, `sudo`, `ssh`, `gh auth login`, or editing secrets privately from your phone or browser, with an optional read-only `suggest_terminal_command` MCP handoff.
 - **Prebuilt server binaries & container images** — Publish tagged multi-platform `redstart-server` binaries (Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, Windows `x86_64`) via GitHub Releases with a one-line installer script (and `cargo-binstall` / Homebrew support), plus prebuilt multi-arch OCI images on GHCR so users don't need a Rust toolchain installed.
 

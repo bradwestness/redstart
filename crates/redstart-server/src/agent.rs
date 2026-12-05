@@ -8,15 +8,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 use tracing::{error, info, warn};
 
+use crate::agent_canonical::{CanonicalSessionTracker, CanonicalStdoutAction};
 use crate::agent_dialect::{
-    compact_oversized_commands_update, try_handle_unsupported_agent_request,
+    OutboundAction, normalize_outbound_frame, try_handle_unsupported_agent_request,
 };
-use crate::agent_state::{EventRingBuffer, InitCache, LiveEmptySessionCache};
+use crate::agent_state::{
+    EventRingBuffer, InitCache, LiveEmptySessionCache, read_bounded_line_lossy,
+};
 use crate::terminal::TerminalManager;
 
 const STDIN_QUEUE_CAPACITY: usize = 256;
@@ -393,6 +396,7 @@ pub struct AgentHandle {
     child_gen_tx: watch::Sender<u64>,
     init_cache: InitCache,
     live_empty: LiveEmptySessionCache,
+    canonical: CanonicalSessionTracker,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
     indexer_tx: IndexerSlot,
@@ -409,6 +413,7 @@ impl AgentHandle {
         let running = Arc::new(AtomicBool::new(false));
         let init_cache = InitCache::default();
         let live_empty = LiveEmptySessionCache::default();
+        let canonical = CanonicalSessionTracker::new(&command, cwd.as_deref());
         let replay_ring = EventRingBuffer::default();
         let active_turns = ActiveTurnTracker::default();
         let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
@@ -421,6 +426,7 @@ impl AgentHandle {
             child_gen_tx: child_gen_tx.clone(),
             init_cache: init_cache.clone(),
             live_empty: live_empty.clone(),
+            canonical: canonical.clone(),
             replay_ring: replay_ring.clone(),
             active_turns: active_turns.clone(),
             indexer_tx: Arc::clone(&indexer_tx),
@@ -438,6 +444,7 @@ impl AgentHandle {
             child_gen_tx,
             init_cache,
             live_empty,
+            canonical,
             replay_ring,
             active_turns,
             indexer_tx,
@@ -510,6 +517,17 @@ impl AgentHandle {
         self.live_empty.try_handle_load_or_resume(line)
     }
 
+    /// Returns `(req_id, extra_cwds)` when an inbound `session/list {}` should be fanned out
+    /// across known workspaces for per-`cwd` agents (e.g. `qwen`).
+    #[must_use]
+    pub fn plan_session_list_fanout(
+        &self,
+        line: &str,
+        extra_hints: &[String],
+    ) -> Option<(Value, Vec<String>)> {
+        self.canonical.plan_session_list_fanout(line, extra_hints)
+    }
+
     /// Sends a single NDJSON-safe JSON-RPC line to the ACP child process's stdin.
     pub async fn send_line(&self, line: String) -> Result<()> {
         if line.contains('\n') || line.contains('\r') {
@@ -519,6 +537,7 @@ impl AgentHandle {
         }
         self.active_turns.observe_stdin_line(&line);
         self.live_empty.observe_stdin_line(&line);
+        self.canonical.observe_stdin_line(&line);
         emit_index(
             &self.indexer_tx,
             crate::indexer::IndexEvent::Inbound(line.clone()),
@@ -569,6 +588,7 @@ async fn supervise_agent(
     child_gen_tx: watch::Sender<u64>,
     init_cache: InitCache,
     live_empty: LiveEmptySessionCache,
+    canonical: CanonicalSessionTracker,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
     indexer_tx: IndexerSlot,
@@ -584,6 +604,7 @@ async fn supervise_agent(
             drain_stale_stdin(&stdin_rx).await;
             init_cache.reset();
             live_empty.reset();
+            canonical.reset();
             let _ = active_turns.reset();
         }
         is_restart = true;
@@ -599,6 +620,7 @@ async fn supervise_agent(
             &mut shutdown_rx,
             &init_cache,
             &live_empty,
+            &canonical,
             &replay_ring,
             &active_turns,
             &terminal_mgr,
@@ -615,6 +637,7 @@ async fn supervise_agent(
         let _ = child_gen_tx.send(next_gen);
         init_cache.reset();
         live_empty.reset();
+        canonical.reset();
         let interrupted = active_turns.reset();
         if !interrupted.is_empty() {
             emit_index(
@@ -645,64 +668,6 @@ async fn supervise_agent(
     terminal_mgr.kill_all().await;
 }
 
-/// Reads a single newline-delimited line from `reader` without exceeding `max_bytes` in memory.
-///
-/// Any bytes past `max_bytes` before the next `\n` are discarded. Non-UTF-8 bytes are decoded
-/// lossily so binary garbage on stdout/stderr never terminates the reader loop.
-async fn read_bounded_line_lossy<R>(
-    reader: &mut R,
-    buf: &mut Vec<u8>,
-    max_bytes: usize,
-) -> std::io::Result<Option<String>>
-where
-    R: AsyncBufRead + Unpin,
-{
-    buf.clear();
-    let mut truncated = false;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if buf.is_empty() && !truncated {
-                return Ok(None);
-            }
-            break;
-        }
-        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
-            let chunk = &available[..nl_pos];
-            if !truncated {
-                let remaining = max_bytes.saturating_sub(buf.len());
-                if chunk.len() <= remaining {
-                    buf.extend_from_slice(chunk);
-                } else {
-                    buf.extend_from_slice(&chunk[..remaining]);
-                    truncated = true;
-                }
-            }
-            reader.consume(nl_pos + 1);
-            break;
-        }
-        if !truncated {
-            let remaining = max_bytes.saturating_sub(buf.len());
-            if available.len() <= remaining {
-                buf.extend_from_slice(available);
-            } else {
-                buf.extend_from_slice(&available[..remaining]);
-                truncated = true;
-            }
-        }
-        let len = available.len();
-        reader.consume(len);
-    }
-
-    if buf.last() == Some(&b'\r') {
-        buf.pop();
-    }
-    if truncated {
-        warn!(max_bytes, "Truncated oversized line from ACP child process");
-    }
-    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
-}
-
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn run_once(
     command: &str,
@@ -715,6 +680,7 @@ async fn run_once(
     shutdown_rx: &mut watch::Receiver<bool>,
     init_cache: &InitCache,
     live_empty: &LiveEmptySessionCache,
+    canonical: &CanonicalSessionTracker,
     replay_ring: &EventRingBuffer,
     active_turns: &ActiveTurnTracker,
     terminal_mgr: &TerminalManager,
@@ -768,6 +734,7 @@ async fn run_once(
     let stdout_sender = stdout_tx.clone();
     let stdout_init_cache = init_cache.clone();
     let stdout_live_empty = live_empty.clone();
+    let stdout_canonical = canonical.clone();
     let stdout_replay_ring = replay_ring.clone();
     let stdout_active_turns = active_turns.clone();
     let stdout_term_mgr = terminal_mgr.clone();
@@ -796,7 +763,16 @@ async fn run_once(
                 let _ = stdout_stdin_tx.send(unsupported_reply).await;
                 continue;
             }
-            let line = compact_oversized_commands_update(line);
+            let OutboundAction::Forward(line) = normalize_outbound_frame(line) else {
+                continue;
+            };
+            let line = match stdout_canonical.process_stdout_line(line) {
+                CanonicalStdoutAction::Forward(norm) => norm,
+                CanonicalStdoutAction::RetryStdin(retry_req) => {
+                    let _ = stdout_stdin_tx.send(retry_req).await;
+                    continue;
+                }
+            };
             stdout_init_cache.observe_stdout_line(&line);
             stdout_live_empty.observe_stdout_line(&line);
             let (finished_session_id, loading_session_id) =

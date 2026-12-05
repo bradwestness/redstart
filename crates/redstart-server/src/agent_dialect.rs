@@ -1,15 +1,84 @@
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tracing::debug;
 
+use crate::agent_dialect_config::normalize_config_options_in_container;
+
+pub const CANONICAL_ACP_V1: u32 = 1;
+pub const SUPPORTED_CANONICAL_VERSIONS: &[u32] = &[CANONICAL_ACP_V1];
 const OVERSIZED_COMMANDS_UPDATE_BYTES: usize = 32 * 1024;
+
+/// Result of stateless canonical ACP v1 normalization on an outbound agent frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OutboundAction {
+    Forward(String),
+    Drop,
+}
+
+/// Extracts client-advertised canonical Redstart ACP versions from an `initialize` request.
+#[must_use]
+pub(crate) fn extract_client_canonical_versions(line: &str) -> Vec<u32> {
+    if !line.contains("supportedCanonicalVersions") {
+        return vec![CANONICAL_ACP_V1];
+    }
+    let Ok(val) = serde_json::from_str::<Value>(line) else {
+        return vec![CANONICAL_ACP_V1];
+    };
+    let versions: Vec<u32> = val
+        .get("params")
+        .and_then(|p| p.get("_meta"))
+        .and_then(|m| m.get("redstart"))
+        .and_then(|r| r.get("supportedCanonicalVersions"))
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(Value::as_u64)
+                .filter_map(|v| u32::try_from(v).ok())
+                .collect()
+        });
+    if versions.is_empty() {
+        vec![CANONICAL_ACP_V1]
+    } else {
+        versions
+    }
+}
+
+/// Picks the highest canonical version mutually supported by client and host.
+#[must_use]
+pub(crate) fn negotiate_canonical_version(client_supported: &[u32]) -> u32 {
+    SUPPORTED_CANONICAL_VERSIONS
+        .iter()
+        .copied()
+        .filter(|v| client_supported.contains(v))
+        .max()
+        .unwrap_or(CANONICAL_ACP_V1)
+}
+
+/// Stamps `result._meta.redstart` on an `initialize` response with the negotiated canonical
+/// version so clients can confirm host-normalized ACP and upgrade cleanly when v2 reaches GA.
+pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: u32) {
+    let Some(obj) = result.as_object_mut() else {
+        return;
+    };
+    let meta = obj
+        .entry("_meta".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !meta.is_object() {
+        *meta = Value::Object(Map::new());
+    }
+    if let Some(meta_obj) = meta.as_object_mut() {
+        meta_obj.insert(
+            "redstart".to_owned(),
+            json!({
+                "canonicalVersion": negotiated_version,
+                "supportedCanonicalVersions": SUPPORTED_CANONICAL_VERSIONS,
+                "normalized": true,
+            }),
+        );
+    }
+}
 
 /// Canonicalizes `params.cwd` for session lifecycle RPCs (`session/new`, `session/load`,
 /// `session/resume`, `session/fork`, `session/list`) when the path exists on disk.
-///
-/// Resolves relative paths like `"."` (required by strict absolute-path agents such as
-/// `claude-agent-acp`, `codex-acp`, and `opencode`) and resolves Unix symlink-aliased homes
-/// (e.g. `/home/user/...` vs `/var/home/user/...` on ostree Linux or `/var` vs `/private/var`
-/// on macOS) so per-`cwd` agent session stores like `qwen` and `gemini` never split.
 #[must_use]
 pub(crate) fn canonicalize_session_cwd(line: String) -> String {
     if !line.contains("\"cwd\"") {
@@ -50,7 +119,7 @@ pub(crate) fn canonicalize_session_cwd(line: String) -> String {
     line
 }
 
-fn resolve_abs_cwd(raw_cwd: &str) -> Option<String> {
+pub(crate) fn resolve_abs_cwd(raw_cwd: &str) -> Option<String> {
     #[cfg(unix)]
     {
         let canon = std::fs::canonicalize(raw_cwd).ok()?;
@@ -60,7 +129,7 @@ fn resolve_abs_cwd(raw_cwd: &str) -> Option<String> {
     {
         let path = std::path::Path::new(raw_cwd);
         if path.is_absolute() {
-            return None;
+            return Some(raw_cwd.to_owned());
         }
         let abs = std::env::current_dir().ok()?.join(path);
         abs.to_str().map(str::to_owned)
@@ -68,10 +137,7 @@ fn resolve_abs_cwd(raw_cwd: &str) -> Option<String> {
 }
 
 /// Replies immediately with JSON-RPC `-32601` (`Method not found`) to unsupported agent-initiated
-/// JSON-RPC requests (frames carrying both `"method"` and a non-null `"id"` other than
-/// `session/request_permission` and `terminal/*`, such as Qwen's `craft/drainMidTurnQueue`).
-///
-/// Prevents ACP subprocesses from stalling for multi-second RPC timeouts between tool batches.
+/// JSON-RPC requests (`craft/*`, `qwen/control/*`, `fs/*`, `elicitation/*`, `_vendor/*`).
 #[must_use]
 pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String> {
     if !line.contains("\"method\"") || !line.contains("\"id\"") {
@@ -116,36 +182,188 @@ pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String>
     .ok()
 }
 
-/// Strips oversized `_meta.availableSkillDetails` payloads (600+ KB of bundled skill markdown
-/// emitted by `qwen --acp` on every session open) from `available_commands_update` frames while
-/// preserving every command entry and skill name.
+/// Normalizes outbound ACP stdout frames into canonical ACP v1 before replay buffering,
+/// SQLite indexing, and WebSocket fan-out.
 #[must_use]
-pub(crate) fn compact_oversized_commands_update(line: String) -> String {
-    if line.len() <= OVERSIZED_COMMANDS_UPDATE_BYTES
-        || !line.contains("\"available_commands_update\"")
-        || !line.contains("\"availableSkillDetails\"")
-    {
-        return line;
+pub(crate) fn normalize_outbound_frame(line: String) -> OutboundAction {
+    let maybe_needs_work = line.len() > OVERSIZED_COMMANDS_UPDATE_BYTES
+        || line.contains("\"session/update\"")
+        || line.contains("\"configOptions\"")
+        || line.contains("\"availableModes\"")
+        || line.contains("\"availableModels\"")
+        || line.contains("\"error\"");
+    if !maybe_needs_work {
+        return OutboundAction::Forward(line);
     }
     let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
-        return line;
+        return OutboundAction::Forward(line);
     };
-    if let Some(meta) = value
+
+    if value.get("method").and_then(Value::as_str) == Some("session/update") {
+        return normalize_session_update_frame(line, &mut value);
+    }
+
+    let mut modified = false;
+    if let Some(err_obj) = value.get_mut("error").and_then(Value::as_object_mut) {
+        modified |= normalize_rpc_error(err_obj);
+    }
+    if let Some(res_obj) = value.get_mut("result").and_then(Value::as_object_mut) {
+        modified |= normalize_config_options_in_container(res_obj);
+    }
+
+    if modified && let Ok(rewritten) = serde_json::to_string(&value) {
+        return OutboundAction::Forward(rewritten);
+    }
+    OutboundAction::Forward(line)
+}
+
+fn normalize_session_update_frame(orig: String, value: &mut Value) -> OutboundAction {
+    let Some(update) = value
         .get_mut("params")
         .and_then(|p| p.get_mut("update"))
-        .and_then(|u| u.get_mut("_meta"))
         .and_then(Value::as_object_mut)
-        && meta.remove("availableSkillDetails").is_some()
-        && let Ok(compacted) = serde_json::to_string(&value)
-    {
-        debug!(
-            before_bytes = line.len(),
-            after_bytes = compacted.len(),
-            "Compacted oversized available_commands_update payload"
-        );
-        return compacted;
+    else {
+        return OutboundAction::Forward(orig);
+    };
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+
+    match kind.as_str() {
+        "agent_message_chunk" => {
+            let text_empty = update
+                .get("content")
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .is_some_and(str::is_empty);
+            let has_usage = update
+                .get("_meta")
+                .and_then(|m| m.get("usage"))
+                .is_some_and(|u| !u.is_null());
+            if text_empty && !has_usage {
+                return OutboundAction::Drop;
+            }
+            OutboundAction::Forward(orig)
+        }
+        "tool_call" | "tool_call_update" => {
+            let modified = normalize_tool_update_fields(update);
+            if kind == "tool_call_update" && is_metadata_only_tool_update(update) {
+                return OutboundAction::Drop;
+            }
+            if modified && let Ok(rewritten) = serde_json::to_string(value) {
+                return OutboundAction::Forward(rewritten);
+            }
+            OutboundAction::Forward(orig)
+        }
+        "available_commands_update" => {
+            if orig.len() > OVERSIZED_COMMANDS_UPDATE_BYTES
+                && let Some(meta) = update.get_mut("_meta").and_then(Value::as_object_mut)
+                && meta.remove("availableSkillDetails").is_some()
+                && let Ok(compacted) = serde_json::to_string(value)
+            {
+                debug!(
+                    before_bytes = orig.len(),
+                    after_bytes = compacted.len(),
+                    "Compacted oversized available_commands_update payload"
+                );
+                return OutboundAction::Forward(compacted);
+            }
+            OutboundAction::Forward(orig)
+        }
+        "config_option_update" => {
+            if normalize_config_options_in_container(update)
+                && let Ok(rewritten) = serde_json::to_string(value)
+            {
+                return OutboundAction::Forward(rewritten);
+            }
+            OutboundAction::Forward(orig)
+        }
+        _ => OutboundAction::Forward(orig),
     }
-    line
+}
+
+fn normalize_tool_update_fields(update: &mut Map<String, Value>) -> bool {
+    let mut modified = false;
+    if update
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        update.remove("content");
+        modified = true;
+    } else if let Some(arr) = update.get_mut("content").and_then(Value::as_array_mut) {
+        for item in arr.iter_mut() {
+            if let Some(obj) = item.as_object_mut()
+                && obj.get("type").and_then(Value::as_str) == Some("diff")
+                && obj.get("oldText").is_some_and(Value::is_null)
+            {
+                obj.insert("oldText".to_owned(), Value::String(String::new()));
+                modified = true;
+            }
+        }
+    }
+    for key in ["rawInput", "rawOutput"] {
+        let is_empty = match update.get(key) {
+            Some(Value::Object(m)) => m.is_empty(),
+            Some(Value::Array(a)) => a.is_empty(),
+            Some(Value::String(s)) => s.trim().is_empty(),
+            _ => false,
+        };
+        if is_empty {
+            update.remove(key);
+            modified = true;
+        }
+    }
+    modified
+}
+
+fn is_metadata_only_tool_update(update: &Map<String, Value>) -> bool {
+    let has_title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_kind = update
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_status = update
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_payload = update.contains_key("content")
+        || update.contains_key("rawOutput")
+        || update.contains_key("rawInput");
+    !has_title && !has_kind && !has_status && !has_payload
+}
+
+fn normalize_rpc_error(err: &mut Map<String, Value>) -> bool {
+    let details = err
+        .get("data")
+        .and_then(|d| {
+            d.as_str()
+                .or_else(|| d.get("details").and_then(Value::as_str))
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let Some(detail) = details else {
+        return false;
+    };
+    let msg = err
+        .get("message")
+        .and_then(Value::as_str)
+        .map_or("", str::trim);
+    if msg.is_empty()
+        || msg.eq_ignore_ascii_case("internal error")
+        || msg.eq_ignore_ascii_case("server error")
+        || msg.eq_ignore_ascii_case("invalid params")
+    {
+        err.insert("message".to_owned(), Value::String(detail));
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -153,96 +371,94 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_qwen_drain_mid_turn_queue_with_method_not_found() {
-        let req = r#"{"jsonrpc":"2.0","id":0,"method":"craft/drainMidTurnQueue","params":{"sessionId":"s-1"}}"#;
-        let reply = try_handle_unsupported_agent_request(req).expect("should reply -32601");
-        let parsed: Value = serde_json::from_str(&reply).expect("valid json");
-        assert_eq!(parsed["id"], 0);
-        assert_eq!(parsed["error"]["code"], -32601);
+    fn negotiates_canonical_version_and_stamps_init_meta() {
+        let req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"_meta":{"redstart":{"supportedCanonicalVersions":[1,2]}}}}"#;
+        let versions = extract_client_canonical_versions(req);
+        assert_eq!(versions, vec![1, 2]);
+        let negotiated = negotiate_canonical_version(&versions);
+        assert_eq!(negotiated, 1);
 
-        // Vendor `_`-prefixed reverse requests (e.g. Goose) and unadvertised elicitation also reply -32601.
-        let goose_req =
-            r#"{"jsonrpc":"2.0","id":7,"method":"_goose/unstable/recipe_params","params":{}}"#;
-        let goose_reply =
-            try_handle_unsupported_agent_request(goose_req).expect("goose ext should reply -32601");
-        assert!(goose_reply.contains("-32601"));
-        let elicit_req =
-            r#"{"jsonrpc":"2.0","id":8,"method":"session/create_elicitation","params":{}}"#;
-        assert!(try_handle_unsupported_agent_request(elicit_req).is_some());
-
-        // Allowed client-handled / terminal-handled requests must NOT be intercepted.
-        let perm = r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}}"#;
-        assert!(try_handle_unsupported_agent_request(perm).is_none());
-        let term = r#"{"jsonrpc":"2.0","id":2,"method":"terminal/create","params":{}}"#;
-        assert!(try_handle_unsupported_agent_request(term).is_none());
-        // Notifications (no id) must NOT be intercepted.
-        let notif = r#"{"jsonrpc":"2.0","method":"qwen/notify/session/mode-update","params":{}}"#;
-        assert!(try_handle_unsupported_agent_request(notif).is_none());
+        let mut res = json!({ "protocolVersion": 1, "agentInfo": { "name": "qwen-code" } });
+        stamp_canonical_init_meta(&mut res, negotiated);
+        assert_eq!(res["_meta"]["redstart"]["canonicalVersion"], 1);
+        assert_eq!(res["_meta"]["redstart"]["normalized"], true);
     }
 
     #[test]
-    fn compacts_oversized_available_commands_update_without_dropping_commands() {
-        let huge_body = "x".repeat(40_000);
-        let raw = json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "s-qwen",
-                "update": {
-                    "sessionUpdate": "available_commands_update",
-                    "availableCommands": [{"name": "compact", "description": "Compact context"}],
-                    "_meta": {
-                        "availableSkills": ["review"],
-                        "availableSkillDetails": [{"name": "review", "body": huge_body}]
-                    }
-                }
+    fn normalizes_outbound_noise_config_options_diffs_and_errors() {
+        // Empty lifecycle chunk dropped; usage chunk kept.
+        let empty_chunk = json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "s", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": ""}, "_meta": {"executionLifecycle": {"phase": "started"}}}}
+        })
+        .to_string();
+        assert_eq!(normalize_outbound_frame(empty_chunk), OutboundAction::Drop);
+
+        // Metadata-only tool_call_update dropped.
+        let life_tool = json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": {"toolLifecycle": {"phase": "started"}}}}
+        })
+        .to_string();
+        assert_eq!(normalize_outbound_frame(life_tool), OutboundAction::Drop);
+
+        // Tool diff oldText: null -> "" and empty rawInput stripped.
+        let diff_tool = json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc1", "status": "completed", "rawInput": {}, "content": [{"type": "diff", "path": "a.rs", "oldText": null, "newText": "hi"}]}}
+        })
+        .to_string();
+        let OutboundAction::Forward(norm_diff) = normalize_outbound_frame(diff_tool) else {
+            panic!("expected forward");
+        };
+        let v: Value = serde_json::from_str(&norm_diff).expect("json");
+        assert_eq!(v["params"]["update"]["content"][0]["oldText"], "");
+        assert!(v["params"]["update"].get("rawInput").is_none());
+
+        // Legacy Gemini modes/models synthesized into canonical configOptions.
+        let gemini_new = json!({
+            "jsonrpc": "2.0", "id": 2,
+            "result": {
+                "sessionId": "g-1",
+                "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}]},
+                "models": {"currentModelId": "gemini-2.5-pro", "availableModels": [{"modelId": "gemini-2.5-pro", "name": "Pro"}]}
             }
         })
         .to_string();
-        assert!(raw.len() > OVERSIZED_COMMANDS_UPDATE_BYTES);
-        let compacted = compact_oversized_commands_update(raw);
-        assert!(compacted.len() < 1024);
-        let parsed: Value = serde_json::from_str(&compacted).expect("valid json");
-        assert_eq!(
-            parsed["params"]["update"]["availableCommands"][0]["name"],
-            "compact"
-        );
-        assert_eq!(
-            parsed["params"]["update"]["_meta"]["availableSkills"][0],
-            "review"
-        );
-        assert!(
-            parsed["params"]["update"]["_meta"]
-                .get("availableSkillDetails")
-                .is_none()
-        );
-    }
+        let OutboundAction::Forward(norm_gem) = normalize_outbound_frame(gemini_new) else {
+            panic!("expected forward");
+        };
+        let gv: Value = serde_json::from_str(&norm_gem).expect("json");
+        assert_eq!(gv["result"]["configOptions"].as_array().unwrap().len(), 2);
 
-    #[cfg(unix)]
-    #[test]
-    fn canonicalizes_symlink_cwd_on_session_lifecycle_rpcs() {
-        let root = std::env::temp_dir().join(format!("redstart-canon-test-{}", std::process::id()));
-        let real_dir = root.join("real");
-        let link_dir = root.join("link");
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&real_dir).expect("mkdir");
-        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("symlink");
-
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "session/list",
-            "params": { "cwd": link_dir.to_string_lossy() }
+        // Goose bare-string error.data promoted to error.message.
+        let goose_err = json!({
+            "jsonrpc": "2.0", "id": 3,
+            "error": {"code": -32603, "message": "Internal error", "data": "Provider unavailable"}
         })
         .to_string();
-        let rewritten = canonicalize_session_cwd(req);
-        let parsed: Value = serde_json::from_str(&rewritten).expect("valid json");
-        let expected = std::fs::canonicalize(&real_dir)
-            .expect("canonical")
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(parsed["params"]["cwd"], expected);
+        let OutboundAction::Forward(norm_err) = normalize_outbound_frame(goose_err) else {
+            panic!("expected forward");
+        };
+        let ev: Value = serde_json::from_str(&norm_err).expect("json");
+        assert_eq!(ev["error"]["message"], "Provider unavailable");
+    }
 
-        let _ = std::fs::remove_dir_all(&root);
+    #[test]
+    fn rejects_unsupported_vendor_agent_requests_with_method_not_found() {
+        for req in [
+            r#"{"jsonrpc":"2.0","id":0,"method":"craft/drainMidTurnQueue","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"_goose/unstable/recipe_params","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"session/create_elicitation","params":{}}"#,
+        ] {
+            let reply = try_handle_unsupported_agent_request(req).expect("should reject");
+            assert!(reply.contains("-32601"));
+        }
+        assert!(
+            try_handle_unsupported_agent_request(
+                r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}}"#
+            )
+            .is_none()
+        );
     }
 }
