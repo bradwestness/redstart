@@ -7,6 +7,7 @@ use serde_json::Value;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_load_tracker::{STALE_LOAD_IDLE_THRESHOLD, SessionLoadTracker};
 use crate::agent_rpc_waiter::{
     compute_update_activity_label, extract_param_session_id, extract_turn_finish_info,
@@ -42,10 +43,10 @@ fn now_secs() -> u64 {
 }
 
 impl ActiveTurnEntry {
-    fn new(label: &str, steer_pending: u32) -> Self {
+    fn new(label: &str) -> Self {
         Self {
             prompt_ids: Vec::new(),
-            steer_pending,
+            steer_pending: 0,
             suppressed_finish: None,
             label: label.to_owned(),
             started_at: now_secs(),
@@ -89,7 +90,7 @@ impl ActiveTurnState {
         let entry = self
             .entries
             .entry(sid.to_owned())
-            .or_insert_with(|| ActiveTurnEntry::new(label, 0));
+            .or_insert_with(|| ActiveTurnEntry::new(label));
         label.clone_into(&mut entry.label);
         entry
     }
@@ -103,6 +104,7 @@ pub(crate) struct ActiveTurnTracker {
     loads: SessionLoadTracker,
     idle_notify: Arc<Notify>,
     indexer_tx: IndexerSlot,
+    interactive: AgentInteractiveTracker,
 }
 
 /// RAII guard keeping `has_active_turn(session_id) == true` across the full cancel -> settle ->
@@ -111,53 +113,46 @@ pub struct SteerTransitionGuard {
     tracker: ActiveTurnTracker,
     session_id: String,
     reset_gen: u64,
-    active: bool,
 }
 
 impl SteerTransitionGuard {
     pub(crate) fn clear_suppressed_finish(&self) {
-        self.set_finish_inner(None);
+        self.tracker
+            .set_suppressed_finish(&self.session_id, self.reset_gen, None);
     }
 
     pub(crate) fn set_suppressed_finish(&self, reason: &str, is_error: bool) {
-        self.set_finish_inner(Some((reason.to_owned(), is_error)));
-    }
-
-    fn set_finish_inner(&self, finish: Option<(String, bool)>) {
-        if self.active {
-            self.tracker
-                .set_suppressed_finish(&self.session_id, self.reset_gen, finish);
-        }
+        self.tracker.set_suppressed_finish(
+            &self.session_id,
+            self.reset_gen,
+            Some((reason.to_owned(), is_error)),
+        );
     }
 }
 
 impl Drop for SteerTransitionGuard {
     fn drop(&mut self) {
-        if self.active {
-            self.active = false;
-            self.tracker
-                .end_steer_transition(&self.session_id, self.reset_gen);
-        }
+        self.tracker
+            .end_steer_transition(&self.session_id, self.reset_gen);
     }
 }
 
 impl ActiveTurnTracker {
-    pub(crate) fn with_indexer(indexer_tx: IndexerSlot) -> Self {
+    pub(crate) fn with_deps(indexer_tx: IndexerSlot, interactive: AgentInteractiveTracker) -> Self {
         Self {
             indexer_tx,
+            interactive,
             ..Self::default()
         }
     }
 
     fn emit_turn_finished(&self, session_id: String, stop_reason: String, is_error: bool) {
-        emit_index(
-            &self.indexer_tx,
-            IndexEvent::TurnFinished {
-                session_id,
-                stop_reason,
-                is_error,
-            },
-        );
+        let ev = IndexEvent::TurnFinished {
+            session_id,
+            stop_reason,
+            is_error,
+        };
+        emit_index(&self.indexer_tx, ev);
     }
 
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, ActiveTurnState> {
@@ -171,18 +166,19 @@ impl ActiveTurnTracker {
             tracker: self.clone(),
             session_id: session_id.to_owned(),
             reset_gen,
-            active: true,
         }
     }
 
     pub(crate) fn begin_transition(&self, sid: &str, is_steer: bool) -> SteerTransitionGuard {
-        let label = if is_steer {
-            "Steering…"
-        } else {
-            "Thinking…"
-        };
         let mut state = self.lock_inner();
-        let entry = state.upsert_entry(sid, label);
+        let entry = state.upsert_entry(
+            sid,
+            if is_steer {
+                "Steering…"
+            } else {
+                "Thinking…"
+            },
+        );
         entry.steer_pending = entry.steer_pending.saturating_add(1);
         self.make_guard(sid, state.reset_gen)
     }
@@ -207,7 +203,7 @@ impl ActiveTurnTracker {
     }
 
     fn end_steer_transition(&self, sid: &str, guard_gen: u64) {
-        {
+        let removed = {
             let mut state = self.lock_inner();
             if state.reset_gen != guard_gen {
                 return;
@@ -222,6 +218,10 @@ impl ActiveTurnTracker {
             {
                 self.emit_turn_finished(sid.to_owned(), reason, is_error);
             }
+            remove
+        };
+        if removed {
+            self.interactive.clear_session_pending(sid);
         }
         self.idle_notify.notify_waiters();
     }
@@ -243,6 +243,7 @@ impl ActiveTurnTracker {
             empty
         };
         if became_idle {
+            self.interactive.clear_session_pending(session_id);
             self.idle_notify.notify_waiters();
         }
     }
@@ -307,32 +308,27 @@ impl ActiveTurnTracker {
         {
             let mut state = self.lock_inner();
             let req_id = value.get("id").filter(|v| !v.is_null()).cloned();
-            match method {
-                "session/load" => {
-                    if let Some(id) = req_id {
-                        self.loads.record_load(sid, id);
-                    }
-                }
-                "session/prompt" | "session/compact" => {
+            match (method, req_id) {
+                ("session/load", Some(id)) => self.loads.record_load(sid, id),
+                ("session/prompt" | "session/compact", req_id) => {
                     self.loads
                         .clear_stale_session(sid, STALE_LOAD_IDLE_THRESHOLD);
                     if let Some(id) = req_id {
-                        let label = if method == "session/compact" {
-                            "Compacting context…"
-                        } else {
-                            "Thinking…"
+                        let label = match method {
+                            "session/compact" => "Compacting context…",
+                            _ => "Thinking…",
                         };
                         let entry = state.upsert_entry(sid, label);
                         entry.push_id(id);
                         entry.suppressed_finish = None;
                     }
                 }
-                "_session/steering" => {
+                ("_session/steering", _) => {
                     if let Some(e) = state.entries.get_mut(sid) {
                         "Steering…".clone_into(&mut e.label);
                     }
                 }
-                "session/cancel" => {
+                ("session/cancel", _) => {
                     if let Some(e) = state.entries.get_mut(sid)
                         && e.label != "Steering…"
                     {
@@ -403,40 +399,49 @@ impl ActiveTurnTracker {
         }) else {
             return (None, loading_sid);
         };
-        let (finished_sid, notify_idle) = self.complete_prompt_response(resp_id, &value);
-        if notify_idle {
-            self.idle_notify.notify_waiters();
-        }
+        let finished_sid = self.complete_prompt_response(resp_id, &value);
         (finished_sid, loading_sid)
     }
 
-    fn complete_prompt_response(&self, resp_id: &Value, value: &Value) -> (Option<String>, bool) {
+    fn complete_prompt_response(&self, resp_id: &Value, value: &Value) -> Option<String> {
         let finish_info = extract_turn_finish_info(value);
         let mut finished_sid = None;
+        let mut clear_sids = Vec::new();
         let mut notify_idle = false;
-        let mut state = self.lock_inner();
-        state.entries.retain(|sid, entry| {
-            if let Some(pos) = entry.prompt_ids.iter().position(|p| p == resp_id) {
-                entry.prompt_ids.remove(pos);
-                if entry.prompt_ids.is_empty() {
-                    notify_idle = true;
-                    if entry.steer_pending == 0 {
-                        finished_sid = Some(sid.clone());
-                        return false;
-                    }
-                    if let Some(info) = finish_info.clone() {
-                        entry.suppressed_finish = Some(info);
+        {
+            let mut state = self.lock_inner();
+            state.entries.retain(|sid, entry| {
+                if let Some(pos) = entry.prompt_ids.iter().position(|p| p == resp_id) {
+                    entry.prompt_ids.remove(pos);
+                    if entry.prompt_ids.is_empty() {
+                        notify_idle = true;
+                        if finish_info.is_some() || entry.steer_pending == 0 {
+                            clear_sids.push(sid.clone());
+                        }
+                        if entry.steer_pending == 0 {
+                            finished_sid = Some(sid.clone());
+                            return false;
+                        }
+                        if let Some(info) = finish_info.clone() {
+                            entry.suppressed_finish = Some(info);
+                        }
                     }
                 }
+                true
+            });
+            if let Some(ref sid) = finished_sid
+                && let Some((reason, is_error)) = finish_info
+            {
+                self.emit_turn_finished(sid.clone(), reason, is_error);
             }
-            true
-        });
-        if let Some(ref sid) = finished_sid
-            && let Some((reason, is_error)) = finish_info
-        {
-            self.emit_turn_finished(sid.clone(), reason, is_error);
         }
-        (finished_sid, notify_idle)
+        for sid in &clear_sids {
+            self.interactive.clear_session_pending(sid);
+        }
+        if notify_idle {
+            self.idle_notify.notify_waiters();
+        }
+        finished_sid
     }
 
     pub(crate) fn snapshot(&self) -> Vec<ActiveTurnInfo> {

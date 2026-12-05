@@ -86,8 +86,9 @@ impl AgentHandle {
         let canonical = CanonicalSessionTracker::new(&command, cwd.as_deref());
         let replay_ring = EventRingBuffer::default();
         let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
-        let active_turns = ActiveTurnTracker::with_indexer(Arc::clone(&indexer_tx));
         let interactive = AgentInteractiveTracker::default();
+        let active_turns =
+            ActiveTurnTracker::with_deps(Arc::clone(&indexer_tx), interactive.clone());
         let pending_rpcs = PendingRpcMap::default();
         let preempt = SessionPreemptTracker::default();
         let client_prompt_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENT_PROMPTS));
@@ -759,9 +760,6 @@ async fn run_once(
                 out_st.active_turns.observe_stdout_line(&line);
             let is_loading = is_loading_update.is_some() || loading_session_id.is_some();
             out_st.interactive.observe_stdout_line(&line, is_loading);
-            if let Some(ref fin_sid) = finished_session_id {
-                out_st.interactive.clear_session_pending(fin_sid);
-            }
             let resolved_loading_sid = loading_session_id.or(is_loading_update);
             if let Some(sidecar) = sidecar_opt
                 && !is_loading
@@ -977,7 +975,10 @@ mod tests {
     #[test]
     fn guard_defers_turn_finished_across_retries_and_aborted_steers_and_ignores_stale_reset() {
         let (tx, mut rx) = crate::indexer::IndexerHandle::test_channel();
-        let tracker = ActiveTurnTracker::with_indexer(Arc::new(Mutex::new(Some(tx))));
+        let tracker = ActiveTurnTracker::with_deps(
+            Arc::new(Mutex::new(Some(tx))),
+            AgentInteractiveTracker::default(),
+        );
         let guard = tracker.begin_transition("s-1", false);
         tracker.observe_stdin_line(
             r#"{"jsonrpc":"2.0","id":"rs-prompt-1-0","method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,

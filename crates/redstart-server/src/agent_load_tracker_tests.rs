@@ -178,4 +178,208 @@ fn interactive_tracker_tracks_bg_tools_loaded_sessions_and_pending_elicitations(
 
     tracker.reset();
     assert!(!tracker.is_session_loaded("s-new"));
+    assert!(!tracker.is_native_session("s-new"));
+}
+
+#[test]
+fn resolve_by_client_response_handles_nested_method_and_rejects_requests() {
+    use crate::agent_interactive::{AgentInteractiveTracker, InteractiveKind};
+
+    let tracker = AgentInteractiveTracker::default();
+    tracker.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":"el-method","method":"elicitation/create","params":{"sessionId":"s-m","mode":"form","message":"HTTP verb","elicitationId":"eid-m"}}"#,
+        false,
+    );
+    // Request with top-level "method" sharing the same ID must NOT resolve it.
+    assert!(
+        tracker
+            .resolve_by_client_response(
+                r#"{"jsonrpc":"2.0","id":"el-method","method":"session/prompt","params":{"sessionId":"s-m"}}"#,
+            )
+            .is_none()
+    );
+    // Frame without result or error must NOT resolve it.
+    assert!(
+        tracker
+            .resolve_by_client_response(r#"{"jsonrpc":"2.0","id":"el-method"}"#)
+            .is_none()
+    );
+    assert_eq!(tracker.pending_for_session("s-m").0.len(), 1);
+
+    // Valid client response whose nested payload contains a "method" key MUST resolve it.
+    let resolved = tracker
+        .resolve_by_client_response(
+            r#"{"jsonrpc":"2.0","id":"el-method","result":{"action":"accept","content":{"method":"POST"}}}"#,
+        )
+        .expect("response containing nested method field must resolve pending elicitation");
+    assert_eq!(resolved.session_id, "s-m");
+    assert_eq!(resolved.kind, InteractiveKind::Elicitation);
+    assert_eq!(resolved.elicitation_id.as_deref(), Some("eid-m"));
+    assert_eq!(tracker.pending_for_session("s-m").0.len(), 0);
+}
+
+#[test]
+fn pending_interactive_clears_on_guarded_finish_cancel_timeout_and_replaces_reused_ids() {
+    use crate::agent_interactive::AgentInteractiveTracker;
+    use crate::agent_turn_coord::ActiveTurnTracker;
+
+    let interactive = AgentInteractiveTracker::default();
+    let turns = ActiveTurnTracker::with_deps(Arc::new(Mutex::new(None)), interactive.clone());
+
+    // 1. Guarded prompt (e.g. WS client prompt holding turn_guard with steer_pending == 1):
+    //    prompt response arrives while guard is held -> ActiveTurnTracker defers finished_sid,
+    //    yet pending_interactive MUST be cleared immediately.
+    let guard = turns.begin_transition("s-g", false);
+    let prompt_req = r#"{"jsonrpc":"2.0","id":"p-1","method":"session/prompt","params":{"sessionId":"s-g","prompt":[]}}"#;
+    turns.observe_stdin_line(prompt_req);
+    interactive.observe_stdin_line(prompt_req);
+    interactive.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"s-g","toolCall":{"toolCallId":"tc-1"}}}"#,
+        false,
+    );
+    assert_eq!(interactive.pending_for_session("s-g").1.len(), 1);
+    let (finished_sid, _) = turns
+        .observe_stdout_line(r#"{"jsonrpc":"2.0","id":"p-1","result":{"stopReason":"cancelled"}}"#);
+    assert!(finished_sid.is_none(), "guard should defer finished_sid");
+    assert!(
+        interactive.pending_for_session("s-g").1.is_empty(),
+        "guarded prompt finish must clear pending permission"
+    );
+
+    // 2. Guard drop without stdout prompt reply (aborted steer / early bailout) must clear pending.
+    interactive.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{"sessionId":"s-g","message":"Stale"}}"#,
+        false,
+    );
+    assert_eq!(interactive.pending_for_session("s-g").0.len(), 1);
+    drop(guard);
+    assert_eq!(interactive.pending_for_session("s-g").0.len(), 0);
+
+    // 3. Prompt timeout via unregister_pending_prompt must clear pending.
+    let p2 = r#"{"jsonrpc":"2.0","id":"p-2","method":"session/prompt","params":{"sessionId":"s-g","prompt":[]}}"#;
+    turns.observe_stdin_line(p2);
+    interactive.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":2,"method":"elicitation/create","params":{"sessionId":"s-g","message":"Timeout"}}"#,
+        false,
+    );
+    turns.unregister_pending_prompt("s-g", &Value::String("p-2".to_owned()));
+    assert_eq!(interactive.pending_for_session("s-g").0.len(), 0);
+
+    // 4. Inbound session/cancel clears pending interactive immediately.
+    interactive.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":3,"method":"elicitation/create","params":{"sessionId":"s-g","message":"Cancel me"}}"#,
+        false,
+    );
+    interactive.observe_stdin_line(
+        r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s-g"}}"#,
+    );
+    assert_eq!(interactive.pending_for_session("s-g").0.len(), 0);
+
+    // 5. Reused numeric/string request ID replaces the older entry instead of dropping the new one.
+    interactive.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{"sessionId":"s-g","message":"Old"}}"#,
+        false,
+    );
+    interactive.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{"sessionId":"s-g","message":"New"}}"#,
+        false,
+    );
+    let (elicits, _) = interactive.pending_for_session("s-g");
+    assert_eq!(elicits.len(), 1);
+    assert_eq!(elicits[0]["params"]["message"], "New");
+}
+
+#[test]
+fn interactive_tracker_distinguishes_native_new_and_bounds_bg_tools() {
+    use std::time::Instant;
+
+    use crate::agent_interactive::{AgentInteractiveTracker, BG_TOOL_TTL, MAX_BG_TOOL_SESSIONS};
+
+    let tracker = AgentInteractiveTracker::default();
+    // session/new => native + loaded; session/fork, session/load, session/prompt => loaded only.
+    tracker.observe_stdin_line(r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{}}"#);
+    tracker.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s-native"}}"#,
+        false,
+    );
+    tracker.observe_stdin_line(r#"{"jsonrpc":"2.0","id":2,"method":"session/fork","params":{}}"#);
+    tracker.observe_stdout_line(
+        r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-fork"}}"#,
+        false,
+    );
+    tracker.observe_stdin_line(
+        r#"{"jsonrpc":"2.0","id":3,"method":"session/load","params":{"sessionId":"s-cli"}}"#,
+    );
+    tracker.observe_stdout_line(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#, false);
+    assert!(tracker.is_native_session("s-native"));
+    assert!(!tracker.is_native_session("s-fork"));
+    assert!(!tracker.is_native_session("s-cli"));
+    assert!(tracker.is_session_loaded("s-fork"));
+    assert!(tracker.is_session_loaded("s-cli"));
+
+    // Oversized toolCallId is rejected.
+    let huge_id = "x".repeat(MAX_RPC_ID_BYTES + 1);
+    let huge_frame = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-huge",
+            "update": {"sessionUpdate": "tool_call", "toolCallId": huge_id, "name": "run_workflow", "status": "in_progress"}
+        }
+    })
+    .to_string();
+    let t0 = Instant::now();
+    tracker.observe_stdout_line_at(&huge_frame, false, t0);
+    assert!(!tracker.has_open_background_tool_at("s-huge", t0));
+
+    // TTL expiration + progress refresh without name/title.
+    let start_bg = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-ttl","update":{"sessionUpdate":"tool_call","toolCallId":"wf-ttl","name":"run_workflow","status":"in_progress"}}}"#;
+    let progress_bg = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-ttl","update":{"sessionUpdate":"tool_call_update","toolCallId":"wf-ttl","status":"in_progress"}}}"#;
+    tracker.observe_stdout_line_at(start_bg, false, t0);
+    assert!(tracker.has_open_background_tool_at("s-ttl", t0));
+    let half_ttl = t0 + BG_TOOL_TTL / 2;
+    tracker.observe_stdout_line_at(progress_bg, false, half_ttl);
+    assert!(tracker.has_open_background_tool_at("s-ttl", t0 + BG_TOOL_TTL));
+    assert!(!tracker.has_open_background_tool_at("s-ttl", half_ttl + BG_TOOL_TTL));
+
+    // session_not_found clears loaded_set, native_new_set, bg_tools, and pending_interactive.
+    let bg_native = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-native","update":{"sessionUpdate":"tool_call","toolCallId":"wf-n","name":"run_workflow","status":"in_progress"}}}"#;
+    tracker.observe_stdout_line_at(bg_native, false, t0);
+    tracker.observe_stdout_line_at(
+        r#"{"jsonrpc":"2.0","id":"el-n","method":"elicitation/create","params":{"sessionId":"s-native","message":"Hi"}}"#,
+        false,
+        t0,
+    );
+    tracker.observe_stdin_line(
+        r#"{"jsonrpc":"2.0","id":"p-nf","method":"session/prompt","params":{"sessionId":"s-native","prompt":[]}}"#,
+    );
+    tracker.observe_stdout_line_at(
+        r#"{"jsonrpc":"2.0","id":"p-nf","error":{"code":-32000,"message":"Session not found"}}"#,
+        false,
+        t0,
+    );
+    assert!(!tracker.is_session_loaded("s-native"));
+    assert!(!tracker.is_native_session("s-native"));
+    assert!(!tracker.has_open_background_tool_at("s-native", t0));
+    assert_eq!(tracker.pending_for_session("s-native").0.len(), 0);
+
+    // LRU eviction when exceeding MAX_BG_TOOL_SESSIONS evicts oldest and admits newest.
+    for i in 0..=(MAX_BG_TOOL_SESSIONS + 3) {
+        let ts = t0 + Duration::from_secs(i as u64);
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": format!("s-lru-{i}"),
+                "update": {"sessionUpdate": "tool_call", "toolCallId": format!("wf-{i}"), "name": "run_workflow", "status": "in_progress"}
+            }
+        })
+        .to_string();
+        tracker.observe_stdout_line_at(&frame, false, ts);
+    }
+    let t_end = t0 + Duration::from_secs((MAX_BG_TOOL_SESSIONS + 3) as u64);
+    assert!(!tracker.has_open_background_tool_at("s-lru-0", t_end));
+    assert!(
+        tracker.has_open_background_tool_at(&format!("s-lru-{}", MAX_BG_TOOL_SESSIONS + 3), t_end,)
+    );
 }

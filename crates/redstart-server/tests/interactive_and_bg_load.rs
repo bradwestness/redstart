@@ -155,3 +155,224 @@ async fn open_short_circuits_bg_workflow_and_hydrates_pending_elicitation() {
 
     agent.shutdown();
 }
+
+const MOCK_HISTORY_AND_GUARD_PY: &str = r#"
+import json, sys
+
+cli_history = [
+    ("user_message_chunk", "CLI turn 1"),
+    ("agent_message_chunk", "CLI reply 1"),
+    ("user_message_chunk", "CLI turn 2"),
+    ("agent_message_chunk", "CLI reply 2"),
+]
+load_count = 0
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":True}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"s-native"}}), flush=True)
+    elif m == "session/load":
+        load_count += 1
+        sid = msg["params"]["sessionId"]
+        if sid == "s-cli":
+            for kind, text in cli_history:
+                print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"loadCount":load_count}}), flush=True)
+    elif m == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        text = msg["params"]["prompt"][0]["text"]
+        if sid == "s-cli":
+            reply = f"Reply to {text}"
+            cli_history.append(("user_message_chunk", text))
+            cli_history.append(("agent_message_chunk", reply))
+            print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":reply}}}}), flush=True)
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}}), flush=True)
+        elif text == "elicit-cancel":
+            print(json.dumps({"jsonrpc":"2.0","id":"el-guard","method":"elicitation/create","params":{"sessionId":sid,"mode":"form","message":"Should clear on cancel"}}), flush=True)
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"cancelled"}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Native reply"}}}}), flush=True)
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}}), flush=True)
+"#;
+
+async fn get_snapshot(app: &axum::Router, sid: &str) -> Value {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/sessions/{sid}/snapshot"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("snapshot resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("bytes"),
+    )
+    .expect("json")
+}
+
+async fn wait_for_frame(
+    rx: &mut tokio::sync::broadcast::Receiver<redstart_server::agent::OutboundFrame>,
+    needle: &str,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(frame)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+            && frame.line.contains(needle)
+        {
+            break;
+        }
+    }
+}
+
+async fn spawn_history_test_app() -> (axum::Router, AgentHandle, ServerDb) {
+    let db = ServerDb::open_in_memory().await.expect("in-memory db");
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            MOCK_HISTORY_AND_GUARD_PY.to_owned(),
+        ],
+        None,
+    );
+    let registry = AgentRegistry::single("mock", "Mock", agent.clone());
+    let state = AppState {
+        registry,
+        token: None,
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+    let app = build_router_with_db(state, db.clone());
+    (app, agent, db)
+}
+
+#[tokio::test]
+async fn open_preserves_pre_redstart_history_across_reopen() {
+    let (app, agent, _db) = spawn_history_test_app().await;
+
+    // 1. Open pre-existing CLI session (2 prior turns, 0 rows in SQLite).
+    let snap1 = post_open(&app, "s-cli").await;
+    assert_eq!(snap1["short_circuited"], false);
+    assert_eq!(snap1["items"].as_array().expect("items").len(), 4);
+
+    // 2. Send a Redstart follow-up turn (persisted to SQLite) and reopen.
+    let mut rx = agent.subscribe();
+    agent
+        .send_line(
+            r#"{"jsonrpc":"2.0","id":"p-cli-3","method":"session/prompt","params":{"sessionId":"s-cli","prompt":[{"type":"text","text":"Follow-up 3"}]}}"#
+                .to_owned(),
+        )
+        .await
+        .expect("prompt cli 3");
+    wait_for_frame(&mut rx, "\"p-cli-3\"").await;
+
+    let snap2 = post_open(&app, "s-cli").await;
+    assert_eq!(
+        snap2["short_circuited"], false,
+        "non-native loaded session must not skip session/load and drop pre-Redstart history"
+    );
+    let items2 = snap2["items"].as_array().expect("items2");
+    assert_eq!(items2.len(), 6, "all 3 turns (6 items) must be preserved");
+    assert_eq!(items2[0]["body"], "CLI turn 1");
+    assert_eq!(items2[4]["body"], "Follow-up 3");
+
+    agent.shutdown();
+}
+
+#[tokio::test]
+async fn guarded_prompt_clears_pending_elicitation_and_native_open_short_circuits() {
+    let (app, agent, db) = spawn_history_test_app().await;
+    let mut rx = agent.subscribe();
+
+    agent
+        .send_line(
+            r#"{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":1}}"#
+                .to_owned(),
+        )
+        .await
+        .expect("init");
+    wait_for_frame(&mut rx, "\"init-1\"").await;
+
+    agent
+        .send_line(
+            r#"{"jsonrpc":"2.0","id":"new-1","method":"session/new","params":{"cwd":"/tmp"}}"#
+                .to_owned(),
+        )
+        .await
+        .expect("new");
+    wait_for_frame(&mut rx, "\"new-1\"").await;
+
+    db.upsert_plan_event(
+        "s-native",
+        r#"[{"content":"Step 1","status":"in_progress"}]"#,
+    )
+    .await
+    .expect("plan");
+
+    // Hold turn_guard (matching WS client prompts in server.rs) across a prompt that emits an
+    // elicitation and cancels; pending_elicitations MUST clear afterward.
+    let guard = agent.begin_transition("s-native", false);
+    agent
+        .send_line(
+            r#"{"jsonrpc":"2.0","id":"p-el-c","method":"session/prompt","params":{"sessionId":"s-native","prompt":[{"type":"text","text":"elicit-cancel"}]}}"#
+                .to_owned(),
+        )
+        .await
+        .expect("elicit-cancel");
+    wait_for_frame(&mut rx, "\"p-el-c\"").await;
+    drop(guard);
+
+    let snap_native = get_snapshot(&app, "s-native").await;
+    assert!(
+        snap_native
+            .get("pending_elicitations")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "guarded prompt completion must not leak pending_elicitations into snapshot"
+    );
+
+    // Native session now has a visible persisted user turn -> open short-circuits cleanly.
+    let open_native = post_open(&app, "s-native").await;
+    assert_eq!(open_native["short_circuited"], true);
+    assert_eq!(open_native["loaded_from_agent"], true);
+    assert!(
+        !open_native["items"]
+            .as_array()
+            .expect("native items")
+            .is_empty(),
+        "short-circuited native session must return persisted timeline items"
+    );
+
+    // Snapshot with active_turn preserves live in_progress tool status.
+    db.upsert_tool_event(
+        "s-active-tool",
+        "tc-live",
+        Some("Run tests"),
+        Some("execute"),
+        Some("in_progress"),
+        None,
+        None,
+    )
+    .await
+    .expect("tool");
+    let active_guard = agent.begin_transition("s-active-tool", false);
+    let snap_active = get_snapshot(&app, "s-active-tool").await;
+    assert!(snap_active["active_turn"].is_object());
+    assert_eq!(snap_active["items"][0]["status"], "in_progress");
+    drop(active_guard);
+
+    agent.shutdown();
+}

@@ -20,7 +20,10 @@ use crate::plan_store::{
 use crate::registry::AgentActiveTurn;
 use crate::server::{RouterState, is_authorized};
 use crate::session_catalog::{ensure_agent_initialized, next_catalog_seq};
-use crate::session_reconcile::{SnapshotItem, is_terminal_tool_status, reconcile_timeline_items};
+use crate::session_reconcile::{
+    SnapshotItem, is_terminal_tool_status, persisted_event_to_snapshot_item,
+    reconcile_timeline_items,
+};
 use crate::session_replay::{AgentLoadOutcome, ReplayAccumulator, collect_session_load_replay};
 
 const OPEN_LOAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -129,7 +132,33 @@ fn try_short_circuit_load(
     None
 }
 
+async fn can_skip_native_session_load(
+    state: &RouterState,
+    agent: &AgentHandle,
+    session_id: &str,
+) -> bool {
+    let gen_before = *agent.child_generation().borrow();
+    if !agent.interactive().is_native_session(session_id) {
+        return false;
+    }
+    let Some(db) = state.db().await else {
+        return false;
+    };
+    state.indexer.flush().await;
+    let has_visible_timeline =
+        db.read_session_snapshot(session_id, 20)
+            .await
+            .is_ok_and(|(evs, _)| {
+                evs.iter()
+                    .any(|ev| ev.kind != "plan" && persisted_event_to_snapshot_item(ev).is_some())
+            });
+    has_visible_timeline
+        && *agent.child_generation().borrow() == gen_before
+        && agent.interactive().is_native_session(session_id)
+}
+
 async fn run_agent_session_load(
+    state: RouterState,
     agent: AgentHandle,
     session_id: String,
     cwd: String,
@@ -151,11 +180,17 @@ async fn run_agent_session_load(
     if let Some(short) = try_short_circuit_load(&agent, &session_id, &load_req) {
         return short;
     }
+    if can_skip_native_session_load(&state, &agent, &session_id).await {
+        return AgentLoadOutcome::from_cache(&agent, &session_id, true, true);
+    }
     if !ensure_agent_initialized(&agent, "rs-open").await {
         return AgentLoadOutcome::from_cache(&agent, &session_id, false, false);
     }
     if let Some(short) = try_short_circuit_load(&agent, &session_id, &load_req) {
         return short;
+    }
+    if can_skip_native_session_load(&state, &agent, &session_id).await {
+        return AgentLoadOutcome::from_cache(&agent, &session_id, true, true);
     }
     if agent.is_loading_session(&session_id) {
         return AgentLoadOutcome::from_cache(&agent, &session_id, false, true);
@@ -248,11 +283,12 @@ async fn build_snapshot_response(
         .read_session_snapshot(&session_id, 500)
         .await
         .map_err(|e| e.to_string())?;
-    let active_turn = find_active_turn(&agent_id, agent, &session_id);
+    let mut active_turn = find_active_turn(&agent_id, agent, &session_id);
 
     // If an active turn finished during the snapshot read (including a fast turn that started and
     // ended after `active_before`), flush once more and re-read so finalized tool/plan statuses
-    // match `active_turn = None` (keeping the earlier safe `replay_seq`).
+    // match `active_turn = None` (keeping the earlier safe `replay_seq`). Re-sample `active_turn`
+    // after the fresh read so a newly started follow-up turn is never marked cancelled.
     let has_non_terminal = all_events
         .iter()
         .any(|ev| ev.kind == "tool" && !is_terminal_tool_status(ev.status.as_deref()))
@@ -266,6 +302,7 @@ async fn build_snapshot_response(
         if let Ok((fresh_events, fresh_plan)) = db.read_session_snapshot(&session_id, 500).await {
             all_events = fresh_events;
             persisted_plan_raw = fresh_plan;
+            active_turn = find_active_turn(&agent_id, agent, &session_id);
         }
     }
 
@@ -355,41 +392,24 @@ async fn open_session_handler(
         .or_else(|| agent.default_cwd())
         .unwrap_or_else(|| ".".to_owned());
 
-    let skip_agent_load = agent.interactive().has_open_background_tool(&session_id)
-        || (agent.interactive().is_session_loaded(&session_id)
-            && match state.db().await {
-                Some(db) => db
-                    .read_session_snapshot(&session_id, 1)
-                    .await
-                    .is_ok_and(|(evs, _)| !evs.is_empty()),
-                None => false,
-            });
-    let outcome: Arc<AgentLoadOutcome> = if skip_agent_load {
-        Arc::new(AgentLoadOutcome::from_cache(
-            &agent,
-            &session_id,
-            true,
-            true,
-        ))
-    } else {
-        let load_agent = agent.clone();
-        let load_sid = session_id.clone();
-        let load_mcp = req.mcp_servers;
-        state
-            .session_loads
-            .run_or_join(&agent_id, &session_id, move || {
-                run_agent_session_load(load_agent, load_sid, cwd, load_mcp)
-            })
-            .await
-            .unwrap_or_else(|| {
-                Arc::new(AgentLoadOutcome::from_cache(
-                    &agent,
-                    &session_id,
-                    false,
-                    false,
-                ))
-            })
-    };
+    let load_state = state.clone();
+    let load_agent = agent.clone();
+    let load_sid = session_id.clone();
+    let load_mcp = req.mcp_servers;
+    let outcome: Arc<AgentLoadOutcome> = state
+        .session_loads
+        .run_or_join(&agent_id, &session_id, move || {
+            run_agent_session_load(load_state, load_agent, load_sid, cwd, load_mcp)
+        })
+        .await
+        .unwrap_or_else(|| {
+            Arc::new(AgentLoadOutcome::from_cache(
+                &agent,
+                &session_id,
+                false,
+                false,
+            ))
+        });
     match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
