@@ -9,9 +9,12 @@ use tokio::sync::{Notify, OnceCell, broadcast};
 use tracing::{info, warn};
 
 use crate::agent::AgentHandle;
+use crate::agent_prompt_queue_ext::build_queue_update_frame;
 use crate::db::{QueuedPromptRecord, ServerDb};
 use crate::mcp::broadcast_client_refresh;
-use crate::prompt_queue_store::{list_queued_session_ids, pop_next_queued_prompt, requeue_prompt};
+use crate::prompt_queue_store::{
+    list_queued_prompts, list_queued_session_ids, pop_next_queued_prompt, requeue_prompt,
+};
 use crate::registry::AgentRegistry;
 use crate::server::RouterState;
 
@@ -115,7 +118,7 @@ impl PromptQueueHandle {
                     continue;
                 };
                 if let Ok(Some(item)) = pop_next_queued_prompt(db.pool(), &sid).await {
-                    self.broadcast_queue_update(&sid);
+                    self.broadcast_queue_update_with_db(&db, &sid).await;
                     let runner = self.clone();
                     let db_clone = db.clone();
                     tokio::spawn(async move {
@@ -142,6 +145,14 @@ impl PromptQueueHandle {
     pub(crate) fn broadcast_queue_update(&self, session_id: &str) {
         let frame = json!({"jsonrpc": "2.0", "method": "redstart/phone_action", "params": { "action": "refresh_queue", "sessionId": session_id }});
         let _ = self.phone_action_tx.send(frame.to_string());
+    }
+
+    pub(crate) async fn broadcast_queue_update_with_db(&self, db: &ServerDb, session_id: &str) {
+        if let Ok(items) = list_queued_prompts(db.pool(), Some(session_id)).await {
+            let acp_frame = build_queue_update_frame(session_id, &items);
+            let _ = self.phone_action_tx.send(acp_frame);
+        }
+        self.broadcast_queue_update(session_id);
     }
 
     pub(crate) fn spawn_send_now(&self, db: ServerDb, item: QueuedPromptRecord) {
@@ -181,7 +192,7 @@ impl PromptQueueHandle {
         if requeue {
             let _ = requeue_prompt(db.pool(), &item).await;
         }
-        self.broadcast_queue_update(&sid);
+        self.broadcast_queue_update_with_db(db, &sid).await;
         broadcast_client_refresh(&self.phone_action_tx, "refresh_sessions");
         if !requeue {
             self.notify_change();

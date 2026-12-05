@@ -55,9 +55,7 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
     restoreFailedComposerDraft(text, images, files);
     return;
   }
-  if (interrupt && (state.isGenerating || state.activeTurns.has(state.sessionId)) && state.ws) {
-    state.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: state.sessionId } }));
-  }
+  const useSteerExt = Boolean(interrupt && (state.isGenerating || state.activeTurns.has(state.sessionId)));
   const blocks = images.map((img) => ({ type: 'image', mimeType: img.mimeType, data: img.data }));
   const fileLabels = [];
   const uploadedNotes = [];
@@ -132,12 +130,19 @@ async function dispatchPrompt({ text, images = [], files = [], interrupt = false
         if (typeof applyPrefsUI === 'function') applyPrefsUI();
       }).catch(() => {});
     }
-    const promptRes = await rpcCall('session/prompt', { sessionId: promptSessionId, prompt: blocks });
+    const promptParams = useSteerExt
+      ? { sessionId: promptSessionId, prompt: blocks, _meta: { redstart: { queueMode: 'steer', cwd: promptCwd } } }
+      : { sessionId: promptSessionId, prompt: blocks };
+    const promptRes = await rpcCall('session/prompt', promptParams);
+    const asyncAccepted = promptRes && (promptRes.stopReason === 'queued' || promptRes.stopReason === 'steered');
+    if (asyncAccepted) {
+      switchedAway = true;
+    }
     const isLatestDispatch = state.localPromptSessions.get(promptSessionId) === dispatchToken;
-    if (isLatestDispatch && state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
+    if (!asyncAccepted && isLatestDispatch && state.sessionId === promptSessionId && state.planSteps && state.planSteps.length && typeof finalizePlanSteps === 'function') {
       state.planSteps = finalizePlanSteps(state.planSteps, promptRes && promptRes.stopReason);
     }
-    if (isLatestDispatch && typeof notifyTurnReady === 'function') {
+    if (!asyncAccepted && isLatestDispatch && typeof notifyTurnReady === 'function') {
       notifyTurnReady(promptSessionId, promptRes && promptRes.stopReason);
     }
   } catch (err) {

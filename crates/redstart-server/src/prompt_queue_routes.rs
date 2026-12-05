@@ -112,7 +112,10 @@ async fn enqueue_handler(
     };
     match enqueue_prompt(db.pool(), &input).await {
         Ok(rec) => {
-            state.prompt_queue.broadcast_queue_update(sid);
+            state
+                .prompt_queue
+                .broadcast_queue_update_with_db(db, sid)
+                .await;
             state.prompt_queue.notify_change();
             Json(rec).into_response()
         }
@@ -137,7 +140,10 @@ async fn delete_queue_handler(
     };
     match take_queued_prompt(db.pool(), &id).await {
         Ok(Some(rec)) => {
-            state.prompt_queue.broadcast_queue_update(&rec.session_id);
+            state
+                .prompt_queue
+                .broadcast_queue_update_with_db(db, &rec.session_id)
+                .await;
             Json(rec).into_response()
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
@@ -163,7 +169,10 @@ async fn send_now_handler(
     match take_queued_prompt(db.pool(), &id).await {
         Ok(Some(rec)) => {
             let sid = rec.session_id.clone();
-            state.prompt_queue.broadcast_queue_update(&sid);
+            state
+                .prompt_queue
+                .broadcast_queue_update_with_db(db, &sid)
+                .await;
             state.prompt_queue.spawn_send_now(db.clone(), rec);
             (
                 StatusCode::ACCEPTED,

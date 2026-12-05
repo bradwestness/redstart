@@ -1559,6 +1559,12 @@ fun RedstartApp(
                                                             item = item,
                                                             onRespond = { reqId, opt, answers -> vm.respondToPermission(reqId, opt, answers) },
                                                         )
+                                                        is TimelineItem.Elicitation -> ElicitationRequestCard(
+                                                            item = item,
+                                                            onRespond = { reqIdJson, action, contentJson ->
+                                                                vm.respondToElicitation(reqIdJson, action, contentJson)
+                                                            },
+                                                        )
                                                     }
                                                 }
                                             }

@@ -12,6 +12,9 @@ function timelineItemKeyAndSig(item, idx, lastUserIdx) {
   if (item.type === 'permission') {
     return [`p:${item.requestId ?? idx}`, `${item.resolved || ''}:${(item.options || []).length}`];
   }
+  if (item.type === 'elicitation') {
+    return [`e:${item.requestId ?? idx}`, `${item.resolved || ''}:${item.mode || ''}:${(item.fields || []).length}`];
+  }
   const th = item.thought || '';
   const bd = item.body || '';
   return [`a:${idx}`, `${th.length}:${bd.length}:${bd.slice(-24)}`];
@@ -248,6 +251,9 @@ function renderTimeline(forceReset = false) {
       d.className = 'rs-tool-card';
       patchToolDetailsNode(d, item, idx, qList, qAnswered, isTopLevel);
       return d;
+    }
+    if (item.type === 'elicitation' && typeof buildElicitationCardNode === 'function') {
+      return buildElicitationCardNode(item, idx);
     }
     if (item.type === 'permission') {
       const div = document.createElement('div');

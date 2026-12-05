@@ -203,7 +203,7 @@ impl ActiveTurnTracker {
                     _ => {}
                 }
             }
-            "session/request_permission" => {
+            "session/request_permission" | "elicitation/create" | "session/create_elicitation" => {
                 if let Some(sid) = value
                     .get("params")
                     .and_then(|p| p.get("sessionId"))
@@ -537,6 +537,12 @@ impl AgentHandle {
         line: String,
     ) -> crate::agent_dialect_config::InboundConfigAction {
         self.canonical.try_intercept_inbound_set_config(line)
+    }
+
+    /// Returns whether the upstream ACP agent supports native mid-turn steering (`_session/steering`).
+    #[must_use]
+    pub fn supports_native_steering(&self) -> bool {
+        self.canonical.supports_native_steering()
     }
 
     /// Returns `(req_id, extra_cwds)` when an inbound `session/list {}` should be fanned out

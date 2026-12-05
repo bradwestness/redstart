@@ -1,7 +1,13 @@
+mod elicitation;
 mod pairing;
 mod tool_detail;
 mod usage;
 
+pub use elicitation::{
+    ElicitationField, ElicitationOption, ElicitationPrompt, QueuedPromptSnapshotItem,
+    build_elicitation_response, is_safe_elicitation_url, parse_elicitation_complete,
+    parse_elicitation_request, parse_queue_update,
+};
 pub use pairing::PairingUri;
 use tool_detail::extract_tool_detail;
 pub use usage::{ContextUsage, parse_context_usage};
@@ -127,7 +133,11 @@ pub fn build_initialize_request(id: u64, client_name: &str, client_version: &str
         "params": {
             "protocolVersion": 1,
             "clientCapabilities": {
-                "terminal": true
+                "terminal": true,
+                "elicitation": {
+                    "form": {},
+                    "url": {}
+                }
             },
             "clientInfo": {
                 "name": client_name,
@@ -392,6 +402,21 @@ pub fn build_prompt_request_full(
     audio: &[PromptAudio],
     resources: &[PromptResource],
 ) -> String {
+    build_prompt_request_with_queue_mode(id, session_id, text, images, audio, resources, None)
+}
+
+/// Builds a multimodal `session/prompt` request with an optional Redstart `prompt_queue`/`steer`
+/// extension directive (`"queue"`, `"steer"`, or `"auto"`) in `params._meta.redstart.queueMode`.
+#[must_use]
+pub fn build_prompt_request_with_queue_mode(
+    id: u64,
+    session_id: &str,
+    text: &str,
+    images: &[PromptImage],
+    audio: &[PromptAudio],
+    resources: &[PromptResource],
+    queue_mode: Option<&str>,
+) -> String {
     let mut blocks = Vec::with_capacity(images.len() + audio.len() + resources.len() + 1);
     for img in images {
         blocks.push(json!({
@@ -442,14 +467,27 @@ pub fn build_prompt_request_full(
             "text": text
         }));
     }
+    let mut params = json!({
+        "sessionId": session_id,
+        "prompt": blocks
+    });
+    if let Some(mode) = queue_mode.map(str::trim).filter(|m| !m.is_empty())
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert(
+            "_meta".to_owned(),
+            json!({
+                "redstart": {
+                    "queueMode": mode
+                }
+            }),
+        );
+    }
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/prompt",
-        "params": {
-            "sessionId": session_id,
-            "prompt": blocks
-        }
+        "params": params
     })
     .to_string()
 }

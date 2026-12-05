@@ -1,6 +1,7 @@
 use redstart_protocol::{
     McpServerSpec, format_rpc_error, parse_available_commands, parse_config_options,
-    parse_context_usage, parse_current_mode_update, parse_permission_request, parse_plan_update,
+    parse_context_usage, parse_current_mode_update, parse_elicitation_complete,
+    parse_elicitation_request, parse_permission_request, parse_plan_update, parse_queue_update,
     parse_session_info_update, parse_session_text_delta, parse_session_thought_delta,
     parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
@@ -9,9 +10,10 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::{
-    ConfigOptionChoice, ConfigOptionInfo, EventEnvelope, MAX_FFI_ERROR_CHARS,
-    MAX_FFI_RAW_NOTIFICATION_CHARS, McpServerConfig, PendingMap, PermissionOption, PlanStep,
-    RedstartEvent, SlashCommandInfo, UserQuestionInfo, UserQuestionOptionInfo, truncate_chars,
+    ConfigOptionChoice, ConfigOptionInfo, ElicitationFieldInfo, ElicitationOptionInfo,
+    EventEnvelope, MAX_FFI_ERROR_CHARS, MAX_FFI_RAW_NOTIFICATION_CHARS, McpServerConfig,
+    PendingMap, PermissionOption, PlanStep, QueuedPromptSnapshot, RedstartEvent, SlashCommandInfo,
+    UserQuestionInfo, UserQuestionOptionInfo, truncate_chars,
 };
 
 pub(crate) fn handle_inbound_frame(
@@ -99,6 +101,26 @@ fn handle_response_frame(value: Value, pending: &PendingMap, emit: &impl Fn(Reds
 fn handle_notification_frame(raw: &str, value: &Value, emit: &impl Fn(RedstartEvent)) {
     if let Some(prompt) = parse_permission_request(value) {
         emit(permission_prompt_to_event(prompt));
+    } else if let Some(elicit) = parse_elicitation_request(value) {
+        emit(elicitation_prompt_to_event(elicit));
+    } else if let Some((session_id, elicitation_id)) = parse_elicitation_complete(value) {
+        emit(RedstartEvent::ElicitationCompleted {
+            session_id,
+            elicitation_id,
+        });
+    } else if let Some((session_id, items)) = parse_queue_update(value) {
+        emit(RedstartEvent::PromptQueueUpdated {
+            session_id,
+            items: items
+                .into_iter()
+                .map(|i| QueuedPromptSnapshot {
+                    id: i.id,
+                    text: i.text,
+                    display_label: i.display_label,
+                    attachment_count: i.attachment_count,
+                })
+                .collect(),
+        });
     } else if let Some((session_id, text)) = parse_session_text_delta(value) {
         if !text.is_empty() {
             emit(RedstartEvent::TextDelta { session_id, text });
@@ -203,6 +225,38 @@ pub(crate) fn map_config_options(payload: &Value) -> Vec<ConfigOptionInfo> {
                 .collect(),
         })
         .collect()
+}
+
+fn elicitation_prompt_to_event(prompt: redstart_protocol::ElicitationPrompt) -> RedstartEvent {
+    RedstartEvent::ElicitationRequest {
+        request_id_json: prompt.request_id_json,
+        session_id: prompt.session_id,
+        mode: prompt.mode,
+        message: prompt.message,
+        elicitation_id: prompt.elicitation_id,
+        url: prompt.url,
+        fields: prompt
+            .fields
+            .into_iter()
+            .map(|f| ElicitationFieldInfo {
+                name: f.name,
+                title: f.title,
+                description: f.description,
+                field_type: f.field_type,
+                required: f.required,
+                options: f
+                    .options
+                    .into_iter()
+                    .map(|o| ElicitationOptionInfo {
+                        value: o.value,
+                        label: o.label,
+                        description: o.description,
+                    })
+                    .collect(),
+                default_value: f.default_value,
+            })
+            .collect(),
+    }
 }
 
 fn permission_prompt_to_event(prompt: redstart_protocol::PermissionPrompt) -> RedstartEvent {

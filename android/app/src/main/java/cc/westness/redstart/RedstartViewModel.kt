@@ -2161,14 +2161,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         prepareOptimisticPromptTurn(sessionId, msgId, trimmed, audioClip, imagesToSend, resourcesToSend, wasGenerating)
         activePromptJob = viewModelScope.launch(Dispatchers.IO) {
             if (wasGenerating) {
-                runCatching { activeClient.cancelTurn(sessionId) }
                 prevPromptJob?.cancel()
-                delay(120)
             }
-            val lastError = executePromptWithRetries(
-                activeClient, sessionId, sessionCwd, trimmed, imagesToSend, audioClip, resourcesToSend, myTurnGen, myEpoch,
+            val queueMode = if (wasGenerating) "steer" else null
+            val (lastError, acceptedAsync) = executePromptWithRetries(
+                activeClient, sessionId, sessionCwd, trimmed, imagesToSend, audioClip, resourcesToSend, myTurnGen, myEpoch, queueMode,
             )
-            if (isStaleTurn(myTurnGen, myEpoch)) return@launch
+            if (isStaleTurn(myTurnGen, myEpoch) || acceptedAsync) return@launch
             val succeeded = handlePromptErrorIfAny(lastError, sessionId, msgId, trimmed, imagesToSend, resourcesToSend)
             finalizePromptTurn(activeClient, sessionId, succeeded, myEpoch)
         }
@@ -2227,12 +2226,20 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         resourcesToSend: List<PromptResourceAttachment>,
         myTurnGen: Long,
         myEpoch: Long,
-    ): Throwable? {
+        queueMode: String? = null,
+    ): Pair<Throwable?, Boolean> {
         val wireImages = imagesToSend.map { PromptImageAttachment(it.mimeType, it.dataBase64) }
         val wireAudio = listOfNotNull(audioClip?.attachment)
-        val res = runCatching { activeClient.sendPromptFull(sessionId, trimmed, wireImages, wireAudio, resourcesToSend) }
-        if (res.isSuccess || isStaleTurn(myTurnGen, myEpoch)) return null
-        return res.exceptionOrNull()
+        val res = runCatching {
+            activeClient.sendPromptWithQueueMode(sessionId, trimmed, wireImages, wireAudio, resourcesToSend, queueMode)
+        }
+        if (isStaleTurn(myTurnGen, myEpoch)) return null to false
+        if (res.isSuccess) {
+            val raw = res.getOrNull().orEmpty()
+            val acceptedAsync = raw.contains("\"stopReason\":\"steered\"") || raw.contains("\"stopReason\":\"queued\"")
+            return null to acceptedAsync
+        }
+        return res.exceptionOrNull() to false
     }
 
     private fun handlePromptErrorIfAny(
@@ -2346,6 +2353,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun respondToElicitation(requestIdJson: String, action: String, contentJson: String?) {
+        val activeClient = client ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { activeClient.respondElicitation(requestIdJson, action, contentJson) }
+        }
+        _state.update { ElicitationStateReducers.resolveElicitation(it, requestIdJson, action) }
+    }
+
     fun respondToPermission(
         requestId: ULong,
         option: PermissionOption?,
@@ -2362,55 +2377,20 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
-        val label = when {
-            answers.isNotEmpty() -> answers.entries.sortedBy { it.key.toIntOrNull() ?: 0 }.joinToString(" · ") { it.value }
-            option != null -> option.name
-            else -> "Denied"
-        }
-        _state.update { current ->
-            val updated = current.items.map { item ->
-                if (item is TimelineItem.Permission && item.requestId == requestId) {
-                    item.copy(resolvedLabel = label)
-                } else {
-                    item
-                }
-            }
-            current.copy(
-                items = updated,
-                activityLabel = if (option != null || answers.isNotEmpty()) "Working…" else current.activityLabel,
-            )
-        }
+        _state.update { ElicitationStateReducers.resolvePermission(it, requestId, option, answers) }
     }
 
     fun respondToPermissionById(requestId: ULong, optionId: String?) {
-        val existing = _state.value.items
-            .filterIsInstance<TimelineItem.Permission>()
-            .firstOrNull { it.requestId == requestId }
-        val matchedOption = optionId?.let { id ->
-            existing?.options?.firstOrNull { it.optionId == id }
-        }
+        val existing = _state.value.items.filterIsInstance<TimelineItem.Permission>().firstOrNull { it.requestId == requestId }
+        val matchedOption = optionId?.let { id -> existing?.options?.firstOrNull { it.optionId == id } }
         if (matchedOption != null || optionId == null) {
             respondToPermission(requestId, matchedOption)
             return
         }
         RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
         val activeClient = client ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { activeClient.respondPermission(requestId, optionId) }
-        }
-        _state.update { current ->
-            val updated = current.items.map { item ->
-                if (item is TimelineItem.Permission && item.requestId == requestId) {
-                    item.copy(resolvedLabel = "Approved")
-                } else {
-                    item
-                }
-            }
-            current.copy(
-                items = updated,
-                activityLabel = "Working…",
-            )
-        }
+        viewModelScope.launch(Dispatchers.IO) { runCatching { activeClient.respondPermission(requestId, optionId) } }
+        _state.update { ElicitationStateReducers.markPermissionApproved(it, requestId) }
     }
 
     private fun beginReplayBuffer(sessionId: String? = null) {
@@ -2818,11 +2798,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 )
                 if (!isActive && event.sessionId.isNotBlank()) {
                     _state.update {
-                        it.copy(
-                            sessionsAwaitingAttention = it.sessionsAwaitingAttention + event.sessionId,
-                            bannerMessage = "${titleForSession ?: "Session"} needs approval: ${event.title.take(60)}",
-                            bannerSessionId = event.sessionId,
-                            hapticEventSeq = it.hapticEventSeq + 1,
+                        ElicitationStateReducers.applyBackgroundAttention(
+                            it, event.sessionId, titleForSession ?: "Session", "needs approval", event.title,
                         )
                     }
                     return
@@ -2850,6 +2827,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     },
                 )
             }
+            is RedstartEvent.ElicitationRequest -> handleElicitationRequest(event)
+            is RedstartEvent.ElicitationCompleted -> handleElicitationCompleted(event)
+            is RedstartEvent.PromptQueueUpdated -> handlePushQueueUpdate(event)
             is RedstartEvent.ProtocolError -> {
                 if (bgIndexSessionId != null) return
                 val peId = "pe-${nextLocalId.getAndIncrement()}"
@@ -2989,6 +2969,37 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
         }
         return true
+    }
+
+    private fun handleElicitationRequest(event: RedstartEvent.ElicitationRequest) {
+        if (event.sessionId.isNotBlank() && event.sessionId == bgIndexSessionId) return
+        val isActive = event.sessionId.isBlank() || matchesActiveSession(event.sessionId)
+        val sid = event.sessionId.ifBlank { _state.value.sessionId.orEmpty() }
+        val title = sid.takeIf { it.isNotBlank() }?.let(::sessionTitleFor) ?: "Redstart"
+        if (sid.isNotBlank()) {
+            RedstartNotifications.notifyAwaitingResponse(getApplication(), sid, title, event.message, true, isActive)
+        }
+        if (!isActive && event.sessionId.isNotBlank()) {
+            _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, title, "needs input", event.message) }
+            return
+        }
+        if (_state.value.isGenerating) updateTurnServiceStatus("Waiting for input…")
+        val item = ElicitationStateReducers.buildElicitationItem("el-${event.requestIdJson}-${nextLocalId.getAndIncrement()}", event)
+        mutateTimeline(
+            eventSessionId = event.sessionId,
+            mutator = { it.add(item) },
+            uiUpdater = { cur, list -> cur.copy(isGenerating = true, activityLabel = "Waiting for input…", hapticEventSeq = cur.hapticEventSeq + 1, items = list) },
+        )
+    }
+
+    private fun handleElicitationCompleted(event: RedstartEvent.ElicitationCompleted) {
+        _state.update { ElicitationStateReducers.markElicitationCompleted(it, event.elicitationId) }
+    }
+
+    private fun handlePushQueueUpdate(event: RedstartEvent.PromptQueueUpdated) {
+        if (event.sessionId.isBlank()) return
+        val replaced = promptQueueStore.replaceSession(event.sessionId, ElicitationStateReducers.mapQueuedSnapshots(event.items))
+        if (matchesActiveSession(event.sessionId)) _state.update { it.copy(queuedPrompts = replaced) }
     }
 
     private fun formatError(err: Throwable): String = formatRedstartError(err)

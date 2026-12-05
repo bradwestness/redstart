@@ -191,6 +191,7 @@ object SessionHistoryReconciler {
                     is TimelineItem.Chat -> item.copy(id = uniqueId)
                     is TimelineItem.Tool -> item.copy(id = uniqueId)
                     is TimelineItem.Permission -> item.copy(id = uniqueId)
+                    is TimelineItem.Elicitation -> item.copy(id = uniqueId)
                 }
             }
         }

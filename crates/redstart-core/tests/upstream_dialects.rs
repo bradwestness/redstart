@@ -156,7 +156,7 @@ async fn spawn_upstream_mock(
     assert_eq!(init_v["result"]["_meta"]["redstart"]["normalized"], true);
     assert_eq!(
         init_v["result"]["_meta"]["redstart"]["extensions"],
-        serde_json::json!(["fast_model"])
+        serde_json::json!(["fast_model", "prompt_queue", "steer", "elicitation"])
     );
     (agent, client, events)
 }
@@ -329,6 +329,155 @@ async fn upstream_dialect_qwen_fast_model_redstart_extension() {
         RedstartEvent::ConfigOptionsUpdated { options }
             if options.iter().any(|o| o.id == "fast_model" && o.current_value == "__default__")
     )));
+
+    client.disconnect().await;
+    agent.shutdown();
+}
+
+const PHASE1_MOCK_SCRIPT: &str = r#"
+import json, sys
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw: continue
+    msg = json.loads(raw)
+    m, rid = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        assert "elicitation" in msg.get("params", {}).get("clientCapabilities", {})
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"agentInfo":{"name":"phase1-mock","version":"1.0"},"agentCapabilities":{"loadSession":True}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"p1-1"}}), flush=True)
+    elif m == "session/prompt":
+        print(json.dumps({"jsonrpc":"2.0","id":77,"method":"session/create_elicitation","params":{"sessionId":"p1-1","mode":"form","elicitationId":"el-1","message":"Pick deploy target","requestedSchema":{"type":"object","properties":{"env":{"type":"string","enum":["staging","prod"],"default":"staging"}},"required":["env"]}}}), flush=True)
+        reply = json.loads(sys.stdin.readline().strip())
+        assert reply["id"] == 77 and reply["result"]["action"] == "accept" and reply["result"]["content"]["env"] == "prod"
+        print(json.dumps({"jsonrpc":"2.0","method":"elicitation/complete","params":{"sessionId":"p1-1","elicitationId":"el-1"}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}}), flush=True)
+"#;
+
+async fn spawn_phase1_mock() -> (
+    AgentHandle,
+    Arc<RedstartClient>,
+    Arc<Mutex<Vec<RedstartEvent>>>,
+) {
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            PHASE1_MOCK_SCRIPT.to_owned(),
+        ],
+        None,
+    );
+    let registry = AgentRegistry::single("phase1", "Phase 1", agent.clone());
+    let state = AppState {
+        registry,
+        token: None,
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+    let db = redstart_server::db::ServerDb::open_in_memory()
+        .await
+        .expect("in-memory db");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            redstart_server::server::build_router_with_db(state, db),
+        )
+        .await;
+    });
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = RedstartClient::new(
+        format!("ws://{addr}/acp/phase1"),
+        None,
+        Box::new(CollectingListener {
+            events: Arc::clone(&events),
+        }),
+    );
+    client.connect().await.expect("connect");
+    (agent, client, events)
+}
+
+#[tokio::test]
+async fn upstream_dialect_phase1_elicitation_and_prompt_queue_extensions() {
+    let (agent, client, events) = spawn_phase1_mock().await;
+    let init_val: serde_json::Value =
+        serde_json::from_str(&client.initialize().await.expect("initialize")).expect("init json");
+    let exts = init_val["result"]["_meta"]["redstart"]["extensions"]
+        .as_array()
+        .expect("extensions");
+    for expected in ["prompt_queue", "steer", "elicitation"] {
+        assert!(
+            exts.iter().any(|v| v == expected),
+            "missing extension {expected}"
+        );
+    }
+
+    let sid = client.new_session("/tmp".to_owned()).await.expect("new");
+    let responder = Arc::clone(&client);
+    let events_for_wait = Arc::clone(&events);
+    let respond_task = tokio::spawn(async move {
+        for _ in 0..80 {
+            let found = events_for_wait.lock().expect("lock").iter().find_map(|e| {
+                if let RedstartEvent::ElicitationRequest {
+                    request_id_json,
+                    fields,
+                    ..
+                } = e
+                {
+                    Some((request_id_json.clone(), fields.len()))
+                } else {
+                    None
+                }
+            });
+            if let Some((req_id_json, field_count)) = found {
+                assert_eq!(field_count, 1);
+                responder
+                    .respond_elicitation(
+                        req_id_json,
+                        "accept".to_owned(),
+                        Some(r#"{"env":"prod"}"#.to_owned()),
+                    )
+                    .await
+                    .expect("respond_elicitation");
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("did not receive ElicitationRequest event");
+    });
+
+    assert!(
+        client
+            .send_prompt(sid.clone(), "Deploy now".to_owned())
+            .await
+            .expect("prompt")
+            .contains("end_turn")
+    );
+    respond_task.await.expect("respond task");
+
+    let queued_res = client
+        .send_prompt_with_queue_mode(
+            sid.clone(),
+            "Run smoke checks".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("queue".to_owned()),
+        )
+        .await
+        .expect("queued prompt");
+    let queued_val: serde_json::Value = serde_json::from_str(&queued_res).expect("queued json");
+    assert_eq!(queued_val["result"]["stopReason"], "queued");
+    assert_eq!(queued_val["result"]["_meta"]["redstart"]["queued"], true);
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let all_evs = events.lock().expect("lock").clone();
+    assert!(all_evs.iter().any(|e| matches!(e, RedstartEvent::ElicitationCompleted { elicitation_id, .. } if elicitation_id == "el-1")));
+    assert!(all_evs.iter().any(
+        |e| matches!(e, RedstartEvent::PromptQueueUpdated { session_id, .. } if session_id == &sid)
+    ));
 
     client.disconnect().await;
     agent.shutdown();

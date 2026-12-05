@@ -63,36 +63,7 @@ internal fun formatTranscriptMarkdown(
 
     items.forEach { item ->
         when (item) {
-            is TimelineItem.Chat -> {
-                if (item.sender == "You") {
-                    appendLine("## You")
-                    appendLine()
-                    if (item.body.isNotBlank()) {
-                        appendLine(item.body.trim())
-                    }
-                    if (item.imageCount > 0) {
-                        appendLine()
-                        appendLine("_${if (item.imageCount == 1) "1 image attached" else "${item.imageCount} images attached"}_")
-                    }
-                    appendLine()
-                } else {
-                    appendLine("## ${item.sender}")
-                    appendLine()
-                    if (item.thought.isNotBlank()) {
-                        appendLine("<details>")
-                        appendLine("<summary>Thought</summary>")
-                        appendLine()
-                        appendLine(item.thought.trim())
-                        appendLine()
-                        appendLine("</details>")
-                        appendLine()
-                    }
-                    if (item.body.isNotBlank()) {
-                        appendLine(item.body.trim())
-                        appendLine()
-                    }
-                }
-            }
+            is TimelineItem.Chat -> appendChatTranscriptItem(item)
             is TimelineItem.Tool -> {
                 val statusTag = when (item.status) {
                     "completed" -> "done"
@@ -107,6 +78,40 @@ internal fun formatTranscriptMarkdown(
                 appendLine("> **Permission ($decision):** ${item.title}")
                 appendLine()
             }
+            is TimelineItem.Elicitation -> {
+                val decision = item.resolvedLabel ?: "pending"
+                appendLine("> **Input ($decision):** ${item.message}")
+                appendLine()
+            }
         }
     }
 }.trimEnd() + "\n"
+
+private fun StringBuilder.appendChatTranscriptItem(item: TimelineItem.Chat) {
+    if (item.sender == "You") {
+        appendLine("## You")
+        appendLine()
+        if (item.body.isNotBlank()) appendLine(item.body.trim())
+        if (item.imageCount > 0) {
+            appendLine()
+            appendLine("_${if (item.imageCount == 1) "1 image attached" else "${item.imageCount} images attached"}_")
+        }
+        appendLine()
+        return
+    }
+    appendLine("## ${item.sender}")
+    appendLine()
+    if (item.thought.isNotBlank()) {
+        appendLine("<details>")
+        appendLine("<summary>Thought</summary>")
+        appendLine()
+        appendLine(item.thought.trim())
+        appendLine()
+        appendLine("</details>")
+        appendLine()
+    }
+    if (item.body.isNotBlank()) {
+        appendLine(item.body.trim())
+        appendLine()
+    }
+}

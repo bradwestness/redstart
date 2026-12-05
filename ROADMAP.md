@@ -4,10 +4,7 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **Experimental ACP v2 & RFD features via Redstart v1 extensions** — Normalize ACP v2 Preview and stabilized RFD capabilities on the host into vendor-agnostic Redstart-namespaced v1 extensions (`result._meta.redstart.extensions`, following `fast_model`) so Web and Android get v2 UX today without agent-specific switching, and upgrade seamlessly when agents adopt v2 GA:
-  - **Phase 1 (`prompt_queue` + `steer`, `elicitation`)** —
-    - `prompt_queue` *(+ `steer`)* — Host-owned per-session FIFO prompt queue with cross-device sync, mid-turn edit/cancel, automatic dispatch on turn completion, and transparent pass-through to native ACP v2 queueing / `_session/steering` when supported.
-    - `elicitation` — Unified structured input extension bridging ACP `elicitation/create` (`form` JSON-Schema fields + `url` out-of-band/OAuth flows with phone-bridge launch) and vendor `AskUserQuestion` prompts into one canonical Web + Android card.
+- **Experimental ACP v2 & RFD features via Redstart v1 extensions** — Normalize ACP v2 Preview and stabilized RFD capabilities on the host into vendor-agnostic Redstart-namespaced v1 extensions (`result._meta.redstart.extensions`, following `fast_model`, `prompt_queue`, `steer`, and `elicitation`) so Web and Android get v2 UX today without agent-specific switching, and upgrade seamlessly when agents adopt v2 GA:
   - **Phase 2 (`session_compact`, `system_prompt`, `inline_commands`)** —
     - `session_compact` — Universal context-compaction action (accessible from the context-usage meter) mapped by the host to native `session/compact` or `/compact`, with canonical compaction dividers in the timeline.
     - `system_prompt` — Canonical `_meta.redstart.systemPromptAppend` on `session/new` (e.g., a "Voice / Mobile Concise Mode" toggle) mapped to native ACP `systemPrompt` or vendor hooks such as `agy`'s `_meta.antigravity.systemPrompt.append`.

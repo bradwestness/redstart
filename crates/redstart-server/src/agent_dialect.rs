@@ -72,7 +72,7 @@ pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: 
                 "canonicalVersion": negotiated_version,
                 "supportedCanonicalVersions": SUPPORTED_CANONICAL_VERSIONS,
                 "normalized": true,
-                "extensions": ["fast_model"],
+                "extensions": ["fast_model", "prompt_queue", "steer", "elicitation"],
             }),
         );
     }
@@ -161,8 +161,6 @@ pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String>
     let is_unsupported_client_surface = method.starts_with("craft/")
         || method.starts_with("qwen/control/")
         || method.starts_with("fs/")
-        || method.starts_with("elicitation/")
-        || method == "session/create_elicitation"
         || method.starts_with('_');
     if !is_unsupported_client_surface {
         return None;
@@ -192,6 +190,8 @@ pub(crate) fn normalize_outbound_frame(line: String) -> OutboundAction {
         || line.contains("\"configOptions\"")
         || line.contains("\"availableModes\"")
         || line.contains("\"availableModels\"")
+        || line.contains("\"elicitation/create\"")
+        || line.contains("\"session/create_elicitation\"")
         || line.contains("\"error\"");
     if !maybe_needs_work {
         return OutboundAction::Forward(line);
@@ -202,6 +202,11 @@ pub(crate) fn normalize_outbound_frame(line: String) -> OutboundAction {
 
     if value.get("method").and_then(Value::as_str) == Some("session/update") {
         return normalize_session_update_frame(line, &mut value);
+    }
+    if crate::agent_elicitation::normalize_elicitation_frame(&mut value)
+        && let Ok(rewritten) = serde_json::to_string(&value)
+    {
+        return OutboundAction::Forward(rewritten);
     }
 
     let mut modified = false;
@@ -453,7 +458,7 @@ mod tests {
         for req in [
             r#"{"jsonrpc":"2.0","id":0,"method":"craft/drainMidTurnQueue","params":{}}"#,
             r#"{"jsonrpc":"2.0","id":7,"method":"_goose/unstable/recipe_params","params":{}}"#,
-            r#"{"jsonrpc":"2.0","id":8,"method":"session/create_elicitation","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"fs/read_text_file","params":{}}"#,
         ] {
             let reply = try_handle_unsupported_agent_request(req).expect("should reject");
             assert!(reply.contains("-32601"));
@@ -461,6 +466,12 @@ mod tests {
         assert!(
             try_handle_unsupported_agent_request(
                 r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}}"#
+            )
+            .is_none()
+        );
+        assert!(
+            try_handle_unsupported_agent_request(
+                r#"{"jsonrpc":"2.0","id":2,"method":"elicitation/create","params":{}}"#
             )
             .is_none()
         );

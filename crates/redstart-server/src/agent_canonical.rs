@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tracing::debug;
 
 use crate::agent_dialect::{
@@ -28,6 +28,7 @@ struct CanonicalState {
     default_cwd: Option<String>,
     known_cwds: VecDeque<String>,
     is_per_cwd_lister: bool,
+    supports_native_steering: bool,
     fast_model: FastModelTracker,
     negotiated_version: u32,
     pending_init_ids: Vec<(Value, u32)>,
@@ -145,9 +146,7 @@ impl CanonicalSessionTracker {
         }
     }
 
-    /// Intercepts inbound `session/set_config_option` calls targeting host-managed Redstart
-    /// extensions (such as `fast_model`), translating them into vendor RPCs (Qwen) or direct
-    /// local config updates (`OpenCode`) while keeping the client protocol pure ACP v1.
+    /// Intercepts inbound `session/set_config_option` for host-managed extensions (`fast_model`).
     #[must_use]
     pub(crate) fn try_intercept_inbound_set_config(&self, line: String) -> InboundConfigAction {
         let mut guard = self
@@ -307,30 +306,21 @@ impl CanonicalSessionTracker {
                 }
             }
             "current_mode_update" => {
-                let mode_id = value
+                if let Some(next_mode) = value
                     .get("params")
                     .and_then(|p| p.get("update"))
                     .and_then(|u| u.get("currentModeId").or_else(|| u.get("modeId")))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(next_mode) = mode_id
+                    .filter(|s| !s.is_empty())
                     && let Some(updated_opts) = guard.configs.apply_value(&sid, "mode", next_mode)
+                    && let Some(rewritten) =
+                        crate::agent_elicitation::build_config_option_update_frame(
+                            &sid,
+                            &updated_opts,
+                        )
                 {
-                    let translated = json!({
-                        "jsonrpc": "2.0",
-                        "method": "session/update",
-                        "params": {
-                            "sessionId": sid,
-                            "update": {
-                                "sessionUpdate": "config_option_update",
-                                "configOptions": updated_opts
-                            }
-                        }
-                    });
-                    if let Ok(rewritten) = serde_json::to_string(&translated) {
-                        return CanonicalStdoutAction::Forward(rewritten);
-                    }
+                    return CanonicalStdoutAction::Forward(rewritten);
                 }
             }
             _ => {}
@@ -379,11 +369,20 @@ impl CanonicalSessionTracker {
             .get(sid)
     }
 
+    #[must_use]
+    pub(crate) fn supports_native_steering(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .supports_native_steering
+    }
+
     pub(crate) fn reset(&self) {
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.supports_native_steering = false;
         guard.pending_init_ids.clear();
         guard.pending_new_ids.clear();
         guard.pending_load_ids.clear();
@@ -409,6 +408,7 @@ fn apply_init_response(
             }
             guard.fast_model.observe_agent_name(name);
         }
+        guard.supports_native_steering = crate::agent_elicitation::detect_native_steering(result);
         stamp_canonical_init_meta(result, negotiated);
         if let Ok(rewritten) = serde_json::to_string(value) {
             return CanonicalStdoutAction::Forward(rewritten);
@@ -442,6 +442,8 @@ fn push_bounded<T>(vec: &mut Vec<T>, item: T, max: usize) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

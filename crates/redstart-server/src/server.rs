@@ -21,7 +21,12 @@ use tracing::{debug, info, warn};
 
 use crate::agent::AgentHandle;
 use crate::agent_dialect::canonicalize_session_cwd;
+use crate::agent_elicitation::inject_client_elicitation_capability;
 use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
+use crate::agent_prompt_queue_ext::{
+    QueuePromptIntercept, handle_queue_mode_prompt, parse_queue_mode_prompt,
+    try_handle_redstart_queue_rpc,
+};
 use crate::agent_prompt_retry::{
     execute_client_prompt_with_recovery, is_internal_host_rpc_frame, parse_client_prompt_request,
 };
@@ -1030,11 +1035,15 @@ fn upgrade_for_agent(
     let phone_action_rx = state.phone_action_tx.subscribe();
     let connected_clients = state.app.connected_clients;
     let db_cell = Arc::clone(&state.db);
+    let prompt_queue = state.prompt_queue;
+    let agent_id_owned = agent_label.to_owned();
 
     ws.on_upgrade(move |socket| {
         handle_socket(
             socket,
             agent,
+            agent_id_owned,
+            prompt_queue,
             db_cell,
             connected_clients,
             replay_after,
@@ -1237,10 +1246,16 @@ impl ClientLoadTracker {
     }
 }
 
-#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
+#[allow(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    clippy::too_many_arguments
+)]
 async fn handle_socket(
     socket: WebSocket,
     agent: AgentHandle,
+    agent_id: String,
+    prompt_queue: PromptQueueHandle,
     db_cell: Arc<OnceCell<ServerDb>>,
     connected_clients: Arc<AtomicUsize>,
     replay_after: Option<u64>,
@@ -1278,7 +1293,7 @@ async fn handle_socket(
                         let Some(raw_line) = normalize_inbound_message(text.as_str()) else {
                             continue;
                         };
-                        let line = canonicalize_session_cwd(raw_line);
+                        let line = inject_client_elicitation_capability(canonicalize_session_cwd(raw_line));
                         if let Some(pong) = try_handle_ping(&line) {
                             debug!("Handled ACP $/ping locally");
                             if ws_tx.send(Message::Text(pong.into())).await.is_err() {
@@ -1337,6 +1352,44 @@ async fn handle_socket(
                                     break;
                                 }
                                 continue;
+                            }
+                        }
+                        if line.contains("\"_redstart/prompt_queue\"") {
+                            let _ = get_or_init_db(&db_cell).await;
+                            if let Some(q_resp) =
+                                try_handle_redstart_queue_rpc(&line, &prompt_queue, &db_cell).await
+                            {
+                                if ws_tx.send(Message::Text(q_resp.into())).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                        if let Some(q_prompt) = parse_queue_mode_prompt(&line) {
+                            let _ = get_or_init_db(&db_cell).await;
+                            match handle_queue_mode_prompt(
+                                q_prompt,
+                                &agent,
+                                &agent_id,
+                                &prompt_queue,
+                                &db_cell,
+                            )
+                            .await
+                            {
+                                QueuePromptIntercept::DirectReply(resp) => {
+                                    if ws_tx.send(Message::Text(resp.into())).await.is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                QueuePromptIntercept::ForwardLine(steer_line) => {
+                                    if let Err(err) = agent.send_line(steer_line).await {
+                                        warn!(error = %err, "Failed forwarding native steer to ACP agent");
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                QueuePromptIntercept::PassThrough => {}
                             }
                         }
                         if let Some((req_id, sid, req_val)) = parse_client_prompt_request(&line) {

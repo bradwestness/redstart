@@ -85,6 +85,17 @@ sealed interface TimelineItem {
         val questions: List<uniffi.redstart_core.UserQuestionInfo> = emptyList(),
         val resolvedLabel: String? = null,
     ) : TimelineItem
+
+    data class Elicitation(
+        override val id: String,
+        val requestIdJson: String,
+        val mode: String,
+        val message: String,
+        val elicitationId: String? = null,
+        val url: String? = null,
+        val fields: List<uniffi.redstart_core.ElicitationFieldInfo> = emptyList(),
+        val resolvedLabel: String? = null,
+    ) : TimelineItem
 }
 
 data class ServerAgentInfo(
