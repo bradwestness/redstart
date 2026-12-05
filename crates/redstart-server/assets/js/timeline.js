@@ -167,7 +167,8 @@ function renderTimeline(forceReset = false) {
     }
     if (item.type === 'tool') {
       const qList = parseAskQuestionTool(item.title, item.rawObj, item.uiCard);
-      const qAnswered = qList && (idx < lastUserIdx || item.status === 'completed');
+      const hasLiveElicitation = typeof getActivePendingElicitation === 'function' && Boolean(getActivePendingElicitation());
+      const qAnswered = qList && (idx < lastUserIdx || item.status === 'completed' || hasLiveElicitation);
       if (qList && !qAnswered) {
         const div = document.createElement('div');
         div.className = 'rs-perm-card';

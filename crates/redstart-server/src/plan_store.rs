@@ -127,18 +127,27 @@ pub fn reconcile_plan_steps(
     has_active_turn: bool,
 ) -> Vec<CanonicalPlanStep> {
     let chosen: Vec<CanonicalPlanStep> = if !replayed.is_empty() && !persisted.is_empty() {
-        let rep_resolved = replayed
-            .iter()
-            .filter(|s| is_terminal_plan_status(&s.status))
-            .count();
-        let per_resolved = persisted
-            .iter()
-            .filter(|s| is_terminal_plan_status(&s.status))
-            .count();
-        if per_resolved >= rep_resolved {
-            persisted.to_vec()
+        let same_plan = replayed.len() == persisted.len()
+            && replayed
+                .iter()
+                .zip(persisted.iter())
+                .all(|(r, p)| r.content == p.content);
+        if same_plan {
+            let rep_resolved = replayed
+                .iter()
+                .filter(|s| is_terminal_plan_status(&s.status))
+                .count();
+            let per_resolved = persisted
+                .iter()
+                .filter(|s| is_terminal_plan_status(&s.status))
+                .count();
+            if per_resolved >= rep_resolved {
+                persisted.to_vec()
+            } else {
+                replayed.to_vec()
+            }
         } else {
-            replayed.to_vec()
+            persisted.to_vec()
         }
     } else if !persisted.is_empty() {
         persisted.to_vec()
@@ -191,9 +200,9 @@ pub async fn clear_plan_event(pool: &SqlitePool, session_id: &str) -> Result<()>
 }
 
 /// Returns the latest persisted plan JSON for `session_id` only if it belongs to the current
-/// (most recent) user turn—ignoring stale plans whose `updated_at` predates the latest user prompt.
-pub async fn latest_active_plan_json(
-    pool: &SqlitePool,
+/// (most recent) user turn, executing on an existing `SQLite` connection or read transaction.
+pub async fn latest_active_plan_json_conn(
+    conn: &mut sqlx::SqliteConnection,
     session_id: &str,
 ) -> Result<Option<String>> {
     let sid = session_id.trim();
@@ -207,7 +216,7 @@ pub async fn latest_active_plan_json(
          LIMIT 1",
     )
     .bind(sid)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
 
     let Some(row) = plan_row else {
@@ -225,7 +234,7 @@ pub async fn latest_active_plan_json(
          WHERE session_id = ? AND kind = 'user'",
     )
     .bind(sid)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
     let latest_user_id: Option<i64> = latest_user
         .as_ref()
@@ -240,6 +249,21 @@ pub async fn latest_active_plan_json(
         return Ok(None);
     }
     Ok(Some(raw))
+}
+
+/// Returns the latest persisted plan JSON for `session_id` only if it belongs to the current
+/// (most recent) user turn—ignoring stale plans whose `updated_at` predates the latest user prompt.
+pub async fn latest_active_plan_json(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> Result<Option<String>> {
+    if session_id.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut tx = pool.begin().await?;
+    let res = latest_active_plan_json_conn(&mut tx, session_id).await?;
+    tx.commit().await?;
+    Ok(res)
 }
 
 fn is_in_progress_status(status: &str) -> bool {

@@ -1,18 +1,36 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use sqlx::Row;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 
-static EVENT_KEY_SEQ: AtomicU64 = AtomicU64::new(1);
-
+use crate::db_events::MAX_FTS_BODY_BYTES;
 pub use crate::db_types::{
     AgentMemory, ClientState, PersistedSessionEvent, QueuedPromptRecord, QueuedPromptSummary,
     ScheduledTask, SearchHit, SessionMeta, UpsertScheduledTask, normalize_busy_send_mode,
 };
+
+const MAX_MEMORY_SCOPE_BYTES: usize = 512;
+const MAX_MEMORY_KEY_BYTES: usize = 256;
+const MAX_MEMORY_CONTENT_BYTES: usize = 32 * 1024;
+const MAX_MEMORY_TAGS: usize = 16;
+const MAX_MEMORY_TAG_BYTES: usize = 64;
+const MAX_MEMORY_QUERY_BYTES: usize = 512;
+const MAX_MEMORY_QUERY_TERMS: usize = 16;
+const MAX_MEMORY_ROWS: i64 = 2000;
+
+const MAX_SCHEDULE_ID_BYTES: usize = 128;
+const MAX_SCHEDULE_NAME_BYTES: usize = 256;
+const MAX_SCHEDULE_PROMPT_BYTES: usize = 64 * 1024;
+const MAX_SCHEDULE_CRON_BYTES: usize = 128;
+const MAX_SCHEDULE_AGENT_ID_BYTES: usize = 128;
+const MAX_SCHEDULE_CWD_BYTES: usize = 4096;
+const MAX_SCHEDULE_RESULT_TEXT_BYTES: usize = 4096;
+const MAX_SCHEDULE_ROWS: i64 = 200;
 
 /// Server-owned `SQLite` + `FTS5` database shared across Web and Android clients.
 #[derive(Clone)]
@@ -31,7 +49,9 @@ impl ServerDb {
         let opts = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(opts)
@@ -181,8 +201,37 @@ impl ServerDb {
         .execute(&self.pool)
         .await?;
 
+        self.migrate_fts_sessions().await?;
         crate::prompt_queue_store::migrate_queue_table(&self.pool).await?;
 
+        Ok(())
+    }
+
+    async fn migrate_fts_sessions(&self) -> Result<()> {
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS session_fts_sessions (
+                session_id TEXT PRIMARY KEY
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        let backfilled: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM client_state WHERE key = 'fts_sessions_backfilled'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        if backfilled.is_none() {
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO session_fts_sessions (session_id)
+                 SELECT DISTINCT session_id FROM session_turns_fts",
+            )
+            .execute(&mut *tx)
+            .await?;
+            set_state_kv_tx(&mut tx, "fts_sessions_backfilled", "1", now_epoch_secs()).await?;
+            tx.commit().await?;
+        }
         Ok(())
     }
 
@@ -378,25 +427,24 @@ impl ServerDb {
 
     /// Indexes a message body for `session_id` into `FTS5`.
     pub async fn index_turn(&self, session_id: &str, sender: &str, body: &str) -> Result<()> {
+        let sid = session_id.trim();
         let trimmed = body.trim();
-        if session_id.trim().is_empty() || trimmed.is_empty() {
+        if sid.is_empty() || trimmed.is_empty() {
             return Ok(());
         }
-        let capped = if trimmed.len() > 8000 {
-            let mut end = 8000;
-            while end > 0 && !trimmed.is_char_boundary(end) {
-                end -= 1;
-            }
-            &trimmed[..end]
-        } else {
-            trimmed
-        };
+        let capped = truncate_utf8_bytes(trimmed, MAX_FTS_BODY_BYTES);
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query("INSERT INTO session_turns_fts (session_id, sender, body) VALUES (?, ?, ?)")
-            .bind(session_id)
+            .bind(sid)
             .bind(sender)
             .bind(capped)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        sqlx::query("INSERT OR IGNORE INTO session_fts_sessions (session_id) VALUES (?)")
+            .bind(sid)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -440,341 +488,6 @@ impl ServerDb {
         Ok(hits)
     }
 
-    /// Appends or coalesces a `user` or `agent` message/thought chunk into `session_events`.
-    ///
-    /// If the most recent persisted row for `session_id` has the same `kind`, the delta is
-    /// appended in place (or skipped when an identical `user` message was already recorded on
-    /// inbound `session/prompt`); otherwise a new ordered row is inserted.
-    pub async fn append_session_message(
-        &self,
-        session_id: &str,
-        kind: &str,
-        thought_delta: &str,
-        body_delta: &str,
-        dedupe_exact_body: bool,
-    ) -> Result<()> {
-        let sid = session_id.trim();
-        if sid.is_empty() || (thought_delta.is_empty() && body_delta.is_empty()) {
-            return Ok(());
-        }
-        let now = now_epoch_secs();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let latest = sqlx::query(
-            "SELECT id, kind, thought, body FROM session_events
-             WHERE session_id = ? AND kind != 'plan'
-             ORDER BY id DESC LIMIT 1",
-        )
-        .bind(sid)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        if let Some(row) = latest {
-            let last_kind: String = row.get("kind");
-            if last_kind == kind {
-                let row_id: i64 = row.get("id");
-                let prev_thought: String = row.get("thought");
-                let prev_body: String = row.get("body");
-                if dedupe_exact_body
-                    && !body_delta.is_empty()
-                    && prev_body.trim() == body_delta.trim()
-                {
-                    tx.commit().await?;
-                    return Ok(());
-                }
-                let mut next_thought = prev_thought;
-                if !thought_delta.is_empty() && next_thought.len() < 128 * 1024 {
-                    next_thought.push_str(thought_delta);
-                }
-                let mut next_body = prev_body;
-                if !body_delta.is_empty() && next_body.len() < 256 * 1024 {
-                    next_body.push_str(body_delta);
-                }
-                sqlx::query(
-                    "UPDATE session_events SET thought = ?, body = ?, updated_at = ? WHERE id = ?",
-                )
-                .bind(truncate_utf8_bytes(&next_thought, 128 * 1024))
-                .bind(truncate_utf8_bytes(&next_body, 256 * 1024))
-                .bind(now)
-                .bind(row_id)
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                return Ok(());
-            }
-        }
-
-        let seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) + 1 FROM session_events")
-            .fetch_one(&mut *tx)
-            .await?;
-        let nonce = EVENT_KEY_SEQ.fetch_add(1, Ordering::Relaxed);
-        let item_key = format!("{kind}:{seq}:{nonce}");
-        sqlx::query(
-            "INSERT INTO session_events
-                (session_id, item_key, kind, thought, body, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(sid)
-        .bind(&item_key)
-        .bind(kind)
-        .bind(truncate_utf8_bytes(thought_delta, 128 * 1024))
-        .bind(truncate_utf8_bytes(body_delta, 256 * 1024))
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Upserts a tool call event keyed by `tool_call_id`, preserving non-empty prior fields.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn upsert_tool_event(
-        &self,
-        session_id: &str,
-        tool_call_id: &str,
-        title: Option<&str>,
-        tool_kind: Option<&str>,
-        status: Option<&str>,
-        detail: Option<&str>,
-        raw_json: Option<&str>,
-    ) -> Result<()> {
-        let sid = session_id.trim();
-        let tcid = tool_call_id.trim();
-        if sid.is_empty() || tcid.is_empty() {
-            return Ok(());
-        }
-        let item_key = format!("tool:{tcid}");
-        let now = now_epoch_secs();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let existing = sqlx::query(
-            "SELECT title, tool_kind, status, body, raw_json
-             FROM session_events WHERE session_id = ? AND item_key = ?",
-        )
-        .bind(sid)
-        .bind(&item_key)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        let prev_title: Option<String> = existing.as_ref().and_then(|r| r.get("title"));
-        let prev_kind: Option<String> = existing.as_ref().and_then(|r| r.get("tool_kind"));
-        let prev_status: Option<String> = existing.as_ref().and_then(|r| r.get("status"));
-        let prev_body: String = existing
-            .as_ref()
-            .map_or_else(String::new, |r| r.get("body"));
-        let prev_raw: Option<String> = existing.as_ref().and_then(|r| r.get("raw_json"));
-
-        let next_title = title
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| truncate_utf8_bytes(s, 512).to_owned())
-            .or(prev_title);
-        let next_kind = tool_kind
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| truncate_utf8_bytes(s, 128).to_owned())
-            .or(prev_kind);
-        let next_status = status
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| truncate_utf8_bytes(s, 64).to_owned())
-            .or(prev_status)
-            .or_else(|| Some("in_progress".to_owned()));
-        let next_body = detail
-            .filter(|s| !s.is_empty())
-            .map_or(prev_body, |s| truncate_utf8_bytes(s, 64 * 1024).to_owned());
-        let next_raw = raw_json
-            .filter(|s| !s.is_empty())
-            .map(|s| truncate_utf8_bytes(s, 64 * 1024).to_owned())
-            .or(prev_raw);
-
-        sqlx::query(
-            "INSERT INTO session_events
-                (session_id, item_key, kind, tool_call_id, title, tool_kind, status, thought, body, raw_json, created_at, updated_at)
-             VALUES (?, ?, 'tool', ?, ?, ?, ?, '', ?, ?, ?, ?)
-             ON CONFLICT(session_id, item_key) DO UPDATE SET
-                title = excluded.title,
-                tool_kind = excluded.tool_kind,
-                status = excluded.status,
-                body = excluded.body,
-                raw_json = excluded.raw_json,
-                updated_at = excluded.updated_at",
-        )
-        .bind(sid)
-        .bind(&item_key)
-        .bind(tcid)
-        .bind(&next_title)
-        .bind(&next_kind)
-        .bind(&next_status)
-        .bind(&next_body)
-        .bind(&next_raw)
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Upserts the latest persistent plan JSON for `session_id` with a fresh monotonic row ID
-    /// so same-second turns deterministically distinguish pre-turn and post-turn plans.
-    pub async fn upsert_plan_event(&self, session_id: &str, raw_json: &str) -> Result<()> {
-        let sid = session_id.trim();
-        if sid.is_empty() || raw_json.trim().is_empty() {
-            return Ok(());
-        }
-        let now = now_epoch_secs();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM session_events WHERE session_id = ? AND kind = 'plan'")
-            .bind(sid)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO session_events
-                (session_id, item_key, kind, thought, body, raw_json, created_at, updated_at)
-             VALUES (?, 'plan:latest', 'plan', '', '', ?, ?, ?)",
-        )
-        .bind(sid)
-        .bind(truncate_utf8_bytes(raw_json, 64 * 1024))
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Returns the latest active plan JSON for `session_id` (ignoring stale plans from prior turns).
-    pub async fn latest_plan_json(&self, session_id: &str) -> Result<Option<String>> {
-        crate::plan_store::latest_active_plan_json(&self.pool, session_id).await
-    }
-
-    /// Clears the persisted plan snapshot when a brand-new user turn starts.
-    pub async fn clear_plan_event(&self, session_id: &str) -> Result<()> {
-        crate::plan_store::clear_plan_event(&self.pool, session_id).await
-    }
-
-    /// Reconciles lingering non-terminal steps in the persisted plan once a turn finishes/cancels.
-    pub async fn finalize_plan_event(&self, session_id: &str, stop_reason: &str) -> Result<()> {
-        crate::plan_store::finalize_plan_event(&self.pool, session_id, stop_reason).await
-    }
-
-    /// Reconciles any lingering `in_progress` or `pending` tool events for `session_id`
-    /// once a turn finishes or is cancelled/interrupted.
-    pub async fn finalize_in_progress_tools(
-        &self,
-        session_id: &str,
-        final_status: &str,
-    ) -> Result<()> {
-        let sid = session_id.trim();
-        if sid.is_empty() {
-            return Ok(());
-        }
-        let now = now_epoch_secs();
-        sqlx::query(
-            "UPDATE session_events
-             SET status = ?, updated_at = ?
-             WHERE session_id = ? AND kind = 'tool'
-               AND (status IS NULL OR status IN ('in_progress', 'pending'))",
-        )
-        .bind(final_status)
-        .bind(now)
-        .bind(sid)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    /// Returns ordered persisted timeline events for `session_id`, falling back to legacy
-    /// `session_turns_fts` rows when no structured events have been recorded yet.
-    pub async fn list_session_events(
-        &self,
-        session_id: &str,
-        limit: i64,
-    ) -> Result<Vec<PersistedSessionEvent>> {
-        let sid = session_id.trim();
-        if sid.is_empty() {
-            return Ok(Vec::new());
-        }
-        let cap = limit.clamp(1, 2000);
-        let rows = sqlx::query(
-            "SELECT item_key, kind, tool_call_id, title, tool_kind, status, thought, body, raw_json, updated_at
-             FROM (
-                SELECT id, item_key, kind, tool_call_id, title, tool_kind, status, thought, body, raw_json, updated_at
-                FROM session_events
-                WHERE session_id = ?
-                ORDER BY id DESC
-                LIMIT ?
-             )
-             ORDER BY id ASC",
-        )
-        .bind(sid)
-        .bind(cap)
-        .fetch_all(&self.pool)
-        .await?;
-
-        if !rows.is_empty() {
-            return Ok(rows
-                .into_iter()
-                .map(|r| PersistedSessionEvent {
-                    item_key: r.get("item_key"),
-                    kind: r.get("kind"),
-                    tool_call_id: r.get("tool_call_id"),
-                    title: r.get("title"),
-                    tool_kind: r.get("tool_kind"),
-                    status: r.get("status"),
-                    thought: r.get("thought"),
-                    body: r.get("body"),
-                    raw_json: r.get("raw_json"),
-                    updated_at: r.get("updated_at"),
-                })
-                .collect());
-        }
-
-        // Legacy fallback: reconstruct coarse turns from FTS5 index for pre-migration sessions.
-        let fts_rows = sqlx::query(
-            "SELECT rowid, sender, body
-             FROM session_turns_fts
-             WHERE session_id = ?
-             ORDER BY rowid ASC
-             LIMIT ?",
-        )
-        .bind(sid)
-        .bind(cap)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut merged: Vec<PersistedSessionEvent> = Vec::new();
-        for row in fts_rows {
-            let rowid: i64 = row.get("rowid");
-            let sender: String = row.get("sender");
-            let body: String = row.get("body");
-            let kind = if sender.eq_ignore_ascii_case("You") {
-                "user"
-            } else {
-                "agent"
-            };
-            if let Some(last) = merged.last_mut()
-                && last.kind == kind
-            {
-                last.body.push_str(&body);
-                continue;
-            }
-            merged.push(PersistedSessionEvent {
-                item_key: format!("fts:{rowid}"),
-                kind: kind.to_owned(),
-                tool_call_id: None,
-                title: None,
-                tool_kind: None,
-                status: None,
-                thought: String::new(),
-                body,
-                raw_json: None,
-                updated_at: 0,
-            });
-        }
-        Ok(merged)
-    }
-
     /// Creates or updates a shared cross-agent memory entry under `(scope, key)`.
     pub async fn upsert_memory(
         &self,
@@ -784,16 +497,42 @@ impl ServerDb {
         tags: &[String],
     ) -> Result<AgentMemory> {
         let norm_scope = normalize_memory_scope(scope);
+        if norm_scope.len() > MAX_MEMORY_SCOPE_BYTES {
+            anyhow::bail!(
+                "memory scope exceeds maximum allowed length ({MAX_MEMORY_SCOPE_BYTES} bytes)"
+            );
+        }
         let norm_key = key.trim();
-        let norm_content = truncate_utf8_bytes(content.trim(), 32 * 1024);
+        if norm_key.is_empty() || norm_key.len() > MAX_MEMORY_KEY_BYTES {
+            anyhow::bail!("memory key must be 1..={MAX_MEMORY_KEY_BYTES} bytes");
+        }
+        let norm_content = truncate_utf8_bytes(content.trim(), MAX_MEMORY_CONTENT_BYTES);
         let clean_tags: Vec<String> = tags
             .iter()
-            .map(|t| t.trim().to_lowercase())
-            .filter(|t| !t.is_empty())
-            .take(16)
+            .filter_map(|t| {
+                let lower = t.replace(',', "").trim().to_lowercase();
+                let capped = truncate_utf8_bytes(&lower, MAX_MEMORY_TAG_BYTES).trim();
+                (!capped.is_empty()).then(|| capped.to_owned())
+            })
+            .take(MAX_MEMORY_TAGS)
             .collect();
         let tags_joined = clean_tags.join(",");
         let now = now_epoch_secs();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM agent_memories WHERE scope = ? AND key = ?")
+                .bind(&norm_scope)
+                .bind(norm_key)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_memories")
+                .fetch_one(&mut *tx)
+                .await?;
+            if count >= MAX_MEMORY_ROWS {
+                anyhow::bail!("memory store reached maximum capacity ({MAX_MEMORY_ROWS} entries)");
+            }
+        }
         sqlx::query(
             "INSERT INTO agent_memories (scope, key, content, tags, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?)
@@ -808,8 +547,9 @@ impl ServerDb {
         .bind(&tags_joined)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(AgentMemory {
             scope: norm_scope,
             key: norm_key.to_owned(),
@@ -868,11 +608,12 @@ impl ServerDb {
                 .await?
             }
         };
-        let terms: Vec<String> = query
-            .unwrap_or("")
+        let bounded_query = truncate_utf8_bytes(query.unwrap_or(""), MAX_MEMORY_QUERY_BYTES);
+        let terms: Vec<String> = bounded_query
             .split_whitespace()
             .map(str::to_lowercase)
             .filter(|t| !t.is_empty())
+            .take(MAX_MEMORY_QUERY_TERMS)
             .collect();
         let mut out = Vec::new();
         for row in rows {
@@ -916,8 +657,10 @@ impl ServerDb {
                     last_run_at, last_status, last_error, last_session_id, last_preview,
                     next_run_at, created_at, updated_at
              FROM scheduled_tasks
-             ORDER BY enabled DESC, updated_at DESC",
+             ORDER BY enabled DESC, updated_at DESC
+             LIMIT ?",
         )
+        .bind(MAX_SCHEDULE_ROWS)
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(row_to_scheduled_task).collect()
@@ -943,8 +686,33 @@ impl ServerDb {
         &self,
         input: &UpsertScheduledTask,
     ) -> Result<ScheduledTask> {
+        let valid = validate_scheduled_task_input(input)?;
         let now = now_epoch_secs();
-        let existing = self.get_scheduled_task(&input.id).await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing_row = sqlx::query(
+            "SELECT id, name, prompt, cron_expr, agent_id, cwd, reuse_session, enabled,
+                    last_run_at, last_status, last_error, last_session_id, last_preview,
+                    next_run_at, created_at, updated_at
+             FROM scheduled_tasks
+             WHERE id = ?",
+        )
+        .bind(valid.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let existing = existing_row
+            .as_ref()
+            .map(row_to_scheduled_task)
+            .transpose()?;
+        if existing.is_none() {
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM scheduled_tasks")
+                .fetch_one(&mut *tx)
+                .await?;
+            if count >= MAX_SCHEDULE_ROWS {
+                anyhow::bail!(
+                    "scheduled tasks reached maximum capacity ({MAX_SCHEDULE_ROWS} tasks)"
+                );
+            }
+        }
         let created_at = existing.as_ref().map_or(now, |t| t.created_at);
         let last_run_at = existing.as_ref().and_then(|t| t.last_run_at);
         let last_status = existing.as_ref().and_then(|t| t.last_status.clone());
@@ -969,12 +737,12 @@ impl ServerDb {
                 next_run_at = excluded.next_run_at,
                 updated_at = excluded.updated_at",
         )
-        .bind(&input.id)
-        .bind(&input.name)
-        .bind(&input.prompt)
-        .bind(&input.cron_expr)
-        .bind(&input.agent_id)
-        .bind(&input.cwd)
+        .bind(valid.id)
+        .bind(valid.name)
+        .bind(valid.prompt)
+        .bind(valid.cron_expr)
+        .bind(valid.agent_id)
+        .bind(valid.cwd)
         .bind(i64::from(input.reuse_session))
         .bind(i64::from(input.enabled))
         .bind(last_run_at)
@@ -985,16 +753,17 @@ impl ServerDb {
         .bind(input.next_run_at)
         .bind(created_at)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         Ok(ScheduledTask {
-            id: input.id.clone(),
-            name: input.name.clone(),
-            prompt: input.prompt.clone(),
-            cron_expr: input.cron_expr.clone(),
-            agent_id: input.agent_id.clone(),
-            cwd: input.cwd.clone(),
+            id: valid.id.to_owned(),
+            name: valid.name.to_owned(),
+            prompt: valid.prompt.to_owned(),
+            cron_expr: valid.cron_expr.to_owned(),
+            agent_id: valid.agent_id.map(str::to_owned),
+            cwd: valid.cwd.to_owned(),
             reuse_session: input.reuse_session,
             enabled: input.enabled,
             last_run_at,
@@ -1046,6 +815,10 @@ impl ServerDb {
         next_run_at: Option<i64>,
     ) -> Result<()> {
         let now = now_epoch_secs();
+        let clipped_err = error.map(|e| truncate_utf8_bytes(e, MAX_SCHEDULE_RESULT_TEXT_BYTES));
+        let clipped_sid = session_id.map(|s| truncate_utf8_bytes(s, 256));
+        let clipped_preview =
+            preview.map(|p| truncate_utf8_bytes(p, MAX_SCHEDULE_RESULT_TEXT_BYTES));
         sqlx::query(
             "UPDATE scheduled_tasks
              SET last_status = ?,
@@ -1056,10 +829,10 @@ impl ServerDb {
                  updated_at = ?
              WHERE id = ?",
         )
-        .bind(status)
-        .bind(error)
-        .bind(session_id)
-        .bind(preview)
+        .bind(truncate_utf8_bytes(status, 64))
+        .bind(clipped_err)
+        .bind(clipped_sid)
+        .bind(clipped_preview)
         .bind(next_run_at)
         .bind(now)
         .bind(id)
@@ -1067,6 +840,60 @@ impl ServerDb {
         .await?;
         Ok(())
     }
+}
+
+struct ValidatedScheduleInput<'a> {
+    id: &'a str,
+    name: &'a str,
+    prompt: &'a str,
+    cron_expr: &'a str,
+    agent_id: Option<&'a str>,
+    cwd: &'a str,
+}
+
+fn validate_scheduled_task_input(
+    input: &UpsertScheduledTask,
+) -> Result<ValidatedScheduleInput<'_>> {
+    let id = input.id.trim();
+    if id.is_empty() || id.len() > MAX_SCHEDULE_ID_BYTES {
+        anyhow::bail!("scheduled task id must be 1..={MAX_SCHEDULE_ID_BYTES} bytes");
+    }
+    let name = input.name.trim();
+    if name.is_empty() || name.len() > MAX_SCHEDULE_NAME_BYTES {
+        anyhow::bail!("scheduled task name must be 1..={MAX_SCHEDULE_NAME_BYTES} bytes");
+    }
+    let prompt = input.prompt.trim();
+    if prompt.is_empty() || prompt.len() > MAX_SCHEDULE_PROMPT_BYTES {
+        anyhow::bail!("scheduled task prompt must be 1..={MAX_SCHEDULE_PROMPT_BYTES} bytes");
+    }
+    let cron_expr = input.cron_expr.trim();
+    if cron_expr.is_empty() || cron_expr.len() > MAX_SCHEDULE_CRON_BYTES {
+        anyhow::bail!("scheduled task cron_expr must be 1..={MAX_SCHEDULE_CRON_BYTES} bytes");
+    }
+    let agent_id = input
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if agent_id.is_some_and(|a| a.len() > MAX_SCHEDULE_AGENT_ID_BYTES) {
+        anyhow::bail!(
+            "scheduled task agent_id exceeds maximum allowed length ({MAX_SCHEDULE_AGENT_ID_BYTES} bytes)"
+        );
+    }
+    let cwd = input.cwd.trim();
+    if cwd.len() > MAX_SCHEDULE_CWD_BYTES {
+        anyhow::bail!(
+            "scheduled task cwd exceeds maximum allowed length ({MAX_SCHEDULE_CWD_BYTES} bytes)"
+        );
+    }
+    Ok(ValidatedScheduleInput {
+        id,
+        name,
+        prompt,
+        cron_expr,
+        agent_id,
+        cwd,
+    })
 }
 
 fn row_to_scheduled_task(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduledTask> {
@@ -1109,7 +936,7 @@ async fn set_state_kv_tx(
     Ok(())
 }
 
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
     }
@@ -1129,7 +956,7 @@ fn normalize_memory_scope(raw: &str) -> String {
     }
 }
 
-fn now_epoch_secs() -> i64 {
+pub(crate) fn now_epoch_secs() -> i64 {
     #[allow(clippy::cast_possible_wrap)]
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1138,8 +965,9 @@ fn now_epoch_secs() -> i64 {
 
 pub(crate) fn build_fts5_query(raw: &str) -> Option<String> {
     let mut tokens: Vec<String> = Vec::new();
-    for piece in raw.split(|c: char| !c.is_alphanumeric() && c != '_') {
-        let low = piece.trim().to_lowercase();
+    let bounded = truncate_utf8_bytes(raw, 512);
+    for piece in bounded.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let low: String = piece.trim().to_lowercase().chars().take(64).collect();
         if low.len() >= 2 && !tokens.contains(&low) {
             tokens.push(low);
             if tokens.len() >= 6 {
@@ -1153,7 +981,7 @@ pub(crate) fn build_fts5_query(raw: &str) -> Option<String> {
     Some(
         tokens
             .into_iter()
-            .map(|t| format!("{t}*"))
+            .map(|t| format!("\"{t}\"*"))
             .collect::<Vec<_>>()
             .join(" "),
     )

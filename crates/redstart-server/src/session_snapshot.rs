@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -7,187 +8,24 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use redstart_protocol::{
-    parse_session_text_delta, parse_session_thought_delta, parse_tool_call_update,
-    parse_user_text_delta,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
 
 use crate::agent::AgentHandle;
 use crate::agent_dialect::canonicalize_session_cwd;
+use crate::agent_load_tracker::MAX_RPC_SESSION_ID_BYTES;
 use crate::plan_store::{
-    CanonicalPlanStep, extract_plan_steps, parse_plan_json, reconcile_plan_steps,
+    CanonicalPlanStep, is_terminal_plan_status, parse_plan_json, reconcile_plan_steps,
 };
 use crate::registry::AgentActiveTurn;
 use crate::server::{RouterState, is_authorized};
 use crate::session_catalog::{ensure_agent_initialized, next_catalog_seq};
-use crate::session_reconcile::{SnapshotItem, agent_item, reconcile_timeline_items, user_item};
-use crate::tool_classify::{ToolUiCard, classify_tool_card, is_checklist_tool_title};
+use crate::session_reconcile::{SnapshotItem, is_terminal_tool_status, reconcile_timeline_items};
+use crate::session_replay::{AgentLoadOutcome, ReplayAccumulator, collect_session_load_replay};
 
 const OPEN_LOAD_TIMEOUT: Duration = Duration::from_secs(20);
-
-#[derive(Default)]
-struct ReplayAccumulator {
-    items: Vec<SnapshotItem>,
-    plan: Vec<CanonicalPlanStep>,
-    config_options: Vec<Value>,
-    usage: Option<Value>,
-    next_id: usize,
-}
-
-impl ReplayAccumulator {
-    fn observe_update(&mut self, target_session_id: &str, val: &Value) {
-        if val.get("method").and_then(Value::as_str) != Some("session/update") {
-            return;
-        }
-        let Some(params) = val.get("params") else {
-            return;
-        };
-        if params.get("sessionId").and_then(Value::as_str) != Some(target_session_id) {
-            return;
-        }
-        let Some(update) = params.get("update") else {
-            return;
-        };
-        match update
-            .get("sessionUpdate")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-        {
-            "user_message_chunk" => {
-                if let Some((_, text)) = parse_user_text_delta(val)
-                    && !text.is_empty()
-                {
-                    if let Some(last) = self.items.last_mut().filter(|i| i.kind == "user") {
-                        last.body.push_str(&text);
-                    } else {
-                        self.plan.clear();
-                        let id = self.alloc_id("rep-u");
-                        self.items.push(user_item(id, text));
-                    }
-                }
-            }
-            "agent_thought_chunk" => {
-                if let Some((_, thought)) = parse_session_thought_delta(val)
-                    && !thought.is_empty()
-                {
-                    if let Some(last) = self.items.last_mut().filter(|i| i.kind == "agent") {
-                        last.thought.push_str(&thought);
-                    } else {
-                        let id = self.alloc_id("rep-a");
-                        self.items.push(agent_item(id, thought, String::new()));
-                    }
-                }
-            }
-            "agent_message_chunk" => {
-                if let Some(usage) = update.get("_meta").and_then(|m| m.get("usage")) {
-                    self.usage = Some(usage.clone());
-                }
-                if let Some((_, text)) = parse_session_text_delta(val)
-                    && !text.is_empty()
-                {
-                    if let Some(last) = self.items.last_mut().filter(|i| i.kind == "agent") {
-                        last.body.push_str(&text);
-                    } else {
-                        let id = self.alloc_id("rep-a");
-                        self.items.push(agent_item(id, String::new(), text));
-                    }
-                }
-            }
-            "plan" => {
-                let steps = extract_plan_steps(update);
-                if !steps.is_empty() {
-                    self.plan = steps;
-                }
-            }
-            "config_option_update" => {
-                if let Some(opts) = update.get("configOptions").and_then(Value::as_array) {
-                    self.config_options.clone_from(opts);
-                }
-            }
-            "usage_update" => self.usage = Some(update.clone()),
-            "tool_call" | "tool_call_update" => self.observe_tool_update(val, update),
-            _ => {}
-        }
-    }
-
-    fn observe_tool_update(&mut self, val: &Value, update: &Value) {
-        let Some(tc) = parse_tool_call_update(val) else {
-            return;
-        };
-        let raw_obj = update
-            .get("rawInput")
-            .filter(|v| v.is_object())
-            .or_else(|| update.get("rawOutput").filter(|v| v.is_object()));
-        let raw_json = raw_obj.and_then(|v| serde_json::to_string(v).ok());
-        let ui_card = update
-            .get("_meta")
-            .and_then(|m| m.get("redstart"))
-            .and_then(|r| r.get("toolCard"))
-            .and_then(|c| serde_json::from_value::<ToolUiCard>(c.clone()).ok())
-            .or_else(|| classify_tool_card(&tc.title, raw_obj, tc.detail.as_deref()));
-        if let Some(ref card) = ui_card
-            && card.card_type == "checklist"
-            && !card.steps.is_empty()
-        {
-            self.plan.clone_from(&card.steps);
-            if card.hide_from_timeline {
-                return;
-            }
-        } else if let Some(raw) = raw_obj {
-            let steps = extract_plan_steps(raw);
-            if !steps.is_empty() {
-                self.plan = steps;
-                if is_checklist_tool_title(&tc.title) {
-                    return;
-                }
-            }
-        }
-        if let Some(existing) = self.items.iter_mut().find(|i| {
-            i.kind == "tool" && i.tool_call_id.as_deref() == Some(tc.tool_call_id.as_str())
-        }) {
-            if !tc.title.is_empty() && tc.title != "Tool call" {
-                existing.title = Some(tc.title);
-            }
-            if tc.kind.is_some() {
-                existing.tool_kind = tc.kind;
-            }
-            if !tc.status.is_empty() {
-                existing.status = Some(tc.status);
-            }
-            if tc.detail.as_deref().is_some_and(|d| !d.is_empty()) {
-                existing.detail = tc.detail;
-            }
-            if raw_json.is_some() {
-                existing.raw_json = raw_json;
-            }
-            if ui_card.is_some() {
-                existing.ui_card = ui_card;
-            }
-        } else {
-            self.items.push(SnapshotItem {
-                id: format!("t-{}", tc.tool_call_id),
-                kind: "tool".to_owned(),
-                thought: String::new(),
-                body: String::new(),
-                tool_call_id: Some(tc.tool_call_id),
-                title: Some(tc.title),
-                tool_kind: tc.kind,
-                status: Some(tc.status),
-                detail: tc.detail,
-                raw_json,
-                ui_card,
-            });
-        }
-    }
-
-    fn alloc_id(&mut self, prefix: &str) -> String {
-        self.next_id += 1;
-        format!("{prefix}-{}", self.next_id)
-    }
-}
+const MAX_CWD_BYTES: usize = 4096;
+const MAX_MCP_SERVERS: usize = 64;
 
 #[derive(Debug, Default, Deserialize)]
 struct OpenSessionRequest {
@@ -212,6 +50,10 @@ pub struct SessionSnapshotResponse {
     pub available_commands: Vec<Value>,
     pub usage: Option<Value>,
     pub active_turn: Option<AgentActiveTurn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_elicitations: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_permissions: Vec<Value>,
 }
 
 /// Builds the Axum sub-router for host-owned session open & snapshot endpoints.
@@ -226,6 +68,20 @@ pub(crate) fn routes() -> Router<RouterState> {
         )
 }
 
+fn validate_session_id(raw: &str) -> Result<String, (StatusCode, &'static str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "session_id must not be empty"));
+    }
+    if trimmed.len() > MAX_RPC_SESSION_ID_BYTES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "session_id exceeds maximum allowed length",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 fn resolve_agent(state: &RouterState, requested: Option<&str>) -> Option<(String, AgentHandle)> {
     if let Some(id) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         let handle = state.app.registry.get_or_spawn(id)?;
@@ -236,29 +92,48 @@ fn resolve_agent(state: &RouterState, requested: Option<&str>) -> Option<(String
     }
 }
 
-struct AgentLoadOutcome {
-    loaded_from_agent: bool,
-    short_circuited: bool,
-    acc: ReplayAccumulator,
-    config_options: Vec<Value>,
+struct InternalRpcGuard<'a> {
+    agent: &'a AgentHandle,
+    req_id: String,
 }
 
-impl AgentLoadOutcome {
-    fn from_cache(agent: &AgentHandle, session_id: &str, loaded: bool, short: bool) -> Self {
-        Self {
-            loaded_from_agent: loaded,
-            short_circuited: short,
-            acc: ReplayAccumulator::default(),
-            config_options: agent.cached_config_options(session_id).unwrap_or_default(),
-        }
+impl Drop for InternalRpcGuard<'_> {
+    fn drop(&mut self) {
+        self.agent.remove_internal_rpc(&self.req_id);
     }
 }
 
-async fn run_agent_session_load(
+fn try_short_circuit_load(
     agent: &AgentHandle,
     session_id: &str,
-    cwd: &str,
-    mcp_servers: &[Value],
+    load_req: &str,
+) -> Option<AgentLoadOutcome> {
+    if agent.try_handle_active_session_load(load_req).is_some() {
+        return Some(AgentLoadOutcome::from_cache(agent, session_id, true, true));
+    }
+    if let Some(empty_resp) = agent.try_handle_live_empty_session_load(load_req) {
+        let mut out = AgentLoadOutcome::from_cache(agent, session_id, true, true);
+        if let Some(opts) = serde_json::from_str::<Value>(&empty_resp)
+            .ok()
+            .and_then(|v| {
+                v.get("result")
+                    .and_then(|r| r.get("configOptions"))
+                    .and_then(Value::as_array)
+                    .cloned()
+            })
+        {
+            out.config_options = opts;
+        }
+        return Some(out);
+    }
+    None
+}
+
+async fn run_agent_session_load(
+    agent: AgentHandle,
+    session_id: String,
+    cwd: String,
+    mcp_servers: Vec<Value>,
 ) -> AgentLoadOutcome {
     let mut acc = ReplayAccumulator::default();
     let seq = next_catalog_seq();
@@ -273,42 +148,46 @@ async fn run_agent_session_load(
         .to_string(),
     );
 
-    if agent.try_handle_active_session_load(&load_req).is_some() {
-        return AgentLoadOutcome::from_cache(agent, session_id, true, true);
+    if let Some(short) = try_short_circuit_load(&agent, &session_id, &load_req) {
+        return short;
     }
-    if let Some(empty_resp) = agent.try_handle_live_empty_session_load(&load_req) {
-        let mut out = AgentLoadOutcome::from_cache(agent, session_id, true, true);
-        if let Some(opts) = serde_json::from_str::<Value>(&empty_resp)
-            .ok()
-            .and_then(|v| {
-                v.get("result")
-                    .and_then(|r| r.get("configOptions"))
-                    .and_then(Value::as_array)
-                    .cloned()
-            })
-        {
-            out.config_options = opts;
-        }
-        return out;
+    if !ensure_agent_initialized(&agent, "rs-open").await {
+        return AgentLoadOutcome::from_cache(&agent, &session_id, false, false);
     }
-    if !ensure_agent_initialized(agent, "rs-open").await {
-        return AgentLoadOutcome::from_cache(agent, session_id, false, false);
+    if let Some(short) = try_short_circuit_load(&agent, &session_id, &load_req) {
+        return short;
+    }
+    if agent.is_loading_session(&session_id) {
+        return AgentLoadOutcome::from_cache(&agent, &session_id, false, true);
     }
 
     let mut rx = agent.subscribe();
     let mut gen_rx = agent.child_generation();
     let start_gen = *gen_rx.borrow_and_update();
-    if agent.send_line(load_req).await.is_err() {
-        return AgentLoadOutcome::from_cache(agent, session_id, false, false);
+    let mut rpc_rx = agent.register_internal_rpc(&req_id);
+    let _rpc_guard = InternalRpcGuard {
+        agent: &agent,
+        req_id: req_id.clone(),
+    };
+
+    match agent
+        .send_session_load_if_idle(&session_id, &req_id, load_req)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return AgentLoadOutcome::from_cache(&agent, &session_id, true, true),
+        Err(_) => return AgentLoadOutcome::from_cache(&agent, &session_id, false, false),
     }
 
     let (loaded_ok, result_config_opts) = collect_session_load_replay(
         &mut rx,
+        &mut rpc_rx,
         &mut gen_rx,
         &mut acc,
-        session_id,
+        &session_id,
         &req_id,
         start_gen,
+        OPEN_LOAD_TIMEOUT,
     )
     .await;
 
@@ -317,72 +196,35 @@ async fn run_agent_session_load(
     } else if !acc.config_options.is_empty() {
         acc.config_options.clone()
     } else {
-        agent.cached_config_options(session_id).unwrap_or_default()
+        agent.cached_config_options(&session_id).unwrap_or_default()
     };
+    let plan = std::mem::take(&mut acc.plan);
+    let usage = acc.usage.take();
     AgentLoadOutcome {
         loaded_from_agent: loaded_ok,
         short_circuited: false,
-        acc,
+        items: acc.into_items(),
+        plan,
         config_options: final_opts,
+        usage,
     }
 }
 
-async fn collect_session_load_replay(
-    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
-    gen_rx: &mut tokio::sync::watch::Receiver<u64>,
-    acc: &mut ReplayAccumulator,
+fn find_active_turn(
+    agent_id: &str,
+    agent: &AgentHandle,
     session_id: &str,
-    req_id: &str,
-    start_gen: u64,
-) -> (bool, Vec<Value>) {
-    let deadline = tokio::time::Instant::now() + OPEN_LOAD_TIMEOUT;
-    let mut loaded_ok = false;
-    let mut result_config_opts: Vec<Value> = Vec::new();
-    loop {
-        if *gen_rx.borrow() != start_gen {
-            break;
-        }
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        tokio::select! {
-            res = tokio::time::timeout(rem, rx.recv()) => match res {
-                Ok(Ok(frame)) => {
-                    let Ok(val) = serde_json::from_str::<Value>(&frame.line) else {
-                        continue;
-                    };
-                    if val.get("method").and_then(Value::as_str) == Some("session/update") {
-                        acc.observe_update(session_id, &val);
-                        continue;
-                    }
-                    if val.get("method").is_none()
-                        && val.get("id").and_then(Value::as_str) == Some(req_id)
-                    {
-                        if val.get("error").is_none_or(Value::is_null) {
-                            loaded_ok = true;
-                            if let Some(opts) = val
-                                .get("result")
-                                .and_then(|r| r.get("configOptions"))
-                                .and_then(Value::as_array)
-                            {
-                                result_config_opts.clone_from(opts);
-                            }
-                        }
-                        break;
-                    }
-                }
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
-                Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => break,
-            },
-            changed = gen_rx.changed() => {
-                if changed.is_err() || *gen_rx.borrow() != start_gen {
-                    break;
-                }
-            }
-        }
-    }
-    (loaded_ok, result_config_opts)
+) -> Option<AgentActiveTurn> {
+    agent
+        .active_turns()
+        .into_iter()
+        .find(|t| t.session_id == session_id)
+        .map(|t| AgentActiveTurn {
+            agent_id: agent_id.to_owned(),
+            session_id: t.session_id,
+            label: t.label,
+            started_at: t.started_at,
+        })
 }
 
 async fn build_snapshot_response(
@@ -390,36 +232,62 @@ async fn build_snapshot_response(
     agent_id: String,
     agent: &AgentHandle,
     session_id: String,
-    outcome: AgentLoadOutcome,
+    outcome: &AgentLoadOutcome,
 ) -> Result<SessionSnapshotResponse, String> {
     let Some(db) = state.db().await else {
         return Err("database unavailable".to_owned());
     };
-    let all_events = db
-        .list_session_events(&session_id, 500)
+
+    // Capture `replay_seq` BEFORE flushing the indexer barrier so every event with
+    // `seq <= replay_seq` is guaranteed to be committed in SQLite before we read.
+    let active_before = find_active_turn(&agent_id, agent, &session_id);
+    let replay_seq = agent.latest_seq();
+    state.indexer.flush().await;
+
+    let (mut all_events, mut persisted_plan_raw) = db
+        .read_session_snapshot(&session_id, 500)
         .await
         .map_err(|e| e.to_string())?;
-    let persisted_plan = db
-        .latest_plan_json(&session_id)
-        .await
-        .ok()
-        .flatten()
-        .map_or_default(|raw| parse_plan_json(&raw));
+    let active_turn = find_active_turn(&agent_id, agent, &session_id);
+
+    // If an active turn finished during the snapshot read (including a fast turn that started and
+    // ended after `active_before`), flush once more and re-read so finalized tool/plan statuses
+    // match `active_turn = None` (keeping the earlier safe `replay_seq`).
+    let has_non_terminal = all_events
+        .iter()
+        .any(|ev| ev.kind == "tool" && !is_terminal_tool_status(ev.status.as_deref()))
+        || persisted_plan_raw.as_deref().is_some_and(|raw| {
+            parse_plan_json(raw)
+                .iter()
+                .any(|s| !is_terminal_plan_status(&s.status))
+        });
+    if active_turn.is_none() && (active_before.is_some() || has_non_terminal) {
+        state.indexer.flush().await;
+        if let Ok((fresh_events, fresh_plan)) = db.read_session_snapshot(&session_id, 500).await {
+            all_events = fresh_events;
+            persisted_plan_raw = fresh_plan;
+        }
+    }
+
+    let persisted_plan = persisted_plan_raw.map_or_default(|raw| parse_plan_json(&raw));
     let persisted_non_plan: Vec<_> = all_events
         .into_iter()
         .filter(|ev| ev.kind != "plan")
         .collect();
-    let active_turn = state
-        .app
-        .registry
-        .active_turns()
-        .into_iter()
-        .find(|t| t.session_id == session_id);
     let has_active = active_turn.is_some();
 
-    let items = reconcile_timeline_items(&outcome.acc.items, &persisted_non_plan, has_active);
-    let plan = reconcile_plan_steps(&outcome.acc.plan, &persisted_plan, has_active);
-    let replay_seq = agent.latest_seq();
+    let items = reconcile_timeline_items(&outcome.items, &persisted_non_plan, has_active);
+    let replayed_users = outcome.items.iter().filter(|i| i.kind == "user").count();
+    let merged_users = items.iter().filter(|i| i.kind == "user").count();
+    let replayed_plan: &[CanonicalPlanStep] = if merged_users > replayed_users {
+        &[]
+    } else {
+        &outcome.plan
+    };
+    let plan = reconcile_plan_steps(replayed_plan, &persisted_plan, has_active);
+
+    let (pending_elicitations, pending_permissions) =
+        agent.interactive().pending_for_session(&session_id);
 
     Ok(SessionSnapshotResponse {
         session_id,
@@ -429,16 +297,18 @@ async fn build_snapshot_response(
         replay_seq,
         items,
         plan,
-        config_options: outcome.config_options,
+        config_options: outcome.config_options.clone(),
         available_commands: agent.cached_available_commands(),
-        usage: outcome.acc.usage,
+        usage: outcome.usage.clone(),
         active_turn,
+        pending_elicitations,
+        pending_permissions,
     })
 }
 
 async fn open_session_handler(
     State(state): State<RouterState>,
-    AxumPath(session_id): AxumPath<String>,
+    AxumPath(raw_session_id): AxumPath<String>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
@@ -446,11 +316,29 @@ async fn open_session_handler(
     if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let session_id = match validate_session_id(&raw_session_id) {
+        Ok(id) => id,
+        Err(err) => return err.into_response(),
+    };
     let req: OpenSessionRequest = if body.is_empty() {
         OpenSessionRequest::default()
     } else {
         serde_json::from_slice(&body).unwrap_or_default()
     };
+    if req.cwd.as_deref().is_some_and(|c| c.len() > MAX_CWD_BYTES) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "cwd exceeds maximum allowed length",
+        )
+            .into_response();
+    }
+    if req.mcp_servers.len() > MAX_MCP_SERVERS {
+        return (
+            StatusCode::BAD_REQUEST,
+            "mcp_servers exceeds maximum allowed count",
+        )
+            .into_response();
+    }
     let requested_agent = req
         .agent_id
         .as_deref()
@@ -467,8 +355,42 @@ async fn open_session_handler(
         .or_else(|| agent.default_cwd())
         .unwrap_or_else(|| ".".to_owned());
 
-    let outcome = run_agent_session_load(&agent, &session_id, &cwd, &req.mcp_servers).await;
-    match build_snapshot_response(&state, agent_id, &agent, session_id, outcome).await {
+    let skip_agent_load = agent.interactive().has_open_background_tool(&session_id)
+        || (agent.interactive().is_session_loaded(&session_id)
+            && match state.db().await {
+                Some(db) => db
+                    .read_session_snapshot(&session_id, 1)
+                    .await
+                    .is_ok_and(|(evs, _)| !evs.is_empty()),
+                None => false,
+            });
+    let outcome: Arc<AgentLoadOutcome> = if skip_agent_load {
+        Arc::new(AgentLoadOutcome::from_cache(
+            &agent,
+            &session_id,
+            true,
+            true,
+        ))
+    } else {
+        let load_agent = agent.clone();
+        let load_sid = session_id.clone();
+        let load_mcp = req.mcp_servers;
+        state
+            .session_loads
+            .run_or_join(&agent_id, &session_id, move || {
+                run_agent_session_load(load_agent, load_sid, cwd, load_mcp)
+            })
+            .await
+            .unwrap_or_else(|| {
+                Arc::new(AgentLoadOutcome::from_cache(
+                    &agent,
+                    &session_id,
+                    false,
+                    false,
+                ))
+            })
+    };
+    match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
     }
@@ -476,24 +398,23 @@ async fn open_session_handler(
 
 async fn session_snapshot_handler(
     State(state): State<RouterState>,
-    AxumPath(session_id): AxumPath<String>,
+    AxumPath(raw_session_id): AxumPath<String>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let session_id = match validate_session_id(&raw_session_id) {
+        Ok(id) => id,
+        Err(err) => return err.into_response(),
+    };
     let requested_agent = query.get("agent").map(String::as_str);
     let Some((agent_id, agent)) = resolve_agent(&state, requested_agent) else {
         return (StatusCode::NOT_FOUND, "Unknown ACP agent").into_response();
     };
-    let outcome = AgentLoadOutcome {
-        loaded_from_agent: false,
-        short_circuited: true,
-        acc: ReplayAccumulator::default(),
-        config_options: agent.cached_config_options(&session_id).unwrap_or_default(),
-    };
-    match build_snapshot_response(&state, agent_id, &agent, session_id, outcome).await {
+    let outcome = AgentLoadOutcome::from_cache(&agent, &session_id, false, true);
+    match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
     }

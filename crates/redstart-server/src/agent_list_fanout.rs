@@ -1,10 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use serde_json::{Value, json};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, oneshot};
 
 use crate::agent::AgentHandle;
 use crate::agent_dialect::resolve_abs_cwd;
@@ -50,8 +51,35 @@ pub(crate) async fn collect_cwd_hints(db_cell: &OnceCell<ServerDb>) -> Vec<Strin
     hints
 }
 
+struct FanoutRpcGuard<'a> {
+    agent: &'a AgentHandle,
+    req_ids: Vec<String>,
+}
+
+impl Drop for FanoutRpcGuard<'_> {
+    fn drop(&mut self) {
+        for rid in &self.req_ids {
+            self.agent.remove_internal_rpc(rid);
+        }
+    }
+}
+
+async fn await_fanout_reply(
+    mut rx: oneshot::Receiver<Value>,
+    deadline: tokio::time::Instant,
+) -> Option<Value> {
+    if let Ok(val) = rx.try_recv() {
+        return Some(val);
+    }
+    tokio::time::timeout_at(deadline, rx)
+        .await
+        .ok()
+        .and_then(Result::ok)
+}
+
 /// Executes a host-side multi-`cwd` `session/list` fan-out for per-workspace agents (e.g. Qwen)
-/// and returns a single deduplicated JSON-RPC response matching `client_req_id`.
+/// using lossless per-request `PendingRpcMap` oneshots (immune to broadcast lag) and returns a
+/// single deduplicated JSON-RPC response matching `client_req_id`.
 pub(crate) async fn execute_session_list_fanout(
     agent: &AgentHandle,
     client_req_id: Value,
@@ -60,8 +88,11 @@ pub(crate) async fn execute_session_list_fanout(
     static FANOUT_SEQ: AtomicU64 = AtomicU64::new(1);
 
     let batch = FANOUT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut rx = agent.subscribe();
-    let mut req_ids: Vec<String> = Vec::with_capacity(1 + extra_cwds.len());
+    let mut rpc_guard = FanoutRpcGuard {
+        agent,
+        req_ids: Vec::with_capacity(1 + extra_cwds.len()),
+    };
+    let mut waiters: Vec<oneshot::Receiver<Value>> = Vec::with_capacity(1 + extra_cwds.len());
 
     let default_id = format!("rs-list-{batch}-0");
     let default_req = json!({
@@ -71,10 +102,12 @@ pub(crate) async fn execute_session_list_fanout(
         "params": {}
     })
     .to_string();
+    let default_rx = agent.register_internal_rpc(&default_id);
+    rpc_guard.req_ids.push(default_id);
     if agent.send_line(default_req).await.is_err() {
         return None;
     }
-    req_ids.push(default_id);
+    waiters.push(default_rx);
 
     for (idx, dir) in extra_cwds.iter().enumerate() {
         let rid = format!("rs-list-{batch}-{}", idx + 1);
@@ -85,62 +118,43 @@ pub(crate) async fn execute_session_list_fanout(
             "params": { "cwd": dir }
         })
         .to_string();
+        let rx = agent.register_internal_rpc(&rid);
         if agent.send_line(req).await.is_ok() {
-            req_ids.push(rid);
+            rpc_guard.req_ids.push(rid);
+            waiters.push(rx);
+        } else {
+            agent.remove_internal_rpc(&rid);
         }
     }
 
-    let mut pending: HashMap<String, usize> = req_ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (id.clone(), i))
-        .collect();
-    let mut buckets: Vec<Vec<Value>> = vec![Vec::new(); req_ids.len()];
     let deadline = tokio::time::Instant::now() + FANOUT_LIST_TIMEOUT;
-
-    while !pending.is_empty() {
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        let Ok(Ok(frame)) = tokio::time::timeout(rem, rx.recv()).await else {
-            break;
-        };
-        if !frame.line.contains("rs-list-") {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(&frame.line) else {
-            continue;
-        };
-        if val.get("method").is_some() {
-            continue;
-        }
-        let Some(id_str) = val.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Some(slot) = pending.remove(id_str)
-            && let Some(arr) = val
-                .get("result")
-                .and_then(|r| r.get("sessions"))
-                .and_then(Value::as_array)
-        {
-            buckets[slot].clone_from(arr);
-        }
-    }
+    let replies = join_all(
+        waiters
+            .into_iter()
+            .map(|rx| await_fanout_reply(rx, deadline)),
+    )
+    .await;
+    drop(rpc_guard);
 
     let mut seen = HashSet::new();
     let mut merged = Vec::new();
-    for bucket in buckets {
-        for sess in bucket {
-            let key = sess
-                .get("sessionId")
-                .or_else(|| sess.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if let Some(sid) = key
-                && seen.insert(sid)
-            {
-                merged.push(sess);
+    for val in replies.into_iter().flatten() {
+        if let Some(arr) = val
+            .get("result")
+            .and_then(|r| r.get("sessions"))
+            .and_then(Value::as_array)
+        {
+            for sess in arr {
+                let key = sess
+                    .get("sessionId")
+                    .or_else(|| sess.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(sid) = key
+                    && seen.insert(sid)
+                {
+                    merged.push(sess.clone());
+                }
             }
         }
     }

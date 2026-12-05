@@ -244,3 +244,216 @@ function buildAuthRequiredCardNode(item) {
   div.appendChild(row);
   return div;
 }
+
+function getActivePendingElicitation() {
+  if (!state.sessionId) return null;
+  for (let i = state.items.length - 1; i >= 0; i -= 1) {
+    const it = state.items[i];
+    if (it && it.type === 'elicitation' && !it.resolved) return it;
+  }
+  const tracked = state.pendingElicitations && state.pendingElicitations.get(state.sessionId);
+  if (Array.isArray(tracked)) {
+    for (let i = tracked.length - 1; i >= 0; i -= 1) {
+      if (tracked[i] && !tracked[i].resolved) return tracked[i];
+    }
+  }
+  return null;
+}
+
+function hydratePendingInteractiveFromSnapshot(sid, snapshot) {
+  if (!sid || !snapshot) return;
+  if (Array.isArray(snapshot.pending_elicitations) && typeof parseElicitationRequestFrame === 'function') {
+    for (const raw of snapshot.pending_elicitations) {
+      const item = parseElicitationRequestFrame(raw, sid);
+      if (item && typeof trackPendingElicitation === 'function') trackPendingElicitation(sid, item);
+    }
+  }
+  if (Array.isArray(snapshot.pending_permissions)) {
+    const list = state.pendingPermissions.get(sid) || [];
+    for (const msg of snapshot.pending_permissions) {
+      if (!msg || (typeof msg.id !== 'string' && typeof msg.id !== 'number')) continue;
+      if (list.some((p) => p.requestId === msg.id)) continue;
+      const tc = msg.params && msg.params.toolCall;
+      const questions = (tc && tc._meta && Array.isArray(tc._meta.qwenQuestions) && tc._meta.qwenQuestions)
+        || (tc && tc.rawInput && Array.isArray(tc.rawInput.questions) && tc.rawInput.questions)
+        || [];
+      list.push({
+        type: 'permission',
+        sessionId: sid,
+        requestId: msg.id,
+        title: (tc && tc.title) || 'Approve tool?',
+        options: (msg.params && msg.params.options) || [],
+        questions,
+      });
+    }
+    if (list.length) state.pendingPermissions.set(sid, list);
+  }
+}
+
+function handleInteractiveResolvedUpdate(sid, u) {
+  if (!u) return;
+  const reqId = u.requestId;
+  const kind = u.kind === 'permission' ? 'permission' : 'elicitation';
+  const markList = (list) => {
+    if (!Array.isArray(list)) return false;
+    let changed = false;
+    for (const it of list) {
+      if (it && it.type === kind && it.requestId === reqId && !it.resolved) {
+        it.resolved = 'Answered';
+        changed = true;
+      }
+    }
+    return changed;
+  };
+  if (sid) {
+    if (kind === 'elicitation' && typeof removePendingElicitation === 'function') {
+      removePendingElicitation(sid, (e) => e.requestId === reqId);
+    } else if (kind === 'permission' && state.pendingPermissions) {
+      const next = (state.pendingPermissions.get(sid) || []).filter((p) => p.requestId !== reqId);
+      if (next.length) state.pendingPermissions.set(sid, next);
+      else state.pendingPermissions.delete(sid);
+    }
+    if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid);
+  }
+  const changed = markList(state.items) || (state.isReplaying && markList(state.replayBuffer));
+  if (sid && sid !== state.sessionId) {
+    const bg = state.sessionCache.get(sid);
+    if (bg) markList(bg.items);
+  }
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+  if (typeof syncTabStatus === 'function') syncTabStatus();
+  if (changed) scheduleRenderTimeline();
+}
+
+function matchElicitationOptionValue(field, rawAnswer) {
+  const ans = String(rawAnswer || '').trim();
+  const opts = (field && Array.isArray(field.options)) ? field.options : [];
+  if (!ans || !opts.length) return null;
+  const low = ans.toLowerCase();
+  const exactVal = opts.find((o) => String(o.value || '').toLowerCase() === low);
+  if (exactVal) return exactVal.rawValue !== undefined ? exactVal.rawValue : exactVal.value;
+  if (/^\d+$/.test(ans)) {
+    const idx = Number.parseInt(ans, 10) - 1;
+    if (idx >= 0 && idx < opts.length) return opts[idx].rawValue !== undefined ? opts[idx].rawValue : opts[idx].value;
+  }
+  if (low === 'recommended' || low === 'all recommended') {
+    const rec = opts.find((o) => String(o.label || '').toLowerCase().includes('(recommended)'));
+    if (rec) return rec.rawValue !== undefined ? rec.rawValue : rec.value;
+  }
+  const exactLbl = opts.find((o) => String(o.label || '').trim().toLowerCase() === low);
+  if (exactLbl) return exactLbl.rawValue !== undefined ? exactLbl.rawValue : exactLbl.value;
+  const prefixMatches = opts.filter((o) => String(o.label || '').trim().toLowerCase().startsWith(low));
+  if (prefixMatches.length === 1) {
+    return prefixMatches[0].rawValue !== undefined ? prefixMatches[0].rawValue : prefixMatches[0].value;
+  }
+  return null;
+}
+
+function assignComposerFieldAnswer(content, field, otherField, rawAnswer) {
+  const ans = String(rawAnswer || '').trim();
+  if (!ans || !field) return false;
+  if (field.fieldType === 'enum') {
+    const matched = matchElicitationOptionValue(field, ans);
+    if (matched !== null) { content[field.name] = matched; return true; }
+    if (otherField) { content[otherField.name] = ans; return true; }
+    return false;
+  }
+  if (field.fieldType === 'multi_enum') {
+    const parts = ans.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+    const matched = parts.map((p) => matchElicitationOptionValue(field, p)).filter((v) => v !== null);
+    if (matched.length && matched.length === parts.length) { content[field.name] = matched; return true; }
+    if (otherField) { content[otherField.name] = ans; return true; }
+    return false;
+  }
+  if (field.fieldType === 'boolean') {
+    const low = ans.toLowerCase();
+    if (['true', 'yes', 'y', '1', 'on'].includes(low)) { content[field.name] = true; return true; }
+    if (['false', 'no', 'n', '0', 'off'].includes(low)) { content[field.name] = false; return true; }
+    return false;
+  }
+  if (field.fieldType === 'integer') {
+    if (!/^[+-]?\d+$/.test(ans)) return false;
+    const n = Number.parseInt(ans, 10);
+    if (!Number.isSafeInteger(n)) return false;
+    content[field.name] = n;
+    return true;
+  }
+  if (field.fieldType === 'number') {
+    const n = Number(ans);
+    if (!Number.isFinite(n)) return false;
+    content[field.name] = n;
+    return true;
+  }
+  content[field.name] = ans;
+  return true;
+}
+
+function buildComposerElicitationContent(item, rawText) {
+  const ans = String(rawText || '').trim();
+  if (!item || item.mode !== 'form' || !ans) return null;
+  const fields = Array.isArray(item.fields) ? item.fields : [];
+  if (!fields.length) return null;
+  const byName = new Map(fields.map((f) => [f.name, f]));
+  const otherMap = new Map();
+  const companionNames = new Set();
+  for (const f of fields) {
+    if (f.name.endsWith('_other')) {
+      const base = f.name.slice(0, -6);
+      if (byName.has(base)) {
+        otherMap.set(base, f);
+        companionNames.add(f.name);
+      }
+    }
+  }
+  const primaryFields = fields.filter((f) => !companionNames.has(f.name));
+  const content = Object.create(null);
+
+  if (primaryFields.length === 1) {
+    assignComposerFieldAnswer(content, primaryFields[0], otherMap.get(primaryFields[0].name), ans);
+  } else if (primaryFields.length > 1) {
+    const lines = ans.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const hasNumbered = lines.length >= 2 && lines.every((l) => /^\d+[\.\)\:]\s*/.test(l));
+    if (hasNumbered || lines.length === primaryFields.length) {
+      lines.forEach((line, idx) => {
+        const m = line.match(/^(\d+)[\.\)\:]\s*(.*)$/);
+        const targetIdx = m ? (Number.parseInt(m[1], 10) - 1) : idx;
+        const clean = m ? m[2].trim() : line;
+        if (targetIdx >= 0 && targetIdx < primaryFields.length) {
+          const pf = primaryFields[targetIdx];
+          assignComposerFieldAnswer(content, pf, otherMap.get(pf.name), clean);
+        }
+      });
+    } else if (/\b(all\s+)?recommended\b/i.test(ans)) {
+      for (const pf of primaryFields) {
+        const rec = matchElicitationOptionValue(pf, 'recommended');
+        if (rec !== null) content[pf.name] = rec;
+      }
+    } else if (primaryFields.every((f) => !f.required) && otherMap.has(primaryFields[0].name)) {
+      content[otherMap.get(primaryFields[0].name).name] = ans;
+    }
+  }
+
+  if (!Object.keys(content).length) return null;
+  for (const f of fields) {
+    if (f.required && !(f.name in content)) return null;
+  }
+  return content;
+}
+
+function trySubmitPendingElicitationFromComposer(text, images, files) {
+  const item = getActivePendingElicitation();
+  if (!item) return null;
+  if (!images.length && !files.length && text) {
+    const content = buildComposerElicitationContent(item, text);
+    if (content && typeof respondElicitation === 'function') {
+      respondElicitation(item, 'accept', content);
+      return 'submitted';
+    }
+  }
+  const tl = $('rs-timeline');
+  if (tl) tl.scrollTop = tl.scrollHeight;
+  if (typeof showTransientNotice === 'function') {
+    showTransientNotice('Agent is waiting for the input card above — submit or decline it first.');
+  }
+  return 'blocked';
+}

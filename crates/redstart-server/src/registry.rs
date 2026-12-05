@@ -122,7 +122,7 @@ pub struct AgentRegistry {
     specs: Arc<Mutex<Vec<AgentSpec>>>,
     handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
     last_discover: Arc<Mutex<Option<Instant>>>,
-    indexer_tx: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::indexer::IndexEvent>>>>,
+    indexer_tx: Arc<Mutex<Option<crate::indexer::IndexerHandle>>>,
 }
 
 impl AgentRegistry {
@@ -189,10 +189,7 @@ impl AgentRegistry {
     }
 
     /// Attaches the sequential SQLite indexer to all current and future spawned agent handles.
-    pub fn attach_indexer(
-        &self,
-        tx: &tokio::sync::mpsc::UnboundedSender<crate::indexer::IndexEvent>,
-    ) {
+    pub fn attach_indexer(&self, tx: &crate::indexer::IndexerHandle) {
         *self
             .indexer_tx
             .lock()
@@ -367,6 +364,16 @@ impl AgentRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .any(|handle| handle.has_active_turn(session_id))
+    }
+
+    /// Returns whether any spawned agent process currently has an active `session/load` on `session_id`.
+    #[must_use]
+    pub fn has_active_load(&self, session_id: &str) -> bool {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|handle| handle.has_active_load(session_id))
     }
 
     /// Shuts down all spawned agent processes.

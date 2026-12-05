@@ -20,6 +20,18 @@ $('rs-composer-form').onsubmit = async (e) => {
     await executeLocalSlashCommand(text);
     return;
   }
+  if (typeof trySubmitPendingElicitationFromComposer === 'function') {
+    const elicitOutcome = trySubmitPendingElicitationFromComposer(text, images, files);
+    if (elicitOutcome === 'submitted') {
+      input.value = '';
+      blurOnMobile();
+      state.drafts.delete(state.sessionId);
+      if (typeof renderSlashPopup === 'function') renderSlashPopup();
+      if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+      return;
+    }
+    if (elicitOutcome === 'blocked') return;
+  }
   const activeTurn = state.sessionId && (state.isGenerating || state.activeTurns.has(state.sessionId));
   if (activeTurn && prefs.busySendMode !== 'interrupt') {
     enqueuePrompt(state.sessionId, { text, images, files });

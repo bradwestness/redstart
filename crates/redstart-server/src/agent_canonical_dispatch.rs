@@ -108,7 +108,10 @@ pub(crate) fn handle_session_update(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    if kind == "_redstart_auth_required" || kind == "_redstart_queue_update" {
+    if kind == "_redstart_auth_required"
+        || kind == "_redstart_queue_update"
+        || kind == "_redstart_interactive_resolved"
+    {
         return CanonicalStdoutAction::Drop;
     }
     match kind.as_str() {

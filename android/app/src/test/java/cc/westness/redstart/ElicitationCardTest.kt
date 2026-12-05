@@ -231,4 +231,68 @@ class ElicitationCardTest {
         assertEquals("completed", sa.status)
         assertEquals(3, sa.toolCount)
     }
+
+    @Test
+    fun composerReplyAnswersSingleAndMultiQuestionElicitations() {
+        val multi = TimelineItem.Elicitation(
+            id = "el-1",
+            requestIdJson = "\"1\"",
+            mode = "form",
+            message = "The agent has a question.",
+            elicitationId = null,
+            url = null,
+            fields = listOf(
+                ElicitationFieldInfo(
+                    name = "q1", title = "Target?", description = null, fieldType = "enum", required = false,
+                    options = listOf(
+                        ElicitationOptionInfo("1", "(Recommended) Alpha", null),
+                        ElicitationOptionInfo("2", "Internal", null),
+                    ),
+                    defaultValue = null,
+                ),
+                ElicitationFieldInfo("q1_other", "Other", null, "string", false, emptyList(), null),
+                ElicitationFieldInfo(
+                    name = "q2", title = "Trigger?", description = null, fieldType = "enum", required = false,
+                    options = listOf(
+                        ElicitationOptionInfo("1", "(Recommended) Both", null),
+                        ElicitationOptionInfo("2", "Tags only", null),
+                    ),
+                    defaultValue = null,
+                ),
+                ElicitationFieldInfo("q2_other", "Other", null, "string", false, emptyList(), null),
+            ),
+        )
+        val numbered = JSONObject(
+            ElicitationReplyHelper.buildComposerElicitationContentJson(
+                multi,
+                "1. (Recommended) Alpha\n2. Tags only",
+            )!!,
+        )
+        assertEquals("1", numbered.getString("q1"))
+        assertEquals("2", numbered.getString("q2"))
+
+        val recommended = JSONObject(
+            ElicitationReplyHelper.buildComposerElicitationContentJson(multi, "All recommended")!!,
+        )
+        assertEquals("1", recommended.getString("q1"))
+        assertEquals("1", recommended.getString("q2"))
+
+        val freeform = JSONObject(
+            ElicitationReplyHelper.buildComposerElicitationContentJson(multi, "Use custom staging track")!!,
+        )
+        assertEquals("Use custom staging track", freeform.getString("q1_other"))
+
+        val snap = SessionHostApi.parseSnapshotJson(
+            JSONObject(
+                """{"session_id":"s-el","items":[],"plan":[],"config_options":[],"pending_elicitations":[{"jsonrpc":"2.0","id":"1","method":"elicitation/create","params":{"sessionId":"s-el","mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"q1":{"type":"string","oneOf":[{"const":"1","title":"A"}]}}}}}]}""",
+            ),
+            "s-el",
+        )
+        assertEquals(1, snap.items.size)
+        assertTrue(snap.items[0] is TimelineItem.Elicitation)
+        assertEquals(
+            "Reply to agent's question…",
+            ElicitationReplyHelper.composerPlaceholder(RedstartUiState(isGenerating = true, items = snap.items)),
+        )
+    }
 }

@@ -18,6 +18,14 @@ function syncComposerActionButton() {
   btn.dataset.mode = mode;
   btn.classList.toggle('listening', mode === 'recording');
 
+  const awaitingElicit = typeof getActivePendingElicitation === 'function' && Boolean(getActivePendingElicitation());
+  if (promptInputEl) {
+    promptInputEl.placeholder = awaitingElicit
+      ? 'Reply to agent\'s question…'
+      : (prefs.enterToSend
+        ? 'Message, /command, or @file…'
+        : 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)');
+  }
   if (mode === 'recording') {
     if (prevMode !== 'recording') btn.innerHTML = lucideSvg('square', 19);
     btn.title = 'Listening… release or click to finish';
@@ -28,9 +36,11 @@ function syncComposerActionButton() {
     btn.setAttribute('aria-label', 'Push-to-Talk');
   } else {
     if (prevMode !== 'send') btn.innerHTML = lucideSvg('send', 20);
-    btn.title = state.isGenerating
-      ? (prefs.busySendMode === 'interrupt' ? 'Interrupt & send' : 'Queue follow-up')
-      : 'Send';
+    btn.title = awaitingElicit
+      ? 'Reply to agent\'s question'
+      : (state.isGenerating
+        ? (prefs.busySendMode === 'interrupt' ? 'Interrupt & send' : 'Queue follow-up')
+        : 'Send');
     btn.setAttribute('aria-label', btn.title);
   }
 }

@@ -333,8 +333,9 @@ pub(crate) fn extract_turn_finish_info(value: &Value) -> Option<(String, bool)> 
     let is_error = value.get("error").is_some_and(|e| !e.is_null());
     let is_ack = stop_reason
         .is_some_and(|r| r.eq_ignore_ascii_case("queued") || r.eq_ignore_ascii_case("steered"));
-    if !is_ack && (stop_reason.is_some() || is_error) {
-        Some((stop_reason.unwrap_or("error").to_owned(), is_error))
+    if !is_ack && (stop_reason.is_some() || is_error || value.get("result").is_some()) {
+        let fallback = if is_error { "error" } else { "end_turn" };
+        Some((stop_reason.unwrap_or(fallback).to_owned(), is_error))
     } else {
         None
     }

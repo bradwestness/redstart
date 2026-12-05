@@ -9,6 +9,7 @@ use tokio::time::Instant;
 const MAX_LOADING_SESSIONS: usize = 256;
 const MAX_IDS_PER_SESSION: usize = 64;
 const LOADING_SESSION_TTL: Duration = Duration::from_secs(120);
+pub(crate) const STALE_LOAD_IDLE_THRESHOLD: Duration = Duration::from_secs(5);
 
 const MAX_CLIENT_LOAD_SESSIONS: usize = 128;
 const MAX_CLIENT_LOAD_IDS: usize = 32;
@@ -127,7 +128,13 @@ pub fn validate_client_rpc_metadata(line: &str) -> Option<String> {
     None
 }
 
-type LoadingSessionMap = HashMap<String, Vec<(Value, Instant)>>;
+struct LoadEntry {
+    id: Value,
+    inserted_at: Instant,
+    last_activity: Option<Instant>,
+}
+
+type LoadingSessionMap = HashMap<String, Vec<LoadEntry>>;
 
 /// Agent-wide bounded tracker for in-flight `session/load` replays with automatic TTL expiry.
 #[derive(Clone, Default)]
@@ -144,9 +151,7 @@ impl SessionLoadTracker {
 
     fn prune_expired(loads: &mut LoadingSessionMap, now: Instant) {
         loads.retain(|_, entries| {
-            entries.retain(|(_, inserted_at)| {
-                now.saturating_duration_since(*inserted_at) < LOADING_SESSION_TTL
-            });
+            entries.retain(|e| now.saturating_duration_since(e.inserted_at) < LOADING_SESSION_TTL);
             !entries.is_empty()
         });
     }
@@ -162,24 +167,28 @@ impl SessionLoadTracker {
             && !loads.contains_key(session_id)
             && let Some(oldest) = loads
                 .iter()
-                .min_by_key(|(_, v)| v.first().map_or(now, |(_, t)| *t))
+                .min_by_key(|(_, v)| v.first().map_or(now, |e| e.inserted_at))
                 .map(|(k, _)| k.clone())
         {
             loads.remove(&oldest);
         }
         let ids = loads.entry(session_id.to_owned()).or_default();
-        if !ids.iter().any(|(existing, _)| existing == &id) {
+        if !ids.iter().any(|e| e.id == id) {
             if ids.len() >= MAX_IDS_PER_SESSION {
                 ids.remove(0);
             }
-            ids.push((id, now));
+            ids.push(LoadEntry {
+                id,
+                inserted_at: now,
+                last_activity: None,
+            });
         }
     }
 
     pub(crate) fn unregister(&self, session_id: &str, id: &Value) {
         let mut loads = self.lock_loads();
         if let Some(ids) = loads.get_mut(session_id) {
-            ids.retain(|(existing, _)| existing != id);
+            ids.retain(|e| &e.id != id);
             if ids.is_empty() {
                 loads.remove(session_id);
             }
@@ -191,7 +200,7 @@ impl SessionLoadTracker {
         let mut loads = self.lock_loads();
         Self::prune_expired(&mut loads, now);
         loads.retain(|_, ids| {
-            ids.retain(|(id, _)| id != resp_id);
+            ids.retain(|e| &e.id != resp_id);
             !ids.is_empty()
         });
     }
@@ -205,6 +214,52 @@ impl SessionLoadTracker {
         let mut loads = self.lock_loads();
         Self::prune_expired(&mut loads, now);
         loads.contains_key(session_id)
+    }
+
+    /// Stamps `last_activity` when a `session/update` replay frame arrives for an in-flight load.
+    pub(crate) fn note_replay_update(&self, session_id: &str) -> bool {
+        let now = Instant::now();
+        let mut loads = self.lock_loads();
+        Self::prune_expired(&mut loads, now);
+        if let Some(entries) = loads.get_mut(session_id) {
+            for entry in entries.iter_mut() {
+                entry.last_activity = Some(now);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns `true` when `session_id` has a freshly sent or actively streaming `session/load`
+    /// whose last replay activity (or start time) is within `idle_threshold`.
+    pub(crate) fn has_active_load(&self, session_id: &str, idle_threshold: Duration) -> bool {
+        let now = Instant::now();
+        let mut loads = self.lock_loads();
+        Self::prune_expired(&mut loads, now);
+        loads.get(session_id).is_some_and(|entries| {
+            entries.iter().any(|e| {
+                now.saturating_duration_since(e.last_activity.unwrap_or(e.inserted_at))
+                    < idle_threshold
+            })
+        })
+    }
+
+    /// Clears stale or unresponsive `session/load` entries for `session_id` while preserving
+    /// entries that are actively streaming replay frames within `idle_threshold`.
+    pub(crate) fn clear_stale_session(&self, session_id: &str, idle_threshold: Duration) {
+        let now = Instant::now();
+        let mut loads = self.lock_loads();
+        Self::prune_expired(&mut loads, now);
+        if let Some(entries) = loads.get_mut(session_id) {
+            entries.retain(|e| {
+                e.last_activity
+                    .is_some_and(|t| now.saturating_duration_since(t) < idle_threshold)
+            });
+            if entries.is_empty() {
+                loads.remove(session_id);
+            }
+        }
     }
 
     pub(crate) fn clear(&self) {
@@ -410,83 +465,5 @@ pub(crate) fn try_short_circuit_active_session_load(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::OutboundFrame;
-
-    #[test]
-    fn client_load_tracker_isolates_replays_and_prevents_id_collisions() {
-        let mut viewer = ClientLoadTracker::default();
-        let mut loader = ClientLoadTracker::default();
-        let rewritten = loader.rewrite_inbound(
-            r#"{"jsonrpc":"2.0","id":1,"method":"session/load","params":{"sessionId":"s-1"}}"#
-                .to_owned(),
-        );
-        let mapped_id = serde_json::from_str::<Value>(&rewritten).unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert!(mapped_id.starts_with("rs-cload-"));
-
-        // Unrelated client response with id: 1 must NOT clear loader's session/load state.
-        let other_resp = OutboundFrame {
-            seq: None,
-            line: r#"{"jsonrpc":"2.0","id":1,"result":{"sessions":[]}}"#.to_owned(),
-            finished_session_id: None,
-            is_loading: false,
-            loading_session_id: None,
-        };
-        assert!(loader.transform_outbound(&other_resp).is_some());
-
-        let replay_frame = OutboundFrame {
-            seq: None,
-            line: r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk"}}}"#.to_owned(),
-            finished_session_id: None,
-            is_loading: true,
-            loading_session_id: Some("s-1".to_owned()),
-        };
-        assert!(viewer.transform_outbound(&replay_frame).is_none());
-        assert!(loader.transform_outbound(&replay_frame).is_some());
-
-        let done_resp = OutboundFrame {
-            seq: None,
-            line: format!(r#"{{"jsonrpc":"2.0","id":"{mapped_id}","result":{{}}}}"#),
-            finished_session_id: None,
-            is_loading: false,
-            loading_session_id: None,
-        };
-        assert!(viewer.transform_outbound(&done_resp).is_none());
-        let restored = loader
-            .transform_outbound(&done_resp)
-            .expect("owner receives restored id");
-        assert_eq!(serde_json::from_str::<Value>(&restored).unwrap()["id"], 1);
-        assert!(loader.transform_outbound(&replay_frame).is_none());
-    }
-
-    #[test]
-    fn rejects_reserved_internal_rpc_ids_with_or_without_method() {
-        for frame in [
-            r#"{"jsonrpc":"2.0","id":"qprompt-1-0","method":"_noop"}"#,
-            r#"{"jsonrpc":"2.0","id":"qprompt-1-0"}"#,
-            r#"{"jsonrpc":"2.0","id":"qprompt-1-0","result":{}}"#,
-        ] {
-            let spoof =
-                reject_reserved_client_rpc_id(frame).expect("spoofed internal id must be rejected");
-            let parsed: Value = serde_json::from_str(&spoof).unwrap();
-            assert_eq!(parsed["id"], "qprompt-1-0");
-            assert_eq!(parsed["error"]["code"], -32600);
-        }
-
-        // Normal client requests and legitimate client responses to agent requests are allowed.
-        assert!(
-            reject_reserved_client_rpc_id(
-                r#"{"jsonrpc":"2.0","id":1,"method":"session/list","params":{}}"#
-            )
-            .is_none()
-        );
-        assert!(
-            reject_reserved_client_rpc_id(r#"{"jsonrpc":"2.0","id":"perm-1","result":{}}"#)
-                .is_none()
-        );
-    }
-}
+#[path = "agent_load_tracker_tests.rs"]
+mod tests;

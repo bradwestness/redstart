@@ -75,6 +75,8 @@ pub(crate) struct RouterState {
     pub(crate) app: AppState,
     pub(crate) phone_action_tx: broadcast::Sender<String>,
     pub(crate) db: Arc<OnceCell<ServerDb>>,
+    pub(crate) indexer: crate::indexer::IndexerHandle,
+    pub(crate) session_loads: crate::session_replay::SessionLoadCoordinator,
     pub(crate) scheduler: SchedulerHandle,
     pub(crate) prompt_queue: PromptQueueHandle,
 }
@@ -143,6 +145,8 @@ fn init_router_state(state: AppState, db_override: Option<ServerDb>) -> RouterSt
         app: state,
         phone_action_tx,
         db,
+        indexer: indexer_tx,
+        session_loads: crate::session_replay::SessionLoadCoordinator::default(),
         scheduler,
         prompt_queue,
     }
@@ -1407,10 +1411,19 @@ async fn handle_socket(
                                 continue;
                             }
                         };
+                        let resolved_interactive =
+                            agent.interactive().resolve_by_client_response(&line);
                         let line = client_loads.rewrite_inbound(line);
                         if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
                             break;
+                        }
+                        if let Some(resolved) = resolved_interactive {
+                            agent.broadcast_synthetic_frame(
+                                crate::agent_interactive::build_interactive_resolved_frame(
+                                    &resolved,
+                                ),
+                            );
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {

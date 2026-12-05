@@ -4,19 +4,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
-use crate::agent_load_tracker::{SessionLoadTracker, try_short_circuit_active_session_load};
+use crate::agent_load_tracker::{STALE_LOAD_IDLE_THRESHOLD, SessionLoadTracker};
 use crate::agent_rpc_waiter::{
     compute_update_activity_label, extract_param_session_id, extract_turn_finish_info,
 };
 use crate::indexer::IndexEvent;
+use crate::indexer_queue::{IndexerSlot, emit_index};
 
 const MAX_TRACKED_SESSIONS: usize = 512;
 const MAX_IDS_PER_SESSION: usize = 64;
-
-pub(crate) type IndexerSlot = Arc<Mutex<Option<mpsc::UnboundedSender<IndexEvent>>>>;
 
 /// Snapshot of an in-flight ACP prompt turn tracked on the server so reconnecting Web/Mobile
 /// clients immediately recover live working/thinking status after refresh or backgrounding.
@@ -36,6 +35,12 @@ struct ActiveTurnEntry {
     started_at: u64,
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 impl ActiveTurnEntry {
     fn new(label: &str, steer_pending: u32) -> Self {
         Self {
@@ -43,7 +48,16 @@ impl ActiveTurnEntry {
             steer_pending,
             suppressed_finish: None,
             label: label.to_owned(),
-            started_at: ActiveTurnTracker::now_secs(),
+            started_at: now_secs(),
+        }
+    }
+
+    fn push_id(&mut self, id: Value) {
+        if !self.prompt_ids.contains(&id) {
+            if self.prompt_ids.len() >= MAX_IDS_PER_SESSION {
+                self.prompt_ids.remove(0);
+            }
+            self.prompt_ids.push(id);
         }
     }
 }
@@ -52,6 +66,33 @@ impl ActiveTurnEntry {
 struct ActiveTurnState {
     entries: HashMap<String, ActiveTurnEntry>,
     reset_gen: u64,
+}
+
+impl ActiveTurnState {
+    fn prune_if_full(&mut self, keep_sid: &str) {
+        if self.entries.len() < MAX_TRACKED_SESSIONS || self.entries.contains_key(keep_sid) {
+            return;
+        }
+        if let Some(oldest) = self
+            .entries
+            .iter()
+            .filter(|(sid, e)| sid.as_str() != keep_sid && e.steer_pending == 0)
+            .min_by_key(|(_, e)| e.started_at)
+            .map(|(sid, _)| sid.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn upsert_entry(&mut self, sid: &str, label: &str) -> &mut ActiveTurnEntry {
+        self.prune_if_full(sid);
+        let entry = self
+            .entries
+            .entry(sid.to_owned())
+            .or_insert_with(|| ActiveTurnEntry::new(label, 0));
+        label.clone_into(&mut entry.label);
+        entry
+    }
 }
 
 /// Tracks active turns, `session/load` replays, and in-progress steer/retry lifecycles for an ACP
@@ -75,19 +116,17 @@ pub struct SteerTransitionGuard {
 
 impl SteerTransitionGuard {
     pub(crate) fn clear_suppressed_finish(&self) {
-        if self.active {
-            self.tracker
-                .set_suppressed_finish(&self.session_id, self.reset_gen, None);
-        }
+        self.set_finish_inner(None);
     }
 
     pub(crate) fn set_suppressed_finish(&self, reason: &str, is_error: bool) {
+        self.set_finish_inner(Some((reason.to_owned(), is_error)));
+    }
+
+    fn set_finish_inner(&self, finish: Option<(String, bool)>) {
         if self.active {
-            self.tracker.set_suppressed_finish(
-                &self.session_id,
-                self.reset_gen,
-                Some((reason.to_owned(), is_error)),
-            );
+            self.tracker
+                .set_suppressed_finish(&self.session_id, self.reset_gen, finish);
         }
     }
 }
@@ -102,29 +141,6 @@ impl Drop for SteerTransitionGuard {
     }
 }
 
-fn push_bounded_id(ids: &mut Vec<Value>, id: Value) {
-    if !ids.contains(&id) {
-        if ids.len() >= MAX_IDS_PER_SESSION {
-            ids.remove(0);
-        }
-        ids.push(id);
-    }
-}
-
-fn prune_active_entries(entries: &mut HashMap<String, ActiveTurnEntry>, keep_sid: &str) {
-    if entries.len() < MAX_TRACKED_SESSIONS || entries.contains_key(keep_sid) {
-        return;
-    }
-    if let Some(oldest_sid) = entries
-        .iter()
-        .filter(|(sid, e)| sid.as_str() != keep_sid && e.steer_pending == 0)
-        .min_by_key(|(_, e)| e.started_at)
-        .map(|(sid, _)| sid.clone())
-    {
-        entries.remove(&oldest_sid);
-    }
-}
-
 impl ActiveTurnTracker {
     pub(crate) fn with_indexer(indexer_tx: IndexerSlot) -> Self {
         Self {
@@ -134,24 +150,14 @@ impl ActiveTurnTracker {
     }
 
     fn emit_turn_finished(&self, session_id: String, stop_reason: String, is_error: bool) {
-        let tx_opt = self
-            .indexer_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(tx) = tx_opt {
-            let _ = tx.send(IndexEvent::TurnFinished {
+        emit_index(
+            &self.indexer_tx,
+            IndexEvent::TurnFinished {
                 session_id,
                 stop_reason,
                 is_error,
-            });
-        }
-    }
-
-    fn now_secs() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
+            },
+        );
     }
 
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, ActiveTurnState> {
@@ -169,96 +175,73 @@ impl ActiveTurnTracker {
         }
     }
 
-    pub(crate) fn begin_transition(
-        &self,
-        session_id: &str,
-        is_steer: bool,
-    ) -> SteerTransitionGuard {
+    pub(crate) fn begin_transition(&self, sid: &str, is_steer: bool) -> SteerTransitionGuard {
         let label = if is_steer {
             "Steering…"
         } else {
             "Thinking…"
         };
         let mut state = self.lock_inner();
-        prune_active_entries(&mut state.entries, session_id);
-        let entry = state
-            .entries
-            .entry(session_id.to_owned())
-            .or_insert_with(|| ActiveTurnEntry::new(label, 0));
+        let entry = state.upsert_entry(sid, label);
         entry.steer_pending = entry.steer_pending.saturating_add(1);
-        label.clone_into(&mut entry.label);
-        self.make_guard(session_id, state.reset_gen)
+        self.make_guard(sid, state.reset_gen)
     }
 
-    /// Atomically reserves `session_id` if and only if no turn or reservation is active on it.
-    pub(crate) fn try_begin_dispatch_reservation(
-        &self,
-        session_id: &str,
-    ) -> Option<SteerTransitionGuard> {
+    /// Atomically reserves `sid` if and only if no turn or reservation is active on it.
+    pub(crate) fn try_begin_dispatch_reservation(&self, sid: &str) -> Option<SteerTransitionGuard> {
         let mut state = self.lock_inner();
-        if state.entries.contains_key(session_id) {
+        if state.entries.contains_key(sid) {
             return None;
         }
-        prune_active_entries(&mut state.entries, session_id);
-        state
-            .entries
-            .insert(session_id.to_owned(), ActiveTurnEntry::new("Thinking…", 1));
-        Some(self.make_guard(session_id, state.reset_gen))
+        state.upsert_entry(sid, "Thinking…").steer_pending = 1;
+        Some(self.make_guard(sid, state.reset_gen))
     }
 
-    fn set_suppressed_finish(
-        &self,
-        session_id: &str,
-        guard_gen: u64,
-        finish: Option<(String, bool)>,
-    ) {
+    fn set_suppressed_finish(&self, sid: &str, guard_gen: u64, finish: Option<(String, bool)>) {
         let mut state = self.lock_inner();
         if state.reset_gen == guard_gen
-            && let Some(entry) = state.entries.get_mut(session_id)
+            && let Some(entry) = state.entries.get_mut(sid)
         {
             entry.suppressed_finish = finish;
         }
     }
 
-    fn end_steer_transition(&self, session_id: &str, guard_gen: u64) {
-        let suppressed = {
+    fn end_steer_transition(&self, sid: &str, guard_gen: u64) {
+        {
             let mut state = self.lock_inner();
             if state.reset_gen != guard_gen {
                 return;
             }
-            let remove = state.entries.get_mut(session_id).is_some_and(|e| {
+            let remove = state.entries.get_mut(sid).is_some_and(|e| {
                 e.steer_pending = e.steer_pending.saturating_sub(1);
                 e.prompt_ids.is_empty() && e.steer_pending == 0
             });
-            if remove {
-                state
-                    .entries
-                    .remove(session_id)
-                    .and_then(|e| e.suppressed_finish)
-            } else {
-                None
+            if remove
+                && let Some((reason, is_error)) =
+                    state.entries.remove(sid).and_then(|e| e.suppressed_finish)
+            {
+                self.emit_turn_finished(sid.to_owned(), reason, is_error);
             }
-        };
-        self.idle_notify.notify_waiters();
-        if let Some((reason, is_error)) = suppressed {
-            self.emit_turn_finished(session_id.to_owned(), reason, is_error);
         }
+        self.idle_notify.notify_waiters();
     }
 
     pub(crate) fn unregister_pending_prompt(&self, session_id: &str, id: &Value) {
-        let mut became_idle = false;
-        {
+        let became_idle = {
             let mut state = self.lock_inner();
-            if let Some(entry) = state.entries.get_mut(session_id) {
-                entry.prompt_ids.retain(|p| p != id);
-                if entry.prompt_ids.is_empty() {
-                    became_idle = true;
-                    if entry.steer_pending == 0 {
-                        state.entries.remove(session_id);
-                    }
-                }
+            let (empty, remove) = state
+                .entries
+                .get_mut(session_id)
+                .map_or((false, false), |e| {
+                    e.prompt_ids.retain(|p| p != id);
+                    let empty = e.prompt_ids.is_empty();
+                    (empty, empty && e.steer_pending == 0)
+                });
+            if remove {
+                state.entries.remove(session_id);
             }
-        }
+            empty
+        };
         if became_idle {
             self.idle_notify.notify_waiters();
         }
@@ -289,6 +272,9 @@ impl ActiveTurnTracker {
             if *gen_rx.borrow() != start_gen || *preempt_rx.borrow() != my_preempt_gen {
                 return false;
             }
+            let notified = self.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if !self.has_in_flight_prompts(session_id) {
                 return true;
             }
@@ -296,81 +282,69 @@ impl ActiveTurnTracker {
             if rem.is_zero() {
                 return false;
             }
-            let notified = self.idle_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if !self.has_in_flight_prompts(session_id) {
-                return true;
-            }
             tokio::select! {
                 () = &mut notified => {}
                 () = tokio::time::sleep(rem) => return !self.has_in_flight_prompts(session_id),
-                _ = gen_rx.changed() => {
-                    if *gen_rx.borrow() != start_gen {
-                        return false;
-                    }
-                }
-                _ = preempt_rx.changed() => {
-                    if *preempt_rx.borrow() != my_preempt_gen {
-                        return false;
-                    }
-                }
+                _ = gen_rx.changed() => if *gen_rx.borrow() != start_gen { return false; },
+                _ = preempt_rx.changed() => if *preempt_rx.borrow() != my_preempt_gen { return false; },
             }
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_stdin_line(&self, line: &str) {
-        if !line.contains("\"session/") && !line.contains("\"_session/steering\"") {
+        self.observe_stdin_and_commit(line.to_owned(), |_| {});
+    }
+
+    pub(crate) fn observe_stdin_and_commit(&self, line: String, commit: impl FnOnce(String)) {
+        if let Some(value) = (line.contains("\"session/") || line.contains("\"_session/steering\""))
+            .then(|| serde_json::from_str::<Value>(&line).ok())
+            .flatten()
+            && let (Some(method), Some(sid)) = (
+                value.get("method").and_then(Value::as_str),
+                extract_param_session_id(&value),
+            )
+        {
+            let mut state = self.lock_inner();
+            let req_id = value.get("id").filter(|v| !v.is_null()).cloned();
+            match method {
+                "session/load" => {
+                    if let Some(id) = req_id {
+                        self.loads.record_load(sid, id);
+                    }
+                }
+                "session/prompt" | "session/compact" => {
+                    self.loads
+                        .clear_stale_session(sid, STALE_LOAD_IDLE_THRESHOLD);
+                    if let Some(id) = req_id {
+                        let label = if method == "session/compact" {
+                            "Compacting context…"
+                        } else {
+                            "Thinking…"
+                        };
+                        let entry = state.upsert_entry(sid, label);
+                        entry.push_id(id);
+                        entry.suppressed_finish = None;
+                    }
+                }
+                "_session/steering" => {
+                    if let Some(e) = state.entries.get_mut(sid) {
+                        "Steering…".clone_into(&mut e.label);
+                    }
+                }
+                "session/cancel" => {
+                    if let Some(e) = state.entries.get_mut(sid)
+                        && e.label != "Steering…"
+                    {
+                        "Stopping…".clone_into(&mut e.label);
+                    }
+                }
+                _ => {}
+            }
+            commit(line);
             return;
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        let (Some(method), Some(session_id)) = (
-            value.get("method").and_then(Value::as_str),
-            extract_param_session_id(&value),
-        ) else {
-            return;
-        };
-        if method == "session/load" {
-            if let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() {
-                self.loads.record_load(session_id, id);
-            }
-            return;
-        }
-        let mut state = self.lock_inner();
-        match method {
-            "session/prompt" | "session/compact" => {
-                if let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() {
-                    let label = if method == "session/compact" {
-                        "Compacting context…"
-                    } else {
-                        "Thinking…"
-                    };
-                    prune_active_entries(&mut state.entries, session_id);
-                    let entry = state
-                        .entries
-                        .entry(session_id.to_owned())
-                        .or_insert_with(|| ActiveTurnEntry::new(label, 0));
-                    push_bounded_id(&mut entry.prompt_ids, id);
-                    entry.suppressed_finish = None;
-                    label.clone_into(&mut entry.label);
-                }
-            }
-            "_session/steering" => {
-                if let Some(entry) = state.entries.get_mut(session_id) {
-                    "Steering…".clone_into(&mut entry.label);
-                }
-            }
-            "session/cancel" => {
-                if let Some(entry) = state.entries.get_mut(session_id)
-                    && entry.label != "Steering…"
-                {
-                    "Stopping…".clone_into(&mut entry.label);
-                }
-            }
-            _ => {}
-        }
+        commit(line);
     }
 
     fn observe_stdout_notification(&self, method: &str, value: &Value) {
@@ -405,14 +379,12 @@ impl ActiveTurnTracker {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return (None, None);
         };
-        let loading_sid = (has_loading
-            && value.get("method").and_then(Value::as_str) == Some("session/update"))
-        .then(|| {
-            extract_param_session_id(&value)
-                .filter(|sid| self.loads.is_loading(sid))
-                .map(str::to_owned)
-        })
-        .flatten();
+        let method = value.get("method").and_then(Value::as_str);
+        let loading_sid = (has_loading && method == Some("session/update"))
+            .then(|| extract_param_session_id(&value))
+            .flatten()
+            .filter(|sid| self.loads.note_replay_update(sid))
+            .map(str::to_owned);
         if has_loading
             && value.get("method").is_none()
             && let Some(resp_id) = value.get("id")
@@ -422,16 +394,15 @@ impl ActiveTurnTracker {
         if !has_active {
             return (None, loading_sid);
         }
-        if let Some(method) = value.get("method").and_then(Value::as_str) {
-            self.observe_stdout_notification(method, &value);
+        if let Some(m) = method {
+            self.observe_stdout_notification(m, &value);
             return (None, loading_sid);
         }
-        let Some(resp_id) = value.get("id") else {
+        let Some(resp_id) = value.get("id").filter(|_| {
+            value.get("result").is_some() || value.get("error").is_some_and(|e| !e.is_null())
+        }) else {
             return (None, loading_sid);
         };
-        if value.get("result").is_none() && value.get("error").is_none_or(Value::is_null) {
-            return (None, loading_sid);
-        }
         let (finished_sid, notify_idle) = self.complete_prompt_response(resp_id, &value);
         if notify_idle {
             self.idle_notify.notify_waiters();
@@ -460,6 +431,11 @@ impl ActiveTurnTracker {
             }
             true
         });
+        if let Some(ref sid) = finished_sid
+            && let Some((reason, is_error)) = finish_info
+        {
+            self.emit_turn_finished(sid.clone(), reason, is_error);
+        }
         (finished_sid, notify_idle)
     }
 
@@ -479,22 +455,40 @@ impl ActiveTurnTracker {
         self.loads.is_loading(session_id)
     }
 
+    pub(crate) fn has_active_load(&self, session_id: &str) -> bool {
+        self.loads
+            .has_active_load(session_id, STALE_LOAD_IDLE_THRESHOLD)
+    }
+
     pub(crate) fn has_active_turn(&self, session_id: &str) -> bool {
         self.lock_inner().entries.contains_key(session_id)
     }
 
-    pub(crate) fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
-        try_short_circuit_active_session_load(line, |sid| self.has_active_turn(sid))
+    pub(crate) fn try_commit_load_if_idle(
+        &self,
+        session_id: &str,
+        id: Value,
+        commit: impl FnOnce(),
+    ) -> bool {
+        let state = self.lock_inner();
+        if state.entries.contains_key(session_id) {
+            return false;
+        }
+        self.loads.record_load(session_id, id);
+        commit();
+        true
     }
 
-    pub(crate) fn reset(&self) -> Vec<String> {
-        let interrupted: Vec<String> = {
+    pub(crate) fn reset(&self) {
+        {
             let mut state = self.lock_inner();
             state.reset_gen = state.reset_gen.wrapping_add(1);
-            state.entries.drain().map(|(sid, _)| sid).collect()
-        };
+            let interrupted: Vec<String> = state.entries.drain().map(|(sid, _)| sid).collect();
+            if !interrupted.is_empty() {
+                emit_index(&self.indexer_tx, IndexEvent::ChildExited(interrupted));
+            }
+        }
         self.loads.clear();
         self.idle_notify.notify_waiters();
-        interrupted
     }
 }

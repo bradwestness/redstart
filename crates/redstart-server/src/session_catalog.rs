@@ -9,7 +9,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
 use tracing::warn;
 
 use crate::agent::{ActiveTurnInfo, AgentHandle};
@@ -80,50 +79,6 @@ pub(crate) async fn ensure_agent_initialized(agent: &AgentHandle, id_prefix: &st
     }
 }
 
-/// Waits for a JSON-RPC response matching `req_id` on an `AgentHandle` broadcast stream.
-pub(crate) async fn await_rpc_response(
-    rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
-    gen_rx: &mut tokio::sync::watch::Receiver<u64>,
-    req_id: &str,
-    start_gen: u64,
-    timeout: Duration,
-) -> Option<Value> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if *gen_rx.borrow() != start_gen {
-            return None;
-        }
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if rem.is_zero() {
-            return None;
-        }
-        tokio::select! {
-            res = tokio::time::timeout(rem, rx.recv()) => match res {
-                Ok(Ok(frame)) => {
-                    if !frame.line.contains(req_id) {
-                        continue;
-                    }
-                    let Ok(val) = serde_json::from_str::<Value>(&frame.line) else {
-                        continue;
-                    };
-                    if val.get("method").is_none()
-                        && val.get("id").and_then(Value::as_str) == Some(req_id)
-                    {
-                        return Some(val);
-                    }
-                }
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
-                Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => return None,
-            },
-            changed = gen_rx.changed() => {
-                if changed.is_err() || *gen_rx.borrow() != start_gen {
-                    return None;
-                }
-            }
-        }
-    }
-}
-
 async fn fetch_agent_session_list(state: &RouterState, agent: &AgentHandle) -> Vec<Value> {
     if !ensure_agent_initialized(agent, "rs-cat").await {
         return Vec::new();
@@ -151,27 +106,17 @@ async fn fetch_agent_session_list(state: &RouterState, agent: &AgentHandle) -> V
             .unwrap_or_default();
     }
 
-    let mut rx = agent.subscribe();
-    let mut gen_rx = agent.child_generation();
-    let start_gen = *gen_rx.borrow_and_update();
-    if agent.send_line(list_req).await.is_err() {
-        return Vec::new();
-    }
-    await_rpc_response(
-        &mut rx,
-        &mut gen_rx,
-        &req_id,
-        start_gen,
-        CATALOG_RPC_TIMEOUT,
-    )
-    .await
-    .and_then(|v| {
-        v.get("result")
-            .and_then(|r| r.get("sessions"))
-            .and_then(Value::as_array)
-            .cloned()
-    })
-    .unwrap_or_default()
+    agent
+        .call_internal_rpc(&req_id, list_req, CATALOG_RPC_TIMEOUT)
+        .await
+        .ok()
+        .and_then(|v| {
+            v.get("result")
+                .and_then(|r| r.get("sessions"))
+                .and_then(Value::as_array)
+                .cloned()
+        })
+        .unwrap_or_default()
 }
 
 fn parse_epoch_secs(val: Option<&Value>) -> Option<i64> {
@@ -314,7 +259,12 @@ async fn session_catalog_handler(
         Vec::new()
     };
     let active_turns = state.app.registry.active_turns();
-    let sessions = merge_session_catalog(&raw_sessions, &meta_list, &active_turns);
+    let agent_active_turns: Vec<AgentActiveTurn> = active_turns
+        .iter()
+        .filter(|t| t.agent_id == agent_id)
+        .cloned()
+        .collect();
+    let sessions = merge_session_catalog(&raw_sessions, &meta_list, &agent_active_turns);
 
     Json(SessionCatalogResponse {
         agent_id,
@@ -357,12 +307,16 @@ async fn session_history_handler(
         .into_iter()
         .filter(|ev| ev.kind != "plan")
         .collect();
+    let requested_agent = query
+        .get("agent")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
     let active_turn = state
         .app
         .registry
         .active_turns()
         .into_iter()
-        .find(|t| t.session_id == session_id)
+        .find(|t| t.session_id == session_id && requested_agent.is_none_or(|aid| t.agent_id == aid))
         .map(|t| ActiveTurnInfo {
             session_id: t.session_id,
             label: t.label,

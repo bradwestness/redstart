@@ -293,6 +293,9 @@ async function selectSession(rawSession, persist = true) {
       || (it.type === 'auth_required' && !it.resolved)
     ))
     : [];
+  if (snapshot && typeof hydratePendingInteractiveFromSnapshot === 'function') {
+    hydratePendingInteractiveFromSnapshot(s.sessionId, snapshot);
+  }
   let merged = appendLiveDeltaItems(baseItems, cachedEphemerals.concat(liveDeltas));
   merged = attachPendingPermissions(merged, s.sessionId);
   if (typeof attachPendingElicitations === 'function') {
@@ -323,6 +326,7 @@ async function selectSession(rawSession, persist = true) {
   }
   renderPlanBar();
   renderTimeline(!cached);
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   saveSessionCache();
   refreshInspector();
 }

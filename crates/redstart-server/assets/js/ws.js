@@ -126,6 +126,7 @@ function handleWsMessage(raw) {
     if ((kind === '_redstart_compaction_update' || kind === 'session_compaction' || kind === 'compaction') && typeof handleCompactionUpdate === 'function') { handleCompactionUpdate(sid, u); return; }
     if ((kind === '_redstart_subagent_update' || kind === 'subagent_update') && typeof handleSubagentUpdate === 'function') { handleSubagentUpdate(sid, u); return; }
     if (kind === '_redstart_auth_required' && typeof handleAuthRequiredUpdate === 'function') { handleAuthRequiredUpdate(u); return; }
+    if (kind === '_redstart_interactive_resolved' && typeof handleInteractiveResolvedUpdate === 'function') { handleInteractiveResolvedUpdate(sid, u); return; }
     if (kind === 'session_info_update' && u.title) {
       if (!state.sessionId || sid === state.sessionId) {
         $('rs-session-title').textContent = u.title;

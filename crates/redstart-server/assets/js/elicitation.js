@@ -98,40 +98,48 @@ function attachPendingElicitations(items, sessionId) {
   return items;
 }
 
+function parseElicitationRequestFrame(msg, fallbackSid) {
+  if (!msg || (msg.method !== 'elicitation/create' && msg.method !== 'session/create_elicitation')) return null;
+  if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return null;
+  const p = msg.params || {};
+  const sid = p.sessionId || fallbackSid || state.sessionId;
+  const mode = String(p.mode || (p.url ? 'url' : 'form')).toLowerCase() === 'url' ? 'url' : 'form';
+  const message = (typeof p.message === 'string' && p.message.trim())
+    ? p.message.trim().slice(0, 2048) : 'Input requested';
+  const url = normalizeSafeElicitationUrl(p.url);
+  const fields = mode === 'form' ? parseElicitationSchemaFields(p.requestedSchema) : [];
+  return {
+    type: 'elicitation',
+    sessionId: sid,
+    requestId: msg.id,
+    mode,
+    message,
+    elicitationId: p.elicitationId || null,
+    url,
+    fields,
+    resolved: null,
+  };
+}
+
 function handleElicitationMessage(msg) {
   if (msg.method === 'elicitation/create' || msg.method === 'session/create_elicitation') {
-    if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return true;
-    const p = msg.params || {};
-    const sid = p.sessionId || state.sessionId;
-    const mode = String(p.mode || (p.url ? 'url' : 'form')).toLowerCase() === 'url' ? 'url' : 'form';
-    const message = (typeof p.message === 'string' && p.message.trim())
-      ? p.message.trim().slice(0, 2048) : 'Input requested';
-    const url = normalizeSafeElicitationUrl(p.url);
-    const fields = mode === 'form' ? parseElicitationSchemaFields(p.requestedSchema) : [];
-    const item = {
-      type: 'elicitation',
-      sessionId: sid,
-      requestId: msg.id,
-      mode,
-      message,
-      elicitationId: p.elicitationId || null,
-      url,
-      fields,
-      resolved: null,
-    };
+    const item = parseElicitationRequestFrame(msg, state.sessionId);
+    if (!item) return true;
+    const sid = item.sessionId;
     if (sid) {
       trackPendingElicitation(sid, item);
       setSessionActiveTurn(sid, 'Waiting for input…', state.activeAgentId);
     }
     const title = typeof getSessionDisplayTitle === 'function' ? getSessionDisplayTitle(sid) : '';
     const heading = title ? `Input needed · ${title}` : 'Redstart · Input requested';
-    notifyBrowserAttention(heading, message, sid, { kind: 'attention' });
+    notifyBrowserAttention(heading, item.message, sid, { kind: 'attention' });
     if (!sid || sid === state.sessionId) {
       const targetItems = (state.isReplaying && Array.isArray(state.replayBuffer)) ? state.replayBuffer : state.items;
       if (!targetItems.some((i) => i.type === 'elicitation' && i.requestId === item.requestId)) {
         targetItems.push(item);
       }
       if (!state.isReplaying) setLiveActivity('Waiting for input…');
+      if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
       scheduleRenderTimeline();
     } else {
       const bgCache = state.sessionCache.get(sid);
@@ -185,6 +193,7 @@ function respondElicitation(item, action, content = null) {
     if (typeof clearSessionNeedsInput === 'function') clearSessionNeedsInput(sid);
   }
   setLiveActivity(action === 'accept' ? 'Working…' : (state.isGenerating ? 'Working…' : null));
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
   if (typeof syncTabStatus === 'function') syncTabStatus();
   renderTimeline();
 }

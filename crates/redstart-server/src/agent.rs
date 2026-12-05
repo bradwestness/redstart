@@ -17,12 +17,14 @@ use crate::agent_canonical::{CanonicalSessionTracker, CanonicalStdoutAction};
 use crate::agent_dialect::{
     OutboundAction, normalize_outbound_frame, try_handle_unsupported_agent_request,
 };
+use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
 use crate::agent_state::{
     EventRingBuffer, InitAttempt, InitCache, LiveEmptySessionCache, read_bounded_line_lossy,
 };
+use crate::agent_turn_coord::ActiveTurnTracker;
 pub use crate::agent_turn_coord::{ActiveTurnInfo, SteerTransitionGuard};
-use crate::agent_turn_coord::{ActiveTurnTracker, IndexerSlot};
+use crate::indexer_queue::{IndexerSlot, emit_index};
 use crate::terminal::TerminalManager;
 
 const STDIN_QUEUE_CAPACITY: usize = 256;
@@ -50,16 +52,6 @@ pub struct OutboundFrame {
     pub loading_session_id: Option<String>,
 }
 
-fn emit_index(slot: &IndexerSlot, ev: crate::indexer::IndexEvent) {
-    if let Some(tx) = slot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-    {
-        let _ = tx.send(ev);
-    }
-}
-
 /// Handle to a supervised, persistent ACP stdio subprocess.
 #[derive(Clone)]
 pub struct AgentHandle {
@@ -73,6 +65,7 @@ pub struct AgentHandle {
     canonical: CanonicalSessionTracker,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
+    interactive: AgentInteractiveTracker,
     pending_rpcs: PendingRpcMap,
     preempt: SessionPreemptTracker,
     indexer_tx: IndexerSlot,
@@ -94,24 +87,40 @@ impl AgentHandle {
         let replay_ring = EventRingBuffer::default();
         let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
         let active_turns = ActiveTurnTracker::with_indexer(Arc::clone(&indexer_tx));
+        let interactive = AgentInteractiveTracker::default();
         let pending_rpcs = PendingRpcMap::default();
         let preempt = SessionPreemptTracker::default();
         let client_prompt_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENT_PROMPTS));
 
-        let handle = Self {
+        let sup_state = SupervisorState {
             stdin_tx: stdin_tx.clone(),
             stdout_tx: stdout_tx.clone(),
             running: Arc::clone(&running),
-            shutdown_tx,
             child_gen_tx: child_gen_tx.clone(),
             init_cache: init_cache.clone(),
             live_empty: live_empty.clone(),
             canonical: canonical.clone(),
             replay_ring: replay_ring.clone(),
             active_turns: active_turns.clone(),
+            interactive: interactive.clone(),
             pending_rpcs: pending_rpcs.clone(),
-            preempt,
             indexer_tx: Arc::clone(&indexer_tx),
+        };
+        let handle = Self {
+            stdin_tx,
+            stdout_tx,
+            running,
+            shutdown_tx,
+            child_gen_tx,
+            init_cache,
+            live_empty,
+            canonical,
+            replay_ring,
+            active_turns,
+            interactive,
+            pending_rpcs,
+            preempt,
+            indexer_tx,
             client_prompt_permits,
         };
 
@@ -119,26 +128,16 @@ impl AgentHandle {
             command,
             args,
             cwd,
-            stdin_tx,
             Arc::new(AsyncMutex::new(stdin_rx)),
-            stdout_tx,
-            running,
             shutdown_rx,
-            child_gen_tx,
-            init_cache,
-            live_empty,
-            canonical,
-            replay_ring,
-            active_turns,
-            pending_rpcs,
-            indexer_tx,
+            sup_state,
         ));
 
         handle
     }
 
     /// Attaches the server's sequential SQLite indexer to this agent handle.
-    pub fn attach_indexer(&self, tx: mpsc::UnboundedSender<crate::indexer::IndexEvent>) {
+    pub fn attach_indexer(&self, tx: crate::indexer::IndexerHandle) {
         *self
             .indexer_tx
             .lock()
@@ -341,6 +340,12 @@ impl AgentHandle {
         self.active_turns.is_loading_session(session_id)
     }
 
+    /// Returns whether `session_id` has a recently started or actively streaming `session/load`.
+    #[must_use]
+    pub fn has_active_load(&self, session_id: &str) -> bool {
+        self.active_turns.has_active_load(session_id)
+    }
+
     /// Returns the agent's canonicalized default working directory, if configured.
     #[must_use]
     pub fn default_cwd(&self) -> Option<String> {
@@ -359,13 +364,29 @@ impl AgentHandle {
         self.active_turns.has_active_turn(session_id)
     }
 
-    /// Short-circuits `session/load` requests for sessions that currently have an active
-    /// in-flight prompt turn so switching tabs/sessions never cancels running agent work.
+    /// Short-circuits `session/load` requests for sessions with an active turn or open
+    /// background tool (`run_workflow`, `invoke_subagent`, `schedule`).
     #[must_use]
     pub fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
-        self.active_turns
-            .try_handle_active_session_load(line)
-            .map(|r| self.canonical.augment_short_circuited_load_response(r))
+        crate::agent_load_tracker::try_short_circuit_active_session_load(line, |sid| {
+            self.active_turns.has_active_turn(sid) || self.interactive.has_open_background_tool(sid)
+        })
+        .map(|r| self.canonical.augment_short_circuited_load_response(r))
+    }
+
+    pub(crate) fn interactive(&self) -> &AgentInteractiveTracker {
+        &self.interactive
+    }
+
+    pub(crate) fn broadcast_synthetic_frame(&self, line: String) {
+        let seq = self.replay_ring.record_if_session_update(&line);
+        let _ = self.stdout_tx.send(OutboundFrame {
+            seq,
+            line,
+            finished_session_id: None,
+            is_loading: false,
+            loading_session_id: None,
+        });
     }
 
     /// Short-circuits `session/load` or `session/resume` for brand-new empty sessions created
@@ -422,6 +443,33 @@ impl AgentHandle {
         Ok(())
     }
 
+    /// Reserves a FIFO `stdin_tx` permit and commits `session/load` if and only if no prompt turn
+    /// is currently active on `session_id`, closing the TOCTOU window between init and stdin write.
+    pub(crate) async fn send_session_load_if_idle(
+        &self,
+        session_id: &str,
+        req_id: &str,
+        line: String,
+    ) -> Result<bool> {
+        check_single_line(&line)?;
+        let permit = self
+            .stdin_tx
+            .reserve()
+            .await
+            .map_err(|_| anyhow!("ACP agent supervisor channel closed"))?;
+        let line = self.canonical.rewrite_inbound_phase2(line);
+        Ok(self.active_turns.try_commit_load_if_idle(
+            session_id,
+            Value::String(req_id.to_owned()),
+            || {
+                self.live_empty.observe_stdin_line(&line);
+                self.canonical.observe_stdin_line(&line);
+                self.interactive.observe_stdin_line(&line);
+                permit.send(line);
+            },
+        ))
+    }
+
     /// Reserves a FIFO `stdin_tx` permit and sends `line` if and only if `expected_gen` is still
     /// the current preemption generation for `session_id`, closing the race with `session/cancel`.
     pub(crate) async fn send_prompt_if_preempt_gen(
@@ -449,15 +497,15 @@ impl AgentHandle {
     fn commit_stdin_permit(&self, permit: mpsc::Permit<'_, String>, line: String) {
         // Index original user prompts BEFORE Phase 2 rewriting so synthetic `/compact` turns and
         // `[System instruction: ...]` prefixes never pollute SQLite/FTS5 chat history.
-        emit_index(
-            &self.indexer_tx,
-            crate::indexer::IndexEvent::Inbound(line.clone()),
-        );
+        if let Some(ev) = crate::indexer::IndexEvent::from_inbound_line(&line) {
+            emit_index(&self.indexer_tx, ev);
+        }
         let line = self.canonical.rewrite_inbound_phase2(line);
-        self.active_turns.observe_stdin_line(&line);
         self.live_empty.observe_stdin_line(&line);
         self.canonical.observe_stdin_line(&line);
-        permit.send(line);
+        self.interactive.observe_stdin_line(&line);
+        self.active_turns
+            .observe_stdin_and_commit(line, |l| permit.send(l));
     }
 
     /// Subscribes to JSON-RPC frames emitted by the ACP child process's stdout.
@@ -512,24 +560,42 @@ async fn drain_stale_stdin(stdin_rx: &Arc<AsyncMutex<mpsc::Receiver<String>>>) {
     while rx.try_recv().is_ok() {}
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn supervise_agent(
-    command: String,
-    args: Vec<String>,
-    cwd: Option<PathBuf>,
+#[derive(Clone)]
+struct SupervisorState {
     stdin_tx: mpsc::Sender<String>,
-    stdin_rx: Arc<AsyncMutex<mpsc::Receiver<String>>>,
     stdout_tx: broadcast::Sender<OutboundFrame>,
     running: Arc<AtomicBool>,
-    mut shutdown_rx: watch::Receiver<bool>,
     child_gen_tx: watch::Sender<u64>,
     init_cache: InitCache,
     live_empty: LiveEmptySessionCache,
     canonical: CanonicalSessionTracker,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
+    interactive: AgentInteractiveTracker,
     pending_rpcs: PendingRpcMap,
     indexer_tx: IndexerSlot,
+}
+
+impl SupervisorState {
+    fn reset_child_state(&self) {
+        let next_gen = self.child_gen_tx.borrow().wrapping_add(1);
+        let _ = self.child_gen_tx.send(next_gen);
+        self.init_cache.reset();
+        self.live_empty.reset();
+        self.canonical.reset();
+        self.pending_rpcs.reset();
+        self.active_turns.reset();
+        self.interactive.reset();
+    }
+}
+
+async fn supervise_agent(
+    command: String,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    stdin_rx: Arc<AsyncMutex<mpsc::Receiver<String>>>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    st: SupervisorState,
 ) {
     let terminal_mgr = TerminalManager::default();
     let mut is_restart = false;
@@ -540,19 +606,7 @@ async fn supervise_agent(
 
         if is_restart {
             drain_stale_stdin(&stdin_rx).await;
-            let next_gen = child_gen_tx.borrow().wrapping_add(1);
-            let _ = child_gen_tx.send(next_gen);
-            init_cache.reset();
-            live_empty.reset();
-            canonical.reset();
-            pending_rpcs.reset();
-            let interrupted = active_turns.reset();
-            if !interrupted.is_empty() {
-                emit_index(
-                    &indexer_tx,
-                    crate::indexer::IndexEvent::ChildExited(interrupted),
-                );
-            }
+            st.reset_child_state();
         }
         is_restart = true;
 
@@ -560,19 +614,10 @@ async fn supervise_agent(
             &command,
             &args,
             cwd.as_ref(),
-            &stdin_tx,
             &stdin_rx,
-            &stdout_tx,
-            &running,
             &mut shutdown_rx,
-            &init_cache,
-            &live_empty,
-            &canonical,
-            &replay_ring,
-            &active_turns,
-            &pending_rpcs,
             &terminal_mgr,
-            &indexer_tx,
+            &st,
         )
         .await
         {
@@ -580,20 +625,8 @@ async fn supervise_agent(
             Err(err) => error!(error = %err, "ACP agent process failed"),
         }
 
-        running.store(false, Ordering::Relaxed);
-        let next_gen = child_gen_tx.borrow().wrapping_add(1);
-        let _ = child_gen_tx.send(next_gen);
-        init_cache.reset();
-        live_empty.reset();
-        canonical.reset();
-        pending_rpcs.reset();
-        let interrupted = active_turns.reset();
-        if !interrupted.is_empty() {
-            emit_index(
-                &indexer_tx,
-                crate::indexer::IndexEvent::ChildExited(interrupted),
-            );
-        }
+        st.running.store(false, Ordering::Relaxed);
+        st.reset_child_state();
         terminal_mgr.kill_all().await;
         drain_stale_stdin(&stdin_rx).await;
 
@@ -617,24 +650,15 @@ async fn supervise_agent(
     terminal_mgr.kill_all().await;
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 async fn run_once(
     command: &str,
     args: &[String],
     cwd: Option<&PathBuf>,
-    stdin_tx: &mpsc::Sender<String>,
     stdin_rx: &Arc<AsyncMutex<mpsc::Receiver<String>>>,
-    stdout_tx: &broadcast::Sender<OutboundFrame>,
-    running: &Arc<AtomicBool>,
     shutdown_rx: &mut watch::Receiver<bool>,
-    init_cache: &InitCache,
-    live_empty: &LiveEmptySessionCache,
-    canonical: &CanonicalSessionTracker,
-    replay_ring: &EventRingBuffer,
-    active_turns: &ActiveTurnTracker,
-    pending_rpcs: &PendingRpcMap,
     terminal_mgr: &TerminalManager,
-    indexer_tx: &IndexerSlot,
+    st: &SupervisorState,
 ) -> Result<()> {
     let mut cmd = Command::new(command);
     cmd.args(args)
@@ -668,7 +692,7 @@ async fn run_once(
         .take()
         .context("ACP child process stderr not piped")?;
 
-    running.store(true, Ordering::Relaxed);
+    st.running.store(true, Ordering::Relaxed);
 
     let mut stderr_task = tokio::spawn(async move {
         let mut reader = BufReader::new(child_stderr);
@@ -682,16 +706,8 @@ async fn run_once(
         }
     });
 
-    let stdout_sender = stdout_tx.clone();
-    let stdout_init_cache = init_cache.clone();
-    let stdout_live_empty = live_empty.clone();
-    let stdout_canonical = canonical.clone();
-    let stdout_replay_ring = replay_ring.clone();
-    let stdout_active_turns = active_turns.clone();
-    let stdout_pending_rpcs = pending_rpcs.clone();
+    let out_st = st.clone();
     let stdout_term_mgr = terminal_mgr.clone();
-    let stdout_stdin_tx = stdin_tx.clone();
-    let stdout_indexer_tx = Arc::clone(indexer_tx);
     let mut stdout_task = tokio::spawn(async move {
         let mut reader = BufReader::new(child_stdout);
         let mut buf = Vec::new();
@@ -703,7 +719,7 @@ async fn run_once(
             }
             if TerminalManager::is_terminal_request(&line) {
                 let mgr = stdout_term_mgr.clone();
-                let tx = stdout_stdin_tx.clone();
+                let tx = out_st.stdin_tx.clone();
                 tokio::spawn(async move {
                     if let Some(term_reply) = mgr.try_handle_agent_request(&line).await {
                         let _ = tx.send(term_reply).await;
@@ -712,7 +728,7 @@ async fn run_once(
                 continue;
             }
             if let Some(unsupported_reply) = try_handle_unsupported_agent_request(&line) {
-                let tx = stdout_stdin_tx.clone();
+                let tx = out_st.stdin_tx.clone();
                 tokio::spawn(async move {
                     let _ = tx.send(unsupported_reply).await;
                 });
@@ -721,14 +737,15 @@ async fn run_once(
             let OutboundAction::Forward(line) = normalize_outbound_frame(line) else {
                 continue;
             };
-            let is_loading_update = is_loading_session_update(&line, &stdout_active_turns);
-            let (line, sidecar_opt) = match stdout_canonical
+            let is_loading_update = is_loading_session_update(&line, &out_st.active_turns);
+            let (line, sidecar_opt) = match out_st
+                .canonical
                 .process_stdout_line(line, is_loading_update.is_some())
             {
                 CanonicalStdoutAction::Forward(norm) => (norm, None),
                 CanonicalStdoutAction::ForwardWithSidecar(norm, sidecar) => (norm, Some(sidecar)),
                 CanonicalStdoutAction::RetryStdin(retry_req) => {
-                    let tx = stdout_stdin_tx.clone();
+                    let tx = out_st.stdin_tx.clone();
                     tokio::spawn(async move {
                         let _ = tx.send(retry_req).await;
                     });
@@ -736,17 +753,21 @@ async fn run_once(
                 }
                 CanonicalStdoutAction::Drop => continue,
             };
-            stdout_init_cache.observe_stdout_line(&line);
-            stdout_live_empty.observe_stdout_line(&line);
+            out_st.init_cache.observe_stdout_line(&line);
+            out_st.live_empty.observe_stdout_line(&line);
             let (finished_session_id, loading_session_id) =
-                stdout_active_turns.observe_stdout_line(&line);
+                out_st.active_turns.observe_stdout_line(&line);
             let is_loading = is_loading_update.is_some() || loading_session_id.is_some();
+            out_st.interactive.observe_stdout_line(&line, is_loading);
+            if let Some(ref fin_sid) = finished_session_id {
+                out_st.interactive.clear_session_pending(fin_sid);
+            }
             let resolved_loading_sid = loading_session_id.or(is_loading_update);
             if let Some(sidecar) = sidecar_opt
                 && !is_loading
             {
-                let seq = stdout_replay_ring.record_if_session_update(&sidecar);
-                let _ = stdout_sender.send(OutboundFrame {
+                let seq = out_st.replay_ring.record_if_session_update(&sidecar);
+                let _ = out_st.stdout_tx.send(OutboundFrame {
                     seq,
                     line: sidecar,
                     finished_session_id: None,
@@ -754,24 +775,25 @@ async fn run_once(
                     loading_session_id: None,
                 });
             }
-            let seq = if is_loading {
-                None
-            } else {
-                stdout_replay_ring.record_if_session_update(&line)
-            };
-            // Enqueue outbound indexing BEFORE resolving internal RPC waiters so any subsequent
-            // `SteerTransitionGuard` drop emits `IndexEvent::TurnFinished` strictly after this frame.
-            emit_index(
-                &stdout_indexer_tx,
-                crate::indexer::IndexEvent::Outbound {
-                    line: line.clone(),
-                    finished_session_id: finished_session_id.clone(),
-                    is_loading,
-                },
-            );
+            // Enqueue outbound indexing BEFORE recording replay_seq and resolving internal RPC
+            // waiters so `replay_seq <= indexed` always holds. Turn completions were already
+            // enqueued atomically as compact `TurnFinished` events inside `observe_stdout_line`.
+            if crate::indexer::should_index_outbound(&line, false, is_loading) {
+                emit_index(
+                    &out_st.indexer_tx,
+                    crate::indexer::IndexEvent::Outbound {
+                        line: line.clone(),
+                        finished_session_id: None,
+                        is_loading,
+                    },
+                );
+            }
+            let seq = (!is_loading)
+                .then(|| out_st.replay_ring.record_if_session_update(&line))
+                .flatten();
             // Resolve any internal host RPC waiter directly before broadcast (immune to lag).
-            stdout_pending_rpcs.try_resolve(&line);
-            let _ = stdout_sender.send(OutboundFrame {
+            out_st.pending_rpcs.try_resolve(&line);
+            let _ = out_st.stdout_tx.send(OutboundFrame {
                 seq,
                 line,
                 finished_session_id,
@@ -907,18 +929,21 @@ mod tests {
     #[test]
     fn short_circuits_session_load_while_turn_is_active_and_allows_after_completion() {
         let tracker = ActiveTurnTracker::default();
+        let check = |req| {
+            crate::agent_load_tracker::try_short_circuit_active_session_load(req, |sid| {
+                tracker.has_active_turn(sid)
+            })
+        };
         let load_req =
             r#"{"jsonrpc":"2.0","id":7,"method":"session/load","params":{"sessionId":"s-active"}}"#;
         // Idle session: should forward normally.
-        assert!(tracker.try_handle_active_session_load(load_req).is_none());
+        assert!(check(load_req).is_none());
 
         // Start a prompt on s-active: session/load MUST be short-circuited.
         tracker.observe_stdin_line(
             r#"{"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{"sessionId":"s-active","prompt":[]}}"#,
         );
-        let resp = tracker
-            .try_handle_active_session_load(load_req)
-            .expect("active session/load should short-circuit");
+        let resp = check(load_req).expect("active session/load should short-circuit");
         let parsed: Value = serde_json::from_str(&resp).expect("valid JSON");
         assert_eq!(parsed["id"], 7);
         assert_eq!(parsed["result"]["_redstartActiveTurn"], true);
@@ -926,12 +951,12 @@ mod tests {
         // Other idle sessions still forward normally.
         let other_load =
             r#"{"jsonrpc":"2.0","id":8,"method":"session/load","params":{"sessionId":"s-other"}}"#;
-        assert!(tracker.try_handle_active_session_load(other_load).is_none());
+        assert!(check(other_load).is_none());
 
         // Once the prompt finishes, session/load forwards normally again.
         tracker
             .observe_stdout_line(r#"{"jsonrpc":"2.0","id":10,"result":{"stopReason":"end_turn"}}"#);
-        assert!(tracker.try_handle_active_session_load(load_req).is_none());
+        assert!(check(load_req).is_none());
     }
 
     #[cfg(unix)]
@@ -951,7 +976,7 @@ mod tests {
 
     #[test]
     fn guard_defers_turn_finished_across_retries_and_aborted_steers_and_ignores_stale_reset() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::indexer::IndexerHandle::test_channel();
         let tracker = ActiveTurnTracker::with_indexer(Arc::new(Mutex::new(Some(tx))));
         let guard = tracker.begin_transition("s-1", false);
         tracker.observe_stdin_line(
@@ -1000,55 +1025,11 @@ mod tests {
         ));
 
         let stale = tracker.begin_transition("s-3", true);
-        let _ = tracker.reset();
+        tracker.reset();
         let fresh = tracker.begin_transition("s-3", true);
         drop(stale);
         assert!(tracker.has_active_turn("s-3"));
         drop(fresh);
         assert!(!tracker.has_active_turn("s-3"));
-    }
-
-    #[tokio::test]
-    async fn wait_for_prompts_idle_wakes_immediately_and_reservation_is_atomic() {
-        let tracker = ActiveTurnTracker::default();
-        let res1 = tracker.try_begin_dispatch_reservation("s-1");
-        assert!(res1.is_some());
-        assert!(tracker.try_begin_dispatch_reservation("s-1").is_none());
-        drop(res1);
-        assert!(!tracker.has_active_turn("s-1"));
-
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":"p-1","method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
-        );
-        let (_gen_tx, mut gen_rx) = watch::channel(0u64);
-        let (_preempt_tx, mut preempt_rx) = watch::channel(0u64);
-        let t2 = tracker.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(15)).await;
-            t2.observe_stdout_line(
-                r#"{"jsonrpc":"2.0","id":"p-1","result":{"stopReason":"cancelled"}}"#,
-            );
-        });
-        let started = tokio::time::Instant::now();
-        assert!(
-            tracker
-                .wait_for_prompts_idle(
-                    "s-1",
-                    &mut gen_rx,
-                    0,
-                    &mut preempt_rx,
-                    0,
-                    Duration::from_secs(5)
-                )
-                .await
-        );
-        assert!(started.elapsed() < Duration::from_secs(1));
-
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":"qload-9","method":"session/load","params":{"sessionId":"s-9"}}"#,
-        );
-        assert!(tracker.is_loading_session("s-9"));
-        tracker.unregister_loading_session("s-9", &Value::String("qload-9".to_owned()));
-        assert!(!tracker.is_loading_session("s-9"));
     }
 }

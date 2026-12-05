@@ -1,30 +1,21 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use redstart_protocol::{
     parse_session_info_update, parse_session_text_delta, parse_session_thought_delta,
     parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::{Value, json};
-use tokio::sync::{Notify, OnceCell, broadcast, mpsc};
+use tokio::sync::{Notify, OnceCell, broadcast};
 
 use crate::db::ServerDb;
+pub use crate::indexer_queue::{IndexEvent, IndexerHandle};
+use crate::indexer_state::IndexerBuffer;
+pub(crate) use crate::indexer_state::should_index_outbound;
 
-/// Ordered indexing event emitted directly by `AgentHandle` independent of WebSocket clients.
-#[derive(Debug, Clone)]
-pub enum IndexEvent {
-    Inbound(String),
-    Outbound {
-        line: String,
-        finished_session_id: Option<String>,
-        is_loading: bool,
-    },
-    TurnFinished {
-        session_id: String,
-        stop_reason: String,
-        is_error: bool,
-    },
-    ChildExited(Vec<String>),
-}
+const INDEXER_BATCH_DRAIN: usize = 256;
+const INDEXER_FLUSH_DEBOUNCE: Duration = Duration::from_millis(150);
+const MIN_INBOUND_FTS_BYTES: usize = 2;
 
 /// Spawns a single sequential FIFO indexer task that persists all ACP turns, thoughts,
 /// tool calls, plans, metadata, and turn-completion notifications to SQLite.
@@ -32,7 +23,7 @@ pub enum IndexEvent {
 pub fn spawn_indexer(
     db_cell: Arc<OnceCell<ServerDb>>,
     phone_action_tx: broadcast::Sender<String>,
-) -> mpsc::UnboundedSender<IndexEvent> {
+) -> IndexerHandle {
     spawn_indexer_with_wake(db_cell, phone_action_tx, None)
 }
 
@@ -43,14 +34,64 @@ pub fn spawn_indexer_with_wake(
     db_cell: Arc<OnceCell<ServerDb>>,
     phone_action_tx: broadcast::Sender<String>,
     on_turn_finished: Option<Arc<Notify>>,
-) -> mpsc::UnboundedSender<IndexEvent> {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+) -> IndexerHandle {
+    let (handle, mut rx) = IndexerHandle::channel();
     tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            process_event(&db_cell, &phone_action_tx, on_turn_finished.as_deref(), ev).await;
+        let mut buf = IndexerBuffer::default();
+        let mut flush_deadline: Option<tokio::time::Instant> = None;
+        loop {
+            let next_ev = if let Some(deadline) = flush_deadline {
+                tokio::select! {
+                    biased;
+                    res = rx.recv() => res,
+                    () = tokio::time::sleep_until(deadline) => {
+                        if let Some(db) = get_or_init_db(&db_cell).await {
+                            buf.flush_all_deltas(db).await;
+                        }
+                        flush_deadline = None;
+                        continue;
+                    }
+                }
+            } else {
+                rx.recv().await
+            };
+            let Some(first_ev) = next_ev else {
+                break;
+            };
+            process_event(
+                &db_cell,
+                &phone_action_tx,
+                on_turn_finished.as_deref(),
+                &mut buf,
+                first_ev,
+            )
+            .await;
+            for _ in 1..INDEXER_BATCH_DRAIN {
+                let Some(ev) = rx.try_recv() else {
+                    break;
+                };
+                process_event(
+                    &db_cell,
+                    &phone_action_tx,
+                    on_turn_finished.as_deref(),
+                    &mut buf,
+                    ev,
+                )
+                .await;
+            }
+            if buf.has_dirty_deltas() {
+                if flush_deadline.is_none() {
+                    flush_deadline = Some(tokio::time::Instant::now() + INDEXER_FLUSH_DEBOUNCE);
+                }
+            } else {
+                flush_deadline = None;
+            }
+        }
+        if let Some(db) = get_or_init_db(&db_cell).await {
+            buf.flush_all_deltas(db).await;
         }
     });
-    tx
+    handle
 }
 
 async fn get_or_init_db(db_cell: &Arc<OnceCell<ServerDb>>) -> Option<&ServerDb> {
@@ -90,13 +131,37 @@ async fn process_event(
     db_cell: &Arc<OnceCell<ServerDb>>,
     phone_action_tx: &broadcast::Sender<String>,
     on_turn_finished: Option<&Notify>,
+    buf: &mut IndexerBuffer,
     ev: IndexEvent,
 ) {
     let Some(db) = get_or_init_db(db_cell).await else {
+        if let IndexEvent::Barrier(acks) = ev {
+            for ack in acks {
+                let _ = ack.send(());
+            }
+        }
         return;
     };
     match ev {
-        IndexEvent::Inbound(raw) => index_inbound_frame(db, &raw).await,
+        IndexEvent::Inbound(raw) => {
+            if let Some(compact) = IndexEvent::from_inbound_line(&raw) {
+                match compact {
+                    IndexEvent::InboundPrompt { session_id, body } => {
+                        index_inbound_prompt(db, buf, &session_id, &body).await;
+                    }
+                    IndexEvent::InboundCancel { session_id } => {
+                        index_inbound_cancel(db, buf, &session_id).await;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        IndexEvent::InboundPrompt { session_id, body } => {
+            index_inbound_prompt(db, buf, &session_id, &body).await;
+        }
+        IndexEvent::InboundCancel { session_id } => {
+            index_inbound_cancel(db, buf, &session_id).await;
+        }
         IndexEvent::Outbound {
             line,
             finished_session_id,
@@ -106,6 +171,7 @@ async fn process_event(
                 db,
                 phone_action_tx,
                 on_turn_finished,
+                buf,
                 &line,
                 finished_session_id.as_deref(),
                 is_loading,
@@ -121,6 +187,7 @@ async fn process_event(
                 db,
                 phone_action_tx,
                 on_turn_finished,
+                buf,
                 &session_id,
                 &stop_reason,
                 is_error,
@@ -129,6 +196,7 @@ async fn process_event(
         }
         IndexEvent::ChildExited(sids) => {
             for sid in sids {
+                buf.finish_session(db, &sid).await;
                 let _ = db.finalize_in_progress_tools(&sid, "cancelled").await;
                 let _ = db.finalize_plan_event(&sid, "cancelled").await;
                 broadcast_turn_finished(phone_action_tx, &sid, "cancelled");
@@ -137,102 +205,42 @@ async fn process_event(
                 wake.notify_one();
             }
         }
+        IndexEvent::Barrier(acks) => {
+            buf.flush_all_deltas(db).await;
+            for ack in acks {
+                let _ = ack.send(());
+            }
+        }
     }
 }
 
-fn extract_prompt_display_body(params: &Value) -> String {
-    let mut text_parts = Vec::new();
-    let mut resource_parts = Vec::new();
-    let mut image_count = 0usize;
-    let mut audio_count = 0usize;
-    if let Some(blocks) = params.get("prompt").and_then(Value::as_array) {
-        for block in blocks {
-            match block.get("type").and_then(Value::as_str) {
-                Some("text") => {
-                    if let Some(t) = block.get("text").and_then(Value::as_str)
-                        && !t.trim().is_empty()
-                    {
-                        text_parts.push(t.to_owned());
-                    }
-                }
-                Some("image") => image_count += 1,
-                Some("audio") => audio_count += 1,
-                Some("resource") => {
-                    if let Some(uri) = block
-                        .get("resource")
-                        .and_then(|r| r.get("uri"))
-                        .and_then(Value::as_str)
-                    {
-                        resource_parts.push(format!("[Attached {uri}]"));
-                    }
-                }
-                _ => {}
-            }
+async fn index_inbound_prompt(db: &ServerDb, buf: &mut IndexerBuffer, sid: &str, body: &str) {
+    buf.mark_inbound_user_prompt(db, sid).await;
+    let _ = db.clear_plan_event(sid).await;
+    if !body.is_empty() {
+        let _ = db.insert_session_message(sid, "user", "", body).await;
+        if body.trim().len() >= MIN_INBOUND_FTS_BYTES {
+            let _ = db.index_turn(sid, "You", body).await;
         }
-    }
-    text_parts.extend(resource_parts);
-    if !text_parts.is_empty() {
-        text_parts.join("\n")
-    } else if audio_count > 0 {
-        "[Voice clip]".to_owned()
-    } else if image_count == 1 {
-        "[Image attached]".to_owned()
-    } else if image_count > 1 {
-        format!("[{image_count} images attached]")
-    } else {
-        String::new()
     }
 }
 
-async fn index_inbound_frame(db: &ServerDb, raw: &str) {
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return;
-    };
-    let Some(method) = val.get("method").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(params) = val.get("params") else {
-        return;
-    };
-    let Some(sid) = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    else {
-        return;
-    };
-    match method {
-        "session/prompt" | "_session/steering" => {
-            if crate::agent_prompt_retry::is_internal_prompt_retry_id(val.get("id")) {
-                return;
-            }
-            let body = extract_prompt_display_body(params);
-            let _ = db.clear_plan_event(sid).await;
-            if !body.is_empty() {
-                let _ = db
-                    .append_session_message(sid, "user", "", &body, true)
-                    .await;
-                if body.trim().len() >= 4 {
-                    let _ = db.index_turn(sid, "You", &body).await;
-                }
-            }
-        }
-        "session/cancel" => {
-            let _ = db.finalize_in_progress_tools(sid, "cancelled").await;
-            let _ = db.finalize_plan_event(sid, "cancelled").await;
-        }
-        _ => {}
-    }
+async fn index_inbound_cancel(db: &ServerDb, buf: &mut IndexerBuffer, sid: &str) {
+    buf.finish_session(db, sid).await;
+    let _ = db.finalize_in_progress_tools(sid, "cancelled").await;
+    let _ = db.finalize_plan_event(sid, "cancelled").await;
 }
 
 async fn finalize_turn_finished(
     db: &ServerDb,
     phone_action_tx: &broadcast::Sender<String>,
     on_turn_finished: Option<&Notify>,
+    buf: &mut IndexerBuffer,
     sid: &str,
     reason_str: &str,
     is_error_resp: bool,
 ) {
+    buf.finish_session(db, sid).await;
     let tool_status = if reason_str.eq_ignore_ascii_case("cancelled")
         || reason_str.eq_ignore_ascii_case("canceled")
     {
@@ -254,6 +262,7 @@ async fn index_outbound_frame(
     db: &ServerDb,
     phone_action_tx: &broadcast::Sender<String>,
     on_turn_finished: Option<&Notify>,
+    buf: &mut IndexerBuffer,
     raw: &str,
     finished_sid: Option<&str>,
     is_loading: bool,
@@ -275,16 +284,18 @@ async fn index_outbound_frame(
         return;
     }
     // Only finalize tools/plans and broadcast `turn_finished` when ActiveTurnTracker confirms
-    // the session actually transitioned to idle (finished_sid.is_some()), so a cancelled Turn 1
-    // finishing mid-steer or a retrying host-managed prompt never kills live UI or tools.
-    if let Some(sid) = finished_sid
-        && (stop_reason.is_some() || is_error_resp)
-    {
-        let reason_str = stop_reason.as_deref().unwrap_or("error");
+    // the session actually transitioned to idle (finished_sid.is_some()), including responses
+    // that omit `stopReason` (such as `session/compact`).
+    if let Some(sid) = finished_sid {
+        let reason_str =
+            stop_reason
+                .as_deref()
+                .unwrap_or(if is_error_resp { "error" } else { "end_turn" });
         finalize_turn_finished(
             db,
             phone_action_tx,
             on_turn_finished,
+            buf,
             sid,
             reason_str,
             is_error_resp,
@@ -295,49 +306,45 @@ async fn index_outbound_frame(
     if is_loading {
         return;
     }
-    index_live_session_update(db, &val).await;
+    index_live_session_update(db, buf, &val).await;
 }
 
-async fn index_live_session_update(db: &ServerDb, val: &Value) {
+async fn index_live_session_update(db: &ServerDb, buf: &mut IndexerBuffer, val: &Value) {
     if let Some((sid, text)) = parse_user_text_delta(val) {
-        let _ = db.clear_plan_event(&sid).await;
-        let _ = db
-            .append_session_message(&sid, "user", "", &text, true)
-            .await;
-        if text.trim().len() >= 4 {
-            let _ = db.index_turn(&sid, "You", &text).await;
-        }
+        buf.push_user_chunk(db, &sid, &text).await;
         return;
     }
     if let Some((sid, thought)) = parse_session_thought_delta(val) {
-        if !thought.is_empty() {
-            let _ = db
-                .append_session_message(&sid, "agent", &thought, "", false)
-                .await;
-        }
+        buf.push_agent_thought(db, &sid, &thought).await;
         return;
     }
     if let Some((sid, text)) = parse_session_text_delta(val) {
-        if !text.is_empty() {
-            let _ = db
-                .append_session_message(&sid, "agent", "", &text, false)
-                .await;
-            if text.trim().len() >= 4 {
-                let _ = db.index_turn(&sid, "Agent", &text).await;
-            }
-        }
+        buf.push_agent_text(db, &sid, &text).await;
         return;
     }
     if let Some(tc) = parse_tool_call_update(val) {
+        buf.clear_user_echo_suppression(&tc.session_id);
         let update = val.get("params").and_then(|p| p.get("update"));
         let raw_obj = update
             .and_then(|u| u.get("rawInput").filter(|v| v.is_object()))
             .or_else(|| update.and_then(|u| u.get("rawOutput").filter(|v| v.is_object())));
         let raw_json = raw_obj.and_then(|v| serde_json::to_string(v).ok());
-        if let Some(obj) = raw_obj.and_then(Value::as_object)
-            && crate::plan_store::is_plan_payload(obj)
-            && let Some(ref raw_str) = raw_json
-        {
+        let is_plan = raw_obj
+            .and_then(Value::as_object)
+            .is_some_and(crate::plan_store::is_plan_payload);
+        let is_hidden_checklist = buf.is_hidden_checklist_tool(&tc.session_id, &tc.tool_call_id)
+            || (is_plan && crate::tool_classify::is_checklist_tool_title(&tc.title));
+        if is_hidden_checklist {
+            buf.mark_hidden_checklist_tool(db, &tc.session_id, &tc.tool_call_id)
+                .await;
+            buf.flush_session(db, &tc.session_id, false).await;
+            if is_plan && let Some(ref raw_str) = raw_json {
+                let _ = db.upsert_plan_event(&tc.session_id, raw_str).await;
+            }
+            return;
+        }
+        buf.flush_session(db, &tc.session_id, true).await;
+        if is_plan && let Some(ref raw_str) = raw_json {
             let _ = db.upsert_plan_event(&tc.session_id, raw_str).await;
         }
         let _ = db
@@ -360,6 +367,8 @@ async fn index_live_session_update(db: &ServerDb, val: &Value) {
         && update.get("sessionUpdate").and_then(Value::as_str) == Some("plan")
         && let Ok(raw_plan) = serde_json::to_string(update)
     {
+        buf.clear_user_echo_suppression(sid);
+        buf.flush_session(db, sid, false).await;
         let _ = db.upsert_plan_event(sid, &raw_plan).await;
     }
 }
@@ -381,20 +390,17 @@ mod tests {
         let db = ServerDb::open(&dir.join("state.db")).await.unwrap();
         let db_cell = Arc::new(OnceCell::new_with(Some(db.clone())));
         let (phone_tx, mut phone_rx) = broadcast::channel(16);
+        let mut buf = IndexerBuffer::default();
 
         process_event(
             &db_cell,
             &phone_tx,
             None,
+            &mut buf,
             IndexEvent::Inbound(
                 json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "session/prompt",
-                    "params": {
-                        "sessionId": "s-idx",
-                        "prompt": [{"type": "text", "text": "Run checks"}]
-                    }
+                    "jsonrpc": "2.0", "id": 1, "method": "session/prompt",
+                    "params": { "sessionId": "s-idx", "prompt": [{"type": "text", "text": "Run checks"}] }
                 })
                 .to_string(),
             ),
@@ -404,18 +410,13 @@ mod tests {
             &db_cell,
             &phone_tx,
             None,
+            &mut buf,
             IndexEvent::Outbound {
                 line: json!({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
+                    "jsonrpc": "2.0", "method": "session/update",
                     "params": {
                         "sessionId": "s-idx",
-                        "update": {
-                            "sessionUpdate": "tool_call",
-                            "toolCallId": "tc-1",
-                            "title": "cargo test",
-                            "status": "in_progress"
-                        }
+                        "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "cargo test", "status": "in_progress" }
                     }
                 })
                 .to_string(),
@@ -424,21 +425,17 @@ mod tests {
             },
         )
         .await;
-        // Replay frame marked is_loading=true must be skipped.
         process_event(
             &db_cell,
             &phone_tx,
             None,
+            &mut buf,
             IndexEvent::Outbound {
                 line: json!({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
+                    "jsonrpc": "2.0", "method": "session/update",
                     "params": {
                         "sessionId": "s-idx",
-                        "update": {
-                            "sessionUpdate": "agent_message_chunk",
-                            "content": {"type": "text", "text": "REPLAYED DUPLICATE"}
-                        }
+                        "update": { "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "REPLAYED DUPLICATE"} }
                     }
                 })
                 .to_string(),
@@ -447,18 +444,14 @@ mod tests {
             },
         )
         .await;
-        // Prompt error response finalizes in-progress tools as failed & broadcasts turn_finished.
         process_event(
             &db_cell,
             &phone_tx,
             None,
+            &mut buf,
             IndexEvent::Outbound {
-                line: json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "error": {"code": -32000, "message": "boom"}
-                })
-                .to_string(),
+                line: json!({ "jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "boom"} })
+                    .to_string(),
                 finished_session_id: Some("s-idx".to_owned()),
                 is_loading: false,
             },
@@ -471,8 +464,7 @@ mod tests {
         assert_eq!(events[1].status.as_deref(), Some("failed"));
 
         let notif = phone_rx.try_recv().unwrap();
-        assert!(notif.contains("\"turn_finished\""));
-        assert!(notif.contains("\"s-idx\""));
+        assert!(notif.contains("\"turn_finished\"") && notif.contains("\"s-idx\""));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

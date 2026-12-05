@@ -1178,40 +1178,27 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val mcpServers = parsedMcpServers()
                 val activeSession = if (targetSession != null) {
                     val tid = targetSession.id
-                    val canLightweightResume = isAutoReconnect &&
-                        _state.value.sessionId == tid &&
-                        _state.value.items.isNotEmpty()
-                    val resumedOk = if (canLightweightResume) {
-                        runCatching {
-                            nextClient.resumeSession(tid, effectiveCwd, extraDirs, mcpServers)
-                        }.isSuccess
-                    } else {
-                        false
+                    beginReplayBuffer(tid)
+                    _state.update {
+                        it.clearUsage().copy(
+                            sessionId = tid, isLoadingSession = true,
+                            items = if (it.sessionId == tid) it.items else emptyList(),
+                            planSteps = if (it.sessionId == tid) it.planSteps else emptyList(),
+                        )
                     }
-                    if (epoch != connectionEpoch.get()) throw CancellationException()
-                    if (!resumedOk) {
-                        beginReplayBuffer(tid)
-                        _state.update {
-                            it.clearUsage().copy(
-                                sessionId = tid,
-                                isLoadingSession = true,
-                                items = if (it.sessionId == tid) it.items else emptyList(),
-                                planSteps = emptyList(),
-                            )
-                        }
-                        val loadResult = runCatching {
-                            nextClient.loadSessionFull(tid, effectiveCwd, extraDirs, mcpServers)
-                        }
-                        if (epoch != connectionEpoch.get()) {
-                            discardReplayBuffer()
-                            throw CancellationException()
-                        }
+                    val openSnap = SessionHostApi.openSession(trimmedUrl, _state.value.token, tid, currentAgentId, effectiveCwd, mcpServers)
+                    if (epoch != connectionEpoch.get()) { discardReplayBuffer(); throw CancellationException() }
+                    if (openSnap != null && (openSnap.loadedFromAgent || openSnap.items.isNotEmpty())) {
+                        val (liveDeltas, livePlan) = finishReplayBuffer()
+                        _state.update { cur -> SessionHostApi.applySnapshotToState(cur, openSnap, liveDeltas, livePlan) }
+                        searchIndex.indexSession(tid, _state.value.items)
+                        tid
+                    } else {
+                        val loadResult = runCatching { nextClient.loadSessionFull(tid, effectiveCwd, extraDirs, mcpServers) }
+                        if (epoch != connectionEpoch.get()) { discardReplayBuffer(); throw CancellationException() }
                         val persistedHistory = WorkspaceClient.fetchSessionHistory(trimmedUrl, _state.value.token, tid)
-                        if (epoch != connectionEpoch.get()) {
-                            discardReplayBuffer()
-                            throw CancellationException()
-                        }
-                        if (loadResult.isSuccess || (persistedHistory != null && persistedHistory.items.isNotEmpty())) {
+                        if (epoch != connectionEpoch.get()) { discardReplayBuffer(); throw CancellationException() }
+                        if (loadResult.isSuccess || !persistedHistory?.items.isNullOrEmpty()) {
                             val (replayed, replayedPlan) = if (loadResult.isSuccess) finishReplayBuffer() else {
                                 discardReplayBuffer(); emptyList<TimelineItem>() to emptyList()
                             }
@@ -1242,13 +1229,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             }
                             freshId
                         }
-                    } else {
-                        WorkspaceClient.fetchSessionHistory(trimmedUrl, _state.value.token, tid)?.let { persisted ->
-                            if (epoch == connectionEpoch.get()) {
-                                _state.update { SessionHistoryReconciler.applyResumedHistory(it, persisted) }
-                            }
-                        }
-                        tid
                     }
                 } else {
                     val freshId = nextClient.newSessionWithSystemPrompt(effectiveCwd, extraDirs, mcpServers, currentSystemPromptAppend())
@@ -2165,6 +2145,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val imagesToSend = overrideImages ?: currentState.pendingImages
         val resourcesToSend = overrideResources ?: currentState.pendingResources
         if (!hasPromptContent(trimmed, imagesToSend, resourcesToSend, audioClip)) return
+        ElicitationReplyHelper.resolveComposerReply(currentState.items, trimmed, imagesToSend, resourcesToSend, audioClip)?.let { (reqId, content) ->
+            handleComposerElicitationReply(currentState.sessionId, reqId, content); return
+        }
         if (tryEnqueueActivePrompt(trimmed, imagesToSend, resourcesToSend, audioClip, interrupt)) return
 
         val activeClient = client
@@ -2866,6 +2849,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     private fun handleRawPhoneAction(rawJson: String) {
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        ElicitationReplyHelper.parseInteractiveResolved(obj)?.let { (sid, kind, reqIdJson) ->
+            mutateTimeline(eventSessionId = sid, mutator = { ElicitationReplyHelper.markInteractiveResolvedInList(it, kind, reqIdJson) })
+            return
+        }
         if (obj.optString("method") != "redstart/phone_action") return
         val params = obj.optJSONObject("params") ?: return
         when (params.optString("action")) {
@@ -3005,6 +2992,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (event.sessionId.isBlank()) return
         val replaced = promptQueueStore.replaceSession(event.sessionId, ElicitationStateReducers.mapQueuedSnapshots(event.items))
         if (matchesActiveSession(event.sessionId)) _state.update { it.copy(queuedPrompts = replaced) }
+    }
+
+    private fun handleComposerElicitationReply(sessionId: String?, reqIdJson: String, contentJson: String?) {
+        if (contentJson != null) {
+            sessionId?.let { draftsBySession.remove(it) }
+            _state.update { it.copy(composerDraft = "") }
+            respondToElicitation(reqIdJson, "accept", contentJson)
+        } else {
+            showBannerNotice("Agent is waiting for the input card above — submit or decline it first.")
+        }
     }
 
     private fun formatError(err: Throwable): String = formatRedstartError(err)

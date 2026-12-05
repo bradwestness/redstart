@@ -3,12 +3,14 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::db::truncate_utf8_bytes;
+use crate::db_events::{MAX_BODY_BYTES, MAX_THOUGHT_BYTES};
 use crate::db_types::PersistedSessionEvent;
 use crate::tool_classify::{ToolUiCard, classify_tool_card};
 
 /// Canonical reconciled timeline item returned by `POST /api/sessions/{id}/open` and
 /// `GET /api/sessions/{id}/snapshot`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotItem {
     pub id: String,
     pub kind: String,
@@ -36,15 +38,8 @@ pub(crate) fn user_item(id: String, body: String) -> SnapshotItem {
     SnapshotItem {
         id,
         kind: "user".to_owned(),
-        thought: String::new(),
         body,
-        tool_call_id: None,
-        title: None,
-        tool_kind: None,
-        status: None,
-        detail: None,
-        raw_json: None,
-        ui_card: None,
+        ..Default::default()
     }
 }
 
@@ -54,13 +49,7 @@ pub(crate) fn agent_item(id: String, thought: String, body: String) -> SnapshotI
         kind: "agent".to_owned(),
         thought,
         body,
-        tool_call_id: None,
-        title: None,
-        tool_kind: None,
-        status: None,
-        detail: None,
-        raw_json: None,
-        ui_card: None,
+        ..Default::default()
     }
 }
 
@@ -126,39 +115,178 @@ pub fn persisted_event_to_snapshot_item(ev: &PersistedSessionEvent) -> Option<Sn
     }
 }
 
-fn item_match_key(item: &SnapshotItem) -> String {
-    match item.kind.as_str() {
-        "tool" => item
+const MIN_AGENT_PREFIX_MATCH_BYTES: usize = 16;
+const ANCHOR_CONTEXT_WINDOW: usize = 16;
+const REMAINDER_LOOKAHEAD_WINDOW: usize = 16;
+
+fn strip_user_attachments(body: &str) -> &str {
+    let mut s = body.trim_end_matches(['\r', '\n']);
+    loop {
+        let (head, last) = match s.rsplit_once('\n') {
+            Some((h, l)) => (h, l),
+            None => ("", s),
+        };
+        let trimmed = last.trim();
+        if trimmed.starts_with("[Attached ") && trimmed.ends_with(']') {
+            s = head.trim_end_matches('\r');
+            if s.is_empty() {
+                return "";
+            }
+        } else {
+            break;
+        }
+    }
+    s.trim()
+}
+
+fn eq_prefix_chars(a: &str, b: &str, max_chars: usize) -> bool {
+    a.chars().take(max_chars).eq(b.chars().take(max_chars))
+}
+
+fn items_exact_or_user_match(base: &SnapshotItem, extra: &SnapshotItem) -> bool {
+    if base.kind != extra.kind {
+        return false;
+    }
+    match base.kind.as_str() {
+        "tool" => base
             .tool_call_id
             .as_deref()
             .filter(|s| !s.is_empty())
-            .map_or_else(String::new, |id| format!("tool:{id}")),
+            .is_some_and(|id| extra.tool_call_id.as_deref() == Some(id)),
         "user" => {
-            let key: String = item.body.trim().chars().take(160).collect();
-            format!("user:{key}")
+            if eq_prefix_chars(base.body.trim(), extra.body.trim(), 160) {
+                return true;
+            }
+            let bu = strip_user_attachments(&base.body);
+            let eu = strip_user_attachments(&extra.body);
+            !bu.is_empty() && !eu.is_empty() && eq_prefix_chars(bu, eu, 160)
         }
         "agent" => {
-            let b: String = item.body.trim().chars().take(160).collect();
-            let t: String = item.thought.trim().chars().take(80).collect();
-            format!("agent:{}", if b.is_empty() { t } else { b })
+            let bb = base.body.trim();
+            let eb = extra.body.trim();
+            let (bk, b_cap) = if bb.is_empty() {
+                (base.thought.trim(), 80)
+            } else {
+                (bb, 160)
+            };
+            let (ek, e_cap) = if eb.is_empty() {
+                (extra.thought.trim(), 80)
+            } else {
+                (eb, 160)
+            };
+            bk.chars().take(b_cap).eq(ek.chars().take(e_cap))
         }
-        _ => String::new(),
+        _ => false,
     }
 }
 
-fn same_or_extended_agent(base: &SnapshotItem, extra: &SnapshotItem) -> bool {
+fn text_matches_or_extends(a: &str, b: &str, has_matching_predecessor: bool) -> bool {
+    !a.is_empty()
+        && !b.is_empty()
+        && (a == b
+            || ((has_matching_predecessor || a.len().min(b.len()) >= MIN_AGENT_PREFIX_MATCH_BYTES)
+                && (b.starts_with(a) || a.starts_with(b))))
+}
+
+fn same_or_extended_agent(
+    base: &SnapshotItem,
+    extra: &SnapshotItem,
+    has_matching_predecessor: bool,
+) -> bool {
     if base.kind != "agent" || extra.kind != "agent" {
         return false;
     }
     let bb = base.body.trim();
     let eb = extra.body.trim();
-    let bt = base.thought.trim();
-    let et = extra.thought.trim();
-    (!bb.is_empty() && !eb.is_empty() && (eb.starts_with(bb) || bb.starts_with(eb)))
-        || (bb.is_empty()
-            && !bt.is_empty()
-            && !et.is_empty()
-            && (et.starts_with(bt) || bt.starts_with(et)))
+    if text_matches_or_extends(bb, eb, has_matching_predecessor) {
+        return true;
+    }
+    bb.is_empty()
+        && text_matches_or_extends(
+            base.thought.trim(),
+            extra.thought.trim(),
+            has_matching_predecessor,
+        )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct AnchorScore {
+    tool_matches: usize,
+    ctx_len: usize,
+    is_tail: bool,
+    is_exact: bool,
+    is_prefix_aligned: bool,
+    inv_tail_dist: std::cmp::Reverse<usize>,
+    extra_idx: usize,
+}
+
+fn find_best_anchor(out: &[SnapshotItem], extra: &[SnapshotItem]) -> Option<(usize, usize)> {
+    let tail_start = out.len().saturating_sub(6);
+    let mut best: Option<(AnchorScore, (usize, usize))> = None;
+
+    for b in tail_start..out.len() {
+        let is_tail = b + 1 == out.len();
+        for e in 0..extra.len() {
+            let has_prev_match =
+                b > 0 && e > 0 && items_exact_or_user_match(&out[b - 1], &extra[e - 1]);
+            let is_exact = items_exact_or_user_match(&out[b], &extra[e]);
+            if !is_exact && !same_or_extended_agent(&out[b], &extra[e], has_prev_match) {
+                continue;
+            }
+            let mut ctx_len = 0usize;
+            let mut tool_matches = usize::from(out[b].kind == "tool");
+            for k in 1..=ANCHOR_CONTEXT_WINDOW {
+                if b < k || e < k {
+                    break;
+                }
+                if items_exact_or_user_match(&out[b - k], &extra[e - k]) {
+                    ctx_len += 1;
+                    if out[b - k].kind == "tool" {
+                        tool_matches += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+            let out_from_end = out.len() - 1 - b;
+            let extra_from_end = extra.len() - 1 - e;
+            let is_prefix_aligned = b == e && items_exact_or_user_match(&out[0], &extra[0]);
+            let score = AnchorScore {
+                tool_matches,
+                ctx_len,
+                is_tail,
+                is_exact,
+                is_prefix_aligned,
+                inv_tail_dist: std::cmp::Reverse(out_from_end.abs_diff(extra_from_end)),
+                extra_idx: e,
+            };
+            if best
+                .as_ref()
+                .is_none_or(|(best_score, _)| score > *best_score)
+            {
+                best = Some((score, (b, e)));
+            }
+        }
+    }
+
+    best.map(|(_, pair)| pair)
+}
+
+fn enrich_matched_item(target: &mut SnapshotItem, persisted: &SnapshotItem) {
+    if target.kind == "agent" && persisted.kind == "agent" {
+        if persisted.body.len() > target.body.len() {
+            target.body.clone_from(&persisted.body);
+        }
+        if persisted.thought.len() > target.thought.len() {
+            target.thought.clone_from(&persisted.thought);
+        }
+    } else if target.kind == "user"
+        && persisted.kind == "user"
+        && persisted.body.len() > target.body.len()
+        && strip_user_attachments(&target.body) == strip_user_attachments(&persisted.body)
+    {
+        target.body.clone_from(&persisted.body);
+    }
 }
 
 fn merge_tail_items(base: &[SnapshotItem], extra: &[SnapshotItem]) -> Vec<SnapshotItem> {
@@ -205,49 +333,106 @@ fn merge_tail_items(base: &[SnapshotItem], extra: &[SnapshotItem]) -> Vec<Snapsh
         }
     }
 
-    let tail_start = out.len().saturating_sub(6);
-    let mut anchor: Option<(usize, usize)> = None;
-    'outer: for b in (tail_start..out.len()).rev() {
-        let bk = item_match_key(&out[b]);
-        for e in (0..extra.len()).rev() {
-            let ek = item_match_key(&extra[e]);
-            if (!bk.is_empty() && bk == ek) || same_or_extended_agent(&out[b], &extra[e]) {
-                anchor = Some((b, e));
-                break 'outer;
-            }
+    let Some((b_idx, e_idx)) = find_best_anchor(&out, extra) else {
+        return out;
+    };
+
+    enrich_matched_item(&mut out[b_idx], &extra[e_idx]);
+
+    // When anchored before the end of `out`, align any trailing same-kind slots in `out[b_idx + 1..]`
+    // against `extra[e_idx + 1..]` instead of blindly duplicating the trailing turn.
+    let mut next_extra = e_idx + 1;
+    let mut offset = 1usize;
+    while b_idx + offset < out.len() && next_extra < extra.len() {
+        let base_item = &out[b_idx + offset];
+        let extra_item = &extra[next_extra];
+        if base_item.kind != extra_item.kind {
+            break;
+        }
+        if items_exact_or_user_match(base_item, extra_item)
+            || same_or_extended_agent(base_item, extra_item, true)
+        {
+            enrich_matched_item(&mut out[b_idx + offset], extra_item);
+            next_extra += 1;
+            offset += 1;
+        } else if base_item.kind == "agent" {
+            // Replayed vs live-streamed wording for the same agent slot right after an anchor.
+            next_extra += 1;
+            offset += 1;
+        } else {
+            break;
         }
     }
 
-    let to_append: &[SnapshotItem] = if let Some((b_idx, e_idx)) = anchor {
-        if out[b_idx].kind == "agent" && extra[e_idx].kind == "agent" {
-            if extra[e_idx].body.len() > out[b_idx].body.len() {
-                out[b_idx].body.clone_from(&extra[e_idx].body);
-            }
-            if extra[e_idx].thought.len() > out[b_idx].thought.len() {
-                out[b_idx].thought.clone_from(&extra[e_idx].thought);
-            }
-        }
-        if e_idx + 1 < extra.len() {
-            &extra[e_idx + 1..]
-        } else {
-            &[]
-        }
-    } else if extra.len() > out.len() {
-        &extra[out.len()..]
-    } else {
-        &[]
-    };
+    if next_extra < extra.len() {
+        merge_unmatched_tail(
+            &mut out,
+            b_idx + offset,
+            &extra[next_extra..],
+            &mut existing_tool_ids,
+        );
+    }
+    out
+}
 
-    for item in to_append {
+fn find_rem_base_match(
+    out: &[SnapshotItem],
+    rem_base: usize,
+    item: &SnapshotItem,
+) -> Option<usize> {
+    (rem_base..out.len()).find(|&j| {
+        let same_turn = !out[rem_base..j].iter().any(|x| x.kind == "user");
+        items_exact_or_user_match(&out[j], item) || same_or_extended_agent(&out[j], item, same_turn)
+    })
+}
+
+fn find_lookahead_base_match(
+    out: &[SnapshotItem],
+    rem_base: usize,
+    lookahead: &[SnapshotItem],
+) -> Option<usize> {
+    if rem_base >= out.len() {
+        return None;
+    }
+    for future in lookahead.iter().take(REMAINDER_LOOKAHEAD_WINDOW) {
+        if let Some(k) = find_rem_base_match(out, rem_base, future) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+fn merge_unmatched_tail(
+    out: &mut Vec<SnapshotItem>,
+    mut rem_base: usize,
+    tail: &[SnapshotItem],
+    existing_tool_ids: &mut HashSet<String>,
+) {
+    for (idx, item) in tail.iter().enumerate() {
         if item.kind == "tool"
             && let Some(ref tcid) = item.tool_call_id
-            && !existing_tool_ids.insert(tcid.clone())
+            && existing_tool_ids.contains(tcid)
         {
             continue;
         }
-        out.push(item.clone());
+        if let Some(j) = find_rem_base_match(out, rem_base, item) {
+            enrich_matched_item(&mut out[j], item);
+            rem_base = j + 1;
+            continue;
+        }
+        if item.kind == "tool"
+            && let Some(ref tcid) = item.tool_call_id
+        {
+            existing_tool_ids.insert(tcid.clone());
+        }
+        if let Some(k) = find_lookahead_base_match(out, rem_base, &tail[idx + 1..]) {
+            out.insert(k, item.clone());
+            rem_base = k + 1;
+        } else {
+            out.push(item.clone());
+            rem_base = out.len();
+        }
     }
-    out
 }
 
 fn ensure_unique_ids(mut items: Vec<SnapshotItem>) -> Vec<SnapshotItem> {
@@ -262,6 +447,14 @@ fn ensure_unique_ids(mut items: Vec<SnapshotItem>) -> Vec<SnapshotItem> {
     items
 }
 
+fn push_capped(dst: &mut String, delta: &str, max_bytes: usize) {
+    if delta.is_empty() || dst.len() >= max_bytes {
+        return;
+    }
+    let remaining = max_bytes - dst.len();
+    dst.push_str(truncate_utf8_bytes(delta, remaining));
+}
+
 /// Reconciles ACP `session/load` replayed items with Redstart's persisted SQLite transcript
 /// once on the host so Web and Android render identical histories.
 #[must_use]
@@ -270,10 +463,20 @@ pub fn reconcile_timeline_items(
     persisted_events: &[PersistedSessionEvent],
     has_active_turn: bool,
 ) -> Vec<SnapshotItem> {
-    let persisted: Vec<SnapshotItem> = persisted_events
-        .iter()
-        .filter_map(persisted_event_to_snapshot_item)
-        .collect();
+    let mut persisted: Vec<SnapshotItem> = Vec::with_capacity(persisted_events.len());
+    for ev in persisted_events {
+        let Some(item) = persisted_event_to_snapshot_item(ev) else {
+            continue;
+        };
+        if item.kind == "agent"
+            && let Some(prev) = persisted.last_mut().filter(|p| p.kind == "agent")
+        {
+            push_capped(&mut prev.thought, &item.thought, MAX_THOUGHT_BYTES);
+            push_capped(&mut prev.body, &item.body, MAX_BODY_BYTES);
+            continue;
+        }
+        persisted.push(item);
+    }
 
     let mut merged = if replayed.is_empty() {
         persisted
@@ -292,74 +495,5 @@ pub fn reconcile_timeline_items(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn reconciles_replayed_and_persisted_items_and_cancels_stale_tools() {
-        let replayed = vec![
-            user_item("rep-u-1".to_owned(), "Hello".to_owned()),
-            SnapshotItem {
-                id: "t-tc1".to_owned(),
-                kind: "tool".to_owned(),
-                thought: String::new(),
-                body: String::new(),
-                tool_call_id: Some("tc1".to_owned()),
-                title: Some("run_command".to_owned()),
-                tool_kind: None,
-                status: Some("in_progress".to_owned()),
-                detail: None,
-                raw_json: None,
-                ui_card: None,
-            },
-            agent_item("rep-a-1".to_owned(), String::new(), "Partial".to_owned()),
-        ];
-
-        let persisted = vec![
-            PersistedSessionEvent {
-                item_key: "u1".to_owned(),
-                kind: "user".to_owned(),
-                tool_call_id: None,
-                title: None,
-                tool_kind: None,
-                status: None,
-                thought: String::new(),
-                body: "Hello".to_owned(),
-                raw_json: None,
-                updated_at: 1,
-            },
-            PersistedSessionEvent {
-                item_key: "tc1".to_owned(),
-                kind: "tool".to_owned(),
-                tool_call_id: Some("tc1".to_owned()),
-                title: Some("run_command".to_owned()),
-                tool_kind: None,
-                status: Some("completed".to_owned()),
-                thought: String::new(),
-                body: "ok".to_owned(),
-                raw_json: None,
-                updated_at: 2,
-            },
-            PersistedSessionEvent {
-                item_key: "a1".to_owned(),
-                kind: "agent".to_owned(),
-                tool_call_id: None,
-                title: None,
-                tool_kind: None,
-                status: None,
-                thought: String::new(),
-                body: "Partial and completed answer".to_owned(),
-                raw_json: None,
-                updated_at: 3,
-            },
-        ];
-
-        let reconciled = reconcile_timeline_items(&replayed, &persisted, false);
-        assert_eq!(reconciled.len(), 3);
-        assert_eq!(reconciled[1].status.as_deref(), Some("completed"));
-        assert_eq!(reconciled[2].body, "Partial and completed answer");
-
-        // Stale in-progress tool when no active turn is marked cancelled.
-        let stale = reconcile_timeline_items(&replayed, &[], false);
-        assert_eq!(stale[1].status.as_deref(), Some("cancelled"));
-    }
-}
+#[path = "session_reconcile_tests.rs"]
+mod tests;

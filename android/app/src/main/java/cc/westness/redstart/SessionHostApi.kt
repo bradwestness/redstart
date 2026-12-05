@@ -133,7 +133,9 @@ object SessionHostApi {
 
     fun parseSnapshotJson(obj: JSONObject, fallbackSessionId: String): SessionSnapshotUi {
         val sessionId = obj.optCleanString("session_id") ?: fallbackSessionId
-        val items = parseSnapshotItems(obj.optJSONArray("items"))
+        val baseItems = parseSnapshotItems(obj.optJSONArray("items"))
+        val pendingInteractive = parsePendingInteractiveItems(obj)
+        val items = if (pendingInteractive.isEmpty()) baseItems else appendLiveDeltas(baseItems, pendingInteractive)
         val plan = parsePlanSteps(obj.optJSONArray("plan"))
         val configOptions = parseConfigOptions(obj.optJSONArray("config_options"))
         val availableCommands = parseSlashCommands(obj.optJSONArray("available_commands"))
@@ -151,6 +153,21 @@ object SessionHostApi {
             activeTurn = activeTurn,
             usage = usage,
         )
+    }
+
+    private fun parsePendingInteractiveItems(obj: JSONObject): List<TimelineItem> = buildList {
+        val perms = obj.optJSONArray("pending_permissions")
+        if (perms != null) {
+            for (i in 0 until perms.length()) {
+                perms.optJSONObject(i)?.let(ElicitationReplyHelper::parsePendingPermissionJson)?.let(::add)
+            }
+        }
+        val elicits = obj.optJSONArray("pending_elicitations")
+        if (elicits != null) {
+            for (i in 0 until elicits.length()) {
+                elicits.optJSONObject(i)?.let(ElicitationReplyHelper::parsePendingElicitationJson)?.let(::add)
+            }
+        }
     }
 
     private fun JSONObject.firstULong(vararg keys: String): ULong? {

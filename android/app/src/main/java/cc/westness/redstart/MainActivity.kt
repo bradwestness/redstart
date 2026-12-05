@@ -1555,7 +1555,7 @@ fun RedstartApp(
                                                         is TimelineItem.Tool -> ToolCallCard(
                                                             item = item,
                                                             sessionCwd = state.cwd,
-                                                            hasSubsequentUserMessage = idx < lastUserIdx,
+                                                            hasSubsequentUserMessage = idx < lastUserIdx || ElicitationReplyHelper.hasPendingElicitation(state.items),
                                                             isAgentGenerating = state.isGenerating,
                                                             onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
                                                             loadMediaBytes = loadMedia,
@@ -2168,15 +2168,7 @@ fun RedstartApp(
                                         ),
                                         placeholder = {
                                             Text(
-                                                if (state.isGenerating) {
-                                                    if (state.busySendMode == BusySendMode.INTERRUPT) {
-                                                        "Interrupt & steer…"
-                                                    } else {
-                                                        "Queue follow-up…"
-                                                    }
-                                                } else {
-                                                    "Ask, /cmd, or @file…"
-                                                },
+                                                ElicitationReplyHelper.composerPlaceholder(state),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),

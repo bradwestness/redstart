@@ -1,0 +1,316 @@
+use std::collections::{HashMap, VecDeque};
+
+use serde_json::Value;
+
+use crate::db::{ServerDb, truncate_utf8_bytes};
+use crate::db_events::{MAX_BODY_BYTES, MAX_FTS_BODY_BYTES, MAX_THOUGHT_BYTES};
+
+const MAX_BUFFERED_SESSIONS: usize = 512;
+const MAX_HIDDEN_TOOLS_PER_SESSION: usize = 64;
+const FLUSH_THRESHOLD_BYTES: usize = 16 * 1024;
+const MIN_FTS_TEXT_BYTES: usize = 2;
+
+pub(crate) fn extract_prompt_display_body(params: &Value) -> String {
+    let mut text_parts = Vec::new();
+    let mut resource_parts = Vec::new();
+    let mut image_count = 0usize;
+    let mut audio_count = 0usize;
+    if let Some(blocks) = params.get("prompt").and_then(Value::as_array) {
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(t) = block.get("text").and_then(Value::as_str)
+                        && !t.trim().is_empty()
+                    {
+                        text_parts.push(t.to_owned());
+                    }
+                }
+                Some("image") => image_count += 1,
+                Some("audio") => audio_count += 1,
+                Some("resource") => {
+                    if let Some(uri) = block
+                        .get("resource")
+                        .and_then(|r| r.get("uri"))
+                        .and_then(Value::as_str)
+                    {
+                        resource_parts.push(format!("[Attached {uri}]"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    text_parts.extend(resource_parts);
+    if !text_parts.is_empty() {
+        text_parts.join("\n")
+    } else if audio_count > 0 {
+        "[Voice clip]".to_owned()
+    } else if image_count == 1 {
+        "[Image attached]".to_owned()
+    } else if image_count > 1 {
+        format!("[{image_count} images attached]")
+    } else {
+        String::new()
+    }
+}
+
+/// Fast pre-filter run on `stdout_task` so high-volume `is_loading` replay bursts and
+/// non-indexable RPC replies are never cloned or enqueued into the background indexer.
+#[must_use]
+pub(crate) fn should_index_outbound(line: &str, has_finished_sid: bool, is_loading: bool) -> bool {
+    has_finished_sid
+        || (line.contains("\"session/update\"")
+            && (!is_loading || line.contains("\"session_info_update\"")))
+}
+
+#[derive(Default)]
+struct SessionBuffer {
+    pending_agent_thought: String,
+    pending_agent_body: String,
+    pending_fts_agent_body: String,
+    pending_user_body: String,
+    pending_fts_user_body: String,
+    hidden_tool_ids: VecDeque<String>,
+    user_row_started: bool,
+    suppress_user_echo: bool,
+    last_touch: u64,
+}
+
+impl SessionBuffer {
+    fn has_dirty_deltas(&self) -> bool {
+        !self.pending_agent_thought.is_empty()
+            || !self.pending_agent_body.is_empty()
+            || !self.pending_user_body.is_empty()
+    }
+
+    fn is_idle(&self) -> bool {
+        !self.has_dirty_deltas()
+            && self.pending_fts_agent_body.is_empty()
+            && self.pending_fts_user_body.is_empty()
+            && self.hidden_tool_ids.is_empty()
+            && !self.user_row_started
+            && !self.suppress_user_echo
+    }
+}
+
+fn push_capped(dst: &mut String, delta: &str, max_bytes: usize) {
+    if delta.is_empty() || dst.len() >= max_bytes {
+        return;
+    }
+    let remaining = max_bytes - dst.len();
+    dst.push_str(truncate_utf8_bytes(delta, remaining));
+}
+
+/// Coalesces high-frequency streaming deltas in memory per session so SQLite writes happen on
+/// debounce ticks or structural boundaries rather than per token, and indexes each completed
+/// message once into `session_turns_fts`.
+#[derive(Default)]
+pub(crate) struct IndexerBuffer {
+    sessions: HashMap<String, SessionBuffer>,
+    touch_seq: u64,
+}
+
+impl IndexerBuffer {
+    pub(crate) fn has_dirty_deltas(&self) -> bool {
+        self.sessions.values().any(SessionBuffer::has_dirty_deltas)
+    }
+
+    async fn touch_or_evict(&mut self, db: &ServerDb, sid: &str) -> &mut SessionBuffer {
+        self.touch_seq = self.touch_seq.wrapping_add(1);
+        let seq = self.touch_seq;
+        if !self.sessions.contains_key(sid)
+            && self.sessions.len() >= MAX_BUFFERED_SESSIONS
+            && let Some(oldest_sid) = self
+                .sessions
+                .iter()
+                .min_by_key(|(_, b)| b.last_touch)
+                .map(|(k, _)| k.clone())
+        {
+            self.flush_session(db, &oldest_sid, true).await;
+            self.sessions.remove(&oldest_sid);
+        }
+        let entry = self.sessions.entry(sid.to_owned()).or_default();
+        entry.last_touch = seq;
+        entry
+    }
+
+    pub(crate) async fn mark_inbound_user_prompt(&mut self, db: &ServerDb, sid: &str) {
+        self.flush_session(db, sid, true).await;
+        let entry = self.touch_or_evict(db, sid).await;
+        entry.hidden_tool_ids.clear();
+        entry.suppress_user_echo = true;
+    }
+
+    pub(crate) fn is_hidden_checklist_tool(&self, sid: &str, tool_call_id: &str) -> bool {
+        !tool_call_id.is_empty()
+            && self
+                .sessions
+                .get(sid)
+                .is_some_and(|e| e.hidden_tool_ids.iter().any(|id| id == tool_call_id))
+    }
+
+    pub(crate) async fn mark_hidden_checklist_tool(
+        &mut self,
+        db: &ServerDb,
+        sid: &str,
+        tool_call_id: &str,
+    ) {
+        if tool_call_id.is_empty() {
+            return;
+        }
+        let entry = self.touch_or_evict(db, sid).await;
+        if !entry.hidden_tool_ids.iter().any(|id| id == tool_call_id) {
+            if entry.hidden_tool_ids.len() >= MAX_HIDDEN_TOOLS_PER_SESSION {
+                entry.hidden_tool_ids.pop_front();
+            }
+            entry.hidden_tool_ids.push_back(tool_call_id.to_owned());
+        }
+    }
+
+    pub(crate) fn clear_user_echo_suppression(&mut self, sid: &str) {
+        if let Some(entry) = self.sessions.get_mut(sid) {
+            entry.suppress_user_echo = false;
+        }
+    }
+
+    pub(crate) async fn push_user_chunk(&mut self, db: &ServerDb, sid: &str, text: &str) {
+        if text.is_empty()
+            || self
+                .sessions
+                .get(sid)
+                .is_some_and(|entry| entry.suppress_user_echo)
+        {
+            return;
+        }
+        self.flush_agent_segment(db, sid, true).await;
+        let should_clear_plan = self
+            .sessions
+            .get(sid)
+            .is_none_or(|entry| !entry.user_row_started && entry.pending_user_body.is_empty());
+        if should_clear_plan {
+            let _ = db.clear_plan_event(sid).await;
+        }
+        let need_flush = {
+            let entry = self.touch_or_evict(db, sid).await;
+            push_capped(&mut entry.pending_user_body, text, MAX_BODY_BYTES);
+            push_capped(&mut entry.pending_fts_user_body, text, MAX_FTS_BODY_BYTES);
+            entry.pending_user_body.len() >= FLUSH_THRESHOLD_BYTES
+        };
+        if need_flush {
+            self.flush_user_segment(db, sid, false).await;
+        }
+    }
+
+    pub(crate) async fn push_agent_thought(&mut self, db: &ServerDb, sid: &str, thought: &str) {
+        if thought.is_empty() {
+            return;
+        }
+        self.clear_user_echo_suppression(sid);
+        self.flush_user_segment(db, sid, true).await;
+        let need_flush = {
+            let entry = self.touch_or_evict(db, sid).await;
+            push_capped(&mut entry.pending_agent_thought, thought, MAX_THOUGHT_BYTES);
+            entry.pending_agent_thought.len() + entry.pending_agent_body.len()
+                >= FLUSH_THRESHOLD_BYTES
+        };
+        if need_flush {
+            self.flush_agent_segment(db, sid, false).await;
+        }
+    }
+
+    pub(crate) async fn push_agent_text(&mut self, db: &ServerDb, sid: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.clear_user_echo_suppression(sid);
+        self.flush_user_segment(db, sid, true).await;
+        let need_flush = {
+            let entry = self.touch_or_evict(db, sid).await;
+            push_capped(&mut entry.pending_agent_body, text, MAX_BODY_BYTES);
+            push_capped(&mut entry.pending_fts_agent_body, text, MAX_FTS_BODY_BYTES);
+            entry.pending_agent_thought.len() + entry.pending_agent_body.len()
+                >= FLUSH_THRESHOLD_BYTES
+        };
+        if need_flush {
+            self.flush_agent_segment(db, sid, false).await;
+        }
+    }
+
+    async fn flush_user_segment(&mut self, db: &ServerDb, sid: &str, commit_fts: bool) {
+        let Some(entry) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let body_delta = std::mem::take(&mut entry.pending_user_body);
+        let started = entry.user_row_started;
+        let fts_body = if commit_fts {
+            entry.user_row_started = false;
+            std::mem::take(&mut entry.pending_fts_user_body)
+        } else {
+            if !body_delta.is_empty() {
+                entry.user_row_started = true;
+            }
+            String::new()
+        };
+        if !body_delta.is_empty() {
+            if started {
+                let _ = db
+                    .append_session_message(sid, "user", "", &body_delta, false)
+                    .await;
+            } else {
+                let _ = db
+                    .insert_session_message(sid, "user", "", &body_delta)
+                    .await;
+            }
+        }
+        if commit_fts && fts_body.trim().len() >= MIN_FTS_TEXT_BYTES {
+            let _ = db.index_turn(sid, "You", &fts_body).await;
+        }
+    }
+
+    async fn flush_agent_segment(&mut self, db: &ServerDb, sid: &str, commit_fts: bool) {
+        let Some(entry) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let thought_delta = std::mem::take(&mut entry.pending_agent_thought);
+        let body_delta = std::mem::take(&mut entry.pending_agent_body);
+        let fts_body = if commit_fts {
+            std::mem::take(&mut entry.pending_fts_agent_body)
+        } else {
+            String::new()
+        };
+        if !thought_delta.is_empty() || !body_delta.is_empty() {
+            let _ = db
+                .append_session_message(sid, "agent", &thought_delta, &body_delta, false)
+                .await;
+        }
+        if commit_fts && fts_body.trim().len() >= MIN_FTS_TEXT_BYTES {
+            let _ = db.index_turn(sid, "Agent", &fts_body).await;
+        }
+    }
+
+    pub(crate) async fn flush_session(&mut self, db: &ServerDb, sid: &str, commit_fts: bool) {
+        self.flush_user_segment(db, sid, commit_fts).await;
+        self.flush_agent_segment(db, sid, commit_fts).await;
+        if commit_fts && self.sessions.get(sid).is_some_and(SessionBuffer::is_idle) {
+            self.sessions.remove(sid);
+        }
+    }
+
+    pub(crate) async fn flush_all_deltas(&mut self, db: &ServerDb) {
+        let dirty_sids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(_, b)| b.has_dirty_deltas())
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in dirty_sids {
+            self.flush_session(db, &sid, false).await;
+        }
+    }
+
+    pub(crate) async fn finish_session(&mut self, db: &ServerDb, sid: &str) {
+        self.clear_user_echo_suppression(sid);
+        self.flush_session(db, sid, true).await;
+        self.sessions.remove(sid);
+    }
+}

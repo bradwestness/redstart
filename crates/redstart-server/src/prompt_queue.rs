@@ -126,18 +126,18 @@ impl PromptQueueHandle {
                 let Ok(drain_permit) = Arc::clone(&self.drain_permits).try_acquire_owned() else {
                     break;
                 };
-                if self.registry.has_active_turn(&sid) {
+                if self.registry.has_active_turn(&sid) || self.registry.has_active_load(&sid) {
                     continue;
                 }
                 let Ok(guard) = self.session_lock(&sid).try_lock_owned() else {
                     continue;
                 };
-                if self.registry.has_active_turn(&sid) {
+                if self.registry.has_active_turn(&sid) || self.registry.has_active_load(&sid) {
                     continue;
                 }
                 if let Ok(Some(item)) = pop_next_queued_prompt(db.pool(), &sid).await {
                     let agent = self.resolve_agent(&item.agent_id);
-                    if !agent.is_running() {
+                    if !agent.is_running() || agent.has_active_load(&sid) {
                         let _ = requeue_prompt(db.pool(), &item).await;
                         continue;
                     }
