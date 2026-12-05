@@ -110,7 +110,7 @@ pub async fn handle_mcp_request(payload: &Value, ctx: &McpContext<'_>) -> Option
 
 #[allow(clippy::too_many_lines)]
 fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "host_stats",
             "description": "Returns live workstation telemetry (CPU cores, load avg, RAM, disk, GPU temp/VRAM, uptime, and running ACP agents).",
@@ -335,7 +335,11 @@ fn tool_definitions() -> Value {
                 }
             }
         }
-    ])
+    ]);
+    if let Some(arr) = tools.as_array_mut() {
+        arr.extend(crate::mcp_phone_bridge::extra_tool_definitions());
+    }
+    tools
 }
 
 #[allow(clippy::too_many_lines)]
@@ -609,7 +613,14 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
         "memory_search" => handle_memory_search(args, ctx).await,
         "homelab_services" => handle_homelab_services(args).await,
         "expose_preview" => handle_expose_preview(args, ctx).await,
-        _ => Err(format!("unknown tool `{name}`")),
+        _ => {
+            if let Some(res) =
+                crate::mcp_phone_bridge::try_call_extra_tool(name, args, &cwd, ctx).await
+            {
+                return res;
+            }
+            Err(format!("unknown tool `{name}`"))
+        }
     }
 }
 
@@ -1035,6 +1046,11 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "memory_search"));
         assert!(tools.iter().any(|t| t["name"] == "homelab_services"));
         assert!(tools.iter().any(|t| t["name"] == "expose_preview"));
+        assert!(tools.iter().any(|t| t["name"] == "tailnet_peers"));
+        assert!(tools.iter().any(|t| t["name"] == "gpu_processes"));
+        assert!(tools.iter().any(|t| t["name"] == "send_file_to_phone"));
+        assert!(tools.iter().any(|t| t["name"] == "speak_on_phone"));
+        assert!(tools.iter().any(|t| t["name"] == "copy_to_phone_clipboard"));
 
         let call_resp = handle_mcp_request(
             &json!({

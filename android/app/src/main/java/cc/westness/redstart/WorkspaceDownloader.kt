@@ -132,9 +132,10 @@ internal object WorkspaceDownloadCoordinator {
     private val lock = Any()
     private val inFlightKeys = LinkedHashSet<String>()
 
-    fun enqueue(vm: RedstartViewModel, targetPath: String) {
+    fun enqueue(vm: RedstartViewModel, targetPath: String, overrideCwd: String? = null) {
         val snapshot = vm.state.value
-        val key = "${snapshot.cwd}\u0000$targetPath"
+        val effectiveCwd = overrideCwd?.takeIf { it.isNotBlank() } ?: snapshot.cwd
+        val key = "$effectiveCwd\u0000$targetPath"
         val fileName = targetPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
         synchronized(lock) {
             if (key in inFlightKeys) {
@@ -155,7 +156,7 @@ internal object WorkspaceDownloadCoordinator {
                     context = appContext,
                     wsUrl = snapshot.url,
                     token = snapshot.token,
-                    cwd = snapshot.cwd,
+                    cwd = effectiveCwd,
                     path = targetPath,
                 )
                 withContext(Dispatchers.Main) {

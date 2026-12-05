@@ -51,6 +51,8 @@ data class RedstartUiState(
     val sharedDraftText: String? = null,
     val pendingQuickVoice: Boolean = false,
     val pendingPhoneUrl: String? = null,
+    val pendingPhoneClipboard: PendingPhoneClipboard? = null,
+    val pendingPhoneFile: PendingPhoneFile? = null,
     val pendingTriggerConfirmation: RedstartTriggerPayload? = null,
     val pendingPairingConfirmation: PairingConfirmationRequest? = null,
     val isVpnActive: Boolean = false,

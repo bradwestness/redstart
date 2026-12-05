@@ -110,6 +110,8 @@ function handleWsMessage(raw) {
           }
         })
         .catch(() => {});
+    } else if (typeof handlePhoneBridgeAction === 'function') {
+      handlePhoneBridgeAction(msg.params);
     }
     return;
   }

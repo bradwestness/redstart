@@ -734,9 +734,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(pendingQuickVoice = false) }
     }
 
-    fun consumePhoneUrl() {
-        _state.update { it.copy(pendingPhoneUrl = null) }
-    }
+    fun consumePhoneUrl() = _state.update { it.copy(pendingPhoneUrl = null) }
+    fun consumePhoneClipboard() = _state.update { it.copy(pendingPhoneClipboard = null) }
+    fun consumePhoneFile() = _state.update { it.copy(pendingPhoneFile = null) }
 
     private fun activeSessionTitle(): String {
         val s = _state.value
@@ -2930,13 +2930,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
-            "open_url" -> {
-                val url = params.optString("url")
-                if (url.startsWith("http://") || url.startsWith("https://")) {
-                    _state.update { it.copy(pendingPhoneUrl = url, hapticEventSeq = it.hapticEventSeq + 1) }
-                }
-            }
+            else -> applyPhoneBridgeEvent(params)
         }
+    }
+
+    private fun applyPhoneBridgeEvent(params: JSONObject) {
+        val ev = parsePhoneBridgeEvent(params) ?: return
+        if (ev is PhoneBridgeEvent.Speak) {
+            if (ev.interrupt) voice.stopSpeaking()
+            voice.speakFullText(ev.text)
+        }
+        _state.update { applyPhoneBridgeEventToState(it, ev) }
     }
 
     private fun onRemoteTurnFinished(params: JSONObject) {

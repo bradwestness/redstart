@@ -971,35 +971,7 @@ fun RedstartApp(
             )
         }
 
-        state.pendingPhoneUrl?.let { remoteUrl ->
-            AlertDialog(
-                onDismissRequest = vm::consumePhoneUrl,
-                title = { Text("Open Link from Workstation?") },
-                text = {
-                    Text(
-                        text = remoteUrl,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            vm.consumePhoneUrl()
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(remoteUrl)))
-                            }
-                        },
-                    ) {
-                        Text("Open")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = vm::consumePhoneUrl) {
-                        Text("Dismiss")
-                    }
-                },
-            )
-        }
+        PhoneBridgeActionDialogs(state = state, vm = vm)
 
         state.pendingPairingConfirmation?.let { req ->
             AlertDialog(

@@ -345,4 +345,86 @@ document.body.addEventListener('click', (ev) => {
   }
 });
 
+function formatBridgeBytes(n) {
+  if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, Math.round(n || 0))} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function showPhoneBridgeToast({ icon, title, preview, actionLabel, onAction }) {
+  const prev = document.getElementById('rs-phone-bridge-toast');
+  if (prev) prev.remove();
+  const card = document.createElement('div');
+  card.id = 'rs-phone-bridge-toast';
+  card.setAttribute('role', 'status');
+  card.style.cssText = 'position:fixed;right:1rem;bottom:5.25rem;z-index:950;max-width:min(24rem,calc(100vw - 2rem));background:var(--rs-surface,#181c24);border:1px solid var(--rs-border,#2d3340);border-radius:0.75rem;padding:0.7rem 0.85rem;box-shadow:0 12px 32px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:0.45rem;font-size:0.84rem;';
+  card.innerHTML = `<div style="display:flex;align-items:center;gap:0.45rem;"><span style="color:var(--rs-accent);display:inline-flex;">${lucideSvg(icon, 16)}</span><strong style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(title)}</strong><button type="button" class="rs-mini-icon-btn" data-dismiss aria-label="Dismiss">${lucideSvg('x', 14)}</button></div>`
+    + (preview ? `<div class="rs-mono rs-muted" style="font-size:0.76rem;max-height:4.2rem;overflow:hidden;word-break:break-all;white-space:pre-wrap;">${escapeHtml(preview)}</div>` : '')
+    + `<div style="display:flex;justify-content:flex-end;gap:0.45rem;"><button type="button" class="rs-chip active" data-run style="display:inline-flex;align-items:center;gap:0.3rem;">${lucideSvg(icon, 13)}<span>${escapeHtml(actionLabel)}</span></button></div>`;
+  card.querySelector('[data-dismiss]').onclick = () => card.remove();
+  card.querySelector('[data-run]').onclick = async () => {
+    try { await onAction(); } finally { card.remove(); }
+  };
+  document.body.appendChild(card);
+}
+
+function handlePhoneBridgeAction(params) {
+  if (!params || !params.action) return false;
+  if (params.action === 'speak' && params.text) {
+    if (params.interrupt && typeof ttsStop === 'function') ttsStop();
+    if (typeof ttsSpeakChunk === 'function') ttsSpeakChunk(String(params.text));
+    showTransientNotice(String(params.text).slice(0, 80), 4500);
+    return true;
+  }
+  if (params.action === 'copy_clipboard' && params.text) {
+    const text = String(params.text);
+    const sensitive = Boolean(params.sensitive);
+    showPhoneBridgeToast({
+      icon: 'copy',
+      title: params.label || 'Copy snippet',
+      preview: sensitive ? '•••••••••••• (sensitive)' : text.slice(0, 180),
+      actionLabel: 'Copy',
+      onAction: async () => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          showTransientNotice('Copied to clipboard');
+        }
+      },
+    });
+    return true;
+  }
+  if (params.action === 'receive_file' && params.path && params.cwd) {
+    const filename = params.filename || String(params.path).split('/').pop() || 'download';
+    const sizeLabel = formatBridgeBytes(Number(params.sizeBytes || 0));
+    const dlUrl = `${basePrefix}/workspace/download?cwd=${encodeURIComponent(params.cwd)}&path=${encodeURIComponent(params.path)}`;
+    showPhoneBridgeToast({
+      icon: 'download',
+      title: params.label || filename,
+      preview: `${filename} · ${sizeLabel}`,
+      actionLabel: 'Download',
+      onAction: () => {
+        const a = document.createElement('a');
+        a.href = dlUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      },
+    });
+    return true;
+  }
+  if (params.action === 'open_url' && params.url && /^https?:\/\//i.test(String(params.url))) {
+    const url = String(params.url);
+    showPhoneBridgeToast({
+      icon: 'eye',
+      title: params.label || 'Open link',
+      preview: url,
+      actionLabel: 'Open',
+      onAction: () => window.open(url, '_blank', 'noopener,noreferrer'),
+    });
+    return true;
+  }
+  return false;
+}
+
 boot();

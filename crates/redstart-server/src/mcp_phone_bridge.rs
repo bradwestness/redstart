@@ -1,0 +1,369 @@
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::process::Command;
+use tracing::info;
+
+use crate::homelab::is_safe_service_name;
+use crate::homelab_telemetry::{collect_gpu_processes, collect_tailnet_peers};
+use crate::mcp::McpContext;
+use crate::workspace_download::{
+    MAX_DOWNLOAD_BYTES, resolve_contained_download_path, sanitize_download_filename,
+};
+
+const TAILDROP_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_SPEAK_CHARS: usize = 1000;
+const MAX_CLIPBOARD_CHARS: usize = 16 * 1024;
+
+/// Additional Homelab & Phone-Bridge MCP tool definitions merged into `tools/list`.
+#[must_use]
+pub fn extra_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "tailnet_peers",
+            "description": "Returns live Tailscale peer inventory (online status, MagicDNS names, Tailscale IPs, OS, relay) via `tailscale status --json`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "online_only": { "type": "boolean", "description": "If true, return only currently online peers." },
+                    "filter": { "type": "string", "description": "Optional case-insensitive substring filter matching hostname, DNS name, OS, or IP." }
+                }
+            }
+        }),
+        json!({
+            "name": "gpu_processes",
+            "description": "Returns live GPU VRAM and compute/graphics process breakdown (`nvidia-smi` / `rocm-smi`) sorted by VRAM usage.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "send_file_to_phone",
+            "description": "Pushes a workspace file (APK, screenshot, PDF, log bundle) to the user's connected Redstart phone/browser via an authenticated download prompt, or optionally directly via Taildrop (`tailscale file cp`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to the file inside `cwd` (relative or contained absolute path)." },
+                    "cwd": { "type": "string", "description": "Optional workspace directory containing the file (defaults to server default_cwd)." },
+                    "label": { "type": "string", "description": "Optional human-friendly description shown in the download prompt." },
+                    "taildrop_target": { "type": "string", "description": "Optional Tailscale peer hostname/IP (from `tailnet_peers`) to also transfer directly via Taildrop." }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "speak_on_phone",
+            "description": "Speaks a short hands-free status announcement aloud on the user's connected Redstart Android phone or browser TTS.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Plain-text message to speak aloud (max 1000 chars)." },
+                    "interrupt": { "type": "boolean", "description": "If true, stop any currently playing speech before speaking (default false)." }
+                },
+                "required": ["text"]
+            }
+        }),
+        json!({
+            "name": "copy_to_phone_clipboard",
+            "description": "Pushes a one-tap copyable snippet (command, token, OTP, URL, output) to the user's connected Redstart Android phone or browser.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Text snippet to copy (max 16 KB)." },
+                    "label": { "type": "string", "description": "Short description shown on the copy prompt (e.g. 'SSH command')." },
+                    "sensitive": { "type": "boolean", "description": "If true, mask the preview and mark the Android clipboard entry as sensitive (hidden from OS clipboard previews)." }
+                },
+                "required": ["text"]
+            }
+        }),
+    ]
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    raw.trim().chars().take(max_chars).collect()
+}
+
+/// Dispatches Homelab & Phone-Bridge MCP tools. Returns `None` if `name` is not handled here.
+pub async fn try_call_extra_tool(
+    name: &str,
+    args: &Value,
+    cwd: &Path,
+    ctx: &McpContext<'_>,
+) -> Option<Result<String, String>> {
+    match name {
+        "tailnet_peers" => Some(handle_tailnet_peers(args).await),
+        "gpu_processes" => Some(handle_gpu_processes().await),
+        "send_file_to_phone" => Some(handle_send_file_to_phone(args, cwd, ctx).await),
+        "speak_on_phone" => Some(handle_speak_on_phone(args, ctx)),
+        "copy_to_phone_clipboard" => Some(handle_copy_to_phone_clipboard(args, ctx)),
+        _ => None,
+    }
+}
+
+async fn handle_tailnet_peers(args: &Value) -> Result<String, String> {
+    let online_only = args
+        .get("online_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let filter = args.get("filter").and_then(Value::as_str);
+    let snapshot = collect_tailnet_peers(online_only, filter).await?;
+    serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())
+}
+
+async fn handle_gpu_processes() -> Result<String, String> {
+    let snapshot = collect_gpu_processes().await?;
+    serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())
+}
+
+async fn handle_send_file_to_phone(
+    args: &Value,
+    cwd: &Path,
+    ctx: &McpContext<'_>,
+) -> Result<String, String> {
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing required `path` argument".to_owned())?;
+
+    let canonical_cwd = tokio::fs::canonicalize(cwd)
+        .await
+        .map_err(|_| "invalid workspace directory".to_owned())?;
+    let canonical_file = resolve_contained_download_path(&canonical_cwd, raw_path).await?;
+    let meta = tokio::fs::metadata(&canonical_file)
+        .await
+        .map_err(|_| "file not available in workspace".to_owned())?;
+    if !meta.is_file() {
+        return Err("path must refer to a regular file".to_owned());
+    }
+    let size_bytes = meta.len();
+    if size_bytes > MAX_DOWNLOAD_BYTES {
+        return Err(format!(
+            "file exceeds maximum download size ({MAX_DOWNLOAD_BYTES} bytes)"
+        ));
+    }
+
+    let rel_path = canonical_file
+        .strip_prefix(&canonical_cwd)
+        .map_err(|_| "file not available in workspace".to_owned())?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let filename = sanitize_download_filename(
+        canonical_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download.bin"),
+    );
+    let label = truncate_chars(
+        args.get("label")
+            .and_then(Value::as_str)
+            .unwrap_or(&filename),
+        200,
+    );
+
+    let mut taildrop_note = String::new();
+    if let Some(target) = args
+        .get("taildrop_target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !is_safe_service_name(target) {
+            return Err("invalid `taildrop_target` hostname or IP".to_owned());
+        }
+        let dest = format!("{target}:");
+        let mut cmd = Command::new("tailscale");
+        cmd.arg("file")
+            .arg("cp")
+            .arg("--")
+            .arg(&canonical_file)
+            .arg(&dest)
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(TAILDROP_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| "tailscale file cp timed out".to_owned())?
+            .map_err(|e| format!("tailscale CLI unavailable: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(format!("tailscale file cp failed: {stderr}"));
+        }
+        taildrop_note = format!(" Sent via Taildrop to `{target}`.");
+    }
+
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "method": "redstart/phone_action",
+        "params": {
+            "action": "receive_file",
+            "cwd": canonical_cwd.to_string_lossy(),
+            "path": rel_path,
+            "filename": filename,
+            "sizeBytes": size_bytes,
+            "label": label,
+        }
+    })
+    .to_string();
+    let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+    info!(filename = %filename, size_bytes, receivers, "Dispatched MCP send_file_to_phone action");
+    Ok(format!(
+        "Dispatched download prompt for `{filename}` ({size_bytes} bytes) to {receivers} connected client(s).{taildrop_note}"
+    ))
+}
+
+fn handle_speak_on_phone(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    let text = truncate_chars(
+        args.get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing required `text` argument".to_owned())?,
+        MAX_SPEAK_CHARS,
+    );
+    if text.is_empty() {
+        return Err("`text` must not be empty".to_owned());
+    }
+    let interrupt = args
+        .get("interrupt")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "method": "redstart/phone_action",
+        "params": {
+            "action": "speak",
+            "text": text,
+            "interrupt": interrupt,
+        }
+    })
+    .to_string();
+    let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+    info!(
+        chars = text.len(),
+        interrupt, receivers, "Dispatched MCP speak_on_phone action"
+    );
+    Ok(format!(
+        "Dispatched speech announcement to {receivers} connected client(s)."
+    ))
+}
+
+fn handle_copy_to_phone_clipboard(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    let raw_text = args
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing required `text` argument".to_owned())?;
+    let text: String = raw_text.chars().take(MAX_CLIPBOARD_CHARS).collect();
+    if text.is_empty() {
+        return Err("`text` must not be empty".to_owned());
+    }
+    let label = truncate_chars(
+        args.get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("Snippet from workstation"),
+        200,
+    );
+    let sensitive = args
+        .get("sensitive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "method": "redstart/phone_action",
+        "params": {
+            "action": "copy_clipboard",
+            "text": text,
+            "label": label,
+            "sensitive": sensitive,
+        }
+    })
+    .to_string();
+    let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+    info!(label = %label, sensitive, receivers, "Dispatched MCP copy_to_phone_clipboard action");
+    Ok(format!(
+        "Dispatched one-tap copy prompt (`{label}`) to {receivers} connected client(s)."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tokio::sync::broadcast;
+
+    #[tokio::test]
+    async fn dispatches_speak_clipboard_and_send_file_phone_actions() {
+        let dir = std::env::temp_dir().join(format!(
+            "redstart-mcp-bridge-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("report.txt"), b"hello world").expect("write");
+
+        let (tx, mut rx) = broadcast::channel(8);
+        let ctx = McpContext {
+            default_cwd: &dir,
+            running_agents: vec![],
+            phone_action_tx: &tx,
+            db: None,
+            scheduler: None,
+            registry: None,
+        };
+
+        let speak_res = try_call_extra_tool(
+            "speak_on_phone",
+            &json!({"text": "Build succeeded", "interrupt": true}),
+            &dir,
+            &ctx,
+        )
+        .await
+        .expect("handled")
+        .expect("ok");
+        assert!(speak_res.contains("1 connected client"));
+        let f1: Value = serde_json::from_str(&rx.recv().await.expect("rx")).expect("json");
+        assert_eq!(f1["params"]["action"], "speak");
+        assert_eq!(f1["params"]["interrupt"], true);
+
+        let clip_res = try_call_extra_tool(
+            "copy_to_phone_clipboard",
+            &json!({"text": "gh auth login", "label": "Auth CLI", "sensitive": true}),
+            &dir,
+            &ctx,
+        )
+        .await
+        .expect("handled")
+        .expect("ok");
+        assert!(clip_res.contains("Auth CLI"));
+        let f2: Value = serde_json::from_str(&rx.recv().await.expect("rx")).expect("json");
+        assert_eq!(f2["params"]["action"], "copy_clipboard");
+        assert_eq!(f2["params"]["sensitive"], true);
+
+        let file_res = try_call_extra_tool(
+            "send_file_to_phone",
+            &json!({"path": "report.txt", "label": "Build log"}),
+            &dir,
+            &ctx,
+        )
+        .await
+        .expect("handled")
+        .expect("ok");
+        assert!(file_res.contains("report.txt"));
+        let f3: Value = serde_json::from_str(&rx.recv().await.expect("rx")).expect("json");
+        assert_eq!(f3["params"]["action"], "receive_file");
+        assert_eq!(f3["params"]["filename"], "report.txt");
+        assert_eq!(f3["params"]["sizeBytes"], 11);
+
+        // Traversal outside workspace must be rejected!
+        let err = try_call_extra_tool(
+            "send_file_to_phone",
+            &json!({"path": "../etc/passwd"}),
+            &dir,
+            &ctx,
+        )
+        .await
+        .expect("handled")
+        .expect_err("must reject traversal");
+        assert!(err.contains("workspace"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

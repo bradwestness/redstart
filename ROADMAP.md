@@ -12,12 +12,8 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 - **Podman Containerfile & Quadlet** — Optional rootless Podman sandbox packaging `redstart-server` + agent CLIs for isolated workspaces.
 - **Homelab & Tailnet MCP Tools** — Expand `redstart-server`'s built-in MCP server with additional host/tailnet capabilities:
-  - `tailnet_peers` — Live Tailscale peer inventory (online status, MagicDNS names, OS) via `tailscale status --json`.
-  - `gpu_processes` — Live GPU VRAM/compute process breakdown (`nvidia-smi` / `rocm-smi`) for local LLMs and ML workloads.
-  - `send_file_to_phone` — Push generated artifacts (APKs, screenshots, PDFs, log bundles) directly to connected phones via Taildrop or short-lived authenticated downloads.
   - Event-driven triggers (`watch_threshold`) — Complement cron schedules with event hooks (PID exit, disk/GPU threshold, git branch push) that wake an agent and notify your phone.
 - **Phone-Bridge & Multi-Agent Team MCP Tools** —
-  - `speak_on_phone` & `copy_to_phone_clipboard` — Hands-free spoken status announcements and one-tap copyable snippets pushed to Android.
   - `request_phone_input` — User-initiated photo, ML Kit document scan, or quick confirmation requests from an agent when physical-world context is needed.
   - `shared_blackboard` & `ask_council` — Project-scoped shared scratchpads and parallel multi-agent review fan-out across `agy`, `qwen`, `claude`, `codex`, `gemini`, `opencode`, and `goose`.
   - Approval-gated homelab ops — Structured one-tap approve/deny cards for higher-impact host actions (restarting a service/container, running backups, or deploying a build).

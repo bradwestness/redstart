@@ -603,10 +603,15 @@ internal fun parseWellKnownToolDetail(title: String, detail: String?): WellKnown
             )
         }
     }
-    if (lowerTitle.contains("notify_phone") || lowerTitle.contains("open_url_on_phone")) {
+    if (lowerTitle.contains("notify_phone") ||
+        lowerTitle.contains("open_url_on_phone") ||
+        lowerTitle.contains("speak_on_phone") ||
+        lowerTitle.contains("copy_to_phone_clipboard") ||
+        lowerTitle.contains("send_file_to_phone")
+    ) {
         val kv = extractFlatKeyValues(trimmed)
         val titleVal = kv["title"] ?: kv["label"]
-        val bodyVal = kv["body"] ?: kv["url"]
+        val bodyVal = kv["body"] ?: kv["url"] ?: kv["text"] ?: kv["path"]
         if (titleVal != null || bodyVal != null) {
             return WellKnownToolView.KeyValueSummary(
                 badges = listOfNotNull(titleVal),
