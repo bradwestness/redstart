@@ -10,8 +10,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 static EVENT_KEY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub use crate::db_types::{
-    AgentMemory, ClientState, PersistedSessionEvent, QueuedPromptRecord, ScheduledTask, SearchHit,
-    SessionMeta, UpsertScheduledTask, normalize_busy_send_mode,
+    AgentMemory, ClientState, PersistedSessionEvent, QueuedPromptRecord, QueuedPromptSummary,
+    ScheduledTask, SearchHit, SessionMeta, UpsertScheduledTask, normalize_busy_send_mode,
 };
 
 /// Server-owned `SQLite` + `FTS5` database shared across Web and Android clients.

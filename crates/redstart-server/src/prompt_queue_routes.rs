@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::prompt_queue_store::{
-    EnqueuePromptInput, build_queue_label, enqueue_prompt, list_queued_prompts, take_queued_prompt,
+    EnqueueError, EnqueuePromptInput, MAX_QUEUED_GLOBAL, MAX_QUEUED_PER_SESSION, build_queue_label,
+    enqueue_prompt_bounded, list_queued_prompt_summaries, requeue_prompt, take_queued_prompt,
 };
 use crate::server::{RouterState, is_authorized};
 
-const MAX_QUEUE_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_QUEUE_BODY_BYTES: usize = 17 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct EnqueueRequest {
@@ -67,7 +68,7 @@ async fn list_queue_handler(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let sid = query.get("session_id").map(String::as_str);
-    match list_queued_prompts(db.pool(), sid).await {
+    match list_queued_prompt_summaries(db.pool(), sid).await {
         Ok(items) => Json(items).into_response(),
         Err(err) => {
             warn!(error = %err, "Failed listing queued prompts");
@@ -110,7 +111,8 @@ async fn enqueue_handler(
         display_label: &label,
         attachment_count: req.attachment_count,
     };
-    match enqueue_prompt(db.pool(), &input).await {
+    match enqueue_prompt_bounded(db.pool(), &input, MAX_QUEUED_PER_SESSION, MAX_QUEUED_GLOBAL).await
+    {
         Ok(rec) => {
             state
                 .prompt_queue
@@ -119,7 +121,22 @@ async fn enqueue_handler(
             state.prompt_queue.notify_change();
             Json(rec).into_response()
         }
-        Err(err) => {
+        Err(EnqueueError::SessionLimitReached) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Prompt queue limit reached for this session (max 50).",
+        )
+            .into_response(),
+        Err(EnqueueError::GlobalLimitReached) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Global prompt queue limit reached (max 200).",
+        )
+            .into_response(),
+        Err(EnqueueError::PayloadTooLarge) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Queued prompt payload exceeds maximum allowed size.",
+        )
+            .into_response(),
+        Err(EnqueueError::Db(err)) => {
             warn!(error = %err, "Failed enqueueing prompt");
             (StatusCode::INTERNAL_SERVER_ERROR, "database error").into_response()
         }
@@ -169,11 +186,18 @@ async fn send_now_handler(
     match take_queued_prompt(db.pool(), &id).await {
         Ok(Some(rec)) => {
             let sid = rec.session_id.clone();
+            if !state.prompt_queue.spawn_send_now(db.clone(), rec.clone()) {
+                let _ = requeue_prompt(db.pool(), &rec).await;
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many concurrent steer operations in progress.",
+                )
+                    .into_response();
+            }
             state
                 .prompt_queue
                 .broadcast_queue_update_with_db(db, &sid)
                 .await;
-            state.prompt_queue.spawn_send_now(db.clone(), rec);
             (
                 StatusCode::ACCEPTED,
                 Json(json!({ "status": "accepted", "id": id, "session_id": sid })),

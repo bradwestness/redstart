@@ -359,6 +359,16 @@ impl AgentRegistry {
         out
     }
 
+    /// Returns whether any spawned agent process currently has an active turn on `session_id`.
+    #[must_use]
+    pub fn has_active_turn(&self, session_id: &str) -> bool {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|handle| handle.has_active_turn(session_id))
+    }
+
     /// Shuts down all spawned agent processes.
     pub fn shutdown_all(&self) {
         let guard = self

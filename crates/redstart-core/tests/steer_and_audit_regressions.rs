@@ -267,3 +267,108 @@ for raw in sys.stdin:
     client.disconnect().await;
     agent.shutdown();
 }
+
+#[tokio::test]
+async fn preempted_reload_aborts_prompt_immediately_as_cancelled_and_escaped_spoof_id_rejected() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let script = r#"
+import json, sys, time
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "initialize":
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0", "id": rid,
+            "result": {"protocolVersion": 1, "agentInfo": {"name": "reload-stall", "version": "1.0"}, "agentCapabilities": {"loadSession": True}}
+        }) + "\n")
+        sys.stdout.flush()
+    elif m == "session/prompt":
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0", "id": rid,
+            "error": {"code": -32000, "message": "Session not found"}
+        }) + "\n")
+        sys.stdout.flush()
+    elif m == "session/load":
+        # Deliberately hang so only preemption can unblock reload recovery promptly.
+        time.sleep(30.0)
+"#;
+    let (ws_url, agent, _db) = spawn_server_with_py_agent(script).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect("ws connect");
+
+    // 1. Escaped JSON key attempting to spoof reserved internal ID must be rejected with -32600.
+    ws.send(Message::Text(
+        r#"{"jsonrpc":"2.0","\u0069d":"qprompt-99-0","method":"_noop"}"#.into(),
+    ))
+    .await
+    .expect("send spoof");
+    let spoof_reply = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(Message::Text(txt))) = ws.next().await {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt)
+                && v.get("id").and_then(Value::as_str) == Some("qprompt-99-0")
+            {
+                return v;
+            }
+        }
+        panic!("ws closed before spoof reply");
+    })
+    .await
+    .expect("spoof reply timeout");
+    assert_eq!(spoof_reply["error"]["code"], -32600);
+
+    // 2. Client prompt hitting SessionNotFound -> stalled session/load, then preempted by
+    //    session/cancel must abort immediately (< 3s, not 20s) with stopReason=cancelled.
+    let started = tokio::time::Instant::now();
+    ws.send(Message::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": "s-reload-preempt",
+                "prompt": [{"type": "text", "text": "hello"}]
+            }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("send prompt");
+
+    // Give prompt recovery a brief moment to enter session/load, then cancel via escaped method.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    ws.send(Message::Text(
+        r#"{"jsonrpc":"2.0","method":"session\/cancel","params":{"sessionId":"s-reload-preempt"}}"#
+            .into(),
+    ))
+    .await
+    .expect("send escaped cancel");
+
+    let prompt_reply = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(Message::Text(txt))) = ws.next().await {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt)
+                && v.get("id") == Some(&json!(77))
+            {
+                return v;
+            }
+        }
+        panic!("ws closed before prompt reply");
+    })
+    .await
+    .expect("preempted reload must abort quickly instead of hanging 20s");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(
+        prompt_reply["result"]["stopReason"], "cancelled",
+        "preempted reload must return cancelled, not stale error: {prompt_reply}"
+    );
+    assert!(prompt_reply.get("error").is_none());
+
+    agent.shutdown();
+}

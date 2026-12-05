@@ -661,21 +661,21 @@ pub fn try_handle_ping(raw: &str) -> Option<String> {
     )
 }
 
-/// Normalizes an inbound JSON-RPC message into a single NDJSON-safe line.
+/// Normalizes an inbound JSON-RPC message into a canonical single-line JSON object.
 ///
-/// Rejects empty payloads and multi-line NDJSON smuggling (multiple JSON objects separated by
-/// newlines). Valid pretty-printed single JSON messages containing newlines are re-serialized
-/// compactly onto a single line.
+/// Rejects empty payloads, non-JSON text, non-object JSON (such as batch arrays), and multi-line
+/// NDJSON smuggling. Parsing and re-serializing also canonicalizes RFC 8259 escape sequences
+/// (e.g. `\u0069d` or `\/`) so downstream host interceptors cannot be bypassed.
 #[must_use]
 pub fn normalize_inbound_message(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if !trimmed.contains('\n') && !trimmed.contains('\r') {
-        return Some(trimmed.to_owned());
-    }
     let value: Value = serde_json::from_str(trimmed).ok()?;
+    if !value.is_object() {
+        return None;
+    }
     serde_json::to_string(&value).ok()
 }
 
@@ -1537,6 +1537,16 @@ mod tests {
         let normalized = normalize_inbound_message(pretty).expect("compacted json");
         assert!(!normalized.contains('\n'));
         assert!(!normalized.contains('\r'));
+        // Escaped JSON keys and solidus slashes are canonicalized so downstream interceptors work.
+        let escaped = r#"{"jsonrpc":"2.0","\u0069d":"qprompt-1-0","method":"session\/load"}"#;
+        let canonical = normalize_inbound_message(escaped).expect("canonicalized json");
+        assert!(canonical.contains("\"id\":\"qprompt-1-0\""));
+        assert!(canonical.contains("\"method\":\"session/load\""));
+        // Non-JSON raw text and JSON-RPC batch arrays are rejected.
+        assert!(normalize_inbound_message("not json at all").is_none());
+        assert!(
+            normalize_inbound_message(r#"[{"jsonrpc":"2.0","id":1,"method":"$/ping"}]"#).is_none()
+        );
     }
 
     #[test]

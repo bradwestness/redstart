@@ -112,6 +112,12 @@ pub(crate) enum InitAttempt {
 }
 
 impl InitCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, InitState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn try_handle_initialize(&self, line: &str) -> Option<String> {
         match self.begin_initialize(line) {
             InitAttempt::Cached(resp) => Some(resp),
@@ -120,34 +126,41 @@ impl InitCache {
     }
 
     pub(crate) fn begin_initialize(&self, line: &str) -> InitAttempt {
-        if !line.contains("\"initialize\"") {
-            return InitAttempt::SendToAgent;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
+        let Some(id) = Self::extract_init_id(line) else {
             return InitAttempt::SendToAgent;
         };
-        if value.get("method").and_then(Value::as_str) != Some("initialize") {
-            return InitAttempt::SendToAgent;
-        }
-        let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() else {
-            return InitAttempt::SendToAgent;
-        };
-
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         if let Some(result) = &guard.cached_result {
             return InitAttempt::Cached(Self::format_cached_reply(&id, line, result));
         }
         if !guard.pending_ids.is_empty() {
             return InitAttempt::WaitInFlight;
         }
-        if guard.pending_ids.len() >= MAX_INIT_PENDING_IDS {
-            guard.pending_ids.remove(0);
-        }
-        guard.pending_ids.push(id);
+        Self::push_pending_id(&mut guard.pending_ids, id);
         InitAttempt::SendToAgent
+    }
+
+    fn extract_init_id(line: &str) -> Option<Value> {
+        if !line.contains("\"initialize\"") {
+            return None;
+        }
+        let value = serde_json::from_str::<Value>(line).ok()?;
+        if value.get("method").and_then(Value::as_str) != Some("initialize") {
+            return None;
+        }
+        value
+            .get("id")
+            .filter(|v| !v.is_null() && crate::agent_load_tracker::is_valid_rpc_id(v))
+            .cloned()
+    }
+
+    fn push_pending_id(pending: &mut Vec<Value>, id: Value) {
+        if !pending.contains(&id) {
+            if pending.len() >= MAX_INIT_PENDING_IDS {
+                pending.remove(0);
+            }
+            pending.push(id);
+        }
     }
 
     fn format_cached_reply(id: &Value, req_line: &str, result: &Value) -> String {
@@ -159,40 +172,54 @@ impl InitCache {
         json!({ "jsonrpc": "2.0", "id": id, "result": stamped }).to_string()
     }
 
-    pub(crate) fn cached_reply_for(&self, req_line: &str) -> Option<String> {
-        let value = serde_json::from_str::<Value>(req_line).ok()?;
-        let id = value.get("id").filter(|v| !v.is_null())?;
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some(Self::format_cached_reply(
-            id,
-            req_line,
-            guard.cached_result.as_ref()?,
-        ))
-    }
-
-    pub(crate) async fn wait_in_flight(&self, timeout: std::time::Duration) {
+    /// Waits until an in-flight `initialize` settles or `timeout` elapses, returning `true` if
+    /// settled before timeout and `false` on timeout.
+    pub(crate) async fn wait_in_flight(&self, timeout: std::time::Duration) -> bool {
         let notified = self.settled.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.lock();
             if guard.cached_result.is_some() || guard.pending_ids.is_empty() {
-                return;
+                return true;
             }
         }
-        let _ = tokio::time::timeout(timeout, notified).await;
+        tokio::time::timeout(timeout, notified).await.is_ok()
+    }
+
+    /// Completes a `WaitInFlight` attempt: returns the cached reply if `initialize` succeeded,
+    /// otherwise clears stale `pending_ids` on timeout and registers this caller's `id` so its
+    /// fallback `initialize` reply will be cached.
+    pub(crate) fn finish_wait_in_flight(&self, req_line: &str, timed_out: bool) -> Option<String> {
+        let id = Self::extract_init_id(req_line)?;
+        let mut guard = self.lock();
+        if let Some(result) = &guard.cached_result {
+            return Some(Self::format_cached_reply(&id, req_line, result));
+        }
+        if timed_out {
+            guard.pending_ids.clear();
+        }
+        Self::push_pending_id(&mut guard.pending_ids, id);
+        None
+    }
+
+    /// Removes a failed or timed-out `initialize` ID from `pending_ids` and wakes any coalesced
+    /// waiters so they never stall behind an abandoned request.
+    pub(crate) fn cancel_pending(&self, id: &Value) {
+        let removed = {
+            let mut guard = self.lock();
+            let before = guard.pending_ids.len();
+            guard.pending_ids.retain(|p| p != id);
+            guard.pending_ids.len() != before
+        };
+        if removed {
+            self.settled.notify_waiters();
+        }
     }
 
     pub(crate) fn observe_stdout_line(&self, line: &str) {
         {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.lock();
             if guard.cached_result.is_some() || guard.pending_ids.is_empty() {
                 return;
             }
@@ -208,10 +235,7 @@ impl InitCache {
         };
         let mut should_notify = false;
         {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.lock();
             if guard.cached_result.is_some() {
                 return;
             }
@@ -228,9 +252,11 @@ impl InitCache {
                 if looks_like_init {
                     guard.cached_result = Some(result.clone());
                     guard.pending_ids.clear();
-                    should_notify = true;
                     info!("Cached ACP initialize result for current agent process");
+                } else {
+                    guard.pending_ids.remove(pos);
                 }
+                should_notify = true;
             } else if value.get("error").is_some_and(|e| !e.is_null()) {
                 guard.pending_ids.remove(pos);
                 should_notify = true;
@@ -243,10 +269,7 @@ impl InitCache {
 
     pub(crate) fn reset(&self) {
         {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.lock();
             guard.cached_result = None;
             guard.pending_ids.clear();
         }
@@ -276,6 +299,12 @@ pub(crate) struct LiveEmptySessionCache {
 }
 
 impl LiveEmptySessionCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LiveEmptyState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn observe_stdin_line(&self, line: &str) {
         if !line.contains("\"session/new\"")
             && !line.contains("\"session/prompt\"")
@@ -289,10 +318,7 @@ impl LiveEmptySessionCache {
         let Some(method) = value.get("method").and_then(Value::as_str) else {
             return;
         };
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         match method {
             "session/new" => {
                 if let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() {
@@ -332,10 +358,7 @@ impl LiveEmptySessionCache {
 
     pub(crate) fn observe_stdout_line(&self, line: &str) {
         {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.lock();
             if guard.pending_new_ids.is_empty() && guard.pending_config_ids.is_empty() {
                 return;
             }
@@ -349,10 +372,7 @@ impl LiveEmptySessionCache {
         let Some(id) = value.get("id") else {
             return;
         };
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
 
         if let Some(pos) = guard.pending_new_ids.iter().position(|p| p == id) {
             guard.pending_new_ids.remove(pos);
@@ -407,13 +427,7 @@ impl LiveEmptySessionCache {
             .and_then(|p| p.get("sessionId"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())?;
-        let mut cached = {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.empty_sessions.get(sid)?.clone()
-        };
+        let mut cached = self.lock().empty_sessions.get(sid)?.clone();
         if let Some(obj) = cached.as_object_mut() {
             obj.insert("_redstartLiveEmpty".to_owned(), Value::Bool(true));
         }
@@ -433,10 +447,7 @@ impl LiveEmptySessionCache {
         if !config_options.is_array() {
             return;
         }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         if let Some(cached) = guard.empty_sessions.get_mut(session_id)
             && let Some(obj) = cached.as_object_mut()
         {
@@ -445,13 +456,43 @@ impl LiveEmptySessionCache {
     }
 
     pub(crate) fn reset(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         guard.pending_new_ids.clear();
         guard.pending_config_ids.clear();
         guard.empty_sessions.clear();
         guard.insertion_order.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn does_not_cache_initialize_error_response() {
+        let cache = InitCache::default();
+        let req1 = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        assert!(cache.try_handle_initialize(req1).is_none());
+        let err_resp = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad params"}}"#;
+        cache.observe_stdout_line(err_resp);
+        let req2 =
+            r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":1}}"#;
+        assert!(cache.try_handle_initialize(req2).is_none());
+    }
+
+    #[test]
+    fn ring_buffer_records_session_updates_and_replays_after_seq() {
+        let ring = EventRingBuffer::default();
+        ring.record_if_session_update(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        assert_eq!(ring.latest_seq(), 0);
+        let u1 = r#"{"jsonrpc":"2.0","method":"session/update","params":{"n":1}}"#;
+        let u2 = r#"{"jsonrpc":"2.0","method":"session/update","params":{"n":2}}"#;
+        let u3 = r#"{"jsonrpc":"2.0","method":"session/update","params":{"n":3}}"#;
+        ring.record_if_session_update(u1);
+        ring.record_if_session_update(u2);
+        ring.record_if_session_update(u3);
+        assert_eq!(ring.latest_seq(), 3);
+        let replayed = ring.replay_since(1);
+        assert_eq!(replayed, vec![(2, u2.to_owned()), (3, u3.to_owned())]);
     }
 }

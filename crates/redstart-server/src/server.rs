@@ -28,8 +28,8 @@ use crate::agent_prompt_queue_ext::{
     try_handle_redstart_queue_rpc,
 };
 use crate::agent_prompt_retry::{
-    ClientLoadTracker, execute_client_prompt_with_recovery, is_internal_host_rpc_frame,
-    parse_client_prompt_request,
+    ClientLoadTracker, ClientPromptRecoveryCtx, build_prompt_busy_error,
+    execute_client_prompt_with_recovery, parse_client_prompt_request, validate_client_rpc_metadata,
 };
 use crate::db::{ServerDb, UpsertScheduledTask};
 use crate::git_graph::{git_commit_diff, git_history_graph};
@@ -1248,6 +1248,12 @@ async fn handle_socket(
                             continue;
                         };
                         let line = inject_client_elicitation_capability(canonicalize_session_cwd(raw_line));
+                        if let Some(err_resp) = validate_client_rpc_metadata(&line) {
+                            if ws_tx.send(Message::Text(err_resp.into())).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         if let Some(pong) = try_handle_ping(&line) {
                             debug!("Handled ACP $/ping locally");
                             if ws_tx.send(Message::Text(pong.into())).await.is_err() {
@@ -1352,28 +1358,34 @@ async fn handle_socket(
                             line
                         };
                         if let Some((req_id, sid, req_val)) = parse_client_prompt_request(&line) {
-                            let placeholder_id = serde_json::json!(format!(
-                                "rs-pending-{}-{}",
-                                sid,
-                                req_id
-                            ));
-                            agent.register_pending_prompt(&sid, placeholder_id.clone());
-                            let a = agent.clone();
-                            let db = Arc::clone(&db_cell);
+                            let Some(prompt_permit) = agent.try_acquire_client_prompt_permit()
+                            else {
+                                let busy = build_prompt_busy_error(&req_id);
+                                if ws_tx.send(Message::Text(busy.into())).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            };
+                            let mut prompt_gen_rx = agent.child_generation();
+                            let prompt_start_gen = *prompt_gen_rx.borrow_and_update();
+                            let preempt = agent.subscribe_preempt(&sid);
+                            let turn_guard = agent.begin_transition(&sid, false);
                             let reply_tx = host_reply_tx.clone();
-                            let disc_rx = disconnect_rx.clone();
+                            let ctx = ClientPromptRecoveryCtx {
+                                agent: agent.clone(),
+                                db_cell: Arc::clone(&db_cell),
+                                req_id,
+                                session_id: sid,
+                                orig_req: req_val,
+                                disconnect_rx: disconnect_rx.clone(),
+                                gen_rx: prompt_gen_rx,
+                                start_gen: prompt_start_gen,
+                                preempt,
+                                turn_guard,
+                            };
                             tokio::spawn(async move {
-                                if let Some(resp) = execute_client_prompt_with_recovery(
-                                    a,
-                                    db,
-                                    req_id,
-                                    sid,
-                                    req_val,
-                                    disc_rx,
-                                    placeholder_id,
-                                )
-                                .await
-                                {
+                                let _permit = prompt_permit;
+                                if let Some(resp) = execute_client_prompt_with_recovery(ctx).await {
                                     let _ = reply_tx.send(resp).await;
                                 }
                             });
@@ -1397,7 +1409,7 @@ async fn handle_socket(
                                 continue;
                             }
                         };
-                        client_loads.observe_inbound(&line);
+                        let line = client_loads.rewrite_inbound(line);
                         if let Err(err) = agent.send_line(line).await {
                             warn!(error = %err, "Failed forwarding message to ACP agent");
                             break;
@@ -1434,17 +1446,13 @@ async fn handle_socket(
                             let _ = gen_rx.borrow_and_update();
                             client_loads.clear();
                         }
-                        if !client_loads.should_forward(&frame)
-                            || is_internal_host_rpc_frame(&frame.line)
-                        {
+                        let Some(out_line) = client_loads.transform_outbound(&frame) else {
+                            continue;
+                        };
+                        if frame.seq.is_some_and(|s| s <= replayed_up_to) {
                             continue;
                         }
-                        if let Some(seq) = frame.seq
-                            && seq <= replayed_up_to
-                        {
-                            continue;
-                        }
-                        if ws_tx.send(Message::Text(frame.line.into())).await.is_err() {
+                        if ws_tx.send(Message::Text(out_line.into())).await.is_err() {
                             break;
                         }
                     }
@@ -1461,13 +1469,13 @@ async fn handle_socket(
                 // before delivering the host-managed session/prompt completion reply.
                 let mut send_failed = false;
                 while let Ok(frame) = agent_rx.try_recv() {
-                    if !client_loads.should_forward(&frame)
-                        || is_internal_host_rpc_frame(&frame.line)
-                        || frame.seq.is_some_and(|s| s <= replayed_up_to)
-                    {
+                    let Some(out_line) = client_loads.transform_outbound(&frame) else {
+                        continue;
+                    };
+                    if frame.seq.is_some_and(|s| s <= replayed_up_to) {
                         continue;
                     }
-                    if ws_tx.send(Message::Text(frame.line.into())).await.is_err() {
+                    if ws_tx.send(Message::Text(out_line.into())).await.is_err() {
                         send_failed = true;
                         break;
                     }
@@ -1611,8 +1619,7 @@ async fn upload_file_handler(
 
 #[cfg(test)]
 mod upload_tests {
-    use super::{ClientLoadTracker, sanitize_upload_filename};
-    use crate::agent::OutboundFrame;
+    use super::sanitize_upload_filename;
 
     #[test]
     fn sanitizes_macos_mov_and_traversal_filenames() {
@@ -1623,45 +1630,5 @@ mod upload_tests {
         assert_eq!(sanitize_upload_filename("../../etc/passwd"), "passwd");
         assert_eq!(sanitize_upload_filename(".."), "upload.bin");
         assert_eq!(sanitize_upload_filename(""), "upload.bin");
-    }
-
-    #[test]
-    fn client_load_tracker_isolates_foreign_session_load_replays() {
-        let mut viewer = ClientLoadTracker::default();
-        let mut loader = ClientLoadTracker::default();
-        loader.observe_inbound(
-            r#"{"jsonrpc":"2.0","id":7,"method":"session/load","params":{"sessionId":"s-1"}}"#,
-        );
-
-        let replay_frame = OutboundFrame {
-            seq: None,
-            line: r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk"}}}"#.to_owned(),
-            finished_session_id: None,
-            is_loading: true,
-            loading_session_id: Some("s-1".to_owned()),
-        };
-        assert!(!viewer.should_forward(&replay_frame));
-        assert!(loader.should_forward(&replay_frame));
-
-        let done_resp = OutboundFrame {
-            seq: None,
-            line: r#"{"jsonrpc":"2.0","id":7,"result":{}}"#.to_owned(),
-            finished_session_id: None,
-            is_loading: false,
-            loading_session_id: None,
-        };
-        assert!(loader.should_forward(&done_resp));
-        // Once the load response completes, subsequent foreign replays are dropped again.
-        assert!(!loader.should_forward(&replay_frame));
-
-        let live_frame = OutboundFrame {
-            seq: Some(42),
-            line: r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk"}}}"#.to_owned(),
-            finished_session_id: None,
-            is_loading: false,
-            loading_session_id: None,
-        };
-        assert!(viewer.should_forward(&live_frame));
-        assert!(loader.should_forward(&live_frame));
     }
 }

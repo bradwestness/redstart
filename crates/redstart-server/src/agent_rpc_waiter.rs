@@ -1,46 +1,62 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 use tracing::warn;
 
+use crate::agent_load_tracker::MAX_RPC_SESSION_ID_BYTES;
+
 const MAX_PREEMPT_ENTRIES: usize = 256;
+const MAX_PENDING_RPCS: usize = 512;
+pub(crate) const CANCEL_SWEEP_RETRY_WINDOW: Duration = Duration::from_millis(2500);
+pub(crate) const BUSY_ERROR_RETRY_WINDOW: Duration = Duration::from_secs(5);
+
+type PendingRpcEntry = (Instant, oneshot::Sender<Value>);
 
 /// Lossless oneshot registry for internal host JSON-RPC calls (`qprompt-*`, `rs-prompt-*`,
 /// `qinit-*`, `qload-*`, etc.) resolved directly inside `stdout_task` so broadcast lag can NEVER
 /// drop an internal RPC reply.
 #[derive(Clone, Default)]
 pub(crate) struct PendingRpcMap {
-    inner: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+    inner: Arc<Mutex<HashMap<String, PendingRpcEntry>>>,
 }
 
 impl PendingRpcMap {
-    pub(crate) fn register(&self, req_id: &str) -> oneshot::Receiver<Value> {
-        let (tx, rx) = oneshot::channel();
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, PendingRpcEntry>> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(req_id.to_owned(), tx);
+    }
+
+    pub(crate) fn register(&self, req_id: &str) -> oneshot::Receiver<Value> {
+        let (tx, rx) = oneshot::channel();
+        let mut guard = self.lock();
+        if guard.len() >= MAX_PENDING_RPCS {
+            guard.retain(|_, (_, sender)| !sender.is_closed());
+            if guard.len() >= MAX_PENDING_RPCS
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, (inserted_at, _))| *inserted_at)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(req_id.to_owned(), (Instant::now(), tx));
         rx
     }
 
     pub(crate) fn remove(&self, req_id: &str) {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(req_id);
+        self.lock().remove(req_id);
     }
 
     pub(crate) fn try_resolve(&self, line: &str) {
-        let has_waiters = !self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty();
-        if !has_waiters || !line.contains("\"id\"") {
+        if self.lock().is_empty() || !line.contains("\"id\"") {
             return;
         }
         let Ok(val) = serde_json::from_str::<Value>(line) else {
@@ -52,51 +68,94 @@ impl PendingRpcMap {
         let Some(id_str) = val.get("id").and_then(Value::as_str) else {
             return;
         };
-        let tx = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id_str);
-        if let Some(sender) = tx {
+        let tx = self.lock().remove(id_str);
+        if let Some((_, sender)) = tx {
             let _ = sender.send(val);
         }
     }
 
     pub(crate) fn reset(&self) {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        self.lock().clear();
     }
 }
 
 /// Per-session monotonic preemption tracker used to immediately interrupt sleeping retry/wait
 /// loops when a newer steer or manual `session/cancel` arrives for the same session.
-#[derive(Clone, Default)]
+///
+/// Uses a single globally monotonic counter so pruned entries can never reset to `0` or collide
+/// with earlier generations.
+#[derive(Clone)]
 pub(crate) struct SessionPreemptTracker {
     inner: Arc<Mutex<HashMap<String, watch::Sender<u64>>>>,
+    next_gen: Arc<AtomicU64>,
+}
+
+impl Default for SessionPreemptTracker {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+            next_gen: Arc::new(AtomicU64::new(1)),
+        }
+    }
 }
 
 impl SessionPreemptTracker {
-    pub(crate) fn preempt(&self, session_id: &str) -> u64 {
-        let mut guard = self
-            .inner
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, watch::Sender<u64>>> {
+        self.inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn alloc_gen(&self) -> u64 {
+        let g = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        if g == 0 {
+            self.next_gen.fetch_add(1, Ordering::Relaxed)
+        } else {
+            g
+        }
+    }
+
+    pub(crate) fn preempt(&self, session_id: &str) -> u64 {
+        let mut guard = self.lock();
         Self::prune_if_needed(&mut guard);
+        let next = self.alloc_gen();
         let tx = guard
             .entry(session_id.to_owned())
-            .or_insert_with(|| watch::channel(0u64).0);
-        let next = tx.borrow().wrapping_add(1);
+            .or_insert_with(|| watch::channel(next).0);
         let _ = tx.send(next);
         next
     }
 
+    /// Atomically bumps the session preemption generation and subscribes under the same lock so
+    /// `receiver_count() >= 1` immediately (preventing eviction before the spawned task runs).
+    pub(crate) fn preempt_and_subscribe(&self, session_id: &str) -> (u64, watch::Receiver<u64>) {
+        let mut guard = self.lock();
+        Self::prune_if_needed(&mut guard);
+        let next = self.alloc_gen();
+        let tx = guard
+            .entry(session_id.to_owned())
+            .or_insert_with(|| watch::channel(next).0);
+        let _ = tx.send(next);
+        (next, tx.subscribe())
+    }
+
+    pub(crate) fn current_gen(&self, session_id: &str) -> u64 {
+        self.lock().get(session_id).map_or(0, |tx| *tx.borrow())
+    }
+
+    /// Runs `f` while holding the preemption lock if and only if `session_id`'s current
+    /// generation equals `expected_gen`, serializing stdin commits against concurrent preemptions.
+    pub(crate) fn run_if_gen(&self, session_id: &str, expected_gen: u64, f: impl FnOnce()) -> bool {
+        let guard = self.lock();
+        if guard.get(session_id).map_or(0, |tx| *tx.borrow()) != expected_gen {
+            return false;
+        }
+        f();
+        true
+    }
+
     pub(crate) fn subscribe(&self, session_id: &str) -> (u64, watch::Receiver<u64>) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         Self::prune_if_needed(&mut guard);
         let tx = guard
             .entry(session_id.to_owned())
@@ -170,19 +229,38 @@ pub(crate) fn extract_error_detail(err: &Value) -> String {
 #[must_use]
 pub fn is_transient_busy_error(raw_message: &str) -> bool {
     let low = raw_message.to_ascii_lowercase();
-    low.contains("being cancelled")
+    let trimmed = low.trim();
+    trimmed == "busy"
+        || low.contains("being cancelled")
         || low.contains("being canceled")
+        || low.contains("during cancel")
         || low.contains("wait for it to finish")
         || low.contains("already running")
         || low.contains("prompt in progress")
-        || low.contains("in progress")
+        || low.contains("turn in progress")
+        || low.contains("request in progress")
         || low.contains("session is busy")
-        || low.contains("busy")
+        || low.contains("agent is busy")
+        || low.contains("currently busy")
         || low.contains("active turn")
         || low.contains("turn is running")
-        || low.contains("concurrent")
-        || low.contains("cancel")
-        || low.contains("aborted")
+        || low.contains("concurrent prompt")
+        || low.contains("concurrent turn")
+        || low.contains("concurrent session")
+}
+
+/// Checks whether an error detail qualifies for retry given how long the prompt has been running.
+#[must_use]
+pub(crate) fn is_retryable_busy_error(raw_message: &str, elapsed: Duration) -> bool {
+    if !is_transient_busy_error(raw_message) {
+        return false;
+    }
+    let low = raw_message.to_ascii_lowercase();
+    if low.contains("cancel") || low.contains("aborted") {
+        elapsed < CANCEL_SWEEP_RETRY_WINDOW
+    } else {
+        elapsed < BUSY_ERROR_RETRY_WINDOW
+    }
 }
 
 /// Unified missing-session error classifier.
@@ -192,134 +270,6 @@ pub fn is_session_not_found_error(raw_message: &str) -> bool {
     low.contains("session not found")
         || low.contains("unknown session")
         || low.contains("not loaded")
-}
-
-/// Outcome of awaiting an internal host-dispatched `session/prompt` reply.
-pub(crate) enum PromptOutcome {
-    Done(Option<String>),
-    Busy,
-    SessionNotFound,
-    ChildRestarted,
-    Preempted,
-    Failed(String),
-}
-
-pub(crate) async fn ensure_agent_init_for_queue(
-    agent: &crate::agent::AgentHandle,
-    gen_rx: &mut watch::Receiver<u64>,
-    seq: u64,
-    start_gen: u64,
-) -> bool {
-    let init_id = format!("qinit-{seq}");
-    let init_req = build_host_initialize_request(&init_id);
-    if agent
-        .try_handle_initialize_coalesced(&init_req)
-        .await
-        .is_some()
-    {
-        return *gen_rx.borrow() == start_gen;
-    }
-    agent
-        .call_internal_rpc(&init_id, init_req, std::time::Duration::from_secs(15))
-        .await
-        .is_ok_and(|v| v.get("error").is_none_or(Value::is_null))
-        && *gen_rx.borrow() == start_gen
-}
-
-pub(crate) async fn load_session_for_queued_prompt(
-    db: &crate::db::ServerDb,
-    agent: &crate::agent::AgentHandle,
-    gen_rx: &mut watch::Receiver<u64>,
-    item: &crate::db::QueuedPromptRecord,
-    seq: u64,
-    start_gen: u64,
-) -> bool {
-    let mut cwd = item.cwd.trim().to_owned();
-    if cwd.is_empty()
-        && let Ok(meta) = db.list_meta().await
-        && let Some(found) = meta
-            .into_iter()
-            .find(|m| m.session_id == item.session_id)
-            .and_then(|m| m.cwd)
-            .filter(|c| !c.trim().is_empty())
-    {
-        cwd = found;
-    }
-    if cwd.is_empty() {
-        cwd = agent.default_cwd().unwrap_or_else(|| ".".to_owned());
-    }
-    let load_id = format!("qload-{seq}");
-    let load_req = json!({
-        "jsonrpc": "2.0",
-        "id": load_id,
-        "method": "session/load",
-        "params": { "sessionId": item.session_id, "cwd": cwd, "mcpServers": [] }
-    })
-    .to_string();
-    let _ = agent
-        .call_internal_rpc(&load_id, load_req, std::time::Duration::from_secs(20))
-        .await;
-    *gen_rx.borrow() == start_gen
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn await_queue_rpc_reply(
-    agent: &crate::agent::AgentHandle,
-    rpc_rx: oneshot::Receiver<Value>,
-    gen_rx: &mut watch::Receiver<u64>,
-    preempt_rx: &mut watch::Receiver<u64>,
-    req_id: &str,
-    start_gen: u64,
-    my_preempt_gen: u64,
-    timeout: std::time::Duration,
-) -> PromptOutcome {
-    if *gen_rx.borrow() != start_gen {
-        agent.remove_internal_rpc(req_id);
-        return PromptOutcome::ChildRestarted;
-    }
-    if *preempt_rx.borrow() != my_preempt_gen {
-        agent.remove_internal_rpc(req_id);
-        return PromptOutcome::Preempted;
-    }
-    tokio::select! {
-        res = tokio::time::timeout(timeout, rpc_rx) => match res {
-            Ok(Ok(val)) => {
-                if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
-                    let detail = extract_error_detail(err);
-                    if is_session_not_found_error(&detail) {
-                        return PromptOutcome::SessionNotFound;
-                    }
-                    if is_transient_busy_error(&detail) {
-                        return PromptOutcome::Busy;
-                    }
-                    return PromptOutcome::Failed(detail);
-                }
-                let stop_reason = val
-                    .get("result")
-                    .and_then(|r| r.get("stopReason"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                PromptOutcome::Done(stop_reason)
-            }
-            Ok(Err(_)) => PromptOutcome::ChildRestarted,
-            Err(_) => {
-                agent.remove_internal_rpc(req_id);
-                PromptOutcome::Failed("timed out waiting for queued prompt".to_owned())
-            }
-        },
-        changed = gen_rx.changed() => {
-            agent.remove_internal_rpc(req_id);
-            if changed.is_err() || *gen_rx.borrow() != start_gen {
-                PromptOutcome::ChildRestarted
-            } else {
-                PromptOutcome::Failed("agent generation watch closed".to_owned())
-            }
-        }
-        _ = preempt_rx.changed() => {
-            agent.remove_internal_rpc(req_id);
-            PromptOutcome::Preempted
-        }
-    }
 }
 
 /// Reads a single newline-delimited line from `reader` without exceeding `max_bytes` in memory.
@@ -342,28 +292,11 @@ where
             break;
         }
         if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
-            let chunk = &available[..nl_pos];
-            if !truncated {
-                let remaining = max_bytes.saturating_sub(buf.len());
-                if chunk.len() <= remaining {
-                    buf.extend_from_slice(chunk);
-                } else {
-                    buf.extend_from_slice(&chunk[..remaining]);
-                    truncated = true;
-                }
-            }
+            append_bounded_chunk(buf, &available[..nl_pos], max_bytes, &mut truncated);
             reader.consume(nl_pos + 1);
             break;
         }
-        if !truncated {
-            let remaining = max_bytes.saturating_sub(buf.len());
-            if available.len() <= remaining {
-                buf.extend_from_slice(available);
-            } else {
-                buf.extend_from_slice(&available[..remaining]);
-                truncated = true;
-            }
-        }
+        append_bounded_chunk(buf, available, max_bytes, &mut truncated);
         let len = available.len();
         reader.consume(len);
     }
@@ -376,6 +309,46 @@ where
     Ok(Some(String::from_utf8_lossy(buf).into_owned()))
 }
 
+fn append_bounded_chunk(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize, truncated: &mut bool) {
+    if *truncated {
+        return;
+    }
+    let remaining = max_bytes.saturating_sub(buf.len());
+    if chunk.len() <= remaining {
+        buf.extend_from_slice(chunk);
+    } else {
+        buf.extend_from_slice(&chunk[..remaining]);
+        *truncated = true;
+    }
+}
+
+/// Extracts `(stop_reason, is_error)` from a terminal JSON-RPC prompt response, ignoring
+/// non-terminal async queue/steer acknowledgements.
+#[must_use]
+pub(crate) fn extract_turn_finish_info(value: &Value) -> Option<(String, bool)> {
+    let stop_reason = value
+        .get("result")
+        .and_then(|r| r.get("stopReason"))
+        .and_then(Value::as_str);
+    let is_error = value.get("error").is_some_and(|e| !e.is_null());
+    let is_ack = stop_reason
+        .is_some_and(|r| r.eq_ignore_ascii_case("queued") || r.eq_ignore_ascii_case("steered"));
+    if !is_ack && (stop_reason.is_some() || is_error) {
+        Some((stop_reason.unwrap_or("error").to_owned(), is_error))
+    } else {
+        None
+    }
+}
+
+#[must_use]
+pub(crate) fn extract_param_session_id(value: &Value) -> Option<&str> {
+    value
+        .get("params")
+        .and_then(|p| p.get("sessionId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RPC_SESSION_ID_BYTES)
+}
+
 #[must_use]
 pub(crate) fn extract_cancel_session_id(line: &str) -> Option<String> {
     if !line.contains("\"session/cancel\"") {
@@ -385,11 +358,7 @@ pub(crate) fn extract_cancel_session_id(line: &str) -> Option<String> {
     if v.get("method").and_then(Value::as_str) != Some("session/cancel") {
         return None;
     }
-    v.get("params")
-        .and_then(|p| p.get("sessionId"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    extract_param_session_id(&v).map(str::to_owned)
 }
 
 pub(crate) fn sync_live_empty_from_direct_config_reply(
@@ -409,71 +378,122 @@ pub(crate) fn sync_live_empty_from_direct_config_reply(
     }
 }
 
-const CANCEL_SETTLE_TIMEOUT: Duration = Duration::from_secs(6);
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn prepare_queue_dispatch(
-    agent: &crate::agent::AgentHandle,
-    item: &crate::db::QueuedPromptRecord,
-    cancel_first: bool,
-    seq: u64,
-    gen_rx: &mut watch::Receiver<u64>,
-    start_gen: u64,
-    preempt_rx: &mut watch::Receiver<u64>,
-    my_preempt_gen: u64,
-) -> Option<(bool, bool)> {
-    if *preempt_rx.borrow() != my_preempt_gen {
-        return Some((false, true));
-    }
-    if cancel_first {
-        let _ = agent
-            .wait_for_prompts_idle(
-                &item.session_id,
-                gen_rx,
-                start_gen,
-                preempt_rx,
-                my_preempt_gen,
-                CANCEL_SETTLE_TIMEOUT,
-            )
-            .await;
-        if *preempt_rx.borrow() != my_preempt_gen {
-            return Some((false, true));
+/// Computes an updated short live-activity status label from a `session/update` payload.
+#[must_use]
+pub(crate) fn compute_update_activity_label(update: &Value, current_label: &str) -> Option<String> {
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let has_text = || {
+        update
+            .get("content")
+            .and_then(|c| c.get("text"))
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.is_empty())
+    };
+    match kind {
+        "agent_thought_chunk" if has_text() => Some("Thinking…".to_owned()),
+        "agent_message_chunk" if has_text() => Some("Responding…".to_owned()),
+        "tool_call" | "tool_call_update" => {
+            let raw_status = update.get("status").and_then(Value::as_str);
+            let raw_title = update
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|t| !t.trim().is_empty());
+            if kind == "tool_call_update" && raw_status.is_none() && raw_title.is_none() {
+                return None;
+            }
+            let status = raw_status.unwrap_or("in_progress");
+            if matches!(status, "completed" | "failed" | "error") {
+                Some("Working…".to_owned())
+            } else if let Some(title) = raw_title {
+                let short: String = title.chars().take(32).collect();
+                Some(format!("Running {short}…"))
+            } else if !current_label.starts_with("Running ") {
+                Some("Running tool…".to_owned())
+            } else {
+                None
+            }
         }
+        _ => None,
     }
-    if !ensure_agent_init_for_queue(agent, gen_rx, seq, start_gen).await {
-        warn!(queue_id = %item.id, session_id = %item.session_id, "Queued prompt init failed; re-queueing");
-        return Some((true, false));
-    }
-    None
 }
 
-pub(crate) async fn wait_queue_retry_delay(
-    delay_ms: u64,
-    preempt_rx: &mut watch::Receiver<u64>,
-    my_preempt_gen: u64,
-    gen_rx: &mut watch::Receiver<u64>,
-    start_gen: u64,
-    queue_id: &str,
-) -> Option<(bool, bool)> {
-    if delay_ms > 0 {
-        let preempted = tokio::select! {
-            () = tokio::time::sleep(Duration::from_millis(delay_ms)) => false,
-            _ = preempt_rx.changed() => *preempt_rx.borrow() != my_preempt_gen,
-            _ = gen_rx.changed() => false,
-        };
-        if preempted {
-            return Some((false, true));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preempt_tracker_is_monotonic_across_pruning_and_pins_subscribers() {
+        let tracker = SessionPreemptTracker::default();
+        let (hot_gen, hot_rx) = tracker.preempt_and_subscribe("s-hot");
+        assert!(hot_gen >= 1);
+
+        // Exceed MAX_PREEMPT_ENTRIES with unsubscribed sessions to force pruning.
+        for i in 0..300 {
+            let _ = tracker.preempt(&format!("s-cold-{i}"));
         }
+        // Active subscriber must NEVER be evicted, and its generation stays intact.
+        assert_eq!(*hot_rx.borrow(), hot_gen);
+        assert_eq!(tracker.current_gen("s-hot"), hot_gen);
+
+        // Even after a session is dropped and pruned, recreating it must NEVER reuse its old gen.
+        drop(hot_rx);
+        for i in 300..600 {
+            let _ = tracker.preempt(&format!("s-cold-{i}"));
+        }
+        let next_gen = tracker.preempt("s-hot");
+        assert!(next_gen > hot_gen);
+        let mut ran = false;
+        assert!(!tracker.run_if_gen("s-hot", hot_gen, || ran = true));
+        assert!(!ran);
+        assert!(tracker.run_if_gen("s-hot", next_gen, || ran = true));
+        assert!(ran);
+        let big_sid = "s".repeat(MAX_RPC_SESSION_ID_BYTES + 1);
+        let cancel =
+            json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":big_sid}})
+                .to_string();
+        assert!(extract_cancel_session_id(&cancel).is_none());
     }
-    if *gen_rx.borrow() != start_gen {
-        warn!(
-            queue_id,
-            "Agent restarted before queued prompt dispatch; re-queueing"
-        );
-        return Some((true, false));
+
+    #[test]
+    fn pending_rpc_map_prunes_closed_waiters_and_enforces_bound() {
+        let map = PendingRpcMap::default();
+        for i in 0..600 {
+            let rx = map.register(&format!("closed-{i}"));
+            drop(rx);
+        }
+        let mut live_rx = map.register("live-1");
+        let len = map
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        assert!(len <= MAX_PENDING_RPCS);
+
+        map.try_resolve(r#"{"jsonrpc":"2.0","id":"live-1","result":{"ok":true}}"#);
+        let resolved = live_rx.try_recv().expect("live waiter should resolve");
+        assert_eq!(resolved["result"]["ok"], true);
     }
-    if *preempt_rx.borrow() != my_preempt_gen {
-        return Some((false, true));
+
+    #[test]
+    fn retryable_busy_classifier_respects_elapsed_window() {
+        assert!(is_retryable_busy_error(
+            "Turn is being cancelled",
+            Duration::from_millis(100)
+        ));
+        assert!(!is_retryable_busy_error(
+            "Turn is being cancelled",
+            Duration::from_secs(4)
+        ));
+        assert!(is_retryable_busy_error(
+            "Session is busy",
+            Duration::from_secs(1)
+        ));
+        assert!(!is_retryable_busy_error(
+            "Session is busy",
+            Duration::from_secs(10)
+        ));
     }
-    None
 }

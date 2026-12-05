@@ -18,6 +18,11 @@ pub enum IndexEvent {
         finished_session_id: Option<String>,
         is_loading: bool,
     },
+    TurnFinished {
+        session_id: String,
+        stop_reason: String,
+        is_error: bool,
+    },
     ChildExited(Vec<String>),
 }
 
@@ -104,6 +109,21 @@ async fn process_event(
                 &line,
                 finished_session_id.as_deref(),
                 is_loading,
+            )
+            .await;
+        }
+        IndexEvent::TurnFinished {
+            session_id,
+            stop_reason,
+            is_error,
+        } => {
+            finalize_turn_finished(
+                db,
+                phone_action_tx,
+                on_turn_finished,
+                &session_id,
+                &stop_reason,
+                is_error,
             )
             .await;
         }
@@ -205,6 +225,31 @@ async fn index_inbound_frame(db: &ServerDb, raw: &str) {
     }
 }
 
+async fn finalize_turn_finished(
+    db: &ServerDb,
+    phone_action_tx: &broadcast::Sender<String>,
+    on_turn_finished: Option<&Notify>,
+    sid: &str,
+    reason_str: &str,
+    is_error_resp: bool,
+) {
+    let tool_status = if reason_str.eq_ignore_ascii_case("cancelled")
+        || reason_str.eq_ignore_ascii_case("canceled")
+    {
+        "cancelled"
+    } else if is_error_resp {
+        "failed"
+    } else {
+        "completed"
+    };
+    let _ = db.finalize_in_progress_tools(sid, tool_status).await;
+    let _ = db.finalize_plan_event(sid, reason_str).await;
+    broadcast_turn_finished(phone_action_tx, sid, reason_str);
+    if let Some(wake) = on_turn_finished {
+        wake.notify_one();
+    }
+}
+
 async fn index_outbound_frame(
     db: &ServerDb,
     phone_action_tx: &broadcast::Sender<String>,
@@ -223,20 +268,6 @@ async fn index_outbound_frame(
     let stop_reason = parse_stop_reason(&val);
     let is_error_resp =
         val.get("method").is_none() && val.get("error").is_some_and(|e| !e.is_null());
-    if is_error_resp
-        && val
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.starts_with("rs-prompt-") || id.starts_with("qprompt-"))
-        && let Some(err_obj) = val.get("error")
-    {
-        let detail = crate::agent_rpc_waiter::extract_error_detail(err_obj);
-        if crate::agent_rpc_waiter::is_transient_busy_error(&detail)
-            || crate::agent_rpc_waiter::is_session_not_found_error(&detail)
-        {
-            return;
-        }
-    }
     let is_async_queue_ack = stop_reason
         .as_deref()
         .is_some_and(|r| r.eq_ignore_ascii_case("queued") || r.eq_ignore_ascii_case("steered"));
@@ -245,26 +276,20 @@ async fn index_outbound_frame(
     }
     // Only finalize tools/plans and broadcast `turn_finished` when ActiveTurnTracker confirms
     // the session actually transitioned to idle (finished_sid.is_some()), so a cancelled Turn 1
-    // finishing mid-steer never kills Turn 2's UI or tools.
+    // finishing mid-steer or a retrying host-managed prompt never kills live UI or tools.
     if let Some(sid) = finished_sid
         && (stop_reason.is_some() || is_error_resp)
     {
         let reason_str = stop_reason.as_deref().unwrap_or("error");
-        let tool_status = if reason_str.eq_ignore_ascii_case("cancelled")
-            || reason_str.eq_ignore_ascii_case("canceled")
-        {
-            "cancelled"
-        } else if is_error_resp {
-            "failed"
-        } else {
-            "completed"
-        };
-        let _ = db.finalize_in_progress_tools(sid, tool_status).await;
-        let _ = db.finalize_plan_event(sid, reason_str).await;
-        broadcast_turn_finished(phone_action_tx, sid, reason_str);
-        if let Some(wake) = on_turn_finished {
-            wake.notify_one();
-        }
+        finalize_turn_finished(
+            db,
+            phone_action_tx,
+            on_turn_finished,
+            sid,
+            reason_str,
+            is_error_resp,
+        )
+        .await;
         return;
     }
     if is_loading {

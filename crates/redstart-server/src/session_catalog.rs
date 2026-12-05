@@ -69,10 +69,15 @@ pub(crate) async fn ensure_agent_initialized(agent: &AgentHandle, id_prefix: &st
     {
         return true;
     }
-    agent
+    if let Ok(v) = agent
         .call_internal_rpc(&init_id, init_req, CATALOG_RPC_TIMEOUT)
         .await
-        .is_ok_and(|v| v.get("error").is_none_or(Value::is_null))
+    {
+        v.get("error").is_none_or(Value::is_null)
+    } else {
+        agent.cancel_pending_init(&init_id);
+        false
+    }
 }
 
 /// Waits for a JSON-RPC response matching `req_id` on an `AgentHandle` broadcast stream.

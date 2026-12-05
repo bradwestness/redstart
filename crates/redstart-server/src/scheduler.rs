@@ -425,11 +425,12 @@ pub(crate) async fn prepare_agent_session(
         .try_handle_initialize_coalesced(&init_req)
         .await
         .is_none()
-    {
-        let _ = agent
+        && let Err(err) = agent
             .call_internal_rpc(&init_id, init_req, RPC_SETUP_TIMEOUT)
             .await
-            .map_err(|err| format!("failed initialize: {err}"))?;
+    {
+        agent.cancel_pending_init(&init_id);
+        return Err(format!("failed initialize: {err}"));
     }
 
     // 2. Reuse previous session if requested, otherwise open a fresh session.

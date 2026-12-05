@@ -124,4 +124,22 @@ pub struct QueuedPromptRecord {
     pub display_label: String,
     pub attachment_count: i64,
     pub created_at: i64,
+    #[serde(default, skip_serializing)]
+    pub requeue_count: i64,
+    #[serde(default, skip_serializing)]
+    pub dispatched_once: bool,
+}
+
+/// Lightweight metadata-only view of a queued prompt (omits `blocks_json` and caps `text` length)
+/// used for queue listings and live WebSocket push snapshots without RAM/frame amplification.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueuedPromptSummary {
+    pub id: String,
+    pub session_id: String,
+    pub agent_id: String,
+    pub cwd: String,
+    pub text: String,
+    pub display_label: String,
+    pub attachment_count: i64,
+    pub created_at: i64,
 }

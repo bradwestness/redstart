@@ -2,19 +2,29 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_QUEUED_PER_SESSION: usize = 50;
-static STEER_SEQ: AtomicU64 = AtomicU64::new(1);
-
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use tracing::warn;
 
 use crate::agent::AgentHandle;
-use crate::db::{QueuedPromptRecord, ServerDb};
+use crate::db::{QueuedPromptRecord, QueuedPromptSummary, ServerDb};
 use crate::prompt_queue::PromptQueueHandle;
 use crate::prompt_queue_store::{
-    EnqueuePromptInput, build_queue_label, enqueue_prompt, list_queued_prompts, take_queued_prompt,
+    EnqueuePromptInput, MAX_QUEUED_GLOBAL, MAX_QUEUED_PER_SESSION, build_queue_label,
+    count_queued_prompts_for_session, enqueue_prompt_bounded, list_queued_prompt_summaries,
+    requeue_prompt, take_queued_prompt, validate_queue_payload_bounds,
 };
+
+const MAX_WS_QUEUE_PREVIEW_CHARS: usize = 512;
+static STEER_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    let mut out: String = s.chars().take(max_chars).collect();
+    if s.chars().nth(max_chars).is_some() {
+        out.push('…');
+    }
+    out
+}
 
 /// Parsed inbound `session/prompt` carrying a Redstart `prompt_queue` / `steer` directive.
 #[derive(Debug, Clone)]
@@ -36,15 +46,15 @@ pub(crate) enum QueueMode {
 }
 
 /// Builds a canonical ACP `session/update` frame carrying the live host prompt queue snapshot
-/// under the `_redstart_queue_update` Redstart extension.
+/// under the `_redstart_queue_update` Redstart extension with bounded text previews.
 #[must_use]
-pub(crate) fn build_queue_update_frame(session_id: &str, items: &[QueuedPromptRecord]) -> String {
+pub(crate) fn build_queue_update_frame(session_id: &str, items: &[QueuedPromptSummary]) -> String {
     let serialized_items: Vec<Value> = items
         .iter()
         .map(|rec| {
             json!({
                 "id": rec.id,
-                "text": rec.text,
+                "text": truncate_preview(&rec.text, MAX_WS_QUEUE_PREVIEW_CHARS),
                 "displayLabel": rec.display_label,
                 "attachmentCount": rec.attachment_count.max(0),
                 "createdAt": rec.created_at,
@@ -173,6 +183,13 @@ fn strip_redstart_prompt_meta(raw_line: &str) -> String {
     serde_json::to_string(&val).unwrap_or_else(|_| raw_line.to_owned())
 }
 
+fn queue_error_reply(req_id: &Value, message: &str) -> QueuePromptIntercept {
+    QueuePromptIntercept::DirectReply(
+        json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": -32000, "message": message } })
+            .to_string(),
+    )
+}
+
 /// Handles a `session/prompt` carrying `_meta.redstart.queueMode`.
 pub(crate) async fn handle_queue_mode_prompt(
     raw_line: &str,
@@ -183,9 +200,19 @@ pub(crate) async fn handle_queue_mode_prompt(
     db_cell: &Arc<OnceCell<ServerDb>>,
 ) -> QueuePromptIntercept {
     match req.mode {
-        // Idle session always passes straight through to `session/prompt` (even for `steer`).
-        QueueMode::Auto | QueueMode::Steer if !agent.has_active_turn(&req.session_id) => {
+        QueueMode::Steer if !agent.has_active_turn(&req.session_id) => {
             return QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line));
+        }
+        QueueMode::Auto if !agent.has_active_turn(&req.session_id) => {
+            let has_queued = match db_cell.get() {
+                Some(db) => count_queued_prompts_for_session(db.pool(), &req.session_id)
+                    .await
+                    .is_ok_and(|n| n > 0),
+                None => false,
+            };
+            if !has_queued && !agent.has_active_turn(&req.session_id) {
+                return QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line));
+            }
         }
         QueueMode::Steer if agent.supports_native_steering() => {
             let native_steer = json!({
@@ -210,19 +237,16 @@ pub(crate) async fn handle_queue_mode_prompt(
     let label = build_queue_label("", &req.text, req.attachment_count);
 
     if req.mode == QueueMode::Steer {
+        if !validate_queue_payload_bounds(
+            &req.session_id,
+            agent_id,
+            &req.cwd,
+            &req.text,
+            &blocks_json,
+        ) {
+            return queue_error_reply(&req.req_id, "Steer prompt payload exceeds maximum size.");
+        }
         return dispatch_v1_steer(req, agent_id, prompt_queue, db, blocks_json, label);
-    }
-
-    if let Ok(existing) = list_queued_prompts(db.pool(), Some(&req.session_id)).await
-        && existing.len() >= MAX_QUEUED_PER_SESSION
-    {
-        let reply = json!({
-            "jsonrpc": "2.0",
-            "id": req.req_id,
-            "error": { "code": -32000, "message": "Prompt queue limit reached for this session (max 50)." }
-        })
-        .to_string();
-        return QueuePromptIntercept::DirectReply(reply);
     }
 
     let input = EnqueuePromptInput {
@@ -234,7 +258,8 @@ pub(crate) async fn handle_queue_mode_prompt(
         display_label: &label,
         attachment_count: req.attachment_count,
     };
-    match enqueue_prompt(db.pool(), &input).await {
+    match enqueue_prompt_bounded(db.pool(), &input, MAX_QUEUED_PER_SESSION, MAX_QUEUED_GLOBAL).await
+    {
         Ok(rec) => {
             prompt_queue
                 .broadcast_queue_update_with_db(&db, &req.session_id)
@@ -259,8 +284,12 @@ pub(crate) async fn handle_queue_mode_prompt(
             QueuePromptIntercept::DirectReply(reply)
         }
         Err(err) => {
-            warn!(error = %err, "Failed enqueueing ACP prompt_queue request");
-            QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line))
+            if let Some(msg) = err.client_message() {
+                queue_error_reply(&req.req_id, msg)
+            } else {
+                warn!(?err, "Failed enqueueing ACP prompt_queue request");
+                QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line))
+            }
         }
     }
 }
@@ -288,8 +317,15 @@ fn dispatch_v1_steer(
         display_label: label,
         attachment_count: req.attachment_count,
         created_at: now_ms,
+        requeue_count: 0,
+        dispatched_once: false,
     };
-    prompt_queue.spawn_send_now(db, rec);
+    if !prompt_queue.spawn_send_now(db, rec) {
+        return queue_error_reply(
+            &req.req_id,
+            "Too many concurrent steer operations in progress.",
+        );
+    }
     let reply = json!({
         "jsonrpc": "2.0",
         "id": req.req_id,
@@ -358,7 +394,7 @@ async fn dispatch_queue_rpc_action(
             let sid = params
                 .and_then(|p| p.get("sessionId"))
                 .and_then(Value::as_str);
-            let items = list_queued_prompts(db.pool(), sid)
+            let items = list_queued_prompt_summaries(db.pool(), sid)
                 .await
                 .unwrap_or_default();
             json!({ "jsonrpc": "2.0", "id": req_id, "result": { "items": items } }).to_string()
@@ -384,8 +420,16 @@ async fn dispatch_queue_rpc_action(
                 .unwrap_or("");
             if let Some(rec) = take_queued_prompt(db.pool(), id).await.ok().flatten() {
                 let sid = rec.session_id.clone();
+                if !prompt_queue.spawn_send_now(db.clone(), rec.clone()) {
+                    let _ = requeue_prompt(db.pool(), &rec).await;
+                    return json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": { "code": -32000, "message": "Too many concurrent steer operations in progress." }
+                    })
+                    .to_string();
+                }
                 prompt_queue.broadcast_queue_update_with_db(&db, &sid).await;
-                prompt_queue.spawn_send_now(db, rec);
                 json!({ "jsonrpc": "2.0", "id": req_id, "result": { "accepted": true, "sessionId": sid } })
                     .to_string()
             } else {
@@ -432,13 +476,12 @@ mod tests {
     fn builds_canonical_queue_update_frame() {
         let frame = build_queue_update_frame(
             "s-1",
-            &[QueuedPromptRecord {
+            &[QueuedPromptSummary {
                 id: "q-1".to_owned(),
                 session_id: "s-1".to_owned(),
                 agent_id: "agy".to_owned(),
                 cwd: ".".to_owned(),
                 text: "Check clippy".to_owned(),
-                blocks_json: "[]".to_owned(),
                 display_label: "Check clippy".to_owned(),
                 attachment_count: 0,
                 created_at: 100,
