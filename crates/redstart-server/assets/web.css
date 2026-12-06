@@ -15,6 +15,13 @@
   --hl-cmt: #8b949e;
   --hl-type: #ffa657;
   --hl-fn: #d2a8ff;
+  --hl-ann: #d2a8ff;
+  --hl-prop: #79c0ff;
+  --hl-op: #ff7b72;
+  --hl-diff-add: #86efac;
+  --hl-diff-del: #fca5a5;
+  --hl-diff-hunk: #93c5fd;
+  --hl-diff-meta: #94a3b8;
   --rs-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --rs-dur-fast: 140ms;
   --rs-dur-med: 180ms;
@@ -34,6 +41,13 @@
   --hl-cmt: #6e7781;
   --hl-type: #953800;
   --hl-fn: #8250df;
+  --hl-ann: #8250df;
+  --hl-prop: #0550ae;
+  --hl-op: #cf222e;
+  --hl-diff-add: #1a7f37;
+  --hl-diff-del: #cf222e;
+  --hl-diff-hunk: #0969da;
+  --hl-diff-meta: #57606a;
 }
 /* Per-agent brand accent palettes */
 [data-agent="qwen"] { --rs-accent: #8b5cf6; --rs-accent-rgb: 139, 92, 246; }
@@ -546,6 +560,13 @@ html, body {
 .hl-cmt { color: var(--hl-cmt); font-style: italic; }
 .hl-type { color: var(--hl-type); }
 .hl-fn { color: var(--hl-fn); }
+.hl-ann { color: var(--hl-ann); }
+.hl-prop { color: var(--hl-prop); }
+.hl-op { color: var(--hl-op); }
+.hl-diff-add { color: var(--hl-diff-add); font-weight: 600; }
+.hl-diff-del { color: var(--hl-diff-del); font-weight: 600; }
+.hl-diff-hunk { color: var(--hl-diff-hunk); font-weight: 600; }
+.hl-diff-meta { color: var(--hl-diff-meta); font-weight: 500; }
 .rs-diff-line { display: block; padding: 0 0.75rem; white-space: pre; }
 .rs-diff-line.add { background: rgba(34, 197, 94, 0.16); color: #86efac; }
 .rs-diff-line.del { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }

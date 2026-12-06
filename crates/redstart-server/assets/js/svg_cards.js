@@ -138,9 +138,7 @@ function renderSvgCardHtml(kind, source, isComplete = true) {
   const copyIcon = typeof lucideSvg === 'function' ? lucideSvg('copy', 13) : '';
   const dlIcon = typeof lucideSvg === 'function' ? lucideSvg('imageDown', 13) : '';
   const codeIcon = typeof lucideSvg === 'function' ? lucideSvg('code', 13) : '';
-  const codeBody = typeof highlightLine === 'function'
-    ? String(source || '').split('\n').map(highlightLine).join('\n')
-    : escapeHtml(source || '');
+  const codeBody = escapeHtml(source || '');
   return `<div class="rs-code-card rs-svg-card" data-svg-kind="${cleanKind}" data-svg-source="${encoded}" data-svg-complete="${isComplete ? '1' : '0'}">`
     + `<div class="rs-code-hdr"><span class="rs-svg-kind-lbl">${cleanKind}</span>`
     + `<span class="rs-svg-actions">`
@@ -388,6 +386,9 @@ function applySvgCardView(card) {
   }
   if (stage) stage.hidden = showSource;
   if (srcWrap) srcWrap.hidden = !showSource;
+  if (showSource && card.dataset.svgComplete === '1' && typeof hydrateSvgSourceCode === 'function') {
+    hydrateSvgSourceCode(card);
+  }
   if (dlBtn) dlBtn.hidden = !hasSvg;
   if (toggleBtn) {
     toggleBtn.hidden = !hasSvg;
@@ -473,15 +474,20 @@ function patchSvgCardInPlace(curCard, nextCard) {
   const nextCopy = nextCard.querySelector('.rs-copy-code');
   if (!curSrcPre || !nextSrcPre) return false;
   const nextKind = normalizeSvgKind(nextCard.dataset.svgKind);
+  const nextSource = nextCard.dataset.svgSource || '';
+  const sourceChanged = curCard.dataset.svgSource !== nextSource || curCard.dataset.svgKind !== nextKind;
   curCard.dataset.svgKind = nextKind;
-  curCard.dataset.svgSource = nextCard.dataset.svgSource || '';
+  curCard.dataset.svgSource = nextSource;
   curCard.dataset.svgComplete = nextCard.dataset.svgComplete || '0';
   const hdrSpan = curCard.querySelector('.rs-svg-kind-lbl');
   if (hdrSpan && hdrSpan.textContent !== nextKind) hdrSpan.textContent = nextKind;
   const img = curCard.querySelector('.rs-rendered-svg');
   if (img) img.alt = svgAltText(nextKind);
   if (curCopy && nextCopy) curCopy.dataset.code = nextCopy.dataset.code || '';
-  if (curSrcPre.innerHTML !== nextSrcPre.innerHTML) curSrcPre.innerHTML = nextSrcPre.innerHTML;
+  if (sourceChanged) {
+    delete curCard._rsSvgSrcHlKey;
+    if (curSrcPre.innerHTML !== nextSrcPre.innerHTML) curSrcPre.innerHTML = nextSrcPre.innerHTML;
+  }
   curCard._rsHtml = nextCard.outerHTML;
   hydrateSvgCard(curCard);
   return true;

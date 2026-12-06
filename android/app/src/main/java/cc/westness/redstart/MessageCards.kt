@@ -754,9 +754,7 @@ fun ToolCallCard(
 ) {
     val (expanded, toggleExpanded) = rememberTimelineCardExpanded(item.id)
     val detail = item.detail?.takeIf { it.isNotBlank() }
-    val isDiff = remember(item.kind, detail) {
-        detail != null && isUnifiedDiff(item.kind ?: "", detail)
-    }
+    val isDiff = remember(item.kind, detail) { isToolDetailUnifiedDiff(item.kind, detail) }
     val diffStats = remember(detail, isDiff) {
         if (isDiff && detail != null) summarizeDiff(detail) else null
     }
@@ -1105,6 +1103,7 @@ fun ToolCallCard(
                             code = displayCode,
                             syntaxHint = syntaxHint,
                             softWrap = isStructuredKv,
+                            isDiff = isDiff,
                             modifier = Modifier.padding(top = 8.dp),
                         )
                     }

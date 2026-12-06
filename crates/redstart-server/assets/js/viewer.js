@@ -34,6 +34,7 @@ function openViewerDialog({ title, subtitle = '', actionsHtml = '', bodyHtml = '
     };
   });
   if (typeof hydrateSvgCards === 'function') hydrateSvgCards(body);
+  if (typeof hydrateCodeCards === 'function') hydrateCodeCards(body);
   if (!dlg.open) dlg.showModal();
   return body;
 }
@@ -52,61 +53,109 @@ function authorInitials(name) {
 }
 
 function parseUnifiedDiffFiles(rawDiff) {
-  const text = String(rawDiff || '').trim();
-  if (!text) return [];
-  const lines = text.split('\n');
+  const raw = String(rawDiff || '');
+  if (!raw.trim()) return [];
+  const lines = raw.split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
   const files = [];
   let current = null;
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) {
+  let oldRem = 0;
+  let newRem = 0;
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
+    const boundary = typeof parseDiffFileBoundary === 'function' ? parseDiffFileBoundary(line) : null;
+    if (boundary || line.startsWith('diff --git ') || line.startsWith('diff --cc ') || line.startsWith('diff --combined ')) {
       if (current) files.push(current);
-      const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-      current = {
-        path: match ? match[2] : line.replace(/^diff --git\s+/, ''),
-        oldPath: match ? match[1] : null,
-        badge: '',
-        lines: [],
-        added: 0,
-        removed: 0,
-      };
+      const m = !boundary && /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      const b = boundary || { path: m ? m[2] : line.replace(/^diff --(?:git|cc|combined)\s+/, ''), oldPath: m ? m[1] : null };
+      current = { path: b.path, oldPath: b.oldPath, badge: '', lines: [], lineIndices: [], added: 0, removed: 0 };
+      oldRem = 0;
+      newRem = 0;
       continue;
     }
     if (!current) {
-      current = { path: 'diff', oldPath: null, badge: '', lines: [], added: 0, removed: 0 };
+      if (!line && lineIdx === lines.length - 1) continue;
+      current = { path: 'diff', oldPath: null, badge: '', lines: [], lineIndices: [], added: 0, removed: 0 };
     }
-    if (line.startsWith('new file mode ')) { current.badge = 'added'; continue; }
-    if (line.startsWith('deleted file mode ')) { current.badge = 'deleted'; continue; }
-    if (line.startsWith('rename from ') || line.startsWith('rename to ')) { current.badge = 'renamed'; continue; }
-    if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) { current.badge = 'binary'; current.lines.push(line); continue; }
-    if (
-      line.startsWith('index ') ||
-      line.startsWith('--- ') ||
-      line.startsWith('+++ ') ||
-      line.startsWith('old mode ') ||
-      line.startsWith('new mode ') ||
-      line.startsWith('similarity index ')
-    ) {
+    if ((oldRem > 0 || newRem > 0) && typeof isDiffFileHeaderTransition === 'function' && isDiffFileHeaderTransition(lines, lineIdx)) {
+      oldRem = 0;
+      newRem = 0;
+    }
+    if (typeof isDiffHunkHeader === 'function' ? isDiffHunkHeader(line) : /^@{2,}(?: |$)/.test(line)) {
+      const counts = typeof parseDiffHunkCounts === 'function' ? parseDiffHunkCounts(line) : null;
+      oldRem = counts ? counts[0] : Infinity;
+      newRem = counts ? counts[1] : Infinity;
+      current.lines.push(line);
+      current.lineIndices.push(lineIdx);
       continue;
     }
-    if (line.startsWith('+')) current.added++;
-    else if (line.startsWith('-')) current.removed++;
+    const inHunk = oldRem > 0 || newRem > 0;
+    if (!inHunk) {
+      if (line.startsWith('new file mode ')) { current.badge = 'added'; continue; }
+      if (line.startsWith('deleted file mode ')) { current.badge = 'deleted'; continue; }
+      if (line.startsWith('rename from ') || line.startsWith('rename to ')) { current.badge = 'renamed'; continue; }
+      if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) {
+        current.badge = 'binary';
+        current.lines.push(line);
+        current.lineIndices.push(lineIdx);
+        continue;
+      }
+      if (
+        line.startsWith('index ') || line.startsWith('mode ') || line.startsWith('--- ') || line.startsWith('+++ ')
+        || line.startsWith('old mode ') || line.startsWith('new mode ') || line.startsWith('similarity index ')
+      ) continue;
+    }
+    if (!line && lineIdx === lines.length - 1) continue;
+    if (line.startsWith('+')) {
+      if (newRem > 0 && Number.isFinite(newRem)) newRem--;
+      current.added++;
+    } else if (line.startsWith('-')) {
+      if (oldRem > 0 && Number.isFinite(oldRem)) oldRem--;
+      current.removed++;
+    } else if (inHunk && line.startsWith(' ')) {
+      if (oldRem > 0 && Number.isFinite(oldRem)) oldRem--;
+      if (newRem > 0 && Number.isFinite(newRem)) newRem--;
+    }
     current.lines.push(line);
+    current.lineIndices.push(lineIdx);
   }
   if (current) files.push(current);
   return files;
 }
 
-function renderStructuredDiffTable(patchLines) {
+function renderDiffCellCode(text, highlight, origLineIdx, shiftUtf16) {
+  const spans = highlight && Array.isArray(highlight.lines) && origLineIdx != null && origLineIdx >= 0
+    ? highlight.lines[origLineIdx]
+    : null;
+  if (spans && typeof renderSemanticLineHtml === 'function') {
+    return renderSemanticLineHtml(text || ' ', spans, shiftUtf16);
+  }
+  return escapeHtml(text || ' ');
+}
+
+function renderStructuredDiffTable(patchLines, highlight = null, lineIndices = null) {
   const lines = Array.isArray(patchLines) ? patchLines : String(patchLines || '').split('\n');
-  const hasHunk = lines.some((l) => l.startsWith('@@ '));
+  const hasHunk = lines.some((l) => /^@{2,} /.test(l));
   if (!hasHunk) {
+    if (highlight && Array.isArray(highlight.lines) && Array.isArray(lineIndices) && typeof renderSemanticLineHtml === 'function') {
+      const rendered = lines.map((line, idx) => {
+        let cls = '';
+        if (line.startsWith('+') && !line.startsWith('+++ ')) cls = 'add';
+        else if (line.startsWith('-') && !line.startsWith('--- ')) cls = 'del';
+        else if (line.startsWith('@@')) cls = 'hunk';
+        const spans = highlight.lines[lineIndices[idx]];
+        return `<span class="rs-diff-line ${cls}">${spans ? renderSemanticLineHtml(line || ' ', spans, 0) : escapeHtml(line || ' ')}</span>`;
+      }).join('');
+      return `<pre style="padding:0.55rem 0;margin:0;overflow:auto;font-size:0.78rem;">${rendered || escapeHtml('(no text changes)')}</pre>`;
+    }
     return `<pre style="padding:0.55rem 0;margin:0;overflow:auto;font-size:0.78rem;">${highlightDiffHtml(lines.join('\n') || '(no text changes)')}</pre>`;
   }
   let oldLn = 0;
   let newLn = 0;
   const rows = [];
-  for (const line of lines) {
-    if (line.startsWith('@@')) {
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const origIdx = Array.isArray(lineIndices) ? lineIndices[idx] : null;
+    if (/^@{2,}(?: |$)/.test(line)) {
       const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
       if (m) {
         oldLn = parseInt(m[1], 10);
@@ -124,12 +173,13 @@ function renderStructuredDiffTable(patchLines) {
       continue;
     }
     if (line.startsWith('+')) {
-      rows.push(`<tr class="rs-diff-tr add"><td class="rs-diff-ln"></td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign">+</td><td class="rs-diff-code">${highlightLine(line.slice(1) || ' ')}</td></tr>`);
+      rows.push(`<tr class="rs-diff-tr add"><td class="rs-diff-ln"></td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign">+</td><td class="rs-diff-code">${renderDiffCellCode(line.slice(1), highlight, origIdx, 1)}</td></tr>`);
     } else if (line.startsWith('-')) {
-      rows.push(`<tr class="rs-diff-tr del"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">-</td><td class="rs-diff-code">${highlightLine(line.slice(1) || ' ')}</td></tr>`);
+      rows.push(`<tr class="rs-diff-tr del"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">-</td><td class="rs-diff-code">${renderDiffCellCode(line.slice(1), highlight, origIdx, 1)}</td></tr>`);
     } else {
-      const content = line.startsWith(' ') ? line.slice(1) : line;
-      rows.push(`<tr class="rs-diff-tr"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${highlightLine(content || ' ')}</td></tr>`);
+      const hasSp = line.startsWith(' ');
+      const content = hasSp ? line.slice(1) : line;
+      rows.push(`<tr class="rs-diff-tr"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${renderDiffCellCode(content, highlight, origIdx, hasSp ? 1 : 0)}</td></tr>`);
     }
   }
   return `<div class="rs-diff-table-wrap"><table class="rs-diff-table"><tbody>${rows.join('')}</tbody></table></div>`;
@@ -201,7 +251,7 @@ async function previewCommit(hash) {
               <button type="button" class="rs-mini-icon-btn rs-diff-file-hist" data-path="${escapeHtml(f.path)}" aria-label="File git history" title="File git history">${lucideSvg('history', 13)}</button>
             </span>
           </summary>
-          ${renderStructuredDiffTable(f.lines)}
+          ${renderStructuredDiffTable(f.lines, data.highlight || null, f.lineIndices)}
         </details>`;
       }).join('')
     : '<div class="rs-muted">No diff hunks in this commit.</div>';
@@ -264,7 +314,7 @@ async function previewDiff(path) {
   }
   const parsedFiles = parseUnifiedDiffFiles(data.diff || '');
   const diffHtml = parsedFiles.length
-    ? parsedFiles.map((f) => `<div class="rs-diff-file"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left"><span class="rs-diff-file-path">${escapeHtml(f.path)}</span>${f.badge ? `<span class="rs-diff-badge">${escapeHtml(f.badge)}</span>` : ''}</span><span><span class="rs-diff-add">+${f.added}</span> <span class="rs-diff-del">-${f.removed}</span></span></div>${renderStructuredDiffTable(f.lines)}</div>`).join('')
+    ? parsedFiles.map((f) => `<div class="rs-diff-file"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left"><span class="rs-diff-file-path">${escapeHtml(f.path)}</span>${f.badge ? `<span class="rs-diff-badge">${escapeHtml(f.badge)}</span>` : ''}</span><span><span class="rs-diff-add">+${f.added}</span> <span class="rs-diff-del">-${f.removed}</span></span></div>${renderStructuredDiffTable(f.lines, data.highlight || null, f.lineIndices)}</div>`).join('')
     : '<div class="rs-muted">No uncommitted diff for this file.</div>';
   openViewerDialog({
     title: path,
@@ -420,19 +470,21 @@ async function previewFile(path) {
         title: path,
         subtitle: metaSub,
         actionsHtml: `${dlBtn}${histBtn}${mdModeBtn}${askBtn}`,
-        bodyHtml: rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || ''),
+        bodyHtml: rendered ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>` : renderCodeCard('markdown', data.content || '', true, data.highlight || null, false),
       });
       wireCommon();
       $('rs-md-mode-btn').onclick = () => { rendered = !rendered; drawMd(); };
     };
     drawMd();
   } else {
-    const ext = (path.split('.').pop() || '').toLowerCase();
+    const fileName = path.split(/[\\/]/).pop() || '';
+    const ext = fileName.includes('.') ? fileName.split('.').pop().toLowerCase() : '';
+    const isPatchFile = ext === 'diff' || ext === 'patch';
     openViewerDialog({
       title: path,
       subtitle: metaSub,
       actionsHtml: `${dlBtn}${histBtn}${askBtn}`,
-      bodyHtml: renderCodeCard(ext, data.content || ''),
+      bodyHtml: renderCodeCard(ext, data.content || '', true, data.highlight || null, isPatchFile),
     });
     wireCommon();
   }

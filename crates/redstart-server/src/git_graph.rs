@@ -3,12 +3,13 @@ use std::path::Path;
 use serde::Serialize;
 use tokio::process::Command;
 
+use crate::git_rail_layout::{SemanticRailRow, compute_commit_graph, rail_palette_vec};
+use crate::highlight::{SemanticHighlight, highlight_path_async};
 use crate::workspace::{run_git_stdout_bounded, validate_relative_path};
 
 const DEFAULT_HISTORY_LIMIT: usize = 80;
 const MAX_HISTORY_LIMIT: usize = 250;
 const MAX_COMMIT_DIFF_BYTES: usize = 128 * 1024;
-const PALETTE_SIZE: usize = 8;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct GraphEdge {
@@ -34,6 +35,8 @@ pub struct GitGraphCommit {
     pub in_edges: Vec<GraphEdge>,
     /// Edges leaving this commit node toward the bottom of the row (parents, merges, octopus merges).
     pub out_edges: Vec<GraphEdge>,
+    /// Host-computed semantic railway tracks and node descriptor shared by Web and Android renderers.
+    pub rail: SemanticRailRow,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -58,6 +61,8 @@ pub struct GitCommitDetailResponse {
     pub subject: String,
     pub body: String,
     pub files: Vec<CommitFileStat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<SemanticHighlight>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,6 +70,7 @@ pub struct GitHistoryResponse {
     pub is_repo: bool,
     pub path: Option<String>,
     pub max_lanes: usize,
+    pub rail_palette: Vec<String>,
     pub commits: Vec<GitGraphCommit>,
 }
 
@@ -100,6 +106,7 @@ pub async fn git_history_graph(
             is_repo: false,
             path: clean_path,
             max_lanes: 0,
+            rail_palette: rail_palette_vec(),
             commits: Vec::new(),
         };
     }
@@ -124,6 +131,7 @@ pub async fn git_history_graph(
             is_repo: false,
             path: clean_path,
             max_lanes: 0,
+            rail_palette: rail_palette_vec(),
             commits: Vec::new(),
         };
     };
@@ -135,6 +143,7 @@ pub async fn git_history_graph(
         is_repo: true,
         path: clean_path,
         max_lanes,
+        rail_palette: rail_palette_vec(),
         commits,
     }
 }
@@ -246,6 +255,8 @@ pub async fn git_commit_diff(
     stat_cmd.arg("-C").arg(cwd).args([
         "--literal-pathspecs",
         "show",
+        "-m",
+        "--first-parent",
         "--numstat",
         "--format=",
         trimmed,
@@ -262,6 +273,8 @@ pub async fn git_commit_diff(
     patch_cmd.arg("-C").arg(cwd).args([
         "--literal-pathspecs",
         "show",
+        "-m",
+        "--first-parent",
         "--format=",
         "--patch",
         "--no-color",
@@ -276,6 +289,7 @@ pub async fn git_commit_diff(
     let (diff, extra_truncated) = truncate_utf8_local(&text, MAX_COMMIT_DIFF_BYTES);
     let truncated = was_truncated || extra_truncated;
     let short_hash: String = meta.hash.chars().take(7).collect();
+    let highlight = highlight_path_async(clean_path, true, &diff).await;
 
     Ok(GitCommitDetailResponse {
         path: clean_path.map_or_else(
@@ -293,6 +307,7 @@ pub async fn git_commit_diff(
         subject: meta.subject,
         body: meta.body,
         files,
+        highlight,
     })
 }
 
@@ -336,186 +351,6 @@ pub(crate) fn parse_git_log_output(stdout: &str) -> Vec<RawCommit> {
         });
     }
     commits
-}
-
-/// Computes multi-rail DAG coordinates for a topologically ordered commit list.
-///
-/// Handles arbitrary branching, parallel merges, octopus merges (3+ parents),
-/// branch tips, and multiple disconnected root commits without lane collisions.
-pub(crate) fn compute_commit_graph(raw: Vec<RawCommit>) -> (usize, Vec<GitGraphCommit>) {
-    let mut lanes: Vec<Option<String>> = Vec::new();
-    let mut lane_colors: Vec<usize> = Vec::new();
-    let mut next_color: usize = 0;
-    let mut max_lanes: usize = 0;
-    let mut out = Vec::with_capacity(raw.len());
-
-    for commit in raw {
-        // 1. Find all existing lanes currently expecting this commit hash.
-        let matching_cols: Vec<usize> = lanes
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, slot)| {
-                (slot.as_deref() == Some(commit.hash.as_str())).then_some(idx)
-            })
-            .collect();
-
-        let (col, color_idx, mut in_edges) = if let Some(&primary) = matching_cols.first() {
-            let mut edges = Vec::with_capacity(matching_cols.len());
-            for &m in &matching_cols {
-                edges.push(GraphEdge {
-                    from_col: m,
-                    to_col: primary,
-                    color_idx: lane_colors[m],
-                });
-                if m != primary {
-                    lanes[m] = None;
-                }
-            }
-            (primary, lane_colors[primary], edges)
-        } else {
-            // New branch tip (no child above referenced this commit).
-            let allocated = allocate_lane(&mut lanes, &mut lane_colors, &mut next_color);
-            (allocated, lane_colors[allocated], Vec::new())
-        };
-
-        // Record pass-through lanes BEFORE mutating outgoing slots so every lane
-        // already active across this row draws cleanly top-to-bottom.
-        let mut pass_through = Vec::new();
-        for (idx, slot) in lanes.iter().enumerate() {
-            if idx != col && slot.is_some() {
-                pass_through.push(idx);
-            }
-        }
-
-        // 2. Route outgoing edges to parents (0 = root, 1 = normal, 2 = merge, 3+ = octopus merge).
-        let out_edges = route_outgoing_edges(
-            col,
-            color_idx,
-            &commit.parents,
-            &mut lanes,
-            &mut lane_colors,
-            &mut next_color,
-        );
-
-        // Trim trailing empty lanes so width stays tight.
-        while lanes.last().is_some_and(Option::is_none) {
-            lanes.pop();
-            lane_colors.pop();
-        }
-
-        let row_width = col
-            .max(pass_through.iter().copied().max().unwrap_or(0))
-            .max(
-                in_edges
-                    .iter()
-                    .flat_map(|e| [e.from_col, e.to_col])
-                    .max()
-                    .unwrap_or(0),
-            )
-            .max(
-                out_edges
-                    .iter()
-                    .flat_map(|e| [e.from_col, e.to_col])
-                    .max()
-                    .unwrap_or(0),
-            )
-            + 1;
-        max_lanes = max_lanes.max(row_width);
-
-        // Deduplicate any identical in_edges.
-        in_edges.dedup();
-        let short_hash = commit.hash.chars().take(7).collect();
-        out.push(GitGraphCommit {
-            hash: commit.hash,
-            short_hash,
-            parents: commit.parents,
-            author: commit.author,
-            timestamp: commit.timestamp,
-            subject: commit.subject,
-            refs: commit.refs,
-            col,
-            color_idx,
-            pass_through,
-            in_edges,
-            out_edges,
-        });
-    }
-
-    (max_lanes, out)
-}
-
-fn route_outgoing_edges(
-    col: usize,
-    color_idx: usize,
-    parents: &[String],
-    lanes: &mut Vec<Option<String>>,
-    lane_colors: &mut Vec<usize>,
-    next_color: &mut usize,
-) -> Vec<GraphEdge> {
-    let mut out_edges = Vec::with_capacity(parents.len());
-    if parents.is_empty() {
-        lanes[col] = None;
-        return out_edges;
-    }
-    for (p_idx, parent_hash) in parents.iter().enumerate() {
-        let existing = lanes
-            .iter()
-            .enumerate()
-            .find(|(idx, slot)| *idx != col && slot.as_deref() == Some(parent_hash.as_str()))
-            .map(|(idx, _)| idx);
-
-        if p_idx == 0 {
-            if let Some(target_col) = existing {
-                out_edges.push(GraphEdge {
-                    from_col: col,
-                    to_col: target_col,
-                    color_idx,
-                });
-                lanes[col] = None;
-            } else {
-                lanes[col] = Some(parent_hash.clone());
-                lane_colors[col] = color_idx;
-                out_edges.push(GraphEdge {
-                    from_col: col,
-                    to_col: col,
-                    color_idx,
-                });
-            }
-        } else if let Some(target_col) = existing {
-            out_edges.push(GraphEdge {
-                from_col: col,
-                to_col: target_col,
-                color_idx: lane_colors[target_col],
-            });
-        } else {
-            let branch_col = allocate_lane(lanes, lane_colors, next_color);
-            lanes[branch_col] = Some(parent_hash.clone());
-            out_edges.push(GraphEdge {
-                from_col: col,
-                to_col: branch_col,
-                color_idx: lane_colors[branch_col],
-            });
-        }
-    }
-    out_edges
-}
-
-fn allocate_lane(
-    lanes: &mut Vec<Option<String>>,
-    lane_colors: &mut Vec<usize>,
-    next_color: &mut usize,
-) -> usize {
-    let color = *next_color % PALETTE_SIZE;
-    *next_color = next_color.wrapping_add(1);
-    if let Some(free_idx) = lanes.iter().position(Option::is_none) {
-        lane_colors[free_idx] = color;
-        free_idx
-    } else {
-        let idx = lanes.len();
-        lanes.push(None);
-        lane_colors.push(color);
-        idx
-    }
 }
 
 fn truncate_utf8_local(input: &str, max_bytes: usize) -> (String, bool) {

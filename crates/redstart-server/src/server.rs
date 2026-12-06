@@ -275,6 +275,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::session_catalog::routes())
         .merge(crate::session_snapshot::routes())
         .merge(crate::render_svg::routes())
+        .merge(crate::highlight_routes::routes())
         .merge(crate::self_update_routes::routes())
         .layer(axum::middleware::from_fn(csrf_origin_guard))
         .with_state(router_state)

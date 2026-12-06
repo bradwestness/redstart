@@ -93,6 +93,7 @@ data class FilePreviewUi(
     val sizeBytes: Long = 0L,
     val rawBytes: ByteArray? = null,
     val commitDetail: CommitDetailUi? = null,
+    val highlight: SemanticHighlightUi? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -105,7 +106,8 @@ data class FilePreviewUi(
             mimeType == other.mimeType &&
             sizeBytes == other.sizeBytes &&
             rawBytes.contentEquals(other.rawBytes) &&
-            commitDetail == other.commitDetail
+            commitDetail == other.commitDetail &&
+            highlight == other.highlight
     }
 
     override fun hashCode(): Int {
@@ -118,6 +120,7 @@ data class FilePreviewUi(
         result = 31 * result + sizeBytes.hashCode()
         result = 31 * result + (rawBytes?.contentHashCode() ?: 0)
         result = 31 * result + (commitDetail?.hashCode() ?: 0)
+        result = 31 * result + (highlight?.hashCode() ?: 0)
         return result
     }
 }
@@ -126,6 +129,41 @@ data class GraphEdgeUi(
     val fromCol: Int,
     val toCol: Int,
     val colorIdx: Int,
+)
+
+enum class RailTrackKindUi {
+    PASS_THROUGH,
+    IN_STRAIGHT,
+    IN_MERGE,
+    OUT_STRAIGHT,
+    OUT_FORK,
+    OUT_JOIN,
+}
+
+enum class RailNodeKindUi {
+    COMMIT,
+    MERGE,
+    ROOT,
+    TIP,
+}
+
+data class RailTrackUi(
+    val kind: RailTrackKindUi,
+    val fromLane: Int,
+    val toLane: Int,
+    val colorIdx: Int,
+)
+
+data class RailNodeUi(
+    val lane: Int,
+    val colorIdx: Int,
+    val kind: RailNodeKindUi,
+)
+
+data class SemanticRailRowUi(
+    val lanes: Int,
+    val node: RailNodeUi,
+    val tracks: List<RailTrackUi>,
 )
 
 data class GitGraphCommitUi(
@@ -141,6 +179,7 @@ data class GitGraphCommitUi(
     val passThrough: List<Int>,
     val inEdges: List<GraphEdgeUi>,
     val outEdges: List<GraphEdgeUi>,
+    val rail: SemanticRailRowUi? = null,
 )
 
 data class GitHistoryUi(
@@ -148,6 +187,7 @@ data class GitHistoryUi(
     val path: String?,
     val maxLanes: Int,
     val commits: List<GitGraphCommitUi>,
+    val railPalette: List<String> = emptyList(),
 )
 
 data class ClientStateUi(
@@ -290,8 +330,17 @@ object WorkspaceClient {
                         passThrough = parseInts("pass_through"),
                         inEdges = parseEdges("in_edges"),
                         outEdges = parseEdges("out_edges"),
+                        rail = parseSemanticRailRow(o.optJSONObject("rail")),
                     ),
                 )
+            }
+        }
+        val paletteArr = json.optJSONArray("rail_palette")
+        val railPalette = buildList {
+            if (paletteArr != null) {
+                for (i in 0 until paletteArr.length()) {
+                    paletteArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
             }
         }
         return GitHistoryUi(
@@ -299,6 +348,7 @@ object WorkspaceClient {
             path = json.optNonBlankString("path"),
             maxLanes = json.optInt("max_lanes", 1),
             commits = commits,
+            railPalette = railPalette,
         )
     }
 
@@ -308,7 +358,7 @@ object WorkspaceClient {
             append("&hash=").append(enc(hash))
             if (!path.isNullOrBlank()) append("&path=").append(enc(path))
         }
-        val json = getJson(wsUrl, token, "/workspace/commit", qs) ?: return null
+        val json = getJson(wsUrl, token, "/workspace/commit", qs, readTimeoutMs = PREVIEW_READ_TIMEOUT_MS) ?: return null
         val diff = json.optString("diff", "")
         val commitHash = json.optString("hash", hash).ifBlank { hash }
         val parentsArr = json.optJSONArray("parents")
@@ -358,6 +408,7 @@ object WorkspaceClient {
             isDiff = true,
             truncated = json.optBoolean("truncated", false),
             commitDetail = detail,
+            highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
         )
     }
 
@@ -396,12 +447,13 @@ object WorkspaceClient {
 
     fun fetchGitDiff(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? {
         val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
-        val json = getJson(wsUrl, token, "/workspace/diff", qs) ?: return null
+        val json = getJson(wsUrl, token, "/workspace/diff", qs, readTimeoutMs = PREVIEW_READ_TIMEOUT_MS) ?: return null
         return FilePreviewUi(
             path = json.optString("path", path),
             content = json.optString("diff", ""),
             isDiff = true,
             truncated = json.optBoolean("truncated", false),
+            highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
         )
     }
 
@@ -423,7 +475,7 @@ object WorkspaceClient {
 
     fun fetchFileContent(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? {
         val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
-        val json = getJson(wsUrl, token, "/workspace/file", qs) ?: return null
+        val json = getJson(wsUrl, token, "/workspace/file", qs, readTimeoutMs = PREVIEW_READ_TIMEOUT_MS) ?: return null
         val isBinary = json.optBoolean("is_binary", false)
         val mimeType = json.optString("mime_type", "text/plain")
         val sizeBytes = json.optLong("size_bytes", 0L)
@@ -441,6 +493,7 @@ object WorkspaceClient {
             mimeType = mimeType,
             sizeBytes = sizeBytes,
             rawBytes = rawBytes,
+            highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
         )
     }
 
@@ -839,6 +892,8 @@ object WorkspaceClient {
             }
         }
     }
+
+    internal const val PREVIEW_READ_TIMEOUT_MS = 8_000
 
     internal fun getJson(
         wsUrl: String,

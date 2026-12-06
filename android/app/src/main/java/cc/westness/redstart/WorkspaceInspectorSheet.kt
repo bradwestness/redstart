@@ -78,10 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -399,6 +396,7 @@ private fun BinaryImagePreviewBody(
 private fun CommitPreviewBody(
     commit: CommitDetailUi,
     content: String,
+    highlight: SemanticHighlightUi?,
     onCopyHash: () -> Unit,
     onOpenCommit: ((String) -> Unit)?,
 ) {
@@ -407,7 +405,7 @@ private fun CommitPreviewBody(
         onCopyHash = onCopyHash,
         onOpenCommit = onOpenCommit,
     )
-    val fileSections = remember(content) { splitUnifiedDiffByFile(content) }
+    val fileSections = remember(content, highlight) { splitUnifiedDiffByFile(content, highlight) }
     if (fileSections.isEmpty()) {
         Text(
             text = "No diff hunks in this commit.",
@@ -431,12 +429,17 @@ private fun CommitPreviewBody(
             language = label,
             code = section.patch.ifBlank { "(no text changes)" },
             syntaxHint = section.path,
+            precomputedHighlight = section.highlight,
+            isDiff = true,
         )
     }
 }
 
 private fun isMarkdownPreviewable(preview: FilePreviewUi, ext: String): Boolean =
     !preview.isDiff && !preview.isBinary && ext in setOf("md", "markdown", "mdx")
+
+private fun isPatchPreview(preview: FilePreviewUi, ext: String): Boolean =
+    preview.isDiff || ext == "diff" || ext == "patch"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -496,6 +499,7 @@ private fun FilePreviewPane(
                     CommitPreviewBody(
                         commit = commit,
                         content = preview.content,
+                        highlight = preview.highlight,
                         onCopyHash = { clipboard.setText(AnnotatedString(commit.hash)) },
                         onOpenCommit = onOpenCommit,
                     )
@@ -505,6 +509,8 @@ private fun FilePreviewPane(
                         language = if (preview.isDiff) "diff" else ext,
                         code = preview.content.ifBlank { "(empty)" },
                         syntaxHint = preview.path,
+                        precomputedHighlight = preview.highlight,
+                        isDiff = isPatchPreview(preview, ext),
                     )
                 }
             }
@@ -589,34 +595,49 @@ private fun formatFileSize(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
-private data class DiffFileSection(
+internal data class DiffFileSection(
     val path: String,
     val patch: String,
+    val highlight: SemanticHighlightUi? = null,
 )
 
-private fun splitUnifiedDiffByFile(rawDiff: String): List<DiffFileSection> {
-    val trimmed = rawDiff.trim()
-    if (trimmed.isEmpty()) return emptyList()
+private fun isSkippedDiffHeaderLine(line: String): Boolean =
+    line.startsWith("index ") || line.startsWith("mode ") || line.startsWith("--- ") || line.startsWith("+++ ")
+
+internal fun splitUnifiedDiffByFile(
+    rawDiff: String,
+    highlight: SemanticHighlightUi? = null,
+): List<DiffFileSection> {
+    if (rawDiff.isBlank()) return emptyList()
+    val rawLines = rawDiff.split('\n').map { it.removeSuffix("\r") }
     val sections = mutableListOf<DiffFileSection>()
     var currentPath: String? = null
     val currentLines = mutableListOf<String>()
+    val currentSpans = mutableListOf<List<SemanticSpan>>()
+    val tracker = DiffHunkTracker()
     fun flush() {
         val p = currentPath ?: return
-        sections.add(DiffFileSection(path = p, patch = currentLines.joinToString("\n")))
+        val sectionHl = highlight?.let { SemanticHighlightUi(it.language, currentSpans.toList()) }
+        sections.add(DiffFileSection(p, currentLines.joinToString("\n"), sectionHl))
         currentLines.clear()
+        currentSpans.clear()
     }
-    for (line in trimmed.lines()) {
-        if (line.startsWith("diff --git ")) {
-            flush()
-            val match = Regex("^diff --git a/(.+?) b/(.+)$").find(line)
-            currentPath = match?.groupValues?.getOrNull(2) ?: line.removePrefix("diff --git ").trim()
-            continue
+    rawLines.forEachIndexed { idx, line ->
+        tracker.prepareLine(rawLines, idx)
+        when {
+            isDiffFileBoundary(line) -> {
+                flush()
+                currentPath = parseDiffFileBoundaryPath(line)
+            }
+            !tracker.inHunk && isSkippedDiffHeaderLine(line) -> Unit
+            line.isEmpty() && idx == rawLines.lastIndex -> Unit
+            else -> {
+                if (currentPath == null) currentPath = "diff"
+                tracker.consume(line)
+                currentLines.add(line)
+                currentSpans.add(highlight?.lines?.getOrNull(idx).orEmpty())
+            }
         }
-        if (currentPath == null) currentPath = "diff"
-        if (line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
-            continue
-        }
-        currentLines.add(line)
     }
     flush()
     return sections
@@ -1201,17 +1222,6 @@ private fun WorkspaceTreeFileRow(
     }
 }
 
-private val RAIL_PALETTE = listOf(
-    Color(0xFFF05A28),
-    Color(0xFF38BDF8),
-    Color(0xFF4ADE80),
-    Color(0xFFC084FC),
-    Color(0xFFFBBF24),
-    Color(0xFFF472B6),
-    Color(0xFF2DD4BF),
-    Color(0xFFA3E635),
-)
-
 @Composable
 private fun GitHistoryTab(
     history: GitHistoryUi?,
@@ -1283,6 +1293,7 @@ private fun GitHistoryTab(
                     CommitGraphRailCanvas(
                         commit = commit,
                         maxLanes = history.maxLanes,
+                        railPaletteHex = history.railPalette,
                     )
                     Column(
                         modifier = Modifier
@@ -1333,97 +1344,6 @@ private fun GitHistoryTab(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun CommitGraphRailCanvas(
-    commit: GitGraphCommitUi,
-    maxLanes: Int,
-) {
-    val laneWidthDp = 14.dp
-    val clampedLanes = maxLanes.coerceIn(1, 10)
-    val canvasWidth = laneWidthDp * clampedLanes + 12.dp
-    val surfaceColor = MaterialTheme.colorScheme.surface
-
-    Canvas(
-        modifier = Modifier
-            .width(canvasWidth)
-            .fillMaxHeight()
-            .heightIn(min = 48.dp),
-    ) {
-        val lanePx = laneWidthDp.toPx()
-        val cy = size.height / 2f
-        val strokePx = 2.dp.toPx()
-        fun xOf(col: Int): Float = 10.dp.toPx() + col * lanePx
-        fun colorOf(idx: Int): Color = RAIL_PALETTE[idx.mod(RAIL_PALETTE.size)]
-
-        // 1. Pass-through vertical rails
-        commit.passThrough.forEach { col ->
-            val x = xOf(col)
-            drawLine(
-                color = colorOf(col).copy(alpha = 0.78f),
-                start = Offset(x, 0f),
-                end = Offset(x, size.height),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Round,
-            )
-        }
-
-        // 2. Incoming edges (top -> node)
-        commit.inEdges.forEach { e ->
-            val x1 = xOf(e.fromCol)
-            val x2 = xOf(e.toCol)
-            val c = colorOf(e.colorIdx)
-            if (e.fromCol == e.toCol) {
-                drawLine(c, Offset(x1, 0f), Offset(x2, cy), strokeWidth = strokePx)
-            } else {
-                val p = Path().apply {
-                    moveTo(x1, 0f)
-                    cubicTo(x1, cy * 0.65f, x2, cy * 0.35f, x2, cy)
-                }
-                drawPath(p, color = c, style = Stroke(width = strokePx, cap = StrokeCap.Round))
-            }
-        }
-
-        // 3. Outgoing edges (node -> bottom)
-        commit.outEdges.forEach { e ->
-            val x1 = xOf(e.fromCol)
-            val x2 = xOf(e.toCol)
-            val c = colorOf(e.colorIdx)
-            if (e.fromCol == e.toCol) {
-                drawLine(c, Offset(x1, cy), Offset(x2, size.height), strokeWidth = strokePx)
-            } else {
-                val p = Path().apply {
-                    moveTo(x1, cy)
-                    cubicTo(
-                        x1,
-                        cy + (size.height - cy) * 0.65f,
-                        x2,
-                        cy + (size.height - cy) * 0.35f,
-                        x2,
-                        size.height,
-                    )
-                }
-                drawPath(p, color = c, style = Stroke(width = strokePx, cap = StrokeCap.Round))
-            }
-        }
-
-        // 4. Commit node dot (hollow ring for merge commits, solid dot for regular commits)
-        val cx = xOf(commit.col)
-        val nodeColor = colorOf(commit.colorIdx)
-        val isMerge = commit.parents.size > 1
-        if (isMerge) {
-            drawCircle(color = surfaceColor, radius = 4.5.dp.toPx(), center = Offset(cx, cy))
-            drawCircle(
-                color = nodeColor,
-                radius = 4.5.dp.toPx(),
-                center = Offset(cx, cy),
-                style = Stroke(width = 2.2.dp.toPx()),
-            )
-        } else {
-            drawCircle(color = nodeColor, radius = 4.dp.toPx(), center = Offset(cx, cy))
         }
     }
 }

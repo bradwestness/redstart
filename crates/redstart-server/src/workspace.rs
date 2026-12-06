@@ -38,6 +38,8 @@ pub struct GitDiffResponse {
     pub path: String,
     pub diff: String,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<crate::highlight::SemanticHighlight>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,6 +74,8 @@ pub struct WorkspaceFileContentResponse {
     pub is_binary: bool,
     pub mime_type: String,
     pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<crate::highlight::SemanticHighlight>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -267,27 +271,22 @@ pub async fn git_file_diff(cwd: &Path, rel_path: &str) -> Result<GitDiffResponse
         }
     }
 
-    // For untracked files, synthesize a unified diff from the file contents.
+    // For untracked files, synthesize a standard unified diff from the file contents.
     if diff_text.trim().is_empty()
         && let Ok(path) = resolve_contained_path_async(cwd, rel_path).await
         && let Ok((bytes, truncated, _)) = read_regular_file_bounded(&path, MAX_FILE_BYTES).await
     {
         was_truncated = truncated;
-        let preview = String::from_utf8_lossy(&bytes);
-        let mut synth = format!("--- /dev/null\n+++ b/{rel_path}\n");
-        for line in preview.lines() {
-            synth.push('+');
-            synth.push_str(line);
-            synth.push('\n');
-        }
-        diff_text = synth;
+        diff_text = synthesize_untracked_diff(rel_path, &bytes);
     }
 
     let (diff, extra_truncated) = truncate_utf8(&diff_text, MAX_FILE_BYTES);
+    let highlight = crate::highlight::highlight_path_async(Some(rel_path), true, &diff).await;
     Ok(GitDiffResponse {
         path: rel_path.to_owned(),
         diff,
         truncated: was_truncated || extra_truncated,
+        highlight,
     })
 }
 
@@ -391,6 +390,24 @@ fn is_likely_binary(path: &str, bytes: &[u8]) -> bool {
     sample.contains(&0)
 }
 
+fn synthesize_untracked_diff(rel_path: &str, bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let hdr = format!("diff --git a/{rel_path} b/{rel_path}\nnew file mode 100644\n");
+    if is_likely_binary(rel_path, bytes) {
+        return format!("{hdr}Binary files /dev/null and b/{rel_path} differ\n");
+    }
+    let preview = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = preview.lines().collect();
+    let mut synth = format!("{hdr}--- /dev/null\n+++ b/{rel_path}\n");
+    if !lines.is_empty() {
+        let _ = writeln!(synth, "@@ -0,0 +1,{} @@", lines.len());
+        for line in lines {
+            let _ = writeln!(synth, "+{line}");
+        }
+    }
+    synth
+}
+
 /// Reads a single file strictly contained within `cwd`, detecting binary media vs UTF-8 text.
 pub async fn read_workspace_file(
     cwd: &Path,
@@ -409,11 +426,13 @@ pub async fn read_workspace_file(
             is_binary: true,
             mime_type,
             size_bytes,
+            highlight: None,
         });
     }
 
     let content = String::from_utf8_lossy(&bytes).into_owned();
     let line_count = content.lines().count();
+    let highlight = crate::highlight::highlight_path_async(Some(rel_path), false, &content).await;
     Ok(WorkspaceFileContentResponse {
         path: rel_path.to_owned(),
         content,
@@ -422,6 +441,7 @@ pub async fn read_workspace_file(
         is_binary: false,
         mime_type,
         size_bytes,
+        highlight,
     })
 }
 

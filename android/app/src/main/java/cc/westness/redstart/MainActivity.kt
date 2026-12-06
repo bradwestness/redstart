@@ -589,6 +589,17 @@ fun RedstartApp(
         )
     }
 
+    val hostHighlightProvider = remember(state.url, state.token) {
+        val url = state.url
+        val tok = state.token?.ifBlank { null }
+        HostHighlightProvider(
+            hostKey = "$url|${tok.orEmpty().hashCode()}",
+            fetch = { code, lang, path, isDiff ->
+                HostHighlightClient.fetchHighlight(url, tok, code, lang, path, isDiff)
+            },
+        )
+    }
+
     val handleWorkspaceFileHref: (String) -> Unit = remember(vm) {
         { href ->
             val resolved = resolveWorkspaceFileHref(href, latestCwd)
@@ -607,6 +618,7 @@ fun RedstartApp(
     CompositionLocalProvider(
         LocalWorkspaceFileHandler provides handleWorkspaceFileHref,
         LocalHostSvgFetcher provides hostSvgProvider,
+        LocalHostHighlightFetcher provides hostHighlightProvider,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
     ModalNavigationDrawer(

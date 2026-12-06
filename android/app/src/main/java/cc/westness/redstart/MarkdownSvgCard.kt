@@ -84,7 +84,11 @@ internal fun HostSvgCard(
 
     val bmp = bitmap
     if (!isComplete || bmp == null) {
-        CodeBlockCard(language = kind, code = source)
+        CodeBlockCard(
+            language = kind,
+            code = source,
+            isComplete = isComplete && (failed || provider == null),
+        )
         return
     }
     HostSvgRenderedSurface(
@@ -133,8 +137,34 @@ private fun HostSvgRenderedSurface(
                 onExport = onExport,
             )
             if (showSource) {
-                val highlighted = remember(source, kind, isDark) {
-                    highlightCodeBlock(source, resolveHighlightLanguage(kind, source), isDark = isDark)
+                val hlProvider = LocalHostHighlightFetcher.current
+                val langHint = if (kind == "svg") "xml" else null
+                val hlKey = remember(hlProvider?.hostKey, source, langHint) {
+                    if (hlProvider != null && langHint != null) {
+                        HostHighlightCache.makeKey(hlProvider.hostKey, source, langHint, null, false)
+                    } else {
+                        null
+                    }
+                }
+                var sourceHl by remember(hlKey) {
+                    mutableStateOf(hlKey?.let { HostHighlightCache.get(it) })
+                }
+                LaunchedEffect(hlKey, hlProvider) {
+                    if (hlProvider == null || hlKey == null) {
+                        sourceHl = null
+                        return@LaunchedEffect
+                    }
+                    val cached = HostHighlightCache.get(hlKey)
+                    if (cached != null) {
+                        sourceHl = cached
+                        return@LaunchedEffect
+                    }
+                    sourceHl = HostHighlightCache.getOrFetch(hlKey) {
+                        hlProvider.fetch(source, langHint, null, false)
+                    }
+                }
+                val highlighted = remember(source, sourceHl, isDark) {
+                    applySemanticHighlightBlock(source, sourceHl, isDark = isDark)
                 }
                 Text(
                     text = highlighted,

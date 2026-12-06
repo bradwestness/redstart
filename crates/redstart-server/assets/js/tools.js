@@ -161,13 +161,13 @@ function renderToolDetailHtml(detail) {
   const htmlLines = String(detail || '').split('\n').map((line) => {
     const lnMatch = /^(\s*\d+:\s?)(.*)$/.exec(line);
     if (lnMatch) {
-      return `<span class="hl-cmt">${escapeHtml(lnMatch[1])}</span>${highlightLine(lnMatch[2])}`;
+      return `<span class="hl-cmt">${escapeHtml(lnMatch[1])}</span>${escapeHtml(lnMatch[2])}`;
     }
     const kvMatch = /^(\s*(?:-\s+)?[A-Za-z0-9_.-]+)(:)(\s.*)?$/.exec(line);
     if (kvMatch) {
       return `<span class="hl-kw">${escapeHtml(kvMatch[1])}</span><span>${escapeHtml(kvMatch[2])}</span>${escapeHtml(kvMatch[3] || '')}`;
     }
-    return highlightLine(line);
+    return escapeHtml(line);
   });
   return `<pre>${htmlLines.join('\n')}</pre>`;
 }

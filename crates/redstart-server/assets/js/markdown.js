@@ -94,81 +94,64 @@ function splitTableCells(line) {
   return s.split('|').map((c) => c.trim());
 }
 
-const HL_KEYWORDS = new Set([
-  'fn','let','mut','pub','struct','enum','impl','trait','for','in','while','loop','if','else','match','return','use','mod','crate','async','await','const','static','type','where','ref','move','unsafe','self','Self','true','false','None','Some','Ok','Err',
-  'fun','val','var','class','object','interface','data','sealed','override','private','protected','internal','package','import','when','try','catch','finally','throw','null','this','super','suspend','companion',
-  'function','export','default','from','extends','new','typeof','instanceof','void','yield','switch','case','break','continue','undefined','boolean','number','string','any',
-  'def','lambda','with','as','pass','raise','except','elif','None','True','False','and','or','not','is','global','nonlocal',
-  'SELECT','FROM','WHERE','INSERT','INTO','VALUES','UPDATE','SET','DELETE','CREATE','TABLE','IF','NOT','EXISTS','ORDER','BY','LIMIT','JOIN','ON','PRIMARY','KEY','TEXT','INTEGER','DEFAULT',
-]);
-
-function highlightLine(line) {
-  let out = '';
-  let i = 0;
-  const n = line.length;
-  while (i < n) {
-    const ch = line[i];
-    if ((ch === '/' && line[i + 1] === '/') || (ch === '#' && (i === 0 || /\s/.test(line[i - 1])))) {
-      out += `<span class="hl-cmt">${escapeHtml(line.slice(i))}</span>`;
-      break;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      let j = i + 1;
-      while (j < n && line[j] !== ch) { if (line[j] === '\\') j++; j++; }
-      if (j < n) j++;
-      out += `<span class="hl-str">${escapeHtml(line.slice(i, j))}</span>`;
-      i = j;
-      continue;
-    }
-    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]))) {
-      let j = i;
-      while (j < n && /[0-9a-fA-FxXbBoO._]/.test(line[j])) j++;
-      out += `<span class="hl-num">${escapeHtml(line.slice(i, j))}</span>`;
-      i = j;
-      continue;
-    }
-    if (/[A-Za-z_]/.test(ch)) {
-      let j = i;
-      while (j < n && /[A-Za-z0-9_]/.test(line[j])) j++;
-      const word = line.slice(i, j);
-      if (HL_KEYWORDS.has(word)) out += `<span class="hl-kw">${escapeHtml(word)}</span>`;
-      else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) out += `<span class="hl-type">${escapeHtml(word)}</span>`;
-      else if (line[j] === '(') out += `<span class="hl-fn">${escapeHtml(word)}</span>`;
-      else out += escapeHtml(word);
-      i = j;
-      continue;
-    }
-    out += escapeHtml(ch);
-    i++;
+function looksLikeUnifiedDiff(code) {
+  const lines = String(code || '').split('\n');
+  const limit = Math.min(lines.length, 20);
+  let hasMinus = false;
+  let hasPlus = false;
+  for (let i = 0; i < limit; i++) {
+    const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+    if (/^@{2,} /.test(line)) return true;
+    if (line.startsWith('--- ')) hasMinus = true;
+    if (line.startsWith('+++ ')) hasPlus = true;
   }
-  return out;
+  return hasMinus && hasPlus;
 }
 
-function highlightDiffHtml(diff) {
-  return String(diff || '').split('\n').map((line) => {
+function highlightDiffHtml(diff, highlight = null) {
+  if (highlight && typeof renderSemanticBlockHtml === 'function') {
+    return renderSemanticBlockHtml(diff, highlight, true);
+  }
+  const lines = String(diff || '').split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+  const roles = typeof classifyDiffLineRoles === 'function' ? classifyDiffLineRoles(lines) : null;
+  return lines.map((line, idx) => {
     let cls = '';
-    if (line.startsWith('+') && !line.startsWith('+++')) cls = 'add';
-    else if (line.startsWith('-') && !line.startsWith('---')) cls = 'del';
+    if (roles) {
+      const r = roles[idx];
+      if (r === 'add' || r === 'del' || r === 'hunk') cls = r;
+    } else if (line.startsWith('+') && !line.startsWith('+++ ')) cls = 'add';
+    else if (line.startsWith('-') && !line.startsWith('--- ')) cls = 'del';
     else if (line.startsWith('@@')) cls = 'hunk';
     return `<span class="rs-diff-line ${cls}">${escapeHtml(line || ' ')}</span>`;
   }).join('');
 }
 
-function renderCodeCard(lang, code) {
+function renderCodeCard(lang, code, closed = true, precomputedHighlight = null, isDiffOverride = null) {
   const cleanLang = (lang || '').trim().toLowerCase();
-  const isDiff = cleanLang === 'diff' || cleanLang === 'patch' || (/^---\s/m.test(code) && /^\+\+\+\s/m.test(code)) || /^@@\s/m.test(code);
+  const isDiff = typeof isDiffOverride === 'boolean'
+    ? isDiffOverride
+    : (cleanLang === 'diff' || cleanLang === 'patch' || (!cleanLang && looksLikeUnifiedDiff(code)));
+  const resolvedHl = precomputedHighlight
+    || (closed && typeof getCachedHostHighlight === 'function'
+      ? getCachedHostHighlight(code, cleanLang, '', isDiff)
+      : null);
   const bodyHtml = isDiff
-    ? `<pre style="padding:0.45rem 0;">${highlightDiffHtml(code)}</pre>`
-    : `<pre><code>${code.split('\n').map(highlightLine).join('\n')}</code></pre>`;
+    ? `<pre style="padding:0.45rem 0;">${highlightDiffHtml(code, resolvedHl)}</pre>`
+    : `<pre><code>${resolvedHl && typeof renderSemanticBlockHtml === 'function' ? renderSemanticBlockHtml(code, resolvedHl, false) : escapeHtml(code)}</code></pre>`;
   const encoded = typeof safeEncodeURIComponent === 'function' ? safeEncodeURIComponent(code) : encodeURIComponent(code);
-  return `<div class="rs-code-card"><div class="rs-code-hdr"><span>${escapeHtml(cleanLang || (isDiff ? 'diff' : 'code'))}</span><button type="button" class="rs-mini-icon-btn rs-copy-code" data-code="${encoded}" title="Copy code">${lucideSvg('copy', 13)}</button></div>${bodyHtml}</div>`;
+  const displayLang = cleanLang
+    || (resolvedHl && resolvedHl.language && resolvedHl.language !== 'Plain Text' && resolvedHl.language !== 'Code'
+      ? resolvedHl.language.toLowerCase()
+      : (isDiff ? 'diff' : 'code'));
+  const pendingAttr = resolvedHl ? '0' : '1';
+  return `<div class="rs-code-card" data-hl-lang="${escapeHtml(cleanLang)}" data-hl-diff="${isDiff ? '1' : '0'}" data-hl-complete="${closed ? '1' : '0'}" data-hl-pending="${pendingAttr}"><div class="rs-code-hdr"><span>${escapeHtml(displayLang)}</span><button type="button" class="rs-mini-icon-btn rs-copy-code" data-code="${encoded}" title="Copy code">${lucideSvg('copy', 13)}</button></div>${bodyHtml}</div>`;
 }
 
 function isTableSep(line) {
   return /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/.test((line || '').trim());
 }
 
-function renderMarkdown(md) {
+function renderMarkdown(md, isStreaming = false) {
   const lines = String(md || '').split('\n');
   let html = '';
   let i = 0;
@@ -191,9 +174,9 @@ function renderMarkdown(md) {
       }
       const langLower = lang.toLowerCase();
       if ((langLower === 'mermaid' || langLower === 'svg') && typeof renderSvgCardHtml === 'function') {
-        html += renderSvgCardHtml(langLower, code.join('\n'), closed);
+        html += renderSvgCardHtml(langLower, code.join('\n'), closed || !isStreaming);
       } else {
-        html += renderCodeCard(lang, code.join('\n'));
+        html += renderCodeCard(lang, code.join('\n'), closed || !isStreaming);
       }
       continue;
     }
@@ -318,6 +301,7 @@ function wireCopyCodeButtons(root) {
     };
   });
   if (typeof hydrateSvgCards === 'function') hydrateSvgCards(root);
+  if (typeof hydrateCodeCards === 'function') hydrateCodeCards(root);
 }
 
 function markStreamBlockIn(el) {
@@ -427,18 +411,32 @@ function patchCodeCardInPlace(curCard, nextCard) {
   const curCopy = curCard.querySelector('.rs-copy-code');
   const nextCopy = nextCard.querySelector('.rs-copy-code');
   if (!curPre || !nextPre) return false;
-  if (curHdrSpan && nextHdrSpan && curHdrSpan.textContent !== nextHdrSpan.textContent) {
-    curHdrSpan.textContent = nextHdrSpan.textContent;
+  const prevEncoded = curCopy ? (curCopy.dataset.code || '') : '';
+  const nextEncoded = nextCopy ? (nextCopy.dataset.code || '') : '';
+  const codeChanged = prevEncoded !== nextEncoded || curCard.dataset.hlLang !== nextCard.dataset.hlLang || curCard.dataset.hlDiff !== nextCard.dataset.hlDiff;
+  curCard.dataset.hlLang = nextCard.dataset.hlLang || '';
+  curCard.dataset.hlDiff = nextCard.dataset.hlDiff || '0';
+  curCard.dataset.hlComplete = nextCard.dataset.hlComplete || '1';
+  if (curCopy && nextCopy) curCopy.dataset.code = nextEncoded;
+  if (codeChanged || curCard.dataset.hlPending !== '0') {
+    if (curHdrSpan && nextHdrSpan && curHdrSpan.textContent !== nextHdrSpan.textContent) {
+      curHdrSpan.textContent = nextHdrSpan.textContent;
+    }
+    curCard.dataset.hlPending = nextCard.dataset.hlPending || '1';
+    if (codeChanged) {
+      delete curCard._rsHlKey;
+      delete curCard._rsHlReqKey;
+    }
+    if (curPre.innerHTML !== nextPre.innerHTML) curPre.innerHTML = nextPre.innerHTML;
   }
-  if (curCopy && nextCopy) curCopy.dataset.code = nextCopy.dataset.code || '';
-  if (curPre.innerHTML !== nextPre.innerHTML) curPre.innerHTML = nextPre.innerHTML;
   curCard._rsHtml = nextCard.outerHTML;
+  if (typeof hydrateCodeCards === 'function') hydrateCodeCards(curCard);
   return true;
 }
 
 function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlocks) {
   const tpl = document.createElement('template');
-  tpl.innerHTML = renderMarkdown(markdown);
+  tpl.innerHTML = renderMarkdown(markdown, Boolean(isStreaming));
   const nextChildren = Array.from(tpl.content.children);
   const prevCount = body.children.length;
   const shouldAnimate = Boolean(animateNewBlocks);

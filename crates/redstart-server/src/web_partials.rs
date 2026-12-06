@@ -4,13 +4,10 @@ use chrono::{Local, TimeZone};
 use maud::{Markup, PreEscaped, html};
 
 use crate::git_graph::{GitGraphCommit, GitHistoryResponse};
+use crate::git_rail_layout::{RailNodeKind, rail_color_at, render_semantic_rail_svg_paths};
 use crate::web::{ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_FOLDER, lucide};
 pub use crate::web_host_partial::render_host_panel;
 use crate::workspace::{DirectoryListResponse, GitStatusResponse};
-
-const RAIL_COLORS: [&str; 8] = [
-    "#f05a28", "#38bdf8", "#4ade80", "#c084fc", "#fbbf24", "#f472b6", "#2dd4bf", "#a3e635",
-];
 
 /// Percent-encodes a single URL query component per RFC 3986 unreserved characters.
 #[must_use]
@@ -122,18 +119,18 @@ pub fn render_git_history_panel(hist: &GitHistoryResponse, base_prefix: &str, cw
         } @else {
             div style="display:flex;flex-direction:column;" {
                 @for c in &hist.commits {
-                    (render_commit_row(c, hist.max_lanes))
+                    (render_commit_row(c, &hist.rail_palette))
                 }
             }
         }
     }
 }
 
-fn render_commit_row(c: &GitGraphCommit, max_lanes: usize) -> Markup {
+fn render_commit_row(c: &GitGraphCommit, palette: &[String]) -> Markup {
     let date_str = format_local_date(c.timestamp);
     html! {
         div class="rs-graph-row" data-commit-hash=(c.hash) {
-            (render_commit_rail_svg(c, max_lanes))
+            (render_commit_rail_svg(c, palette))
             div class="rs-graph-meta" {
                 div class="rs-graph-subj" title=(c.subject) { (c.subject) }
                 div class="rs-graph-sub" {
@@ -149,59 +146,14 @@ fn render_commit_row(c: &GitGraphCommit, max_lanes: usize) -> Markup {
     }
 }
 
-fn render_commit_rail_svg(c: &GitGraphCommit, max_lanes: usize) -> Markup {
+fn render_commit_rail_svg(c: &GitGraphCommit, palette: &[String]) -> Markup {
+    let row = &c.rail;
     let lane_w: usize = 14;
-    let h: usize = 100;
-    let cy: usize = 50;
-    let lanes = max_lanes.clamp(1, 10);
-    let w = (lanes * lane_w + 10).max(24);
-    let x_of = |col: usize| 10 + col * lane_w;
-
-    let mut paths = String::new();
-    for &col in &c.pass_through {
-        let x = x_of(col);
-        let color = RAIL_COLORS[col % RAIL_COLORS.len()];
-        let _ = write!(
-            paths,
-            r#"<line x1="{x}" y1="0" x2="{x}" y2="{h}" stroke="{color}" stroke-width="2" stroke-opacity="0.78" vector-effect="non-scaling-stroke"/>"#
-        );
-    }
-    for e in &c.in_edges {
-        let x1 = x_of(e.from_col);
-        let x2 = x_of(e.to_col);
-        let color = RAIL_COLORS[e.color_idx % RAIL_COLORS.len()];
-        if x1 == x2 {
-            let _ = write!(
-                paths,
-                r#"<line x1="{x1}" y1="0" x2="{x2}" y2="{cy}" stroke="{color}" stroke-width="2" vector-effect="non-scaling-stroke"/>"#
-            );
-        } else {
-            let _ = write!(
-                paths,
-                r#"<path d="M {x1} 0 C {x1} 32.5, {x2} 17.5, {x2} {cy}" fill="none" stroke="{color}" stroke-width="2" vector-effect="non-scaling-stroke"/>"#
-            );
-        }
-    }
-    for e in &c.out_edges {
-        let x1 = x_of(e.from_col);
-        let x2 = x_of(e.to_col);
-        let color = RAIL_COLORS[e.color_idx % RAIL_COLORS.len()];
-        if x1 == x2 {
-            let _ = write!(
-                paths,
-                r#"<line x1="{x1}" y1="{cy}" x2="{x2}" y2="{h}" stroke="{color}" stroke-width="2" vector-effect="non-scaling-stroke"/>"#
-            );
-        } else {
-            let _ = write!(
-                paths,
-                r#"<path d="M {x1} {cy} C {x1} 82.5, {x2} 67.5, {x2} {h}" fill="none" stroke="{color}" stroke-width="2" vector-effect="non-scaling-stroke"/>"#
-            );
-        }
-    }
-
-    let cx = x_of(c.col);
-    let node_color = RAIL_COLORS[c.color_idx % RAIL_COLORS.len()];
-    let is_merge = c.parents.len() > 1;
+    let w = (row.lanes.clamp(1, 10) * lane_w + 10).max(24);
+    let paths = render_semantic_rail_svg_paths(row, palette);
+    let node_color = rail_color_at(palette, row.node.color_idx);
+    let cx = 10 + row.node.lane * lane_w;
+    let is_merge = row.node.kind == RailNodeKind::Merge;
     let dot_class = if is_merge {
         "rs-rail-dot merge"
     } else {
@@ -215,7 +167,7 @@ fn render_commit_rail_svg(c: &GitGraphCommit, max_lanes: usize) -> Markup {
 
     html! {
         div class="rs-rail-wrap" style=(format!("width:{w}px;")) {
-            svg class="rs-rail-svg" viewBox=(format!("0 0 {w} {h}")) preserveAspectRatio="none" {
+            svg class="rs-rail-svg" viewBox=(format!("0 0 {w} 100")) preserveAspectRatio="none" {
                 (PreEscaped(paths))
             }
             span class=(dot_class) style=(dot_style) {}
