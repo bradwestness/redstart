@@ -378,6 +378,7 @@ fn read_opencode_small_model(session_cwd: Option<&str>) -> Option<String> {
 
 fn write_opencode_small_model(value: &str) -> Result<(), String> {
     let path = opencode_config_path().ok_or_else(|| "cannot locate opencode.json".to_owned())?;
+    #[allow(unused_mut)]
     let mut existing_mode: Option<u32> = None;
     let mut obj: Map<String, Value> = match std::fs::symlink_metadata(&path) {
         Ok(meta) => {
@@ -432,6 +433,8 @@ fn atomic_write_config(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(mode.unwrap_or(0o600));
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     let res = opts
         .open(&tmp)
         .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))

@@ -267,7 +267,7 @@ pub fn cleanup_stale_old_binary() {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) use crate::self_update_respawn::build_windows_relaunch_script;
 pub use crate::self_update_respawn::{
     restart_user_service_if_running, schedule_in_process_respawn,

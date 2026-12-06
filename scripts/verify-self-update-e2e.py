@@ -202,7 +202,10 @@ def main():
     good_srv, good_base = start_mock_server(args.new_tag, archive, sums, tamper=False)
     bad_srv, bad_base = start_mock_server(args.new_tag, archive, sums, tamper=True)
 
-    with tempfile.TemporaryDirectory(prefix="redstart-self-update-e2e-") as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix="redstart-self-update-e2e-",
+        ignore_cleanup_errors=True,
+    ) as tmp:
         tmp_path = Path(tmp)
 
         # --- Test A: CLI check, disable guard, and in-place CLI update ---
