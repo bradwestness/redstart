@@ -127,7 +127,7 @@ pub async fn probe_agent_spec(
         .send_line(build_initialize_request(
             init_id,
             "redstart-probe",
-            env!("CARGO_PKG_VERSION"),
+            crate::SERVER_VERSION,
         ))
         .await
     {

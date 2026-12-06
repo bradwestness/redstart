@@ -45,24 +45,27 @@ A **redstart** is a small songbird known for its bright flame-orange tail. Its n
 
 > Looking for a complete step-by-step guide (Tailscale MagicDNS & HTTPS setup, background services on Linux/macOS/Windows, multi-agent discovery, and troubleshooting)? See the full **[Getting Started Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started)**.
 
-Run the one-command interactive setup wizard (100% user-level — no `sudo` or Administrator elevation required; installs Rust via `rustup` into user space if needed, installs `redstart-server` without leaving a git clone behind, discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent user-level `systemd` / `launchd` / Task Scheduler service, and prints your Android QR code & Web UI unlock URL):
+Run the one-command interactive setup wizard (100% user-level — no `sudo`, Administrator elevation, or Rust toolchain required; downloads and SHA-256-verifies the latest tagged `redstart-server` release binary by default—or builds from source with `--from-source` / inside a local clone—discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent user-level `systemd` / `launchd` / Task Scheduler service, and prints your Android QR code & Web UI unlock URL):
 
 ```bash
-# Linux / macOS (no git clone required)
+# Linux / macOS (zero Rust or git clone required)
 curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash
 
-# Windows PowerShell (no git clone required)
+# Windows PowerShell (zero Rust or git clone required)
 irm https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.ps1 | iex
 
 # Or from an existing local clone:
 ./scripts/setup-server.sh          # Linux / macOS
 .\scripts\setup-server.ps1         # Windows
 
-# Or if you already have redstart-server installed:
+# Update an existing user-space install in place:
+redstart-server update
+
+# Or re-run the setup wizard at any time:
 redstart-server setup
 ```
 
-*(Prefer manual setup? `cargo install --git https://github.com/bradwestness/redstart redstart-server --locked --force && redstart-server setup`.)*
+*(Prefer building from source? Pass `--from-source` to the setup script, or run `cargo install --git https://github.com/bradwestness/redstart redstart-server --locked --force && redstart-server setup`.)*
 
 ## Generating Kotlin UniFFI Bindings & Building the Android Library
 

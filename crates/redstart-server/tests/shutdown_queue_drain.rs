@@ -118,3 +118,116 @@ async fn send_now_returns_503_and_preserves_queued_prompt_after_shutdown_pause()
     registry.shutdown_all();
     wait_for_inflight_requeues(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn bounded_graceful_shutdown_aborts_after_timeout_when_slow_http_request_is_inflight() {
+    use axum::Router;
+    use axum::routing::get;
+    use redstart_server::prompt_queue_drain_guard::serve_with_bounded_graceful_shutdown;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+
+    let (entered_tx, entered_rx) = oneshot::channel::<()>();
+    let entered_tx = Arc::new(tokio::sync::Mutex::new(Some(entered_tx)));
+    let app = Router::new().route(
+        "/slow",
+        get({
+            let entered_tx = Arc::clone(&entered_tx);
+            move || {
+                let entered_tx = Arc::clone(&entered_tx);
+                async move {
+                    if let Some(tx) = entered_tx.lock().await.take() {
+                        let _ = tx.send(());
+                    }
+                    // Simulate a long-lived `POST /mcp` delegate_prompt or stalled stream.
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    "never"
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+    let server_handle = tokio::spawn(async move {
+        serve_with_bounded_graceful_shutdown(
+            listener,
+            app,
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            Duration::from_millis(150),
+        )
+        .await
+    });
+
+    // Open a raw HTTP/1.1 connection that enters `/slow` and stays open.
+    let mut client = TcpStream::connect(addr).await.expect("connect");
+    client
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .expect("write request");
+    tokio::time::timeout(Duration::from_secs(2), entered_rx)
+        .await
+        .expect("handler entered within 2s")
+        .expect("entered channel");
+
+    // Signal shutdown while `/slow` is still in flight; bounded drain must finish promptly.
+    let started = tokio::time::Instant::now();
+    let _ = shutdown_tx.send(());
+    let serve_result = tokio::time::timeout(Duration::from_secs(2), server_handle)
+        .await
+        .expect("bounded graceful shutdown must not wedge on slow HTTP connection")
+        .expect("server join");
+    assert!(
+        serve_result.is_ok(),
+        "expected Ok(()) on bounded teardown: {serve_result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "shutdown took unexpectedly long: {:?}",
+        started.elapsed()
+    );
+
+    // The listening socket must be released so a respawned server can rebind the same port.
+    let rebound = TcpListener::bind(addr).await;
+    assert!(
+        rebound.is_ok(),
+        "expected listen port to be released after bounded shutdown: {rebound:?}"
+    );
+    drop(client);
+}
+
+#[tokio::test]
+async fn bounded_graceful_shutdown_returns_immediately_when_idle() {
+    use axum::Router;
+    use redstart_server::prompt_queue_drain_guard::serve_with_bounded_graceful_shutdown;
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server_handle = tokio::spawn(async move {
+        serve_with_bounded_graceful_shutdown(
+            listener,
+            Router::new(),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            Duration::from_secs(5),
+        )
+        .await
+    });
+
+    let started = tokio::time::Instant::now();
+    let _ = shutdown_tx.send(());
+    let res = tokio::time::timeout(Duration::from_secs(1), server_handle)
+        .await
+        .expect("idle shutdown should complete well before drain timeout")
+        .expect("join");
+    assert!(res.is_ok());
+    assert!(started.elapsed() < Duration::from_secs(1));
+}

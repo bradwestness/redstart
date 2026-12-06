@@ -55,7 +55,7 @@ pub async fn handle_mcp_request(payload: &Value, ctx: &McpContext<'_>) -> Option
                     },
                     "serverInfo": {
                         "name": "redstart-server",
-                        "version": env!("CARGO_PKG_VERSION")
+                        "version": crate::SERVER_VERSION
                     },
                     "instructions": MCP_INSTRUCTIONS
                 }

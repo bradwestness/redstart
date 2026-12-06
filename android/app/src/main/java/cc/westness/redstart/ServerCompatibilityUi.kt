@@ -3,6 +3,8 @@ package cc.westness.redstart
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,6 +16,7 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +53,9 @@ internal fun ServerHandshakeEventInfo.isSoftUpdateRecommended(): Boolean =
 internal fun ServerHandshakeEventInfo.hasCapability(capability: String): Boolean =
     capabilities.any { it == capability }
 
+internal fun ServerHandshakeEventInfo.isSelfUpdateSupported(): Boolean =
+    supportsSelfUpdate || hasCapability("self_update")
+
 internal fun ServerHandshakeEventInfo.compatibilityKey(): String =
     "${serverVersion.orEmpty()}:$serverApiVersion:$minClientApiVersion:$compatibility"
 
@@ -62,9 +68,9 @@ internal fun formatServerVersionLabel(handshake: ServerHandshakeEventInfo?): Str
 }
 
 internal fun serverUpdateCommandForHostOs(hostOs: String?): String = when (hostOs?.lowercase()) {
-    "windows" -> "cargo install --git https://github.com/bradwestness/redstart redstart-server --force"
-    "macos" -> "cargo install --git https://github.com/bradwestness/redstart redstart-server --force && launchctl kickstart -k gui/$(id -u)/cc.westness.redstart"
-    else -> "cargo install --git https://github.com/bradwestness/redstart redstart-server --force && systemctl --user restart redstart-server.service"
+    "windows" -> "redstart-server update"
+    "macos" -> "redstart-server update"
+    else -> "redstart-server update"
 }
 
 /**
@@ -80,6 +86,9 @@ internal fun ServerCompatibilityNotice(
     onOpenHostSettings: () -> Unit,
     modifier: Modifier = Modifier,
     suppressDialogs: Boolean = false,
+    isUpdatingServer: Boolean = false,
+    serverUpdateNotice: String? = null,
+    onTriggerSelfUpdate: (() -> Unit)? = null,
 ) {
     handshake ?: return
     when {
@@ -87,6 +96,9 @@ internal fun ServerCompatibilityNotice(
             handshake = handshake,
             onRetryConnect = onRetryConnect,
             onOpenHostSettings = onOpenHostSettings,
+            isUpdatingServer = isUpdatingServer,
+            serverUpdateNotice = serverUpdateNotice,
+            onTriggerSelfUpdate = onTriggerSelfUpdate,
             modifier = modifier,
         )
         handshake.isSoftUpdateRecommended() && dismissedKey != handshake.compatibilityKey() ->
@@ -94,6 +106,9 @@ internal fun ServerCompatibilityNotice(
                 handshake = handshake,
                 onDismiss = onDismissSoftBanner,
                 suppressDialogs = suppressDialogs,
+                isUpdatingServer = isUpdatingServer,
+                serverUpdateNotice = serverUpdateNotice,
+                onTriggerSelfUpdate = onTriggerSelfUpdate,
                 modifier = modifier,
             )
     }
@@ -104,17 +119,23 @@ private fun ServerCompatibilityBanner(
     handshake: ServerHandshakeEventInfo,
     onDismiss: () -> Unit,
     suppressDialogs: Boolean = false,
+    isUpdatingServer: Boolean = false,
+    serverUpdateNotice: String? = null,
+    onTriggerSelfUpdate: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var showDetails by remember { mutableStateOf(false) }
     LaunchedEffect(suppressDialogs) {
         if (suppressDialogs) showDetails = false
     }
-    val summary = handshake.message ?: if (handshake.compatibility == ServerCompatibilityKind.CLIENT_UPDATE_RECOMMENDED) {
+    val summary = serverUpdateNotice ?: handshake.message ?: if (handshake.compatibility == ServerCompatibilityKind.CLIENT_UPDATE_RECOMMENDED) {
         "A newer Redstart app update is recommended for this host."
     } else {
         "Update redstart-server on this host for full compatibility."
     }
+    val canSelfUpdate = handshake.compatibility == ServerCompatibilityKind.SERVER_UPDATE_RECOMMENDED &&
+        handshake.isSelfUpdateSupported() &&
+        onTriggerSelfUpdate != null
 
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -141,8 +162,17 @@ private fun ServerCompatibilityBanner(
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { showDetails = true }) {
-                Text("Details")
+            if (canSelfUpdate) {
+                TextButton(
+                    onClick = { onTriggerSelfUpdate?.invoke() },
+                    enabled = !isUpdatingServer,
+                ) {
+                    Text(if (isUpdatingServer) "Updating…" else "Update")
+                }
+            } else {
+                TextButton(onClick = { showDetails = true }) {
+                    Text("Details")
+                }
             }
             IconButton(onClick = onDismiss) {
                 Icon(
@@ -157,21 +187,29 @@ private fun ServerCompatibilityBanner(
     if (showDetails && !suppressDialogs) {
         ServerUpdateHelpDialog(
             handshake = handshake,
+            isUpdatingServer = isUpdatingServer,
+            serverUpdateNotice = serverUpdateNotice,
+            onTriggerSelfUpdate = onTriggerSelfUpdate,
             onDismiss = { showDetails = false },
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ServerIncompatibilityCard(
     handshake: ServerHandshakeEventInfo,
     onRetryConnect: () -> Unit,
     onOpenHostSettings: () -> Unit,
+    isUpdatingServer: Boolean = false,
+    serverUpdateNotice: String? = null,
+    onTriggerSelfUpdate: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val isServerTooOld = handshake.compatibility == ServerCompatibilityKind.SERVER_TOO_OLD
+    val canSelfUpdate = isServerTooOld && handshake.isSelfUpdateSupported() && onTriggerSelfUpdate != null
     val title = if (isServerTooOld) "Host server update required" else "Redstart app update required"
     val body = handshake.message ?: if (isServerTooOld) {
         "This host's redstart-server is too old for this version of Redstart."
@@ -210,6 +248,13 @@ private fun ServerIncompatibilityCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
+            if (!serverUpdateNotice.isNullOrBlank()) {
+                Text(
+                    text = serverUpdateNotice,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
             if (isServerTooOld) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
@@ -239,8 +284,33 @@ private fun ServerIncompatibilityCard(
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onRetryConnect) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (canSelfUpdate) {
+                    Button(
+                        onClick = { onTriggerSelfUpdate?.invoke() },
+                        enabled = !isUpdatingServer,
+                    ) {
+                        if (isUpdatingServer) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Text(
+                            text = if (isUpdatingServer) " Updating…" else " Update server",
+                        )
+                    }
+                }
+                Button(onClick = onRetryConnect, enabled = !isUpdatingServer) {
                     Text("Retry")
                 }
                 OutlinedButton(onClick = onOpenHostSettings) {
@@ -254,11 +324,15 @@ private fun ServerIncompatibilityCard(
 @Composable
 private fun ServerUpdateHelpDialog(
     handshake: ServerHandshakeEventInfo,
+    isUpdatingServer: Boolean,
+    serverUpdateNotice: String?,
+    onTriggerSelfUpdate: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val isClientUpdate = handshake.compatibility == ServerCompatibilityKind.CLIENT_UPDATE_RECOMMENDED
+    val canSelfUpdate = !isClientUpdate && handshake.isSelfUpdateSupported() && onTriggerSelfUpdate != null
     val updateCmd = remember(handshake.hostOs) { serverUpdateCommandForHostOs(handshake.hostOs) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -274,7 +348,9 @@ private fun ServerUpdateHelpDialog(
                     )
                 }
                 Text(
-                    text = handshake.message ?: "Updating keeps Redstart features in sync across devices.",
+                    text = serverUpdateNotice
+                        ?: handshake.message
+                        ?: "Updating keeps Redstart features in sync across devices.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (!isClientUpdate) {
@@ -286,7 +362,14 @@ private fun ServerUpdateHelpDialog(
             }
         },
         confirmButton = {
-            if (!isClientUpdate) {
+            if (canSelfUpdate) {
+                TextButton(
+                    onClick = { onTriggerSelfUpdate?.invoke() },
+                    enabled = !isUpdatingServer,
+                ) {
+                    Text(if (isUpdatingServer) "Updating…" else "Update server")
+                }
+            } else if (!isClientUpdate) {
                 TextButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(updateCmd))
@@ -309,4 +392,61 @@ private fun ServerUpdateHelpDialog(
             }
         },
     )
+}
+
+@Composable
+internal fun ServerSelfUpdateCard(
+    handshake: ServerHandshakeEventInfo?,
+    isUpdatingServer: Boolean,
+    serverUpdateNotice: String?,
+    onCheckForUpdate: () -> Unit,
+    onTriggerSelfUpdate: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = formatServerVersionLabel(handshake) ?: return
+    val canSelfUpdate = handshake?.isSelfUpdateSupported() == true
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "Connected Host Server",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!serverUpdateNotice.isNullOrBlank()) {
+                Text(
+                    text = serverUpdateNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (canSelfUpdate) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onCheckForUpdate, enabled = !isUpdatingServer) {
+                        Text("Check")
+                    }
+                    Button(onClick = onTriggerSelfUpdate, enabled = !isUpdatingServer) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(if (isUpdatingServer) " Updating…" else " Update server")
+                    }
+                }
+            }
+        }
+    }
 }

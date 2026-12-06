@@ -70,6 +70,31 @@ impl DrainGate {
 }
 
 static DRAIN_GATE: DrainGate = DrainGate::new();
+static PROGRAMMATIC_SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
+static PROGRAMMATIC_SHUTDOWN_NOTIFY: OnceLock<Notify> = OnceLock::new();
+
+/// Signals Axum's graceful shutdown future programmatically (used after an in-place
+/// `POST /api/server/update` binary swap so the service manager respawns the new binary cleanly).
+pub fn trigger_graceful_shutdown() {
+    PROGRAMMATIC_SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
+    PROGRAMMATIC_SHUTDOWN_NOTIFY
+        .get_or_init(Notify::new)
+        .notify_waiters();
+}
+
+/// Resolves once [`trigger_graceful_shutdown`] has been invoked.
+pub async fn wait_for_programmatic_shutdown() {
+    let notify = PROGRAMMATIC_SHUTDOWN_NOTIFY.get_or_init(Notify::new);
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if PROGRAMMATIC_SHUTDOWN_FLAG.load(Ordering::SeqCst) {
+            return;
+        }
+        notified.await;
+    }
+}
 
 /// Pauses prompt-queue draining when Axum enters graceful shutdown so queued messages stay safely
 /// in SQLite and drain automatically once the server starts back up.
@@ -112,6 +137,69 @@ pub(crate) fn try_track_drain_dispatch() -> Option<InflightQueueGuard> {
 /// into SQLite after child agents are stopped during graceful shutdown.
 pub async fn wait_for_inflight_requeues(timeout: Duration) {
     DRAIN_GATE.wait_for_requeues(timeout).await;
+}
+
+/// Default upper bound for active HTTP connections to finish draining after a shutdown signal
+/// arrives before tearing down the HTTP server task. Keeps in-process self-update respawn and
+/// process exit bounded even if a long-lived HTTP request (e.g. `POST /mcp` `delegate_prompt`
+/// or an open HTTP/2 stream) does not complete promptly.
+pub const DEFAULT_HTTP_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs `axum::serve(listener, router)` with graceful shutdown driven by `shutdown`, capping
+/// post-signal HTTP connection draining at `drain_timeout`.
+///
+/// Once `shutdown` resolves, Axum stops accepting new connections (dropping the `TcpListener`)
+/// and signals active connections to drain. If any connection remains open past `drain_timeout`,
+/// the serve task is aborted and awaited so downstream teardown (stopping ACP children, flushing
+/// requeued prompts, and exiting for service-manager respawn) always completes promptly.
+pub async fn serve_with_bounded_graceful_shutdown<F>(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    shutdown: F,
+    drain_timeout: Duration,
+) -> std::io::Result<()>
+where
+    F: std::future::Future<Output = ()>,
+{
+    let (signal_tx, signal_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut serve_task = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = signal_rx.await;
+            })
+            .await
+    });
+
+    tokio::pin!(shutdown);
+    tokio::select! {
+        res = &mut serve_task => {
+            return match res {
+                Ok(io_res) => io_res,
+                Err(join_err) => Err(std::io::Error::other(format!(
+                    "HTTP server task failed: {join_err}"
+                ))),
+            };
+        }
+        () = &mut shutdown => {
+            let _ = signal_tx.send(());
+        }
+    }
+
+    match tokio::time::timeout(drain_timeout, &mut serve_task).await {
+        Ok(Ok(io_res)) => io_res,
+        Ok(Err(join_err)) => Err(std::io::Error::other(format!(
+            "HTTP server task failed during shutdown: {join_err}"
+        ))),
+        Err(_) => {
+            tracing::warn!(
+                drain_timeout_secs = drain_timeout.as_secs_f32(),
+                "HTTP graceful shutdown drain timed out with active connection(s); forcing server teardown"
+            );
+            serve_task.abort();
+            let _ = serve_task.await;
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

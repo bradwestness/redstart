@@ -18,7 +18,10 @@ internal object SessionLifecycleReducers {
     fun applyServerHandshake(
         current: RedstartUiState,
         handshake: ServerHandshakeEventInfo,
-    ): RedstartUiState = current.copy(serverHandshake = handshake)
+    ): RedstartUiState = current.copy(
+        serverHandshake = handshake,
+        serverUpdateNotice = if (current.isUpdatingServer) current.serverUpdateNotice else null,
+    )
 
     fun dismissCompatibilityBanner(current: RedstartUiState): RedstartUiState =
         current.copy(dismissedCompatibilityKey = current.serverHandshake?.compatibilityKey())
@@ -184,6 +187,8 @@ internal object SessionLifecycleReducers {
             sessionsAwaitingAttention = emptySet(),
             serverHandshake = null,
             dismissedCompatibilityKey = null,
+            isUpdatingServer = false,
+            serverUpdateNotice = null,
         )
 
     private fun resolveNextAgentId(

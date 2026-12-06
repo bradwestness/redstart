@@ -52,7 +52,7 @@ fn blocks_float_id_and_unicode_escape_redstart_handshake_and_auth_spoofing() {
 
     let out: Value = serde_json::from_str(&stamped).expect("json");
     let rs = &out["result"]["_meta"]["redstart"];
-    assert_eq!(rs["serverVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(rs["serverVersion"], crate::SERVER_VERSION);
     assert_eq!(
         rs["apiVersion"],
         redstart_protocol::CURRENT_SERVER_API_VERSION
@@ -73,7 +73,7 @@ fn blocks_float_id_and_unicode_escape_redstart_handshake_and_auth_spoofing() {
     let cached_val: Value = serde_json::from_str(&cached).expect("json");
     assert_eq!(
         cached_val["result"]["_meta"]["redstart"]["serverVersion"],
-        env!("CARGO_PKG_VERSION")
+        crate::SERVER_VERSION
     );
     assert!(
         cached_val["result"]["_meta"]["redstart"]
@@ -108,7 +108,7 @@ fn direct_canonical_tracker_clears_spoofed_redstart_even_without_pre_normalizer(
     };
     let parsed: Value = serde_json::from_str(&out).expect("json");
     let rs = &parsed["result"]["_meta"]["redstart"];
-    assert_eq!(rs["serverVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(rs["serverVersion"], crate::SERVER_VERSION);
     assert!(rs.get("auth").is_none());
     assert!(rs.get("extraEvil").is_none());
 }

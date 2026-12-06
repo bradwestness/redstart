@@ -1,13 +1,25 @@
 package cc.westness.redstart
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import cc.westness.redstart.ui.theme.RedstartTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -31,6 +43,7 @@ class ServerCompatibilityTest {
         minClientApiVersion: UInt = 1u,
         hostOs: String? = "linux",
         legacy: Boolean = false,
+        supportsSelfUpdate: Boolean = false,
         message: String? = null,
     ): ServerHandshakeEventInfo = ServerHandshakeEventInfo(
         serverVersion = serverVersion,
@@ -38,10 +51,14 @@ class ServerCompatibilityTest {
         minClientApiVersion = minClientApiVersion,
         clientApiVersion = 1u,
         minServerApiVersion = 1u,
-        capabilities = listOf("version_handshake", "prompt_queue"),
+        capabilities = if (supportsSelfUpdate) {
+            listOf("version_handshake", "prompt_queue", "self_update")
+        } else {
+            listOf("version_handshake", "prompt_queue")
+        },
         hostOs = hostOs,
         legacyUnversioned = legacy,
-        supportsSelfUpdate = false,
+        supportsSelfUpdate = supportsSelfUpdate,
         compatibility = compatibility,
         message = message,
     )
@@ -69,9 +86,9 @@ class ServerCompatibilityTest {
         assertTrue(sampleHandshake(ServerCompatibilityKind.SERVER_TOO_OLD).isHardIncompatible())
         assertTrue(sampleHandshake(ServerCompatibilityKind.CLIENT_TOO_OLD).isHardIncompatible())
 
-        assertTrue(serverUpdateCommandForHostOs("linux").contains("systemctl --user restart"))
-        assertTrue(serverUpdateCommandForHostOs("macos").contains("launchctl kickstart"))
-        assertFalse(serverUpdateCommandForHostOs("windows").contains("systemctl"))
+        assertEquals("redstart-server update", serverUpdateCommandForHostOs("linux"))
+        assertEquals("redstart-server update", serverUpdateCommandForHostOs("macos"))
+        assertEquals("redstart-server update", serverUpdateCommandForHostOs("windows"))
     }
 
     @Test
@@ -305,5 +322,238 @@ class ServerCompatibilityTest {
         suppress.value = false
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Host server update").assertDoesNotExist()
+    }
+
+    @Test
+    fun selfUpdateButtonAppearsOnlyWhenAdvertisedAndRespectsBusyState() {
+        val updating = mutableStateOf(false)
+        val hsWithUpdate = sampleHandshake(
+            compatibility = ServerCompatibilityKind.SERVER_TOO_OLD,
+            supportsSelfUpdate = true,
+            message = "Host too old.",
+        )
+        var triggered = 0
+        composeRule.setContent {
+            RedstartTheme {
+                ServerCompatibilityNotice(
+                    handshake = hsWithUpdate,
+                    dismissedKey = null,
+                    onDismissSoftBanner = {},
+                    onRetryConnect = {},
+                    onOpenHostSettings = {},
+                    isUpdatingServer = updating.value,
+                    serverUpdateNotice = if (updating.value) "Downloading…" else null,
+                    onTriggerSelfUpdate = { triggered++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(" Update server").assertIsDisplayed().performClick()
+        assertEquals(1, triggered)
+
+        updating.value = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(" Updating…").assertIsDisplayed()
+        composeRule.onNodeWithText("Retry").assertIsNotEnabled()
+    }
+
+    @Test
+    fun selfUpdateCardAndJsonParsersHandleServerPayloads() {
+        val check = ServerSelfUpdateApi.parseCheckJson(
+            org.json.JSONObject(
+                """{"eligible":true,"current_version":"0.1.0","latest_version":"0.2.0","latest_tag":"v0.2.0","update_available":true}""",
+            ),
+        )
+        assertTrue(check.eligible)
+        assertTrue(check.updateAvailable)
+        assertEquals("0.2.0", check.latestVersion)
+
+        val apply = ServerSelfUpdateApi.parseApplyJson(
+            org.json.JSONObject(
+                """{"updated":true,"restarting":true,"from_version":"0.1.0","to_version":"0.2.0","tag":"v0.2.0","message":"Updated."}""",
+            ),
+        )
+        assertTrue(apply.updated)
+        assertTrue(apply.restarting)
+        assertEquals("v0.2.0", apply.tag)
+
+        val hsNoSelfUpdate = sampleHandshake(ServerCompatibilityKind.COMPATIBLE, supportsSelfUpdate = false)
+        assertFalse(hsNoSelfUpdate.isSelfUpdateSupported())
+        val hsWithSelfUpdate = sampleHandshake(ServerCompatibilityKind.COMPATIBLE, supportsSelfUpdate = true)
+        assertTrue(hsWithSelfUpdate.isSelfUpdateSupported())
+    }
+
+    @Test
+    fun checkResponseSurfacesServerErrorsWithoutRetryingNon404AndRespectsAssetAvailable() {
+        assertNull(ServerSelfUpdateApi.interpretCheckResponse(404, ""))
+
+        val err502 = ServerSelfUpdateApi.interpretCheckResponse(
+            502,
+            """{"error":"Failed checking for updates: rate limited"}""",
+        ) as ServerUpdateCheckOutcome.Failed
+        assertEquals("Failed checking for updates: rate limited", err502.error)
+
+        val err401 = ServerSelfUpdateApi.interpretCheckResponse(401, "") as ServerUpdateCheckOutcome.Failed
+        assertTrue(err401.error.contains("Unauthorized"))
+
+        val parsedNoAsset = ServerSelfUpdateApi.parseCheckJson(
+            org.json.JSONObject(
+                """{"eligible":true,"current_version":"0.1.0","latest_version":"0.2.0","latest_tag":"v0.2.0","update_available":true,"asset_available":false}""",
+            ),
+        )
+        assertFalse(parsedNoAsset.assetAvailable)
+    }
+
+    @Test
+    fun coordinatorHandlesSameHostAgentSwitchHostSwitchAbaAndRestartHealthPolling() = runBlocking {
+        val testScope = kotlinx.coroutines.CoroutineScope(Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    url = "wss://host-a.ts.net:8444/acp/agy",
+                    serverHandshake = sampleHandshake(ServerCompatibilityKind.COMPATIBLE, supportsSelfUpdate = true),
+                ),
+            )
+            val checkStarted = CountDownLatch(1)
+            val allowCheckFinish = CountDownLatch(1)
+            val probeCalls = AtomicInteger(0)
+            val reconnectUrls = mutableListOf<String>()
+            val transport = object : ServerSelfUpdateTransport {
+                override fun checkForUpdate(wsUrl: String, token: String?): ServerUpdateCheckOutcome {
+                    checkStarted.countDown()
+                    allowCheckFinish.await(2, TimeUnit.SECONDS)
+                    return ServerUpdateCheckOutcome.Checked(
+                        ServerUpdateCheckUi(
+                            eligible = true,
+                            currentVersion = "0.1.0",
+                            latestVersion = "0.2.0",
+                            latestTag = "v0.2.0",
+                            updateAvailable = true,
+                            assetAvailable = false,
+                            reason = null,
+                        ),
+                    )
+                }
+
+                override fun triggerSelfUpdate(wsUrl: String, token: String?): ServerUpdateOutcome =
+                    ServerUpdateOutcome.Applied(
+                        ServerUpdateApplyUi(
+                            updated = true,
+                            restarting = true,
+                            fromVersion = "0.1.0",
+                            toVersion = "0.2.0",
+                            tag = "v0.2.0",
+                            message = "Updated",
+                        ),
+                    )
+
+                override fun probeHealth(wsUrl: String, token: String?): ServerHealthProbe {
+                    val n = probeCalls.incrementAndGet()
+                    return if (n < 3) ServerHealthProbe.Unreachable else ServerHealthProbe.Reachable("0.2.0")
+                }
+            }
+            val coordinator = ServerSelfUpdateCoordinator(
+                scope = testScope,
+                stateProvider = { state.value },
+                updateState = { fn -> state.update(fn) },
+                transport = transport,
+                ioDispatcher = Dispatchers.IO,
+                initialRestartDelayMs = 10L,
+                restartPollIntervalMs = 10L,
+                maxRestartPollAttempts = 10,
+                onReconnectAfterRestart = { reconnectUrls += it.url },
+            )
+
+            // 1. Same-host agent switch mid-check must NOT wedge isUpdatingServer=true.
+            coordinator.checkForUpdate()
+            assertTrue(checkStarted.await(2, TimeUnit.SECONDS))
+            assertTrue(state.value.isUpdatingServer)
+            state.update { it.copy(url = "wss://host-a.ts.net:8444/acp/claude") }
+            allowCheckFinish.countDown()
+            var waited = 0
+            while (state.value.isUpdatingServer && waited < 200) {
+                kotlinx.coroutines.delay(10L)
+                waited++
+            }
+            assertFalse("isUpdatingServer must unstick after same-host agent switch", state.value.isUpdatingServer)
+            assertTrue(state.value.serverUpdateNotice.orEmpty().contains("no prebuilt binary"))
+
+            // 2. Restart polling keeps isUpdatingServer=true across Unreachable probes, then reconnects.
+            coordinator.triggerUpdate()
+            waited = 0
+            while (reconnectUrls.isEmpty() && waited < 200) {
+                kotlinx.coroutines.delay(10L)
+                waited++
+            }
+            assertEquals(listOf("wss://host-a.ts.net:8444/acp/claude"), reconnectUrls)
+            assertFalse(state.value.isUpdatingServer)
+            assertTrue(probeCalls.get() >= 3)
+
+            // 3. Host A -> B -> A ABA switch with cancelForHostSwitch prevents stale reconnect.
+            val blockUpdate = CountDownLatch(1)
+            val updateEntered = CountDownLatch(1)
+            val abaReconnects = AtomicInteger(0)
+            val abaCoord = ServerSelfUpdateCoordinator(
+                scope = testScope,
+                stateProvider = { state.value },
+                updateState = { fn -> state.update(fn) },
+                transport = object : ServerSelfUpdateTransport {
+                    override fun checkForUpdate(wsUrl: String, token: String?) = ServerUpdateCheckOutcome.Failed("unused")
+                    override fun triggerSelfUpdate(wsUrl: String, token: String?): ServerUpdateOutcome {
+                        updateEntered.countDown()
+                        blockUpdate.await(2, TimeUnit.SECONDS)
+                        return ServerUpdateOutcome.Applied(
+                            ServerUpdateApplyUi(true, true, "0.1.0", "0.2.0", "v0.2.0", "Updated"),
+                        )
+                    }
+
+                    override fun probeHealth(wsUrl: String, token: String?) = ServerHealthProbe.Reachable("0.2.0")
+                },
+                ioDispatcher = Dispatchers.IO,
+                initialRestartDelayMs = 5L,
+                restartPollIntervalMs = 5L,
+                maxRestartPollAttempts = 3,
+                onReconnectAfterRestart = { abaReconnects.incrementAndGet() },
+            )
+            abaCoord.triggerUpdate()
+            assertTrue(updateEntered.await(2, TimeUnit.SECONDS))
+            abaCoord.cancelForHostSwitch()
+            state.update { it.copy(url = "wss://host-b.ts.net:8444/acp/agy", isUpdatingServer = false, serverUpdateNotice = null) }
+            state.update { it.copy(url = "wss://host-a.ts.net:8444/acp/claude") }
+            blockUpdate.countDown()
+            kotlinx.coroutines.delay(60L)
+            assertEquals(0, abaReconnects.get())
+            assertFalse(state.value.isUpdatingServer)
+        } finally {
+            testScope.cancel()
+        }
+    }
+
+    @Test
+    fun narrowPortraitIncompatibilityCardKeepsAllThreeButtonsVisibleAndClickable() {
+        val hs = sampleHandshake(
+            compatibility = ServerCompatibilityKind.SERVER_TOO_OLD,
+            supportsSelfUpdate = true,
+            message = "Host server requires update.",
+        )
+        var switchClicks = 0
+        composeRule.setContent {
+            RedstartTheme {
+                Box(modifier = Modifier.width(340.dp)) {
+                    ServerCompatibilityNotice(
+                        handshake = hs,
+                        dismissedKey = null,
+                        onDismissSoftBanner = {},
+                        onRetryConnect = {},
+                        onOpenHostSettings = { switchClicks++ },
+                        onTriggerSelfUpdate = {},
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText(" Update server").assertIsDisplayed()
+        composeRule.onNodeWithText("Retry").assertIsDisplayed()
+        composeRule.onNodeWithText("Switch host").assertIsDisplayed().performClick()
+        assertEquals(1, switchClicks)
     }
 }

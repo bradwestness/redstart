@@ -5,11 +5,12 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
 use crate::env_file::{default_env_path, load_env_file};
+use crate::self_update::UpdateArgs;
 use crate::setup::SetupArgs;
 
 /// Redstart ACP host server, Web UI, workspace inspector, and MCP server.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "redstart-server", version, about)]
+#[command(name = "redstart-server", version = crate::SERVER_VERSION, about)]
 pub struct ServerConfig {
     /// Optional subcommand (`setup`, `pair`, `discover`, `probe`; omit to run the server).
     #[command(subcommand)]
@@ -73,6 +74,8 @@ pub enum ServerCommand {
     Probe(ProbeArgs),
     /// Stdio-to-HTTP MCP bridge forwarding stdin/stdout JSON-RPC to a local `redstart-server /mcp`.
     McpStdio(McpStdioArgs),
+    /// Check for and install the latest tagged `redstart-server` GitHub Release in place.
+    Update(UpdateArgs),
 }
 
 /// Arguments for `redstart-server mcp-stdio`.

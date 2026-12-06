@@ -65,7 +65,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                 div class="rs-shell"
                     data-base-prefix=(base_prefix)
                     data-default-cwd=(default_cwd)
-                    data-server-version=(env!("CARGO_PKG_VERSION"))
+                    data-server-version=(crate::SERVER_VERSION)
                     data-api-version=(redstart_protocol::CURRENT_SERVER_API_VERSION) {
                     // Left Sidebar: Agents, Search, Filters, Sessions
                     aside class="rs-sidebar" {
@@ -111,7 +111,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 (lucide(ICON_QR, 16))
                                 span { "Pair QR" }
                             }
-                            button type="button" class="rs-dock-btn" id="rs-about-btn" title=(concat!("About Redstart v", env!("CARGO_PKG_VERSION"))) aria-label="About Redstart" {
+                            button type="button" class="rs-dock-btn" id="rs-about-btn" title=(format!("About Redstart v{}", crate::SERVER_VERSION)) aria-label="About Redstart" {
                                 (lucide(ICON_INFO, 16))
                                 span { "About" }
                             }
@@ -301,9 +301,25 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
                 div class="rs-about-hero" {
                     img src=(favicon_href) alt="Redstart logo" class="rs-about-logo";
                     h3 style="margin:0.35rem 0 0.1rem;font-size:1.25rem;" { "Redstart" }
-                    div class="rs-muted rs-mono" style="font-size:0.8rem;" { "Version " (env!("CARGO_PKG_VERSION")) }
+                    div class="rs-muted rs-mono" style="font-size:0.8rem;" { "Version " (crate::SERVER_VERSION) }
                     p class="rs-muted" style="margin:0.45rem 0 0;font-size:0.86rem;max-width:360px;" {
                         "Tailscale-native ACP host server, Web UI, and Android client."
+                    }
+                }
+                div class="rs-about-etymology" id="rs-server-update-box" hidden {
+                    div class="rs-section-label" style="margin-bottom:0.25rem;color:var(--rs-accent);" { "Host Server Updates" }
+                    div id="rs-server-update-status" class="rs-muted" style="font-size:0.82rem;margin-bottom:0.5rem;" {
+                        "In-place updates are enabled on this host."
+                    }
+                    div style="display:flex;gap:0.45rem;flex-wrap:wrap;" {
+                        button type="button" class="outline secondary rs-sm-btn" id="rs-server-update-check-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" {
+                            (lucide(ICON_REFRESH, 14))
+                            span { "Check for update" }
+                        }
+                        button type="button" class="rs-sm-btn" id="rs-server-update-apply-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" {
+                            (lucide(ICON_DOWNLOAD, 14))
+                            span { "Update server" }
+                        }
                     }
                 }
                 div class="rs-about-etymology" {

@@ -1020,30 +1020,17 @@ fun AboutBottomSheet(
     versionName: String,
     birdDrawableRes: Int,
     onDismiss: () -> Unit,
+    serverSection: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var showLicenses by remember { mutableStateOf(false) }
-    val openUrl: (String) -> Unit = { url ->
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }
-    }
-
+    val openUrl: (String) -> Unit = { url -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
     if (showLicenses) {
         val catalog = remember(context) { OssLicensesLoader.load(context) }
-        OssLicensesBottomSheet(
-            catalog = catalog,
-            onOpenUrl = openUrl,
-            onDismiss = { showLicenses = false },
-        )
+        OssLicensesBottomSheet(catalog = catalog, onOpenUrl = openUrl, onDismiss = { showLicenses = false })
     } else {
         ModalBottomSheet(onDismissRequest = onDismiss) {
-            AboutSheetContent(
-                versionName = versionName,
-                birdDrawableRes = birdDrawableRes,
-                onOpenUrl = openUrl,
-                onOpenLicenses = { showLicenses = true },
-            )
+            AboutSheetContent(versionName, birdDrawableRes, openUrl, { showLicenses = true }, serverSection)
         }
     }
 }
@@ -1054,6 +1041,7 @@ internal fun AboutSheetContent(
     birdDrawableRes: Int,
     onOpenUrl: (String) -> Unit,
     onOpenLicenses: () -> Unit = {},
+    serverSection: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -1105,6 +1093,7 @@ internal fun AboutSheetContent(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        serverSection?.invoke()
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
             shape = MaterialTheme.shapes.small,

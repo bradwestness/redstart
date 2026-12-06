@@ -88,8 +88,12 @@ pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: 
             rs_obj.insert("normalized".to_owned(), Value::Bool(true));
             redstart_protocol::stamp_server_handshake_meta(
                 rs_obj,
-                env!("CARGO_PKG_VERSION"),
+                crate::SERVER_VERSION,
                 std::env::consts::OS,
+            );
+            rs_obj.insert(
+                "capabilities".to_owned(),
+                json!(crate::self_update_guard::advertised_server_capabilities()),
             );
         }
     }

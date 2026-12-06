@@ -91,7 +91,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val replayBuffer = ReplayBufferCoordinator()
     @Volatile
     private var pendingPromptAfterConnect: QueuedPrompt? = null
-
+    internal val serverSelfUpdate = ServerSelfUpdateCoordinator(viewModelScope, { _state.value }, { fn -> _state.update(fn) }) { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) }
     private val promptQueueStore = PromptQueueStore()
     private val draftsBySession = java.util.concurrent.ConcurrentHashMap<String, SessionDraft>()
     @Volatile
@@ -1042,6 +1042,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             activePromptJob?.cancel()
             if (switchingTarget) stopTurnService()
             if (switchingHost) {
+                serverSelfUpdate.cancelForHostSwitch()
                 pendingPromptAfterConnect = null
                 promptQueueStore.clear()
                 draftsBySession.clear()

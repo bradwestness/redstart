@@ -69,6 +69,11 @@ pub mod render_svg_xml;
 pub mod scheduler;
 pub mod scheduler_cron;
 pub mod scheduler_rpc;
+pub mod self_update;
+pub mod self_update_guard;
+pub mod self_update_respawn;
+pub mod self_update_routes;
+pub mod self_update_swap;
 pub mod server;
 pub mod session_catalog;
 pub mod session_load_coord;
@@ -94,3 +99,10 @@ pub mod web_session_epoch;
 pub mod workspace;
 pub mod workspace_cmd;
 pub mod workspace_download;
+
+/// Compiled server version string, honoring an optional `REDSTART_VERSION` CI release override
+/// and falling back to `CARGO_PKG_VERSION`.
+pub const SERVER_VERSION: &str = match option_env!("REDSTART_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};

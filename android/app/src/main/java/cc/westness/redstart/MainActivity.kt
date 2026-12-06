@@ -1155,6 +1155,9 @@ fun RedstartApp(
                         },
                         onOpenHostSettings = vm::toggleConnectionEditor,
                         suppressDialogs = state.isDrivingMode,
+                        isUpdatingServer = state.isUpdatingServer,
+                        serverUpdateNotice = state.serverUpdateNotice,
+                        onTriggerSelfUpdate = vm.serverSelfUpdate::triggerUpdate,
                     )
                 }
 
@@ -1677,6 +1680,15 @@ fun RedstartApp(
                         versionName = appVersion,
                         birdDrawableRes = birdRes,
                         onDismiss = { showAboutSheet = false },
+                        serverSection = {
+                            ServerSelfUpdateCard(
+                                handshake = state.serverHandshake,
+                                isUpdatingServer = state.isUpdatingServer,
+                                serverUpdateNotice = state.serverUpdateNotice,
+                                onCheckForUpdate = vm.serverSelfUpdate::checkForUpdate,
+                                onTriggerSelfUpdate = vm.serverSelfUpdate::triggerUpdate,
+                            )
+                        },
                     )
                 }
 

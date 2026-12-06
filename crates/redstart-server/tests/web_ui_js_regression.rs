@@ -1926,6 +1926,59 @@ process.on('exit', (code) => { if (code === 0 && !__done) { console.error('Test 
   getEl('rs-continue-btn').onclick();
   assert.strictEqual(reloadCount, 1, 'continue button must reload page during hard incompatibility');
   assert.strictEqual(bootCalls, 0, 'continue button must not call boot() during hard incompatibility');
+  // 4. Self-update About box visibility tracks `self_update` capability strictly.
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.2.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake'] } },
+  });
+  assert.strictEqual(getEl('rs-server-update-box').hidden, true, 'self-update box must stay hidden without self_update capability');
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.2.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake', 'self_update'] } },
+  });
+  assert.strictEqual(getEl('rs-server-update-box').hidden, false, 'self-update box must be shown when self_update capability is advertised');
+
+  // 5. CONC-3 / REL-02 / XPLAT-01: checkForServerUpdate respects asset_available=false and
+  // triggerServerSelfUpdate polls /healthz until the server finishes restarting instead of reloading blindly.
+  const scheduled = [];
+  const origSetTimeout = ctx.setTimeout;
+  ctx.setTimeout = (fn, ms) => { scheduled.push({ fn, ms }); return scheduled.length; };
+  ctx.authHeaders = () => ({});
+  ctx.fetch = async (url) => {
+    if (url === '/api/server/update/check') {
+      return { ok: true, status: 200, json: async () => ({ eligible: true, current_version: '0.1.0', latest_version: '0.2.0', update_available: true, asset_available: false }) };
+    }
+    throw new Error('unexpected fetch ' + url);
+  };
+  await ctx.checkForServerUpdate();
+  assert.ok(getEl('rs-server-update-status').textContent.includes('no prebuilt binary'), 'must not advertise unavailable asset as installable');
+
+  let healthAttempt = 0;
+  ctx.fetch = async (url) => {
+    if (url === '/api/server/update') {
+      return { ok: true, status: 202, json: async () => ({ updated: true, restarting: true, from_version: '0.1.0', to_version: '0.2.0' }) };
+    }
+    if (url === '/healthz') {
+      healthAttempt += 1;
+      if (healthAttempt === 1) return { ok: false, status: 502, json: async () => ({}) };
+      if (healthAttempt === 2) throw new Error('ECONNREFUSED');
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', server_version: '0.2.0' }) };
+    }
+    throw new Error('unexpected fetch ' + url);
+  };
+  const reloadsBefore = reloadCount;
+  await ctx.triggerServerSelfUpdate();
+  assert.strictEqual(state.serverUpdateBusy, true, 'must stay busy while polling for restart');
+  assert.strictEqual(reloadCount, reloadsBefore, 'must not reload immediately');
+  assert.strictEqual(scheduled.length, 1);
+  // Attempt 1: 502 -> must not reload, schedules next poll
+  await scheduled.shift().fn();
+  assert.strictEqual(reloadCount, reloadsBefore, 'must not reload on 502');
+  // Attempt 2: connection refused -> must not reload, schedules next poll
+  await scheduled.shift().fn();
+  assert.strictEqual(reloadCount, reloadsBefore, 'must not reload on network error');
+  // Attempt 3: 200 OK after downtime -> reloads now
+  await scheduled.shift().fn();
+  assert.strictEqual(reloadCount, reloadsBefore + 1, 'must reload once /healthz recovers');
+  ctx.setTimeout = origSetTimeout;
   ctx.boot = origBoot;
   __done = true;
 })().catch((e) => { console.error(e); process.exit(1); });
@@ -1937,6 +1990,8 @@ fn js_server_handshake_version_and_capability_detection() {
     assert!(html.contains("data-server-version="));
     assert!(html.contains("data-api-version="));
     assert!(html.contains(r#"id="rs-compat-banner""#));
+    assert!(html.contains(r#"id="rs-server-update-box""#));
+    assert!(html.contains(r#"id="rs-server-update-apply-btn""#));
     run_node_test(SERVER_HANDSHAKE_JS);
     run_node_test(SERVER_HANDSHAKE_LOCKOUT_JS);
     run_node_test(HANDSHAKE_HARDENING_ROUND1_JS);

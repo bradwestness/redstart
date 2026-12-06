@@ -13,6 +13,10 @@ use redstart_server::pairing::{
     render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri_with_port,
 };
 use redstart_server::probe::probe_agent_spec;
+use redstart_server::prompt_queue_drain_guard::{
+    DEFAULT_HTTP_SHUTDOWN_DRAIN_TIMEOUT, serve_with_bounded_graceful_shutdown,
+    wait_for_inflight_requeues,
+};
 use redstart_server::registry::{AgentRegistry, AgentSpec, discover_local_agents};
 use redstart_server::server::{AppState, build_router};
 use redstart_server::setup::run_setup;
@@ -37,8 +41,13 @@ async fn main() -> Result<()> {
         Some(ServerCommand::McpStdio(mcp_args)) => {
             return redstart_server::mcp_stdio::run_mcp_stdio(&mcp_args.url).await;
         }
+        Some(ServerCommand::Update(update_args)) => {
+            return redstart_server::self_update::run_update_cli(&update_args).await;
+        }
         None => {}
     }
+
+    redstart_server::self_update_swap::cleanup_stale_old_binary();
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -118,21 +127,26 @@ async fn main() -> Result<()> {
         "redstart-server listening (Web UI & WebSocket on /, /acp; WS on /ws, /acp/{{agent}}; catalog on /agents; pairing on /pair)"
     );
 
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("HTTP server error")?;
+    serve_with_bounded_graceful_shutdown(
+        listener,
+        router,
+        shutdown_signal(),
+        DEFAULT_HTTP_SHUTDOWN_DRAIN_TIMEOUT,
+    )
+    .await
+    .context("HTTP server error")?;
 
+    shutdown_server_resources(mdns, &registry).await;
+    Ok(())
+}
+
+async fn shutdown_server_resources(mdns: Option<MdnsAdvertiser>, registry: &AgentRegistry) {
     if let Some(advertiser) = mdns {
         advertiser.shutdown();
     }
     redstart_server::homelab::cleanup_all_tailscale_previews().await;
     registry.shutdown_all();
-    redstart_server::prompt_queue_drain_guard::wait_for_inflight_requeues(
-        std::time::Duration::from_secs(2),
-    )
-    .await;
-    Ok(())
+    wait_for_inflight_requeues(std::time::Duration::from_secs(2)).await;
 }
 
 fn build_agent_specs(
@@ -371,6 +385,7 @@ async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {}
         () = terminate => {}
+        () = redstart_server::prompt_queue_drain_guard::wait_for_programmatic_shutdown() => {}
     }
     redstart_server::prompt_queue_drain_guard::pause_queue_draining_for_shutdown();
     info!("Shutdown signal received; paused prompt queue draining");

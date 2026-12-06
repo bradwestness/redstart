@@ -1,4 +1,4 @@
-name: Android Beta & Play Release
+name: Redstart Release (Android & Server)
 
 on:
   push:
@@ -44,8 +44,13 @@ on:
         required: false
         default: true
         type: boolean
+      build_server_binaries:
+        description: 'Build and attach prebuilt redstart-server binaries (Linux/macOS/Windows)'
+        required: false
+        default: true
+        type: boolean
       publish_github_release:
-        description: 'Create/update GitHub Release with signed APK, AAB, and SHA-256 checksums'
+        description: 'Create/update GitHub Release with Android APK/AAB, server binaries, and SHA-256 checksums'
         required: false
         default: true
         type: boolean
@@ -58,8 +63,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build, Verify & Sign Android Release
+  prepare:
+    name: Resolve Release Metadata
     runs-on: ubuntu-latest
     outputs:
       version_name: ${{ steps.meta.outputs.version_name }}
@@ -70,12 +75,11 @@ jobs:
       play_status: ${{ steps.meta.outputs.play_status }}
       changes_not_sent_for_review: ${{ steps.meta.outputs.changes_not_sent_for_review }}
       upload_to_play: ${{ steps.meta.outputs.upload_to_play }}
+      build_server_binaries: ${{ steps.meta.outputs.build_server_binaries }}
       publish_github_release: ${{ steps.meta.outputs.publish_github_release }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Resolve version and release metadata
         id: meta
@@ -90,6 +94,7 @@ jobs:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
           INPUT_UPLOAD_TO_PLAY: ${{ inputs.upload_to_play }}
+          INPUT_BUILD_SERVER: ${{ inputs.build_server_binaries }}
           INPUT_PUBLISH_GH: ${{ inputs.publish_github_release }}
         run: |
           set -euo pipefail
@@ -115,6 +120,7 @@ jobs:
             PLAY_STATUS="completed"
             CHANGES_NOT_SENT="false"
             UPLOAD_TO_PLAY="true"
+            BUILD_SERVER="true"
             PUBLISH_GH="true"
             if [[ "$VERSION_NAME" == *-* ]]; then
               IS_PRERELEASE="true"
@@ -137,6 +143,7 @@ jobs:
             PLAY_STATUS="${INPUT_PLAY_STATUS:-completed}"
             CHANGES_NOT_SENT="${INPUT_CHANGES_NOT_SENT:-false}"
             UPLOAD_TO_PLAY="${INPUT_UPLOAD_TO_PLAY:-true}"
+            BUILD_SERVER="${INPUT_BUILD_SERVER:-true}"
             PUBLISH_GH="${INPUT_PUBLISH_GH:-true}"
             if [[ "$PLAY_TRACK" != "production" || "$VERSION_NAME" == *-* ]]; then
               IS_PRERELEASE="true"
@@ -163,11 +170,12 @@ jobs:
             echo "play_status=${PLAY_STATUS}"
             echo "changes_not_sent_for_review=${CHANGES_NOT_SENT}"
             echo "upload_to_play=${UPLOAD_TO_PLAY}"
+            echo "build_server_binaries=${BUILD_SERVER}"
             echo "publish_github_release=${PUBLISH_GH}"
           } >> "$GITHUB_OUTPUT"
 
           {
-            echo "### Android Release Plan"
+            echo "### Redstart Release Plan"
             echo ""
             echo "| Field | Value |"
             echo "|---|---|"
@@ -177,8 +185,19 @@ jobs:
             echo "| **GitHub Pre-release** | \`${IS_PRERELEASE}\` |"
             echo "| **Play Track** | \`${PLAY_TRACK}\` (\`${PLAY_STATUS}\`) |"
             echo "| **Upload to Play** | \`${UPLOAD_TO_PLAY}\` |"
+            echo "| **Build Server Binaries** | \`${BUILD_SERVER}\` |"
             echo "| **Publish GitHub Release** | \`${PUBLISH_GH}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build, Verify & Sign Android Release
+    runs-on: ubuntu-latest
+    needs: prepare
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Validate Android signing secrets
         env:
@@ -273,8 +292,8 @@ jobs:
           REDSTART_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           REDSTART_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           REDSTART_REQUIRE_SIGNING: "true"
-          REDSTART_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-          REDSTART_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          REDSTART_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+          REDSTART_VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
         run: |
           set -euo pipefail
           ./gradlew detekt testDebugUnitTest || ./gradlew detekt testDebugUnitTest
@@ -309,10 +328,10 @@ jobs:
 
       - name: Stage release artifacts, checksums, and release notes
         env:
-          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
-          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
-          PLAY_TRACK: ${{ steps.meta.outputs.play_track }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          PLAY_TRACK: ${{ needs.prepare.outputs.play_track }}
         run: |
           set -euo pipefail
           mkdir -p release-dist
@@ -339,34 +358,197 @@ jobs:
           path: release-dist/
           retention-days: 30
 
+  build-server:
+    name: Build Server (${{ matrix.target }})
+    needs: prepare
+    if: ${{ needs.prepare.outputs.build_server_binaries == 'true' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            archive: tar.gz
+            smoke: true
+            musl: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            smoke: true
+            musl: true
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            smoke: true
+            musl: false
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            smoke: false
+            musl: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            smoke: true
+            musl: false
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            archive: zip
+            smoke: true
+            musl: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl-tools for static Linux build
+        if: ${{ matrix.musl }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: redstart-server-${{ matrix.target }}
+
+      - name: Build redstart-server (${{ matrix.target }})
+        shell: bash
+        env:
+          REDSTART_VERSION: ${{ needs.prepare.outputs.version_name }}
+          TARGET: ${{ matrix.target }}
+          IS_MUSL: ${{ matrix.musl }}
+        run: |
+          set -euo pipefail
+          if [[ "$IS_MUSL" == "true" ]]; then
+            TARGET_UNDERSCORE="${TARGET//-/_}"
+            TARGET_UPPER="${TARGET_UNDERSCORE^^}"
+            export "CC_${TARGET_UNDERSCORE}=musl-gcc"
+            export "CARGO_TARGET_${TARGET_UPPER}_LINKER=musl-gcc"
+          fi
+          cargo build --release --locked -p redstart-server --target "$TARGET"
+
+      - name: Verify and package Unix archive (${{ matrix.target }})
+        if: ${{ matrix.archive == 'tar.gz' }}
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          TARGET: ${{ matrix.target }}
+          RUN_SMOKE: ${{ matrix.smoke }}
+        run: |
+          set -euo pipefail
+          BIN="target/${TARGET}/release/redstart-server"
+          test -x "$BIN"
+          file "$BIN"
+          if [[ "$RUN_SMOKE" == "true" ]]; then
+            OUT="$("$BIN" --version)"
+            echo "Smoke test: ${OUT}"
+            echo "$OUT" | grep -Fq "redstart-server ${VERSION_NAME}"
+          fi
+          mkdir -p server-dist
+          ARCHIVE="server-dist/redstart-server-${RELEASE_TAG}-${TARGET}.tar.gz"
+          tar -czf "$ARCHIVE" -C "target/${TARGET}/release" redstart-server
+          ls -lh "$ARCHIVE"
+
+      - name: Verify and package Windows zip (${{ matrix.target }})
+        if: ${{ matrix.archive == 'zip' }}
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          TARGET: ${{ matrix.target }}
+          RUN_SMOKE: ${{ matrix.smoke }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = "target\$env:TARGET\release\redstart-server.exe"
+          if (-not (Test-Path $bin)) { throw "Missing binary: $bin" }
+          if ($env:RUN_SMOKE -eq "true") {
+            $out = (& $bin --version | Out-String).Trim()
+            Write-Host "Smoke test: $out"
+            if ($out -notlike "*redstart-server $env:VERSION_NAME*") {
+              throw "Unexpected --version output: $out"
+            }
+          }
+          New-Item -ItemType Directory -Path "server-dist" -Force | Out-Null
+          $archive = "server-dist\redstart-server-$env:RELEASE_TAG-$env:TARGET.zip"
+          Compress-Archive -Path $bin -DestinationPath $archive -Force
+          Get-Item $archive | Select-Object Name, Length
+
+      - name: Upload server binary archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: redstart-server-${{ matrix.target }}
+          path: server-dist/
+          retention-days: 30
+
   publish-github-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: build
-    if: ${{ needs.build.outputs.publish_github_release == 'true' }}
+    needs: [prepare, build, build-server]
+    if: ${{ !failure() && !cancelled() && needs.prepare.outputs.publish_github_release == 'true' }}
     permissions:
       contents: write
     steps:
-      - name: Download staged release artifacts
+      - name: Download staged Android release artifacts
         uses: actions/download-artifact@v4
         with:
           name: redstart-android-release
+          path: release-dist
+
+      - name: Download prebuilt server archives
+        if: ${{ needs.prepare.outputs.build_server_binaries == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: redstart-server-*
+          merge-multiple: true
           path: release-dist
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
-          VERSION_NAME: ${{ needs.build.outputs.version_name }}
-          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          APK="release-dist/redstart-${VERSION_NAME}.apk"
-          AAB="release-dist/redstart-${VERSION_NAME}.aab"
-          SUMS="release-dist/SHA256SUMS.txt"
           NOTES="release-dist/release-notes.md"
+          SUMS="release-dist/SHA256SUMS.txt"
+
+          ASSETS=()
+          while IFS= read -r -d '' file; do
+            ASSETS+=("$file")
+          done < <(
+            find release-dist -maxdepth 1 -type f \
+              \( -name "redstart-${VERSION_NAME}.apk" \
+                 -o -name "redstart-${VERSION_NAME}.aab" \
+                 -o -name "redstart-server-${RELEASE_TAG}-*.tar.gz" \
+                 -o -name "redstart-server-${RELEASE_TAG}-*.zip" \) \
+              -print0 | sort -z
+          )
+
+          if (( ${#ASSETS[@]} == 0 )); then
+            echo "::error::No release assets found in release-dist/"
+            exit 1
+          fi
+
+          (
+            cd release-dist
+            BASENAMES=()
+            for f in "${ASSETS[@]}"; do
+              BASENAMES+=("$(basename "$f")")
+            done
+            sha256sum "${BASENAMES[@]}" > SHA256SUMS.txt
+          )
+          cat "$SUMS"
 
           PRERELEASE_ARGS=()
           if [[ "$IS_PRERELEASE" == "true" ]]; then
@@ -375,15 +557,15 @@ jobs:
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" \
-              --title "Redstart Android ${VERSION_NAME}" \
+              --title "Redstart ${VERSION_NAME}" \
               --notes-file "$NOTES" \
               --prerelease="$IS_PRERELEASE"
-            gh release upload "$RELEASE_TAG" "$APK" "$AAB" "$SUMS" --clobber
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" "$SUMS" --clobber
           else
             gh release create "$RELEASE_TAG" \
-              "$APK" "$AAB" "$SUMS" \
+              "${ASSETS[@]}" "$SUMS" \
               --target "$TARGET_SHA" \
-              --title "Redstart Android ${VERSION_NAME}" \
+              --title "Redstart ${VERSION_NAME}" \
               --notes-file "$NOTES" \
               "${PRERELEASE_ARGS[@]}"
           fi
@@ -394,8 +576,8 @@ jobs:
   deploy-google-play:
     name: Upload to Google Play Console
     runs-on: ubuntu-latest
-    needs: build
-    if: ${{ needs.build.outputs.upload_to_play == 'true' }}
+    needs: [prepare, build]
+    if: ${{ needs.prepare.outputs.upload_to_play == 'true' }}
     permissions:
       contents: read
     steps:
@@ -420,19 +602,19 @@ jobs:
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: cc.westness.redstart
-          releaseFiles: release-dist/redstart-${{ needs.build.outputs.version_name }}.aab
-          releaseName: ${{ needs.build.outputs.version_name }} (${{ needs.build.outputs.version_code }})
-          tracks: ${{ needs.build.outputs.play_track }}
-          status: ${{ needs.build.outputs.play_status }}
-          changesNotSentForReview: ${{ needs.build.outputs.changes_not_sent_for_review }}
+          releaseFiles: release-dist/redstart-${{ needs.prepare.outputs.version_name }}.aab
+          releaseName: ${{ needs.prepare.outputs.version_name }} (${{ needs.prepare.outputs.version_code }})
+          tracks: ${{ needs.prepare.outputs.play_track }}
+          status: ${{ needs.prepare.outputs.play_status }}
+          changesNotSentForReview: ${{ needs.prepare.outputs.changes_not_sent_for_review }}
           whatsNewDirectory: release-dist/whatsnew
           mappingFile: release-dist/mapping.txt
 
       - name: Record Play deployment summary
         env:
-          VERSION_NAME: ${{ needs.build.outputs.version_name }}
-          VERSION_CODE: ${{ needs.build.outputs.version_code }}
-          PLAY_TRACK: ${{ needs.build.outputs.play_track }}
-          PLAY_STATUS: ${{ needs.build.outputs.play_status }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+          PLAY_TRACK: ${{ needs.prepare.outputs.play_track }}
+          PLAY_STATUS: ${{ needs.prepare.outputs.play_status }}
         run: |
           echo "Uploaded Redstart \`${VERSION_NAME}\` (\`${VERSION_CODE}\`) to Google Play track \`${PLAY_TRACK}\` with status \`${PLAY_STATUS}\`." >> "$GITHUB_STEP_SUMMARY"

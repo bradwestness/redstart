@@ -62,7 +62,7 @@ pub struct AppState {
     pub pairing: Option<PairingUri>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct HealthResponse {
     status: &'static str,
     agent_running: bool,
@@ -75,7 +75,7 @@ struct HealthResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     min_client_api_version: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    capabilities: Option<&'static [&'static str]>,
+    capabilities: Option<Vec<&'static str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_os: Option<&'static str>,
 }
@@ -200,6 +200,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .route("/acp/pair", get(pair_html_handler))
         .route("/acp/pair.svg", get(pair_svg_handler))
         .route("/acp/favicon.ico", get(favicon_handler))
+        .route("/acp/healthz", get(health_handler))
         .route("/acp/agents", get(agents_handler))
         .route(
             "/acp/api/meta",
@@ -274,6 +275,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::session_catalog::routes())
         .merge(crate::session_snapshot::routes())
         .merge(crate::render_svg::routes())
+        .merge(crate::self_update_routes::routes())
         .layer(axum::middleware::from_fn(csrf_origin_guard))
         .with_state(router_state)
 }
@@ -938,32 +940,37 @@ async fn health_handler(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<HealthResponse> {
-    let authorized = is_authorized(state.app.token.as_deref(), &headers, &query);
-    if !authorized {
+    let agent_running = state.app.registry.is_default_running();
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return Json(HealthResponse {
             status: "ok",
-            agent_running: state.app.registry.is_default_running(),
-            connected_clients: 0,
-            agents: Vec::new(),
-            server_version: None,
-            api_version: None,
-            min_client_api_version: None,
-            capabilities: None,
-            host_os: None,
+            agent_running,
+            ..HealthResponse::default()
         });
     }
     let catalog = state.app.registry.list_agents();
     Json(HealthResponse {
         status: "ok",
-        agent_running: state.app.registry.is_default_running(),
+        agent_running,
         connected_clients: state.app.connected_clients.load(Ordering::Relaxed),
         agents: catalog.agents.into_iter().map(|a| a.id).collect(),
-        server_version: Some(env!("CARGO_PKG_VERSION")),
+        server_version: Some(crate::SERVER_VERSION),
         api_version: Some(redstart_protocol::CURRENT_SERVER_API_VERSION),
         min_client_api_version: Some(redstart_protocol::CURRENT_MIN_CLIENT_API_VERSION),
-        capabilities: Some(redstart_protocol::SERVER_CAPABILITIES),
+        capabilities: Some(crate::self_update_guard::advertised_server_capabilities()),
         host_os: Some(std::env::consts::OS),
     })
+}
+
+fn upgrade_default_agent(
+    ws: WebSocketUpgrade,
+    state: RouterState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> axum::response::Response {
+    let agent = state.app.registry.default_agent();
+    let default_id = state.app.registry.default_id().to_owned();
+    upgrade_for_agent(ws, state, agent, &default_id, headers, query)
 }
 
 async fn root_or_ws_handler(
@@ -973,13 +980,9 @@ async fn root_or_ws_handler(
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if let Ok(upgrade) = ws {
-        let agent = state.app.registry.default_agent();
-        let default_id = state.app.registry.default_id().to_owned();
-        return upgrade_for_agent(upgrade, state, agent, &default_id, &headers, &query);
+        return upgrade_default_agent(upgrade, state, &headers, &query);
     }
-    web_ui_root_handler(State(state), headers, Query(query))
-        .await
-        .into_response()
+    serve_web_ui_with_auth(&state, &headers, &query, "", "/").into_response()
 }
 
 async fn acp_root_or_ws_handler(
@@ -989,13 +992,9 @@ async fn acp_root_or_ws_handler(
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if let Ok(upgrade) = ws {
-        let agent = state.app.registry.default_agent();
-        let default_id = state.app.registry.default_id().to_owned();
-        return upgrade_for_agent(upgrade, state, agent, &default_id, &headers, &query);
+        return upgrade_default_agent(upgrade, state, &headers, &query);
     }
-    web_ui_acp_handler(State(state), headers, Query(query))
-        .await
-        .into_response()
+    serve_web_ui_with_auth(&state, &headers, &query, "/acp", "/acp/ui").into_response()
 }
 
 async fn ws_default_handler(
@@ -1004,9 +1003,7 @@ async fn ws_default_handler(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let agent = state.app.registry.default_agent();
-    let default_id = state.app.registry.default_id().to_owned();
-    upgrade_for_agent(ws, state, agent, &default_id, &headers, &query)
+    upgrade_default_agent(ws, state, &headers, &query)
 }
 
 async fn ws_named_handler(

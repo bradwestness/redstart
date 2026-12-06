@@ -116,6 +116,7 @@ function applyServerHandshakeFromInit(init) {
   }
   hs.hardIncompatible = hard;
   state.serverHandshake = hs;
+  syncServerSelfUpdateUi();
   if (hard) {
     if (typeof stopPtt === 'function' && typeof pttState !== 'undefined' && pttState.active) stopPtt(true);
     const cont = $('rs-continue-banner');
@@ -147,6 +148,95 @@ function applyServerHandshakeFromInit(init) {
     };
   }
   return hs;
+}
+
+function setServerUpdateBusy(busy, message) {
+  state.serverUpdateBusy = Boolean(busy);
+  const statusEl = $('rs-server-update-status');
+  const checkBtn = $('rs-server-update-check-btn');
+  const applyBtn = $('rs-server-update-apply-btn');
+  if (statusEl && typeof message === 'string') statusEl.textContent = message;
+  if (checkBtn) checkBtn.disabled = state.serverUpdateBusy;
+  if (applyBtn) applyBtn.disabled = state.serverUpdateBusy;
+}
+
+async function checkForServerUpdate() {
+  if (state.serverUpdateBusy) return;
+  setServerUpdateBusy(true, 'Checking GitHub Releases…');
+  try {
+    const res = await fetch(`${basePrefix}/api/server/update/check`, { headers: authHeaders() });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return setServerUpdateBusy(false, data.error || `Update check failed (HTTP ${res.status}).`);
+    if (data.update_available && data.asset_available !== false && data.latest_version) {
+      setServerUpdateBusy(false, `Update available: v${data.latest_version} (running v${data.current_version}).`);
+    } else if (!data.eligible && data.reason) setServerUpdateBusy(false, data.reason);
+    else if (data.latest_version && data.asset_available === false) {
+      setServerUpdateBusy(false, `Release v${data.latest_version} has no prebuilt binary for this host.`);
+    } else if (data.latest_version) setServerUpdateBusy(false, `Server is up to date (v${data.current_version}).`);
+    else setServerUpdateBusy(false, 'No tagged server release found yet.');
+  } catch (err) {
+    setServerUpdateBusy(false, `Update check failed: ${err && err.message ? err.message : 'network error'}`);
+  }
+}
+
+function waitForServerRestartAndReload(fromVersion, targetVersion) {
+  let sawDown = false;
+  let attempts = 0;
+  const poll = async () => {
+    attempts += 1;
+    try {
+      const sig = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(4000) : undefined;
+      const res = await fetch(`${basePrefix}/healthz`, { headers: authHeaders(), cache: 'no-store', signal: sig });
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        const versionChanged = Boolean(targetVersion && body.server_version === targetVersion && targetVersion !== fromVersion);
+        if (sawDown || versionChanged) { window.location.reload(); return; }
+      } else { sawDown = true; }
+    } catch { sawDown = true; }
+    if (attempts >= 38) {
+      setServerUpdateBusy(false, 'Server restart is taking longer than expected — reload this tab once online.');
+      return;
+    }
+    setTimeout(poll, 750);
+  };
+  setTimeout(poll, 1500);
+}
+
+async function triggerServerSelfUpdate() {
+  if (state.serverUpdateBusy) return;
+  if (!hasServerCapability('self_update')) return setServerUpdateBusy(false, 'Self-update is not enabled on this host.');
+  setServerUpdateBusy(true, 'Downloading & verifying latest redstart-server…');
+  try {
+    const res = await fetch(`${basePrefix}/api/server/update`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: '{}',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return setServerUpdateBusy(false, data.error || `Server update failed (HTTP ${res.status}).`);
+    if (data.restarting) {
+      setServerUpdateBusy(true, `Updated to v${data.to_version || ''} — waiting for server restart…`);
+      waitForServerRestartAndReload(data.from_version || '', data.to_version || '');
+    } else setServerUpdateBusy(false, data.message || 'Server is already up to date.');
+  } catch (err) {
+    setServerUpdateBusy(false, `Server update failed: ${err && err.message ? err.message : 'network error'}`);
+  }
+}
+
+function syncServerSelfUpdateUi() {
+  const box = $('rs-server-update-box');
+  if (!box) return;
+  const enabled = hasServerCapability('self_update');
+  box.hidden = !enabled;
+  if (!enabled) return;
+  const checkBtn = $('rs-server-update-check-btn');
+  const applyBtn = $('rs-server-update-apply-btn');
+  if (checkBtn && !checkBtn._rsBound) {
+    checkBtn._rsBound = true;
+    checkBtn.addEventListener('click', () => checkForServerUpdate());
+  }
+  if (applyBtn && !applyBtn._rsBound) {
+    applyBtn._rsBound = true;
+    applyBtn.addEventListener('click', () => triggerServerSelfUpdate());
+  }
 }
 
 function handleWsClosed(ws) {

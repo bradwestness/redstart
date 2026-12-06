@@ -30,6 +30,8 @@ data class RedstartUiState(
     val agentCapabilities: AgentCapabilitiesInfo? = null,
     val serverHandshake: ServerHandshakeEventInfo? = null,
     val dismissedCompatibilityKey: String? = null,
+    val isUpdatingServer: Boolean = false,
+    val serverUpdateNotice: String? = null,
     val authSupportsLogout: Boolean = false,
     val authMethods: List<AuthMethodInfo> = emptyList(),
     val pendingAuthPrompt: PendingAuthPrompt? = null,

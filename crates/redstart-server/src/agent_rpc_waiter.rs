@@ -191,7 +191,7 @@ pub(crate) fn build_host_initialize_request(req_id: &str) -> String {
             },
             "clientInfo": {
                 "name": "redstart-server",
-                "version": env!("CARGO_PKG_VERSION")
+                "version": crate::SERVER_VERSION
             },
             "_meta": {
                 "redstart": {
