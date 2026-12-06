@@ -141,7 +141,7 @@
             </p>
           </div>
           <div class="carousel-controls" aria-label="Carousel controls">
-            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 8</span>
+            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 9</span>
             <button type="button" id="carousel-prev" class="carousel-nav-btn" aria-label="Previous screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
             <button type="button" id="carousel-next" class="carousel-nav-btn" aria-label="Next screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
           </div>
@@ -152,10 +152,11 @@
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="1">Web · Git Graph</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Light</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Android · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Drawer</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Git Graph</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Tablet · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Tablet · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Driving</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Drawer</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Android · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Tablet · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">Tablet · Git Graph</button>
         </div>
 
         <div id="showcase-carousel" class="carousel coverflow" tabindex="0" aria-roledescription="carousel" aria-label="Redstart screenshots">
@@ -165,7 +166,7 @@
                        data-index="0"
                        data-title="Web UI · 3-Pane Workspace"
                        data-desc="Multi-agent session sidebar, grouped tool runs, syntax-highlighted Markdown &amp; code cards, plan &amp; model strip, and live Git changes."
-                       aria-label="1 of 8: Web UI Workspace">
+                       aria-label="1 of 9: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -183,7 +184,7 @@
                        data-index="1"
                        data-title="Web UI · SVG Git Commit Graph"
                        data-desc="Server-rendered parallel branch rails and merge nodes alongside the interactive plan progress tracker."
-                       aria-label="2 of 8: Web UI Git Commit Graph">
+                       aria-label="2 of 9: Web UI Git Commit Graph">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -201,7 +202,7 @@
                        data-index="2"
                        data-title="Web UI · Light Theme"
                        data-desc="Automatic System, Light, and Dark palettes across desktop and mobile browsers."
-                       aria-label="3 of 8: Web UI Light Theme">
+                       aria-label="3 of 9: Web UI Light Theme">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -219,7 +220,7 @@
                        data-index="3"
                        data-title="Android · Mobile TUI &amp; Push-to-Talk"
                        data-desc="Bottom-anchored Jetpack Compose chat with grouped tool runs, syntax-highlighted code cards, plan &amp; model chips, and one-thumb Push-to-Talk."
-                       aria-label="4 of 8: Android Chat and Push-to-Talk">
+                       aria-label="4 of 9: Android Chat and Push-to-Talk">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -243,9 +244,35 @@
 
               <article class="carousel-slide"
                        data-index="4"
+                       data-title="Android · Eyes-Free Driving Mode"
+                       data-desc="Zero-tap hands-free voice loop with acoustic-echo-cancelled barge-in, subtle audio earcons, spoken permissions &amp; elicitations, and an agent-branded 60fps oscilloscope."
+                       aria-label="5 of 9: Android Eyes-Free Driving Mode">
+                <div class="mobile-spotlight">
+                  <div class="phone-frame">
+                    <img class="zoomable"
+                         src="assets/screenshots/android-driving.png"
+                         alt="Redstart Android Driving Mode showing a glowing flame-orange multi-trace phosphor oscilloscope, glanceable Speaking pill, barge-in halo, and oversized hands-free controls" />
+                  </div>
+                  <div class="spotlight-copy">
+                    <span class="spotlight-badge">Android · Zero-Tap Voice</span>
+                    <h3>Eyes-Free Driving Mode</h3>
+                    <p>
+                      Swipe up from the mic button for a zero-tap hands-free cockpit—no chat transcripts or tiny buttons to pull your eyes off the road.
+                    </p>
+                    <ul class="spotlight-list">
+                      <li><strong>Acoustic-echo-cancelled barge-in</strong> lets you speak over replies to immediately pause TTS, cancel streaming turns, and steer mid-flight.</li>
+                      <li><strong>Subtle audio earcons &amp; glanceable state pill</strong> pair 1–2 word status cues with distinct 60fps agent-branded waveforms.</li>
+                      <li><strong>Spoken permissions &amp; elicitations</strong> resolve approve/deny and single-choice prompts by voice while pausing safely on sensitive forms.</li>
+                    </ul>
+                  </div>
+                </div>
+              </article>
+
+              <article class="carousel-slide"
+                       data-index="5"
                        data-title="Android · Workstations, Agents &amp; Sessions"
                        data-desc="Jump across workstations and auto-discovered ACP agents with full-text SQLite FTS5 search and a compact bottom dock."
-                       aria-label="5 of 8: Android Multi-Agent Drawer">
+                       aria-label="6 of 9: Android Multi-Agent Drawer">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -268,10 +295,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="5"
+                       data-index="6"
                        data-title="Android · Workspace Inspector &amp; Git Graph"
                        data-desc="Native multi-branch Git commit rail graph, working tree diffs, file browser, and live workstation CPU/RAM/GPU telemetry."
-                       aria-label="6 of 8: Android Workspace and Git Graph">
+                       aria-label="7 of 9: Android Workspace and Git Graph">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -294,10 +321,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="6"
+                       data-index="7"
                        data-title="Android Tablet · Widescreen Chat &amp; Diagrams"
                        data-desc="Full-width landscape Jetpack Compose layout with horizontal Mermaid flowcharts, inline LaTeX math callouts, and an expanded status strip."
-                       aria-label="7 of 8: Android Tablet Chat and Mermaid Diagrams">
+                       aria-label="8 of 9: Android Tablet Chat and Mermaid Diagrams">
                 <figure class="tablet-frame">
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/android-tablet-chat.png"
@@ -306,10 +333,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="7"
+                       data-index="8"
                        data-title="Android Tablet · Workspace &amp; Git Graph"
                        data-desc="Centered Material 3 workspace sheet on 10-inch tablets with multi-branch Git commit rails, file diffs, and host stats."
-                       aria-label="8 of 8: Android Tablet Workspace and Git Graph">
+                       aria-label="9 of 9: Android Tablet Workspace and Git Graph">
                 <figure class="tablet-frame">
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/android-tablet-history.png"
@@ -330,12 +357,13 @@
               <span class="coverflow-tick" data-slide="5"></span>
               <span class="coverflow-tick" data-slide="6"></span>
               <span class="coverflow-tick" data-slide="7"></span>
+              <span class="coverflow-tick" data-slide="8"></span>
             </div>
             <input id="coverflow-scrubber"
                    class="coverflow-scrubber"
                    type="range"
                    min="0"
-                   max="7"
+                   max="8"
                    step="0.01"
                    value="0"
                    aria-label="Scrub through Redstart screenshots" />
@@ -352,7 +380,47 @@
       </div>
     </section>
 
-    <section id="android-beta" class="section">
+    <section id="driving-mode" class="section">
+      <div class="container">
+        <div class="driving-showcase">
+          <div class="driving-copy">
+            <span class="spotlight-badge">Android · Zero-Tap Hands-Free</span>
+            <h2>Eyes-Free Driving Mode</h2>
+            <p class="section-lead">
+              Keep brainstorming, kicking off builds, or reviewing status updates on your commute without ever reading a
+              paragraph or tapping between turns. Swipe up from the mic button to enter a full-screen OLED voice cockpit
+              tinted to your active agent&rsquo;s brand palette.
+            </p>
+            <ul class="spotlight-list">
+              <li><strong>Acoustic-echo-cancelled voice barge-in:</strong> just start talking while the agent is speaking or streaming to immediately pause TTS, cancel the active turn, and capture your new prompt.</li>
+              <li><strong>Subtle synthesized audio earcons:</strong> click-free cues distinguish listening, sent, thinking, interrupted, needs-input, and confirmed states without startling car speakers.</li>
+              <li><strong>Glanceable 1&ndash;2 word state pill &amp; 60fps waveforms:</strong> distinct phosphor animations for <code>Listening</code>, <code>Thinking&hellip;</code>, <code>Speaking</code>, <code>Needs input</code>, and <code>Paused</code>—with zero chat transcripts on screen.</li>
+              <li><strong>Hands-free spoken permissions &amp; elicitations:</strong> reads approve/deny and single-choice prompts aloud to resolve by voice, while safely announcing and pausing for URL, multi-field, or sensitive credential forms.</li>
+            </ul>
+          </div>
+          <div class="driving-phones">
+            <figure class="driving-phone-card">
+              <div class="phone-frame">
+                <img class="zoomable"
+                     src="assets/screenshots/android-driving.png"
+                     alt="Redstart Driving Mode in Speaking state with Antigravity flame-orange phosphor oscilloscope and barge-in halo" />
+              </div>
+              <figcaption>Speaking &middot; Barge-in armed</figcaption>
+            </figure>
+            <figure class="driving-phone-card">
+              <div class="phone-frame">
+                <img class="zoomable"
+                     src="assets/screenshots/android-driving-listening.png"
+                     alt="Redstart Driving Mode in Listening state themed to Qwen Code violet with live oscilloscope" />
+              </div>
+              <figcaption>Listening &middot; Qwen Code theme</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="android-beta" class="section section-alt">
       <div class="container">
         <div class="beta-card">
           <div class="beta-head">
@@ -415,10 +483,10 @@
           </article>
 
           <article class="card">
-            <h3>Push-to-Talk &amp; Spoken Replies</h3>
+            <h3>Push-to-Talk, Spoken Replies &amp; Driving Mode</h3>
             <p>
-              Hold the flame mic button to speak prompts with live partial transcripts, and toggle streaming
-              sentence-by-sentence Android TTS that automatically skips code blocks.
+              Tap to latch dictation, hold to talk, or swipe up into zero-tap <strong>Eyes-Free Driving Mode</strong>
+              with acoustic-echo-cancelled voice barge-in, subtle earcons, streaming TTS, and spoken permission prompts.
             </p>
           </article>
 
@@ -698,6 +766,10 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
           var img = ev.target.closest ? ev.target.closest(".zoomable") : null;
           if (img) openLightbox(img);
         });
+      });
+
+      document.querySelectorAll(".driving-showcase .zoomable").forEach(function (img) {
+        img.addEventListener("click", function () { openLightbox(img); });
       });
 
       tabs.forEach(function (t, i) {

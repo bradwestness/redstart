@@ -20,6 +20,8 @@ All 6 showcase PNGs live in `assets/screenshots/`:
 | `web-git-history.png` | Web UI (Dark, 1440×900) | Multi-branch SVG Git commit rail graph + completed plan chip |
 | `web-light.png` | Web UI (Light, 1440×900) | Crisp Light theme across sidebar, timeline, and Git graph |
 | `android-chat.png` | Android | Chat timeline, grouped tool runs, Rust code card, plan/model chips, PTT button |
+| `android-driving.png` | Android | Driving Mode v2 Speaking state with glowing Antigravity oscilloscope, barge-in halo, and glanceable pill |
+| `android-driving-listening.png` | Android | Driving Mode v2 Listening state themed to Qwen Code violet palette |
 | `android-drawer.png` | Android | Navigation drawer with workstation header, multi-agent chips, sessions, bottom 4-button dock |
 | `android-history.png` | Android | Workspace bottom sheet showing native multi-branch Git commit rail graph |
 

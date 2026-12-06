@@ -858,6 +858,54 @@ code {
   border-radius: 16px;
 }
 
+.driving-showcase {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  align-items: center;
+  gap: 36px;
+}
+
+.driving-copy h2 {
+  margin: 0 0 12px;
+}
+
+.driving-phones {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.driving-phone-card {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.driving-phone-card .phone-frame {
+  width: 100%;
+  max-width: 230px;
+}
+
+.driving-phone-card .phone-frame img {
+  max-height: 440px;
+}
+
+.driving-phone-card figcaption {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+@media (max-width: 860px) {
+  .driving-showcase {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+}
+
 .spotlight-badge {
   display: inline-block;
   padding: 3px 10px;
