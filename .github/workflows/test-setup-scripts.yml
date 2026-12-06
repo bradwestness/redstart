@@ -56,7 +56,7 @@ jobs:
             os: macos-latest
             expected_target: aarch64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ !inputs.test_fresh_rustup }}
@@ -386,7 +386,7 @@ jobs:
             os: windows-11-arm
             expected_target: aarch64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ !inputs.test_fresh_rustup }}

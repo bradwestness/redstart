@@ -79,7 +79,7 @@ jobs:
       publish_github_release: ${{ steps.meta.outputs.publish_github_release }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve version and release metadata
         id: meta
@@ -195,7 +195,7 @@ jobs:
     needs: prepare
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -228,13 +228,13 @@ jobs:
           key: android-ndk-release
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Cache Gradle & Maven dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -352,7 +352,7 @@ jobs:
             --out-dir release-dist
 
       - name: Upload staged release bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: redstart-android-release
           path: release-dist/
@@ -399,7 +399,7 @@ jobs:
             musl: false
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install musl-tools for static Linux build
         if: ${{ matrix.musl }}
@@ -482,7 +482,7 @@ jobs:
           Get-Item $archive | Select-Object Name, Length
 
       - name: Upload server binary archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: redstart-server-${{ matrix.target }}
           path: server-dist/
@@ -497,14 +497,14 @@ jobs:
       contents: write
     steps:
       - name: Download staged Android release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: redstart-android-release
           path: release-dist
 
       - name: Download prebuilt server archives
         if: ${{ needs.prepare.outputs.build_server_binaries == 'true' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: redstart-server-*
           merge-multiple: true
@@ -582,7 +582,7 @@ jobs:
       contents: read
     steps:
       - name: Download staged release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: redstart-android-release
           path: release-dist
