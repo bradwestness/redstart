@@ -9,12 +9,20 @@ import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -195,4 +203,168 @@ fun PhoneBridgeActionDialogs(
             dismissButton = { TextButton(onClick = vm::consumePhoneFile) { Text("Dismiss") } },
         )
     }
+}
+
+@Composable
+internal fun RedstartAlertDialogs(
+    state: RedstartUiState,
+    vm: RedstartViewModel,
+    pendingChatDownloadPath: String?,
+    onDismissChatDownload: () -> Unit,
+    onConfirmChatDownload: (String) -> Unit,
+) {
+    state.errorDialogMessage?.let { errorText ->
+        ConnectionErrorAlertDialog(state = state, errorText = errorText, vm = vm)
+    }
+    PhoneBridgeActionDialogs(state = state, vm = vm)
+    state.pendingPairingConfirmation?.let { req ->
+        PairingConfirmationAlertDialog(req = req, vm = vm)
+    }
+    pendingChatDownloadPath?.let { targetPath ->
+        ChatDownloadAlertDialog(
+            targetPath = targetPath,
+            onDismiss = onDismissChatDownload,
+            onConfirm = onConfirmChatDownload,
+        )
+    }
+    state.pendingTriggerConfirmation?.let { trigger ->
+        TriggerConfirmationAlertDialog(trigger = trigger, vm = vm)
+    }
+}
+
+@Composable
+private fun ConnectionErrorAlertDialog(
+    state: RedstartUiState,
+    errorText: String,
+    vm: RedstartViewModel,
+) {
+    val context = LocalContext.current
+    val showTailscaleHint = !state.isVpnActive &&
+        (TailscaleDetector.isTailscaleUrl(state.url) || TailscaleDetector.isLikelyUnreachableError(errorText))
+    AlertDialog(
+        onDismissRequest = vm::dismissErrorDialog,
+        title = { Text("Connection Error") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showTailscaleHint) {
+                    Text(
+                        text = "Tailscale VPN appears disconnected. Connect to Tailscale first, then retry.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                SelectionContainer {
+                    Text(errorText, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!state.isVpnActive) {
+                    TextButton(
+                        onClick = {
+                            vm.dismissErrorDialog()
+                            TailscaleVpnMonitor.openTailscaleOrVpnSettings(context)
+                        },
+                    ) { Text("Open Tailscale") }
+                }
+                TextButton(
+                    onClick = {
+                        vm.dismissErrorDialog()
+                        if (state.url.isNotBlank()) {
+                            vm.connect(state.url, state.cwd, preferredSessionId = state.sessionId)
+                        }
+                    },
+                ) { Text("Retry") }
+            }
+        },
+        dismissButton = { TextButton(onClick = vm::dismissErrorDialog) { Text("Dismiss") } },
+    )
+}
+
+@Composable
+private fun PairingConfirmationAlertDialog(
+    req: PairingConfirmationRequest,
+    vm: RedstartViewModel,
+) {
+    AlertDialog(
+        onDismissRequest = vm::dismissPendingPairing,
+        title = { Text("Connect to Server?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Host: ${req.name}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    text = req.url,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                )
+                Text("Workspace: ${req.cwd}", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = vm::confirmPendingPairing) { Text("Connect") } },
+        dismissButton = { TextButton(onClick = vm::dismissPendingPairing) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun ChatDownloadAlertDialog(
+    targetPath: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val fileName = targetPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { targetPath }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Download $fileName?") },
+        text = {
+            Text(
+                text = targetPath,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    onConfirm(targetPath)
+                },
+            ) { Text("Download") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun TriggerConfirmationAlertDialog(
+    trigger: RedstartTriggerPayload,
+    vm: RedstartViewModel,
+) {
+    AlertDialog(
+        onDismissRequest = vm::dismissPendingTrigger,
+        title = { Text(if (trigger.autoSend) "Run Trigger Prompt?" else "Apply Trigger?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                trigger.agent?.let { Text("Agent: $it", style = MaterialTheme.typography.bodySmall) }
+                trigger.cwd?.let { Text("Workspace: $it", style = MaterialTheme.typography.bodySmall) }
+                trigger.prompt?.let {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = vm::confirmPendingTrigger) {
+                Text(if (trigger.autoSend) "Send" else "Apply")
+            }
+        },
+        dismissButton = { TextButton(onClick = vm::dismissPendingTrigger) { Text("Cancel") } },
+    )
 }

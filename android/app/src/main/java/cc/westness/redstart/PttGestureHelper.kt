@@ -1,14 +1,59 @@
 package cc.westness.redstart
 
+import android.os.SystemClock
 import android.speech.SpeechRecognizer
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlin.math.abs
 
 internal const val PTT_HOLD_THRESHOLD_MS = 320L
+internal const val PTT_SWIPE_DISAMBIGUATION_MS = 140L
+internal const val PTT_SWIPE_STALL_TIMEOUT_MS = 350L
+internal const val PTT_SWIPE_UP_SLOP_DP = 14f
+internal const val PTT_SWIPE_UP_THRESHOLD_DP = 56f
 internal const val MAX_CONSECUTIVE_EMPTY_RESTARTS = 12
 
 internal enum class PttReleaseAction {
     STOP_AND_SEND,
     LATCH_LISTENING,
     CANCEL,
+}
+
+private const val DRIVING_SWIPE_CONE_RATIO = 1.15f
+
+internal fun isInDrivingSwipeUpCone(
+    upwardPx: Float,
+    horizontalDeltaPx: Float,
+): Boolean = upwardPx > 0f && upwardPx > abs(horizontalDeltaPx) * DRIVING_SWIPE_CONE_RATIO
+
+internal fun isDrivingModeSwipeUp(
+    upwardPx: Float,
+    horizontalDeltaPx: Float,
+    thresholdPx: Float,
+): Boolean = thresholdPx > 0f &&
+    upwardPx >= thresholdPx &&
+    isInDrivingSwipeUpCone(upwardPx, horizontalDeltaPx)
+
+internal fun drivingModeSwipeProgress(
+    upwardPx: Float,
+    horizontalDeltaPx: Float,
+    slopPx: Float,
+    thresholdPx: Float,
+): Float {
+    if (thresholdPx <= slopPx || upwardPx <= slopPx) return 0f
+    if (!isInDrivingSwipeUpCone(upwardPx, horizontalDeltaPx)) return 0f
+    return ((upwardPx - slopPx) / (thresholdPx - slopPx)).coerceIn(0f, 1f)
 }
 
 internal fun resolvePttRelease(
@@ -96,10 +141,6 @@ internal class ContinuousSpeechAccumulator {
         return consecutiveEmptyRestarts <= MAX_CONSECUTIVE_EMPTY_RESTARTS
     }
 
-    /** Returns `true` if continuous mode is still active and within the empty-restart budget. */
-    fun shouldRestartOnSilence(): Boolean =
-        continuousUntilStopped && !stopRequested && consecutiveEmptyRestarts < MAX_CONSECUTIVE_EMPTY_RESTARTS
-
     fun clear() {
         continuousUntilStopped = false
         stopRequested = false
@@ -142,4 +183,169 @@ internal data class PttSessionContext(
 
     fun combineTranscript(spoken: String): String =
         if (draftPrefix.isBlank()) spoken else "${draftPrefix.trim()} $spoken"
+}
+
+internal data class PttGestureCallbacks(
+    val isListening: () -> Boolean,
+    val onPress: () -> Boolean,
+    val onRelease: (Boolean) -> Unit,
+    val onLatch: () -> Unit,
+    val onDrivingSwipeProgress: (Float) -> Unit,
+    val onEnterDrivingMode: () -> Unit,
+)
+
+private enum class GesturePhaseOutcome {
+    RELEASED_EARLY,
+    SWIPED_UP,
+    HELD_TO_START_PTT,
+    CANCELLED,
+}
+
+internal fun Modifier.pttGestureInput(
+    canSend: Boolean,
+    sessionKey: String?,
+    callbacks: PttGestureCallbacks,
+): Modifier = pointerInput(canSend, sessionKey) {
+    val slopPx = PTT_SWIPE_UP_SLOP_DP.dp.toPx()
+    val thresholdPx = PTT_SWIPE_UP_THRESHOLD_DP.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = true)
+        if (!canSend) return@awaitEachGesture
+        try {
+            handlePttGesture(down.id, down.position, slopPx, thresholdPx, callbacks)
+        } finally {
+            callbacks.onDrivingSwipeProgress(0f)
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.handlePttGesture(
+    pointerId: PointerId,
+    downPos: Offset,
+    slopPx: Float,
+    thresholdPx: Float,
+    callbacks: PttGestureCallbacks,
+) {
+    if (callbacks.isListening()) {
+        val outcome = awaitHoldReleaseOrSwipeUp(pointerId, downPos, slopPx, thresholdPx, callbacks.onDrivingSwipeProgress)
+        if (outcome == GesturePhaseOutcome.SWIPED_UP) {
+            callbacks.onRelease(false)
+            callbacks.onEnterDrivingMode()
+        } else if (outcome == GesturePhaseOutcome.RELEASED_EARLY) {
+            callbacks.onRelease(true)
+        }
+        return
+    }
+    val downAt = SystemClock.uptimeMillis()
+    val preOutcome = awaitInitialDisambiguation(pointerId, downPos, slopPx, thresholdPx, callbacks.onDrivingSwipeProgress)
+    when (preOutcome) {
+        GesturePhaseOutcome.SWIPED_UP -> {
+            callbacks.onEnterDrivingMode()
+            return
+        }
+        GesturePhaseOutcome.RELEASED_EARLY -> {
+            if (callbacks.onPress()) callbacks.onLatch()
+            return
+        }
+        GesturePhaseOutcome.CANCELLED -> return
+        GesturePhaseOutcome.HELD_TO_START_PTT -> Unit
+    }
+    val started = callbacks.onPress()
+    val holdOutcome = try {
+        awaitHoldReleaseOrSwipeUp(pointerId, downPos, slopPx, thresholdPx, callbacks.onDrivingSwipeProgress)
+    } catch (ce: CancellationException) {
+        if (started) callbacks.onRelease(false)
+        throw ce
+    }
+    if (!started) return
+    if (holdOutcome == GesturePhaseOutcome.SWIPED_UP) {
+        callbacks.onRelease(false)
+        callbacks.onEnterDrivingMode()
+        return
+    }
+    val heldMs = SystemClock.uptimeMillis() - downAt
+    when (resolvePttRelease(false, holdOutcome == GesturePhaseOutcome.RELEASED_EARLY, heldMs)) {
+        PttReleaseAction.STOP_AND_SEND -> callbacks.onRelease(true)
+        PttReleaseAction.LATCH_LISTENING -> callbacks.onLatch()
+        PttReleaseAction.CANCEL -> callbacks.onRelease(false)
+    }
+}
+
+private fun PointerEvent.activeChangeOrNull(pointerId: PointerId): PointerInputChange? =
+    changes.firstOrNull { it.id == pointerId }?.takeUnless { it.isConsumed }
+
+private suspend fun AwaitPointerEventScope.wasConsumedInFinalPass(pointerId: PointerId): Boolean {
+    val finalEvent = awaitPointerEvent(PointerEventPass.Final)
+    return finalEvent.changes.any { it.id == pointerId && it.isConsumed }
+}
+
+private suspend fun AwaitPointerEventScope.awaitInitialDisambiguation(
+    pointerId: PointerId,
+    downPos: Offset,
+    slopPx: Float,
+    thresholdPx: Float,
+    onDrivingSwipeProgress: (Float) -> Unit,
+): GesturePhaseOutcome {
+    var draggingUp = false
+    val deadline = SystemClock.uptimeMillis() + PTT_SWIPE_DISAMBIGUATION_MS
+    while (true) {
+        val waitMs = if (draggingUp) {
+            PTT_SWIPE_STALL_TIMEOUT_MS
+        } else {
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) return GesturePhaseOutcome.HELD_TO_START_PTT
+            remaining
+        }
+        val event = withTimeoutOrNull(waitMs) { awaitPointerEvent(PointerEventPass.Main) }
+            ?: run {
+                onDrivingSwipeProgress(0f)
+                return GesturePhaseOutcome.HELD_TO_START_PTT
+            }
+        val change = event.activeChangeOrNull(pointerId) ?: return GesturePhaseOutcome.CANCELLED
+        val upwardPx = downPos.y - change.position.y
+        val dx = change.position.x - downPos.x
+        val progress = drivingModeSwipeProgress(upwardPx, dx, slopPx, thresholdPx)
+        onDrivingSwipeProgress(progress)
+        if (isDrivingModeSwipeUp(upwardPx, dx, thresholdPx)) {
+            change.consume()
+            return GesturePhaseOutcome.SWIPED_UP
+        }
+        draggingUp = progress > 0f
+        if (change.changedToUp()) {
+            change.consume()
+            return if (draggingUp) GesturePhaseOutcome.CANCELLED else GesturePhaseOutcome.RELEASED_EARLY
+        }
+        if (!change.pressed) return GesturePhaseOutcome.CANCELLED
+        if (draggingUp || isInDrivingSwipeUpCone(upwardPx, dx)) {
+            change.consume()
+        } else if (wasConsumedInFinalPass(pointerId)) {
+            return GesturePhaseOutcome.CANCELLED
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.awaitHoldReleaseOrSwipeUp(
+    pointerId: PointerId,
+    downPos: Offset,
+    slopPx: Float,
+    thresholdPx: Float,
+    onDrivingSwipeProgress: (Float) -> Unit,
+): GesturePhaseOutcome {
+    while (true) {
+        val event = awaitPointerEvent(PointerEventPass.Main)
+        val change = event.activeChangeOrNull(pointerId) ?: return GesturePhaseOutcome.CANCELLED
+        val upwardPx = downPos.y - change.position.y
+        val dx = change.position.x - downPos.x
+        onDrivingSwipeProgress(drivingModeSwipeProgress(upwardPx, dx, slopPx, thresholdPx))
+        if (isDrivingModeSwipeUp(upwardPx, dx, thresholdPx)) {
+            change.consume()
+            return GesturePhaseOutcome.SWIPED_UP
+        }
+        if (change.changedToUp()) {
+            change.consume()
+            return GesturePhaseOutcome.RELEASED_EARLY
+        }
+        if (!change.pressed) return GesturePhaseOutcome.CANCELLED
+        change.consume()
+    }
 }

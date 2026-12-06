@@ -11,7 +11,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Next
 
-- **Android Eyes-Free Driving Mode** — Full-screen, zero-text takeover built on top of Redstart's existing Hands-Free continuous voice loop (auto-listen + spoken TTS replies) so nothing on screen tempts you to read while driving. Replaces the chat transcript with a live **audio oscilloscope / waveform visualizer** driven by microphone RMS (`voiceRmsDb`), agent thinking pulses, and TTS speech output—paired with keep-screen-on support, large high-contrast eyes-free controls (interrupt, pause/resume listening, exit), and a fluid quick-entry gesture right from the normal chat screen (e.g., **swiping up on the mic/PTT composer button**, with swipe-down to dismiss).
 - **Podman Containerfile & Quadlet** — Optional rootless Podman sandbox packaging `redstart-server` + agent CLIs for isolated workspaces.
 - **Homelab & Tailnet MCP Tools** — Expand `redstart-server`'s built-in MCP server with additional host/tailnet capabilities:
   - Event-driven triggers (`watch_threshold`) — Complement cron schedules with event hooks (PID exit, disk/GPU threshold, git branch push) that wake an agent and notify your phone.

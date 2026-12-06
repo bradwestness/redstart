@@ -71,6 +71,8 @@ data class RedstartUiState(
     val voiceRepliesEnabled: Boolean = false,
     val conciseModeEnabled: Boolean = false,
     val handsFreeEnabled: Boolean = false,
+    val isDrivingMode: Boolean = false,
+    val drivingModePaused: Boolean = false,
     val rawAudioPromptsEnabled: Boolean = false,
     val volumeKeyPttEnabled: Boolean = false,
     val mediaButtonEnabled: Boolean = false,

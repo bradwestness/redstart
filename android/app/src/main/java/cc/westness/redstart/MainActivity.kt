@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,10 +43,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -83,7 +80,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.core.content.ContextCompat
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
@@ -272,11 +268,28 @@ fun RedstartApp(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    var pendingEnterDrivingMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (!granted) {
+        val enterDriving = pendingEnterDrivingMode
+        pendingEnterDrivingMode = false
+        if (granted && enterDriving) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            vm.enterDrivingMode()
+        } else if (!granted) {
             vm.dismissBanner()
+        }
+    }
+    val requestEnterDrivingMode: () -> Unit = {
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            vm.enterDrivingMode()
+        } else {
+            pendingEnterDrivingMode = true
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -456,6 +469,23 @@ fun RedstartApp(
     var showSchedulesSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showAuthSheet by remember { mutableStateOf(false) }
+    var showUsageSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(state.isDrivingMode) {
+        if (state.isDrivingMode) {
+            showAttachSheet = false
+            showNewSessionRepoSheet = false
+            sessionActionsTarget = null
+            activeConfigSheet = null
+            showSessionAudioSheet = false
+            showWorkspaceSheet = false
+            showVoiceSettingsSheet = false
+            showSchedulesSheet = false
+            showAboutSheet = false
+            showAuthSheet = false
+            showUsageSheet = false
+            if (drawerState.isOpen) drawerState.close()
+        }
+    }
     val appVersion = remember(context) {
         runCatching {
             @Suppress("DEPRECATION")
@@ -565,8 +595,13 @@ fun RedstartApp(
         LocalWorkspaceFileHandler provides handleWorkspaceFileHref,
         LocalHostSvgFetcher provides hostSvgProvider,
     ) {
+    Box(modifier = Modifier.fillMaxSize()) {
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = !state.isDrivingMode,
+        modifier = Modifier
+            .fillMaxSize()
+            .suppressBehindDrivingMode(state.isDrivingMode),
         drawerContent = {
             ModalDrawerSheet {
                 DrawerHeaderBar(
@@ -888,149 +923,13 @@ fun RedstartApp(
             }
         },
     ) {
-        state.errorDialogMessage?.let { errorText ->
-            AlertDialog(
-                onDismissRequest = vm::dismissErrorDialog,
-                title = { Text("Connection Error") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!state.isVpnActive &&
-                            (TailscaleDetector.isTailscaleUrl(state.url) || TailscaleDetector.isLikelyUnreachableError(errorText))
-                        ) {
-                            Text(
-                                text = "Tailscale VPN appears disconnected. Connect to Tailscale first, then retry.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        SelectionContainer {
-                            Text(errorText, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                },
-                confirmButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (!state.isVpnActive) {
-                            TextButton(
-                                onClick = {
-                                    vm.dismissErrorDialog()
-                                    TailscaleVpnMonitor.openTailscaleOrVpnSettings(context)
-                                },
-                            ) {
-                                Text("Open Tailscale")
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                vm.dismissErrorDialog()
-                                if (state.url.isNotBlank()) {
-                                    vm.connect(state.url, state.cwd, preferredSessionId = state.sessionId)
-                                }
-                            },
-                        ) {
-                            Text("Retry")
-                        }
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = vm::dismissErrorDialog) {
-                        Text("Dismiss")
-                    }
-                },
-            )
-        }
-
-        PhoneBridgeActionDialogs(state = state, vm = vm)
-
-        state.pendingPairingConfirmation?.let { req ->
-            AlertDialog(
-                onDismissRequest = vm::dismissPendingPairing,
-                title = { Text("Connect to Server?") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Host: ${req.name}", style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            text = req.url,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        )
-                        Text("Workspace: ${req.cwd}", style = MaterialTheme.typography.bodySmall)
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = vm::confirmPendingPairing) {
-                        Text("Connect")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = vm::dismissPendingPairing) {
-                        Text("Cancel")
-                    }
-                },
-            )
-        }
-
-        pendingChatDownloadPath?.let { targetPath ->
-            val fileName = targetPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { targetPath }
-            AlertDialog(
-                onDismissRequest = { pendingChatDownloadPath = null },
-                title = { Text("Download $fileName?") },
-                text = {
-                    Text(
-                        text = targetPath,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            pendingChatDownloadPath = null
-                            triggerHostFileDownload(targetPath)
-                        },
-                    ) {
-                        Text("Download")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pendingChatDownloadPath = null }) {
-                        Text("Cancel")
-                    }
-                },
-            )
-        }
-
-        state.pendingTriggerConfirmation?.let { trigger ->
-            AlertDialog(
-                onDismissRequest = vm::dismissPendingTrigger,
-                title = { Text(if (trigger.autoSend) "Run Trigger Prompt?" else "Apply Trigger?") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        trigger.agent?.let { Text("Agent: $it", style = MaterialTheme.typography.bodySmall) }
-                        trigger.cwd?.let { Text("Workspace: $it", style = MaterialTheme.typography.bodySmall) }
-                        trigger.prompt?.let {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 240.dp)
-                                    .verticalScroll(rememberScrollState()),
-                            ) {
-                                Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                )
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = vm::confirmPendingTrigger) {
-                        Text(if (trigger.autoSend) "Send" else "Apply")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = vm::dismissPendingTrigger) {
-                        Text("Cancel")
-                    }
-                },
+        if (!state.isDrivingMode) {
+            RedstartAlertDialogs(
+                state = state,
+                vm = vm,
+                pendingChatDownloadPath = pendingChatDownloadPath,
+                onDismissChatDownload = { pendingChatDownloadPath = null },
+                onConfirmChatDownload = triggerHostFileDownload,
             )
         }
 
@@ -1292,7 +1191,7 @@ fun RedstartApp(
                     }
                 }
 
-                if (state.showConnectionEditor) {
+                if (!state.isDrivingMode && state.showConnectionEditor) {
                     ConnectionSettingsBottomSheet(
                         url = urlInput,
                         cwd = cwdInput,
@@ -1607,8 +1506,7 @@ fun RedstartApp(
                     }
                 }
 
-                var showUsageSheet by remember { mutableStateOf(false) }
-
+                if (!state.isDrivingMode) {
                 activeConfigSheet?.let { opt ->
                     ConfigOptionBottomSheet(
                         option = opt,
@@ -1687,6 +1585,7 @@ fun RedstartApp(
                         onOpenAuth = { showAuthSheet = true },
                         onStopSpeaking = vm::stopSpeaking,
                         onOpenVoiceSettings = { showVoiceSettingsSheet = true },
+                        onEnterDrivingMode = requestEnterDrivingMode,
                         onDismiss = { showSessionAudioSheet = false },
                     )
                 }
@@ -1811,6 +1710,7 @@ fun RedstartApp(
                         onDismiss = { showNewSessionRepoSheet = false },
                         onBrowseDirs = vm::browseDirectories,
                     )
+                }
                 }
 
                 ComposerAutocompletePopup(
@@ -2209,6 +2109,7 @@ fun RedstartApp(
                                 },
                                 isPttLatched = state.isPttLatched,
                                 onPttLatch = vm::latchPushToTalk,
+                                onEnterDrivingMode = requestEnterDrivingMode,
                             )
                         }
                     }
@@ -2216,6 +2117,14 @@ fun RedstartApp(
                 }
             }
         }
+    }
+    DrivingModeHost(
+        state = state,
+        onCanvasTap = { vm.onDrivingModeTap(allowCancelTurn = false) },
+        onPrimaryTap = { vm.onDrivingModeTap(allowCancelTurn = true) },
+        onTogglePause = vm::toggleDrivingModePause,
+        onExit = vm::exitDrivingMode,
+    )
     }
     }
 }

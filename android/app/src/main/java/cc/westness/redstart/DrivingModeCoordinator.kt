@@ -1,0 +1,240 @@
+package cc.westness.redstart
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
+internal enum class DrivingPhase {
+    DISCONNECTED,
+    LISTENING,
+    SPEAKING,
+    NEEDS_INPUT,
+    THINKING,
+    PAUSED,
+    READY,
+}
+
+internal enum class DrivingTapAction {
+    NO_OP,
+    START_LISTENING,
+    STOP_AND_SEND_LISTENING,
+    INTERRUPT_SPEAKING_AND_LISTEN,
+    CANCEL_TURN,
+}
+
+internal data class DrivingModePriorVoicePrefs(
+    val voiceRepliesEnabled: Boolean,
+    val handsFreeEnabled: Boolean,
+    val pttAutoSendEnabled: Boolean,
+)
+
+internal fun hasUnresolvedInteractiveItem(items: List<TimelineItem>): Boolean =
+    items.any { item ->
+        when (item) {
+            is TimelineItem.Permission -> item.resolvedLabel == null
+            is TimelineItem.Elicitation -> item.resolvedLabel == null
+            else -> false
+        }
+    }
+
+internal fun resolveDrivingPhase(
+    isConnected: Boolean,
+    hasSession: Boolean,
+    isListening: Boolean,
+    isSpeaking: Boolean,
+    isGenerating: Boolean,
+    hasPendingInput: Boolean,
+    isPaused: Boolean,
+): DrivingPhase = when {
+    !isConnected || !hasSession -> DrivingPhase.DISCONNECTED
+    isListening -> DrivingPhase.LISTENING
+    isSpeaking -> DrivingPhase.SPEAKING
+    hasPendingInput -> DrivingPhase.NEEDS_INPUT
+    isGenerating -> DrivingPhase.THINKING
+    isPaused -> DrivingPhase.PAUSED
+    else -> DrivingPhase.READY
+}
+
+internal fun resolveDrivingTapAction(
+    phase: DrivingPhase,
+    allowCancelTurn: Boolean,
+): DrivingTapAction = when (phase) {
+    DrivingPhase.DISCONNECTED -> DrivingTapAction.NO_OP
+    DrivingPhase.LISTENING -> DrivingTapAction.STOP_AND_SEND_LISTENING
+    DrivingPhase.SPEAKING -> DrivingTapAction.INTERRUPT_SPEAKING_AND_LISTEN
+    DrivingPhase.THINKING -> if (allowCancelTurn) DrivingTapAction.CANCEL_TURN else DrivingTapAction.NO_OP
+    DrivingPhase.NEEDS_INPUT,
+    DrivingPhase.PAUSED,
+    DrivingPhase.READY,
+    -> DrivingTapAction.START_LISTENING
+}
+
+internal fun canAutoRelistenAfterSpeech(
+    state: RedstartUiState,
+    isAppInForeground: Boolean,
+): Boolean =
+    isAppInForeground &&
+        state.handsFreeEnabled &&
+        state.isConnected &&
+        state.sessionId != null &&
+        !state.isGenerating &&
+        !state.isListening &&
+        !state.isRecordingAudioClip &&
+        !state.isSpeaking &&
+        !hasUnresolvedInteractiveItem(state.items) &&
+        !(state.isDrivingMode && state.drivingModePaused)
+
+internal data class DrivingModeCallbacks(
+    val onStartListening: () -> Unit,
+    val onStopListening: () -> Unit,
+    val onCancelListening: () -> Unit,
+    val onStopSpeaking: () -> Unit,
+    val onCancelTurn: () -> Unit,
+)
+
+/**
+ * Coordinates Android Eyes-Free Driving Mode lifecycle: snapshots and temporarily activates
+ * hands-free spoken-reply mode on entry, restores the user's prior preferences on exit, and
+ * maps eyes-free canvas/dock gestures to safe voice transitions.
+ */
+internal class DrivingModeCoordinator(
+    private val state: MutableStateFlow<RedstartUiState>,
+    private val callbacks: DrivingModeCallbacks,
+) {
+    private val lock = Any()
+    private var priorVoicePrefs: DrivingModePriorVoicePrefs? = null
+
+    fun enter(): Boolean {
+        var shouldCancelPriorCapture = false
+        var shouldStartListening = false
+        val entered = synchronized(lock) {
+            val cur = state.value
+            if (!cur.isConnected || cur.sessionId == null) {
+                state.update { it.copy(bannerMessage = "Connect to a host first to enter Driving Mode.") }
+                return@synchronized false
+            }
+            if (cur.isDrivingMode) {
+                return@synchronized true
+            }
+            priorVoicePrefs = DrivingModePriorVoicePrefs(
+                voiceRepliesEnabled = cur.voiceRepliesEnabled,
+                handsFreeEnabled = cur.handsFreeEnabled,
+                pttAutoSendEnabled = cur.pttAutoSendEnabled,
+            )
+            shouldCancelPriorCapture = cur.isListening || cur.isRecordingAudioClip
+            shouldStartListening = !cur.isGenerating && !cur.isSpeaking
+            state.update {
+                it.copy(
+                    isDrivingMode = true,
+                    drivingModePaused = false,
+                    voiceRepliesEnabled = true,
+                    handsFreeEnabled = true,
+                    pttAutoSendEnabled = true,
+                    bannerMessage = null,
+                    bannerSessionId = null,
+                )
+            }
+            true
+        }
+        if (entered) {
+            if (shouldCancelPriorCapture) {
+                callbacks.onCancelListening()
+            }
+            if (shouldStartListening) {
+                callbacks.onStartListening()
+            }
+        }
+        return entered
+    }
+
+    fun exit() {
+        val shouldCleanup = synchronized(lock) {
+            val cur = state.value
+            val saved = priorVoicePrefs
+            priorVoicePrefs = null
+            if (!cur.isDrivingMode && saved == null) {
+                return@synchronized false
+            }
+            state.update { latest ->
+                if (saved != null) {
+                    latest.copy(
+                        isDrivingMode = false,
+                        drivingModePaused = false,
+                        voiceRepliesEnabled = saved.voiceRepliesEnabled,
+                        handsFreeEnabled = saved.handsFreeEnabled,
+                        pttAutoSendEnabled = saved.pttAutoSendEnabled,
+                    )
+                } else {
+                    latest.copy(
+                        isDrivingMode = false,
+                        drivingModePaused = false,
+                    )
+                }
+            }
+            true
+        }
+        if (!shouldCleanup) return
+        callbacks.onCancelListening()
+        callbacks.onStopSpeaking()
+    }
+
+    fun togglePause() {
+        var shouldCancelListening = false
+        var shouldStartListening = false
+        synchronized(lock) {
+            val cur = state.value
+            if (!cur.isDrivingMode) return
+            val nextPaused = !cur.drivingModePaused
+            if (nextPaused) {
+                shouldCancelListening = cur.isListening || cur.isRecordingAudioClip
+            } else {
+                shouldStartListening = cur.isConnected &&
+                    cur.sessionId != null &&
+                    !cur.isGenerating &&
+                    !cur.isSpeaking &&
+                    !cur.isListening &&
+                    !cur.isRecordingAudioClip
+            }
+            state.update { it.copy(drivingModePaused = nextPaused) }
+        }
+        if (shouldCancelListening) {
+            callbacks.onCancelListening()
+        } else if (shouldStartListening) {
+            callbacks.onStartListening()
+        }
+    }
+
+    fun handleTap(allowCancelTurn: Boolean) {
+        val cur = state.value
+        if (!cur.isDrivingMode) return
+        val phase = resolveDrivingPhase(
+            isConnected = cur.isConnected,
+            hasSession = cur.sessionId != null,
+            isListening = cur.isListening || cur.isRecordingAudioClip,
+            isSpeaking = cur.isSpeaking,
+            isGenerating = cur.isGenerating,
+            hasPendingInput = hasUnresolvedInteractiveItem(cur.items),
+            isPaused = cur.drivingModePaused,
+        )
+        when (resolveDrivingTapAction(phase, allowCancelTurn)) {
+            DrivingTapAction.NO_OP -> Unit
+            DrivingTapAction.STOP_AND_SEND_LISTENING -> callbacks.onStopListening()
+            DrivingTapAction.INTERRUPT_SPEAKING_AND_LISTEN -> {
+                callbacks.onStopSpeaking()
+                unpauseAndListen()
+            }
+            DrivingTapAction.START_LISTENING -> unpauseAndListen()
+            DrivingTapAction.CANCEL_TURN -> callbacks.onCancelTurn()
+        }
+    }
+
+    fun release() {
+        synchronized(lock) {
+            priorVoicePrefs = null
+        }
+    }
+
+    private fun unpauseAndListen() {
+        state.update { if (it.isDrivingMode && it.drivingModePaused) it.copy(drivingModePaused = false) else it }
+        callbacks.onStartListening()
+    }
+}

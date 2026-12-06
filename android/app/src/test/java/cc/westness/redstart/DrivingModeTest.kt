@@ -1,0 +1,308 @@
+package cc.westness.redstart
+
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import cc.westness.redstart.ui.theme.RedstartTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class DrivingModeTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun coordinatorSnapshotsTemporarilyEnablesHandsFreeAndRestoresOnExit() {
+        val state = MutableStateFlow(
+            RedstartUiState(
+                isConnected = true,
+                sessionId = "sess-1",
+                voiceRepliesEnabled = false,
+                handsFreeEnabled = false,
+                pttAutoSendEnabled = false,
+            ),
+        )
+        var starts = 0
+        var cancels = 0
+        var stopSpeaks = 0
+        val coordinator = DrivingModeCoordinator(
+            state = state,
+            callbacks = DrivingModeCallbacks(
+                onStartListening = {
+                    starts++
+                    state.update { it.copy(isListening = true) }
+                },
+                onStopListening = {},
+                onCancelListening = {
+                    cancels++
+                    state.update { it.copy(isListening = false) }
+                },
+                onStopSpeaking = {
+                    stopSpeaks++
+                    state.update { it.copy(isSpeaking = false) }
+                },
+                onCancelTurn = {},
+            ),
+        )
+
+        assertTrue(coordinator.enter())
+        assertEquals(1, starts)
+        assertTrue(state.value.isDrivingMode)
+        assertTrue(state.value.voiceRepliesEnabled)
+        assertTrue(state.value.handsFreeEnabled)
+        assertTrue(state.value.pttAutoSendEnabled)
+
+        // Idempotent second enter must not overwrite saved pre-driving preferences.
+        assertTrue(coordinator.enter())
+        assertEquals(1, starts)
+
+        coordinator.exit()
+        assertEquals(1, cancels)
+        assertEquals(1, stopSpeaks)
+        assertFalse(state.value.isDrivingMode)
+        assertFalse(state.value.drivingModePaused)
+        assertFalse(state.value.voiceRepliesEnabled)
+        assertFalse(state.value.handsFreeEnabled)
+        assertFalse(state.value.pttAutoSendEnabled)
+    }
+
+    @Test
+    fun coordinatorRefusesEntryWhenDisconnectedAndHandlesTapActionsSafely() {
+        val state = MutableStateFlow(RedstartUiState(isConnected = false, sessionId = null))
+        var starts = 0
+        var stops = 0
+        var cancels = 0
+        var stopSpeaks = 0
+        var cancelTurns = 0
+        val coordinator = DrivingModeCoordinator(
+            state = state,
+            callbacks = DrivingModeCallbacks(
+                onStartListening = { starts++; state.update { it.copy(isListening = true) } },
+                onStopListening = { stops++; state.update { it.copy(isListening = false) } },
+                onCancelListening = { cancels++; state.update { it.copy(isListening = false) } },
+                onStopSpeaking = { stopSpeaks++; state.update { it.copy(isSpeaking = false) } },
+                onCancelTurn = { cancelTurns++ },
+            ),
+        )
+
+        assertFalse(coordinator.enter())
+        assertFalse(state.value.isDrivingMode)
+        assertTrue(state.value.bannerMessage?.contains("Connect") == true)
+
+        // Connect and enter while generating: should not start listening yet.
+        state.update { it.copy(isConnected = true, sessionId = "s1", isGenerating = true) }
+        assertTrue(coordinator.enter())
+        assertEquals(0, starts)
+
+        // Canvas tap while thinking must NOT cancel the turn; primary button DOES cancel it.
+        coordinator.handleTap(allowCancelTurn = false)
+        assertEquals(0, cancelTurns)
+        coordinator.handleTap(allowCancelTurn = true)
+        assertEquals(1, cancelTurns)
+
+        // Speaking barge-in: tap stops TTS, unpauses, and immediately listens.
+        state.update { it.copy(isGenerating = false, isSpeaking = true, drivingModePaused = true) }
+        coordinator.handleTap(allowCancelTurn = false)
+        assertEquals(1, stopSpeaks)
+        assertEquals(1, starts)
+        assertFalse(state.value.drivingModePaused)
+
+        // Listening tap sends immediately.
+        coordinator.handleTap(allowCancelTurn = false)
+        assertEquals(1, stops)
+
+        // Pause while listening cancels mic; unpause while idle restarts mic.
+        state.update { it.copy(isListening = true) }
+        coordinator.togglePause()
+        assertTrue(state.value.drivingModePaused)
+        assertEquals(1, cancels)
+
+        coordinator.togglePause()
+        assertFalse(state.value.drivingModePaused)
+        assertEquals(2, starts)
+    }
+
+    @Test
+    fun autoRelistenRespectsPauseAndForegroundState() {
+        val activeDriving = RedstartUiState(
+            isConnected = true,
+            sessionId = "s1",
+            handsFreeEnabled = true,
+            isDrivingMode = true,
+            drivingModePaused = false,
+        )
+        assertTrue(canAutoRelistenAfterSpeech(activeDriving, isAppInForeground = true))
+        assertFalse(canAutoRelistenAfterSpeech(activeDriving, isAppInForeground = false))
+        assertFalse(canAutoRelistenAfterSpeech(activeDriving.copy(drivingModePaused = true), isAppInForeground = true))
+        assertFalse(canAutoRelistenAfterSpeech(activeDriving.copy(isGenerating = true), isAppInForeground = true))
+        assertFalse(canAutoRelistenAfterSpeech(activeDriving.copy(isSpeaking = true), isAppInForeground = true))
+    }
+
+    @Test
+    fun oscilloscopeMathHandlesExtremeInputsAndEdgeTaper() {
+        assertEquals(0f, DrivingOscilloscopeMath.normalizeRmsDb(Float.NaN), 0.0001f)
+        assertEquals(0f, DrivingOscilloscopeMath.normalizeRmsDb(-5f), 0.0001f)
+        assertEquals(1f, DrivingOscilloscopeMath.normalizeRmsDb(20f), 0.0001f)
+
+        val fastAttack = DrivingOscilloscopeMath.smoothAmplitude(0.1f, 0.9f, 0.016f)
+        val slowRelease = DrivingOscilloscopeMath.smoothAmplitude(0.9f, 0.1f, 0.016f)
+        assertTrue(fastAttack - 0.1f > 0.9f - slowRelease)
+        assertEquals(0f, DrivingOscilloscopeMath.smoothAmplitude(Float.NaN, Float.POSITIVE_INFINITY, 0.016f), 0.0001f)
+
+        for (phase in DrivingPhase.entries) {
+            val env = DrivingOscilloscopeMath.targetEnvelope(phase, 0.7f, 1.25f)
+            assertTrue("Envelope must be finite and in [0,1] for $phase", env.isFinite() && env in 0f..1f)
+            assertEquals(0f, DrivingOscilloscopeMath.sampleWaveY(0f, phase, env, 1.25f, 0), 0.0001f)
+            assertEquals(0f, DrivingOscilloscopeMath.sampleWaveY(1f, phase, env, 1.25f, 0), 0.0001f)
+            val mid = DrivingOscilloscopeMath.sampleWaveY(0.5f, phase, env, 1.25f, 0)
+            assertTrue("Wave sample must be finite and in [-1,1] for $phase", mid.isFinite() && mid in -1f..1f)
+        }
+    }
+
+    @Test
+    fun swipeUpGestureHelpersClassifyVerticalVsHorizontalDrags() {
+        assertTrue(isDrivingModeSwipeUp(upwardPx = 120f, horizontalDeltaPx = 15f, thresholdPx = 100f))
+        assertFalse(isDrivingModeSwipeUp(upwardPx = 80f, horizontalDeltaPx = 0f, thresholdPx = 100f))
+        assertFalse(isDrivingModeSwipeUp(upwardPx = 120f, horizontalDeltaPx = 120f, thresholdPx = 100f))
+        assertFalse(isDrivingModeSwipeUp(upwardPx = -120f, horizontalDeltaPx = 0f, thresholdPx = 100f))
+
+        assertEquals(0f, drivingModeSwipeProgress(10f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
+        assertEquals(0.5f, drivingModeSwipeProgress(60f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
+        assertEquals(1f, drivingModeSwipeProgress(140f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
+    }
+
+    @Test
+    fun drivingModeOverlayRendersZeroVisibleTextAndDispatchesControls() {
+        var canvasTaps = 0
+        var primaryTaps = 0
+        var pauseTaps = 0
+        var exits = 0
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            RedstartTheme {
+                DrivingModeOverlay(
+                    phase = DrivingPhase.LISTENING,
+                    voiceRmsDb = 7.5f,
+                    isPaused = false,
+                    onCanvasTap = { canvasTaps++ },
+                    onPrimaryTap = { primaryTaps++ },
+                    onTogglePause = { pauseTaps++ },
+                    onExit = { exits++ },
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(64L)
+
+        // Strict zero-text guarantee: no visible Text semantics nodes on Driving Mode screen.
+        val textNodes = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
+            .fetchSemanticsNodes()
+        assertEquals(0, textNodes.size)
+
+        composeRule.onNodeWithContentDescription("Driving mode listening").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Audio oscilloscope, tap to send").assertIsDisplayed().performClick()
+        composeRule.onNodeWithContentDescription("Send voice message").assertIsDisplayed().performClick()
+        composeRule.onNodeWithContentDescription("Pause hands-free listening").assertIsDisplayed().performClick()
+        composeRule.onNodeWithContentDescription("Exit driving mode").assertIsDisplayed().performClick()
+        composeRule.mainClock.advanceTimeBy(64L)
+
+        assertEquals(1, canvasTaps)
+        assertEquals(1, primaryTaps)
+        assertEquals(1, pauseTaps)
+        assertEquals(1, exits)
+    }
+
+    @Test
+    fun composerMicSwipeUpEntersDrivingModeWithoutTriggeringPtt() {
+        var pttPresses = 0
+        var pttReleases = 0
+        var drivingEntries = 0
+
+        composeRule.setContent {
+            RedstartTheme {
+                ComposerActionRail(
+                    hasDraftContent = false,
+                    isGenerating = false,
+                    isListening = false,
+                    canSend = true,
+                    busySendMode = BusySendMode.QUEUE,
+                    pttScale = 1f,
+                    sessionKey = "s1",
+                    onSend = {},
+                    onStopTurn = {},
+                    onPttPress = { pttPresses++; true },
+                    onPttRelease = { pttReleases++ },
+                    onEnterDrivingMode = { drivingEntries++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Hold to talk").performTouchInput {
+            swipeUp(
+                startY = center.y,
+                endY = center.y - 260f,
+                durationMillis = 80L,
+            )
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(1, drivingEntries)
+        assertEquals(0, pttPresses)
+        assertEquals(0, pttReleases)
+    }
+
+    @Test
+    fun resolveDrivingPhasePrioritizesConnectionListeningSpeakingAndPendingInput() {
+        val pendingItems = listOf(
+            TimelineItem.Permission(
+                id = "p1",
+                requestId = 1uL,
+                title = "Approve?",
+                options = emptyList(),
+                resolvedLabel = null,
+            ),
+        )
+        assertTrue(hasUnresolvedInteractiveItem(pendingItems))
+        assertEquals(
+            DrivingPhase.DISCONNECTED,
+            resolveDrivingPhase(false, true, true, true, true, true, false),
+        )
+        assertEquals(
+            DrivingPhase.LISTENING,
+            resolveDrivingPhase(true, true, true, true, true, true, false),
+        )
+        assertEquals(
+            DrivingPhase.SPEAKING,
+            resolveDrivingPhase(true, true, false, true, true, true, false),
+        )
+        assertEquals(
+            DrivingPhase.NEEDS_INPUT,
+            resolveDrivingPhase(true, true, false, false, true, true, false),
+        )
+        assertEquals(
+            DrivingPhase.THINKING,
+            resolveDrivingPhase(true, true, false, false, true, false, false),
+        )
+        assertEquals(
+            DrivingPhase.PAUSED,
+            resolveDrivingPhase(true, true, false, false, false, false, true),
+        )
+        assertEquals(
+            DrivingPhase.READY,
+            resolveDrivingPhase(true, true, false, false, false, false, false),
+        )
+    }
+}

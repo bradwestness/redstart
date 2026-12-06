@@ -66,6 +66,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var selectSessionJob: Job? = null
     private val silentSnapshotGate = SilentSnapshotGate()
     private val selectSessionGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val turnGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val workspaceInspector = WorkspaceInspectorCoordinator(viewModelScope, _state, prefs, connectionEpoch::get)
     private val voiceCoordinator = VoiceSessionCoordinator(
         application = application,
@@ -76,6 +77,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         callbacks = VoiceSessionCallbacks(
             currentEpoch = connectionEpoch::get,
             currentSelectGen = selectSessionGen::get,
+            currentTurnGen = turnGeneration::get,
             onSendPrompt = ::sendPrompt,
             onUpdateDraft = ::updateComposerDraft,
             onCancelActiveTurn = ::cancelActiveTurn,
@@ -104,7 +106,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val thoughtStartedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
     private var activePromptJob: Job? = null
     private val activePromptOwner = java.util.concurrent.atomic.AtomicReference<ActivePromptOwner?>(null)
-    private val turnGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     private fun hasActiveLocalPromptFor(sessionId: String?): Boolean =
         sessionId != null && activePromptJob?.isActive == true && activePromptOwner.get()?.sessionId == sessionId
@@ -122,19 +123,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             rate = initial.speechRate,
             pitch = initial.speechPitch,
         )
-        voice.onSpeechDrained = {
-            _state.update { it.copy(speakingItemId = null) }
-            val s = _state.value
-            if (s.handsFreeEnabled && s.isConnected && !s.isGenerating && s.sessionId != null && !s.isListening) {
-                viewModelScope.launch {
-                    delay(350)
-                    val cur = _state.value
-                    if (cur.handsFreeEnabled && cur.isConnected && !cur.isGenerating && !cur.isListening && !cur.isSpeaking) {
-                        startPushToTalk(allowRawAudio = false, continuousUntilStopped = false)
-                    }
-                }
-            }
-        }
+        voice.onSpeechDrained = { voiceCoordinator.onSpeechDrained() }
         viewModelScope.launch {
             voice.state.collect { v ->
                 if (!v.isListening && !v.isSpeaking) {
@@ -332,8 +321,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun latchPushToTalk() = voiceCoordinator.latchPushToTalk()
 
     fun stopPushToTalk() = voiceCoordinator.stopPushToTalk()
-
     fun cancelPushToTalk() = voiceCoordinator.cancelPushToTalk()
+    fun enterDrivingMode(): Boolean = voiceCoordinator.enterDrivingMode()
+    fun exitDrivingMode() = voiceCoordinator.exitDrivingMode()
+    fun toggleDrivingModePause() = voiceCoordinator.toggleDrivingModePause()
+    fun onDrivingModeTap(allowCancelTurn: Boolean) = voiceCoordinator.onDrivingModeTap(allowCancelTurn)
 
     override fun onCleared() {
         connectionEpoch.incrementAndGet()
@@ -772,6 +764,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun onAppBackgrounded() {
         lanDiscovery.stop()
+        if (_state.value.isDrivingMode) voiceCoordinator.cancelPushToTalk()
         stopTurnServiceIfIdle()
     }
 
@@ -1083,11 +1076,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             handleEvent(epoch, event)
                         }
                     }
-                    val nextClient = RedstartClient(
-                        url = trimmedUrl,
-                        token = reqToken,
-                        listener = listener,
-                    )
+                    val nextClient = runCatching {
+                        RedstartClient(
+                            url = trimmedUrl,
+                            token = reqToken,
+                            listener = listener,
+                        )
+                    }.getOrElse { err ->
+                        handleConnectFailure(err, epoch, null, trimmedUrl, isAutoReconnect)
+                        return@launch
+                    }
                     if (!clientHolder.installIfCurrent(epoch, connectionEpoch::get, nextClient)) {
                         disconnectNonCancellable(nextClient)
                         return@launch
@@ -1383,33 +1381,27 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private suspend fun handleConnectFailure(
         err: Throwable,
         epoch: Long,
-        nextClient: RedstartClient,
+        nextClient: RedstartClient?,
         trimmedUrl: String,
         isAutoReconnect: Boolean,
     ) {
         if (err is SessionSwitchSupersededException) {
-            handleConnectSuperseded(epoch, nextClient)
+            nextClient?.let { handleConnectSuperseded(epoch, it) }
             return
         }
-        clientHolder.clearIfSame(nextClient)
-        disconnectNonCancellable(nextClient)
+        nextClient?.let {
+            clientHolder.clearIfSame(it)
+            disconnectNonCancellable(it)
+        }
         if (err is CancellationException) throw err
         if (epoch != connectionEpoch.get()) return
         val errText = err.message ?: err.toString()
         val vpnNow = vpnMonitor.isVpnCurrentlyActive()
         val missingTailscale = !vpnNow &&
             (TailscaleDetector.isTailscaleUrl(trimmedUrl) || TailscaleDetector.isLikelyUnreachableError(errText))
-        val restoredDraftText = if (!isAutoReconnect || missingTailscale) {
-            val staged = pendingPromptAfterConnect
-            if (staged != null && staged.targetUrl == trimmedUrl) {
-                pendingPromptAfterConnect = null
-                staged.text
-            } else {
-                null
-            }
-        } else {
-            null
-        }
+        val staged = pendingPromptAfterConnect?.takeIf { (!isAutoReconnect || missingTailscale) && it.targetUrl == trimmedUrl }
+        if (staged != null) pendingPromptAfterConnect = null
+        val restoredDraftText = staged?.text
         _state.update {
             SessionLifecycleReducers.applyConnectError(
                 current = it,
@@ -2128,12 +2120,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val sessionId = owner.sessionId
         return viewModelScope.launch(Dispatchers.IO) {
             val queueMode = if (wasGenerating) "steer" else null
-            val (lastError, acceptedAsync) = executePromptWithRetries(
+            val outcome = executePromptWithRetries(
                 activeClient, sessionId, sessionCwd, trimmed, imagesToSend, audioClip, resourcesToSend, myTurnGen, myEpoch, queueMode,
             )
-            if (isStaleTurn(myTurnGen, myEpoch) || acceptedAsync) return@launch
-            val succeeded = handlePromptErrorIfAny(lastError, sessionId, msgId, trimmed, imagesToSend, resourcesToSend, myTurnGen, myEpoch)
-            finalizePromptTurn(activeClient, owner, succeeded, myEpoch)
+            if (isStaleTurn(myTurnGen, myEpoch) || outcome.acceptedAsync) return@launch
+            val succeeded = handlePromptErrorIfAny(outcome.error, sessionId, msgId, trimmed, imagesToSend, resourcesToSend, myTurnGen, myEpoch)
+            finalizePromptTurn(activeClient, owner, succeeded, outcome.stopReason, myEpoch)
         }
     }
 
@@ -2157,7 +2149,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         wasGenerating: Boolean,
     ) {
         cancelIdleBackgroundIndexing()
-        voice.stopSpeaking()
+        voiceCoordinator.onTurnStarted()
         lastServiceStatus = null
         turnStartedAtMs = System.currentTimeMillis()
         turnStartUsedTokens = _state.value.usedTokens
@@ -2190,7 +2182,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         myTurnGen: Long,
         myEpoch: Long,
         queueMode: String? = null,
-    ): Pair<Throwable?, Boolean> {
+    ): PromptExecutionOutcome {
         val wireImages = imagesToSend.map { PromptImageAttachment(it.mimeType, it.dataBase64) }
         val wireAudio = listOfNotNull(audioClip?.attachment)
         val res = runCatching {
@@ -2199,13 +2191,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             )
         }
         res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-        if (isStaleTurn(myTurnGen, myEpoch)) return null to false
+        if (isStaleTurn(myTurnGen, myEpoch)) return PromptExecutionOutcome(null, false, null)
         if (res.isSuccess) {
-            val raw = res.getOrNull().orEmpty()
-            val acceptedAsync = raw.contains("\"stopReason\":\"steered\"") || raw.contains("\"stopReason\":\"queued\"")
-            return null to acceptedAsync
+            val stopReason = parsePromptStopReason(res.getOrNull().orEmpty())
+            val acceptedAsync = stopReason == "steered" || stopReason == "queued"
+            return PromptExecutionOutcome(null, acceptedAsync, stopReason)
         }
-        return res.exceptionOrNull() to false
+        return PromptExecutionOutcome(res.exceptionOrNull(), false, null)
     }
 
     @Suppress("LongParameterList")
@@ -2261,13 +2253,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         activeClient: RedstartClient,
         owner: ActivePromptOwner,
         succeeded: Boolean,
+        stopReason: String?,
         myEpoch: Long,
     ) {
         val myTurnGen = owner.turnGen
         val sessionId = owner.sessionId
         if (isStaleTurn(myTurnGen, myEpoch)) return
         activePromptOwner.compareAndSet(owner, null)
-        if (_state.value.voiceRepliesEnabled && !isStaleTurn(myTurnGen, myEpoch)) voice.flushResponseSpeech()
+        val completedNormally = succeeded && !isNonRelistenStopReason(stopReason)
         val (stats, thoughtMs) = snapshotCompletedTurnStats()
         var wasStillActive = false
         var applied = false
@@ -2286,13 +2279,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 else -> {
                     wasStillActive = false
                     applied = true
-                    if (succeeded) cur.copy(sessionsAwaitingAttention = cur.sessionsAwaitingAttention + sessionId) else cur
+                    if (completedNormally) cur.copy(sessionsAwaitingAttention = cur.sessionsAwaitingAttention + sessionId) else cur
                 }
             }
         }
         if (!applied || isStaleTurn(myTurnGen, myEpoch)) return
+        if (wasStillActive) {
+            voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = completedNormally)
+        }
         stopTurnServiceIfIdle()
-        if (succeeded) notifyCompletedTurn(sessionId, wasStillActive)
+        if (completedNormally) notifyCompletedTurn(sessionId, wasStillActive)
         refreshAfterTurnFinished(activeClient, sessionId, succeeded, myEpoch)
     }
 
@@ -2343,7 +2339,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cancelActiveTurn() {
-        voice.stopSpeaking()
+        voiceCoordinator.stopSpeaking()
         stopTurnService()
         val activeClient = client ?: return
         val sessionId = _state.value.sessionId ?: return
@@ -2374,6 +2370,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun respondToElicitation(requestIdJson: String, action: String, contentJson: String?) {
         val activeClient = client ?: return
         val myEpoch = connectionEpoch.get()
+        voiceCoordinator.clearTurnSpeechSuppression()
         _state.update { ElicitationStateReducers.resolveElicitation(it, requestIdJson, action) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { activeClient.respondElicitation(requestIdJson, action, contentJson) }
@@ -2417,6 +2414,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     ) {
         RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
         val activeClient = client ?: return
+        voiceCoordinator.clearTurnSpeechSuppression()
         _state.update { ElicitationStateReducers.resolvePermission(it, requestId, option, answers) }
         submitPermissionResponse(requestId) {
             if (answers.isNotEmpty()) {
@@ -2436,6 +2434,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
         RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
         val activeClient = client ?: return
+        voiceCoordinator.clearTurnSpeechSuppression()
         _state.update { ElicitationStateReducers.markPermissionApproved(it, requestId) }
         submitPermissionResponse(requestId) { activeClient.respondPermission(requestId, optionId) }
     }
@@ -2467,10 +2466,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         eventSessionId: String = "",
         clearsBufferedTurnFinished: Boolean = false,
         mutator: (MutableList<TimelineItem>) -> Unit,
-        uiUpdater: (RedstartUiState, List<TimelineItem>) -> RedstartUiState = { cur, list ->
-            cur.copy(items = list)
-        },
-    ) = replayBuffer.mutateTimeline(_state, eventSessionId, clearsBufferedTurnFinished, mutator, uiUpdater)
+        uiUpdater: (RedstartUiState, List<TimelineItem>) -> RedstartUiState = { cur, list -> cur.copy(items = list) },
+    ) {
+        if (clearsBufferedTurnFinished && !replayBuffer.isBuffering) voiceCoordinator.onIncomingTurnActivity(_state.value.isGenerating)
+        replayBuffer.mutateTimeline(_state, eventSessionId, clearsBufferedTurnFinished, mutator, uiUpdater)
+    }
 
     private fun matchesActiveSession(eventSessionId: String): Boolean {
         val current = _state.value.sessionId ?: return false
@@ -2511,7 +2511,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                 }
-                if (!connected) stopTurnService()
+                if (!connected) {
+                    voiceCoordinator.cancelPushToTalk()
+                    stopTurnService()
+                }
                 if (event.state is ConnectionState.Disconnected && epoch == connectionEpoch.get()) {
                     scheduleAutoReconnect()
                 }
@@ -2534,6 +2537,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             is RedstartEvent.UserTextDelta -> {
                 if (bgIndexer.captureChunk(event.sessionId, "You", event.text)) return
                 if (!matchesActiveSession(event.sessionId)) return
+                if (!replayBuffer.isBuffering) voiceCoordinator.clearTurnSpeechSuppression()
                 val newId = "u-${nextLocalId.getAndIncrement()}"
                 mutateTimeline(
                     eventSessionId = event.sessionId,
@@ -2555,9 +2559,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (isGen) {
                     turnOutputChars.addAndGet(event.text.length)
                     updateTurnServiceStatus("Responding…")
-                }
-                if (isGen && _state.value.voiceRepliesEnabled) {
-                    voice.appendResponseChunk(event.text)
                 }
                 val startedThought = thoughtStartedAtMs.getAndSet(0L)
                 val finishedThoughtMs = if (startedThought > 0L) {
@@ -2594,6 +2595,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         )
                     },
                 )
+                if (!replayBuffer.isBuffering && matchesActiveSession(event.sessionId)) voiceCoordinator.appendResponseChunk(event.text)
             }
             is RedstartEvent.ThoughtDelta -> {
                 if (!matchesActiveSession(event.sessionId)) return
@@ -2660,6 +2662,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val extractedPlan = extractPlanStepsFromTool(effectiveTitleHint, event.detail)
                 if (extractedPlan != null) {
                     if (!replayBuffer.bufferPlanIfReplaying(extractedPlan)) {
+                        voiceCoordinator.onIncomingTurnActivity(_state.value.isGenerating)
                         _state.update {
                             it.copy(
                                 planSteps = extractedPlan,
@@ -2747,7 +2750,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }
                     _state.update { current -> SessionHistoryReconciler.applyTurnFinished(current, event.stopReason) }
                 }
-                if (_state.value.voiceRepliesEnabled) voice.flushResponseSpeech()
+                voiceCoordinator.flushResponseSpeechAndMaybeRelisten(
+                    allowAutoRelisten = !bufferedTurnFinish && !isNonRelistenStopReason(event.stopReason),
+                )
                 refreshWorkspace()
                 refreshSessions()
                 syncActiveTurns()
@@ -2917,11 +2922,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val sid = params.optString("sessionId")
         val reason = params.optString("stopReason").takeIf { it.isNotBlank() }
         if (sid.isNotBlank() && sid == _state.value.sessionId) {
-            if (_state.value.voiceRepliesEnabled) voice.flushResponseSpeech()
-            if (!replayBuffer.recordTurnFinishedIfBuffering(sid, reason)) {
+            val buffered = replayBuffer.recordTurnFinishedIfBuffering(sid, reason)
+            if (!buffered) {
                 _state.update { SessionHistoryReconciler.applyTurnFinished(it, reason) }
                 refreshCurrentSessionSnapshotSilently()
             }
+            voiceCoordinator.flushResponseSpeechAndMaybeRelisten(
+                allowAutoRelisten = !buffered && !isNonRelistenStopReason(reason),
+            )
             stopTurnServiceIfIdle()
             refreshWorkspace()
             refreshQueueForSession(sid)
@@ -2935,6 +2943,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun onQueuedPromptDispatched(params: JSONObject) {
         val sid = params.optString("sessionId")
         if (sid.isBlank() || sid != _state.value.sessionId) return
+        voiceCoordinator.clearTurnSpeechSuppression()
         val body = params.optString("text").ifBlank { params.optString("displayLabel") }
         if (body.isNotBlank()) {
             val msgId = "u-${nextLocalId.getAndIncrement()}"

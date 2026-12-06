@@ -1,6 +1,5 @@
 package cc.westness.redstart
 
-import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -15,9 +14,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,29 +23,35 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
 
 private const val ACTION_ENTER_MS = 200
 private const val ACTION_EXIT_MS = 160
@@ -77,11 +79,14 @@ internal fun ComposerActionRail(
     modifier: Modifier = Modifier,
     isPttLatched: Boolean = false,
     onPttLatch: () -> Unit = {},
+    onEnterDrivingMode: () -> Unit = {},
 ) {
     val latestPttPress by rememberUpdatedState(onPttPress)
     val latestPttRelease by rememberUpdatedState(onPttRelease)
     val latestPttLatch by rememberUpdatedState(onPttLatch)
+    val latestEnterDrivingMode by rememberUpdatedState(onEnterDrivingMode)
     val latestIsListening by rememberUpdatedState(isListening)
+    var drivingSwipeProgress by remember { mutableFloatStateOf(0f) }
     val primaryHeight by animateDpAsState(
         targetValue = if (isGenerating) 48.dp else 86.dp,
         animationSpec = tween(durationMillis = ACTION_ENTER_MS),
@@ -179,13 +184,28 @@ internal fun ComposerActionRail(
                 .fillMaxWidth()
                 .height(primaryHeight)
                 .scale(pttScale)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    if (canSend) {
+                        customActions = listOf(
+                            CustomAccessibilityAction("Enter driving mode") {
+                                latestEnterDrivingMode()
+                                true
+                            },
+                        )
+                    }
+                }
                 .pttGestureInput(
                     canSend = canSend,
                     sessionKey = sessionKey,
-                    isListening = { latestIsListening },
-                    onPress = { latestPttPress() },
-                    onRelease = { latestPttRelease(it) },
-                    onLatch = { latestPttLatch() },
+                    callbacks = PttGestureCallbacks(
+                        isListening = { latestIsListening },
+                        onPress = { latestPttPress() },
+                        onRelease = { latestPttRelease(it) },
+                        onLatch = { latestPttLatch() },
+                        onDrivingSwipeProgress = { drivingSwipeProgress = it },
+                        onEnterDrivingMode = { latestEnterDrivingMode() },
+                    ),
                 )
         }
 
@@ -194,57 +214,56 @@ internal fun ComposerActionRail(
         } else {
             MaterialTheme.colorScheme.primaryContainer
         }
-        Surface(
-            shape = actionShape,
-            color = primaryBg,
-            border = if (!isSendMode && isListening) BorderStroke(3.dp, activeBorderColor) else null,
-            modifier = primaryModifier,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                PrimaryActionIcon(
-                    isSendMode = isSendMode,
-                    isListening = isListening,
-                    isPttLatched = isPttLatched,
-                    isGenerating = isGenerating,
-                    busySendMode = busySendMode,
-                    tint = primaryFg,
-                    iconSize = iconSize,
-                )
+        Box(contentAlignment = Alignment.TopCenter) {
+            Surface(
+                shape = actionShape,
+                color = primaryBg,
+                border = if (!isSendMode && isListening) BorderStroke(3.dp, activeBorderColor) else null,
+                modifier = primaryModifier,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    PrimaryActionIcon(
+                        isSendMode = isSendMode,
+                        isListening = isListening,
+                        isPttLatched = isPttLatched,
+                        isGenerating = isGenerating,
+                        busySendMode = busySendMode,
+                        tint = primaryFg,
+                        iconSize = iconSize,
+                    )
+                }
+            }
+            if (!isSendMode && drivingSwipeProgress > 0.01f) {
+                DrivingSwipeHintPill(progress = drivingSwipeProgress)
             }
         }
     }
 }
 
-private fun Modifier.pttGestureInput(
-    canSend: Boolean,
-    sessionKey: String?,
-    isListening: () -> Boolean,
-    onPress: () -> Boolean,
-    onRelease: (Boolean) -> Unit,
-    onLatch: () -> Unit,
-): Modifier = pointerInput(canSend, sessionKey) {
-    awaitEachGesture {
-        awaitFirstDown(requireUnconsumed = false)
-        if (!canSend) return@awaitEachGesture
-        if (isListening()) {
-            if (waitForUpOrCancellation() != null) onRelease(true)
-            return@awaitEachGesture
-        }
-        val downAt = SystemClock.uptimeMillis()
-        val started = onPress()
-        val up = try {
-            waitForUpOrCancellation()
-        } catch (ce: CancellationException) {
-            if (started) onRelease(false)
-            throw ce
-        }
-        if (started) {
-            val heldMs = SystemClock.uptimeMillis() - downAt
-            when (resolvePttRelease(false, up != null, heldMs)) {
-                PttReleaseAction.STOP_AND_SEND -> onRelease(true)
-                PttReleaseAction.LATCH_LISTENING -> onLatch()
-                PttReleaseAction.CANCEL -> onRelease(false)
-            }
+@Composable
+private fun DrivingSwipeHintPill(progress: Float) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+        modifier = Modifier
+            .size(40.dp)
+            .graphicsLayer {
+                translationY = -(24.dp.toPx() + 34.dp.toPx() * clamped)
+                alpha = (0.35f + 0.65f * clamped).coerceIn(0f, 1f)
+                val s = 0.84f + 0.24f * clamped
+                scaleX = s
+                scaleY = s
+            },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Rounded.DirectionsCar,
+                contentDescription = "Swipe up for driving mode",
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }

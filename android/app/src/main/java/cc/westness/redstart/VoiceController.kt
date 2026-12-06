@@ -350,6 +350,8 @@ class VoiceController(
         }
     }
 
+    fun hasActiveSpeech(): Boolean = synchronized(ttsLock) { !activeUtterances.isEmpty() || pendingUtterances.isNotEmpty() }
+
     fun speakFullText(markdown: String) {
         stopSpeaking()
         if (markdown.isBlank()) return
@@ -438,7 +440,7 @@ class VoiceController(
                     scheduleContinuousRestart()
                     return
                 }
-                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && speechAcc.shouldRestartOnSilence() && !busyRetried) {
+                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !speechAcc.stopRequested && !busyRetried) {
                     busyRetried = true
                     scheduleContinuousRestart(250L)
                     return
