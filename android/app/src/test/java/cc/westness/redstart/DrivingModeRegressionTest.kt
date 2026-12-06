@@ -345,7 +345,8 @@ class DrivingModeRegressionTest {
 
         // Exiting Driving Mode restores underlying text semantics.
         composeRule.runOnIdle { isDriving = false }
-        composeRule.mainClock.advanceTimeBy(64L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Underlying Top Action").assertIsDisplayed()
     }
 
