@@ -351,10 +351,26 @@ async fn run_dialect_conformance(dialect: &str) {
         .await
         .expect("send_prompt");
 
-    // Allow FIFO event dispatcher task to drain all frames.
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-
-    let captured = events.lock().expect("lock").clone();
+    // Poll until the FIFO event dispatcher delivers the final prompt completion events.
+    let mut captured = Vec::new();
+    for _ in 0..120 {
+        captured.clone_from(&events.lock().expect("lock"));
+        if captured.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::AgentInitialized { name, .. } if name == &format!("Mock-{dialect}")
+            )
+        }) && captured.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::ConfigOptionsUpdated { options } if !options.is_empty() && !options[0].options.is_empty()
+            )
+        }) && captured.iter().any(|e| matches!(e, RedstartEvent::TurnFinished { .. }))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     assert!(
         !captured
             .iter()

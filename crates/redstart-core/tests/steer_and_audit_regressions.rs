@@ -342,8 +342,17 @@ for raw in sys.stdin:
     .await
     .expect("send prompt");
 
-    // Give prompt recovery a brief moment to enter session/load, then cancel via escaped method.
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Wait until prompt recovery enters session/load before cancelling via escaped method.
+    for _ in 0..80 {
+        if agent.is_loading_session("s-reload-preempt") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        agent.is_loading_session("s-reload-preempt"),
+        "prompt recovery should enter session/load before cancel"
+    );
     ws.send(Message::Text(
         r#"{"jsonrpc":"2.0","method":"session\/cancel","params":{"sessionId":"s-reload-preempt"}}"#
             .into(),

@@ -53,6 +53,21 @@ for raw in sys.stdin:
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
 "#;
 
+async fn wait_for_events(
+    events: &Arc<Mutex<Vec<RedstartEvent>>>,
+    predicate: impl Fn(&[RedstartEvent]) -> bool,
+) -> Vec<RedstartEvent> {
+    let mut snapshot = Vec::new();
+    for _ in 0..120 {
+        snapshot.clone_from(&events.lock().expect("lock"));
+        if predicate(&snapshot) {
+            return snapshot;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    snapshot
+}
+
 #[tokio::test]
 async fn phase3_subagents_and_auth_lifecycle_end_to_end() {
     let agent = AgentHandle::spawn(
@@ -119,8 +134,12 @@ async fn phase3_subagents_and_auth_lifecycle_end_to_end() {
     assert!(auth_resp.contains("authenticated"));
     client.logout().await.expect("logout");
 
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-    let all_evs = events.lock().expect("lock").clone();
+    let all_evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| matches!(e, RedstartEvent::AuthCapabilitiesUpdated { supports_logout: true, .. }))
+            && evs.iter().any(|e| matches!(e, RedstartEvent::SubagentUpdated { subagent_id, status, .. } if subagent_id == "sa-1" && status == "completed"))
+            && evs.iter().any(|e| matches!(e, RedstartEvent::AuthRequired { .. }))
+    })
+    .await;
     assert!(all_evs.iter().any(|e| matches!(
         e,
         RedstartEvent::AuthCapabilitiesUpdated { supports_logout: true, methods }

@@ -158,6 +158,15 @@ async fn failed_stop_keeps_entry_tracked_and_failed_start_rolls_back() {
     assert!(reg.list_active().is_empty());
 }
 
+async fn wait_until(cond: impl Fn() -> bool) {
+    for _ in 0..120 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 #[tokio::test]
 async fn failed_ttl_cleanup_keeps_entry_tracked_and_retries_until_success_or_shutdown() {
     // Case 1: Transient failures retry with backoff and untrack only once `serve_stop` succeeds.
@@ -190,14 +199,21 @@ async fn failed_ttl_cleanup_keeps_entry_tracked_and_retries_until_success_or_shu
     .await
     .expect("start");
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_until(|| {
+        attempts.load(Ordering::SeqCst) >= 3
+            && !reg.active.lock().expect("lock").contains_key(&8450)
+    })
+    .await;
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
     assert!(
         !reg.active.lock().expect("lock").contains_key(&8450),
         "entry should be removed once retry succeeds"
     );
+}
 
-    // Case 2: Persistent failure keeps entry tracked after retries exhaust, so auto-port skips it
+#[tokio::test]
+async fn persistent_ttl_cleanup_failure_keeps_port_reserved_until_shutdown() {
+    // Persistent failure keeps entry tracked after retries exhaust, so auto-port skips it
     // and shutdown cleanup still tears it down.
     let reg2 = Arc::new(PreviewRegistry::with_retry_base_delay(
         Duration::from_millis(5),
@@ -224,10 +240,11 @@ async fn failed_ttl_cleanup_keeps_entry_tracked_and_retries_until_success_or_shu
     .await
     .expect("start");
 
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    let expected_attempts = usize::try_from(TTL_CLEANUP_MAX_RETRIES + 1).expect("fits");
+    wait_until(|| fail_attempts.load(Ordering::SeqCst) >= expected_attempts).await;
     assert_eq!(
         fail_attempts.load(Ordering::SeqCst),
-        usize::try_from(TTL_CLEANUP_MAX_RETRIES + 1).expect("fits"),
+        expected_attempts,
         "TTL cleanup must exhaust bounded retries"
     );
     assert!(
@@ -317,14 +334,24 @@ async fn preview_concurrency_limit_and_parallel_shutdown_cleanup() {
     .await
     .expect("updating tracked port allowed");
 
-    // Shutdown runs stops concurrently (16 * 50ms serially would be 800ms; parallel finishes < 350ms).
+    // Shutdown runs stops concurrently: verify true in-flight overlap deterministically
+    // rather than relying on a tight wall-clock threshold that can flake under CI load.
     let started = std::time::Instant::now();
     let count = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
     let cnt = Arc::clone(&count);
+    let cur = Arc::clone(&in_flight);
+    let peak = Arc::clone(&max_in_flight);
     reg.cleanup_all_with(move |_port| {
         let c = Arc::clone(&cnt);
+        let cur = Arc::clone(&cur);
+        let peak = Arc::clone(&peak);
         async move {
+            let active = cur.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(active, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(50)).await;
+            cur.fetch_sub(1, Ordering::SeqCst);
             c.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
@@ -332,8 +359,13 @@ async fn preview_concurrency_limit_and_parallel_shutdown_cleanup() {
     .await;
     assert_eq!(count.load(Ordering::SeqCst), MAX_CONCURRENT_PREVIEWS);
     assert!(
-        started.elapsed() < Duration::from_millis(450),
-        "cleanup_all_with should run stops concurrently; took {:?}",
+        max_in_flight.load(Ordering::SeqCst) >= 2,
+        "cleanup_all_with must execute stop callbacks concurrently (peak={})",
+        max_in_flight.load(Ordering::SeqCst)
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cleanup_all_with should complete promptly; took {:?}",
         started.elapsed()
     );
 }

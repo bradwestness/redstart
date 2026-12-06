@@ -58,6 +58,21 @@ for raw in sys.stdin:
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}}), flush=True)
 "#;
 
+async fn wait_for_events(
+    events: &Arc<Mutex<Vec<RedstartEvent>>>,
+    predicate: impl Fn(&[RedstartEvent]) -> bool,
+) -> Vec<RedstartEvent> {
+    let mut snapshot = Vec::new();
+    for _ in 0..120 {
+        snapshot.clone_from(&events.lock().expect("lock"));
+        if predicate(&snapshot) {
+            return snapshot;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    snapshot
+}
+
 #[tokio::test]
 async fn phase2_session_compact_system_prompt_and_inline_commands_end_to_end() {
     let agent = AgentHandle::spawn(
@@ -112,7 +127,15 @@ async fn phase2_session_compact_system_prompt_and_inline_commands_end_to_end() {
         )
         .await
         .expect("new session 1");
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let _ = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::AvailableCommands { commands, .. } if commands.iter().any(|c| c.name == "/compact")
+            )
+        })
+    })
+    .await;
 
     // 2. Subsequent session/load gets inline availableCommands + replayComplete=true.
     events.lock().expect("lock").clear();
@@ -129,7 +152,15 @@ async fn phase2_session_compact_system_prompt_and_inline_commands_end_to_end() {
         load_val["result"]["availableCommands"][0]["name"],
         "compact"
     );
-    let load_evs = events.lock().expect("lock").clone();
+    let load_evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::AvailableCommands { commands, .. } if commands.iter().any(|c| c.name == "/compact")
+            )
+        })
+    })
+    .await;
     assert!(load_evs.iter().any(|e| matches!(
         e,
         RedstartEvent::AvailableCommands { commands, .. } if commands.iter().any(|c| c.name == "/compact")
@@ -137,8 +168,15 @@ async fn phase2_session_compact_system_prompt_and_inline_commands_end_to_end() {
 
     // 3. session/compact translates to /compact on v1 agents and emits SessionCompacted.
     client.compact_session(sid1.clone()).await.expect("compact");
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let compact_evs = events.lock().expect("lock").clone();
+    let compact_evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::SessionCompacted { session_id, .. } if session_id == &sid1
+            )
+        })
+    })
+    .await;
     assert!(compact_evs.iter().any(|e| matches!(
         e,
         RedstartEvent::SessionCompacted { session_id, .. } if session_id == &sid1

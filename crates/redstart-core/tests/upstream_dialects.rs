@@ -173,6 +173,21 @@ async fn spawn_upstream_mock(
     (agent, client, events)
 }
 
+async fn wait_for_events(
+    events: &Arc<Mutex<Vec<RedstartEvent>>>,
+    predicate: impl Fn(&[RedstartEvent]) -> bool,
+) -> Vec<RedstartEvent> {
+    let mut snapshot = Vec::new();
+    for _ in 0..120 {
+        snapshot.clone_from(&events.lock().expect("lock"));
+        if predicate(&snapshot) {
+            return snapshot;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    snapshot
+}
+
 #[tokio::test]
 async fn upstream_dialect_gemini_host_normalizes_config_and_legacy_set_fallback() {
     let (agent, client, events) = spawn_upstream_mock("gemini").await;
@@ -188,8 +203,17 @@ async fn upstream_dialect_gemini_host_normalizes_config_and_legacy_set_fallback(
         .set_config_option(sid, "model".to_owned(), "gemini-2.5-flash".to_owned())
         .await
         .expect("gemini host set_model fallback");
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let evs = events.lock().expect("lock").clone();
+    let evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::ConfigOptionsUpdated { options }
+                    if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
+                        && options.iter().any(|o| o.id == "model" && o.current_value == "gemini-2.5-flash")
+            )
+        })
+    })
+    .await;
     assert!(evs.iter().any(|e| matches!(
         e,
         RedstartEvent::ConfigOptionsUpdated { options }
@@ -212,8 +236,21 @@ async fn upstream_dialect_claude_and_codex_normalize_mode_usage_and_v2_config() 
         .send_prompt(sid, "hi".to_owned())
         .await
         .expect("claude prompt");
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-    let evs = events.lock().expect("lock").clone();
+    let evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::ConfigOptionsUpdated { options }
+                    if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
+            )
+        }) && evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::UsageUpdated { rate_limit_resets_at: Some(r), .. } if r == "1700000000"
+            )
+        })
+    })
+    .await;
     assert!(evs.iter().any(|e| matches!(
         e,
         RedstartEvent::ConfigOptionsUpdated { options }
@@ -232,8 +269,16 @@ async fn upstream_dialect_claude_and_codex_normalize_mode_usage_and_v2_config() 
         .new_session("/tmp".to_owned())
         .await
         .expect("codex new");
-    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    let evs = events.lock().expect("lock").clone();
+    let evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::ConfigOptionsUpdated { options }
+                    if options.iter().any(|o| o.id == "fast_mode" && o.options.len() == 2)
+            )
+        })
+    })
+    .await;
     assert!(evs.iter().any(|e| matches!(
         e,
         RedstartEvent::ConfigOptionsUpdated { options }
@@ -255,8 +300,11 @@ async fn upstream_dialect_opencode_and_goose_normalize_permissions_errors_and_ve
         .send_prompt(sid, "hi".to_owned())
         .await
         .expect("opencode prompt");
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-    let evs = events.lock().expect("lock").clone();
+    let evs = wait_for_events(&events, |evs| {
+        evs.iter()
+            .any(|e| matches!(e, RedstartEvent::PermissionRequest { request_id: 0, .. }))
+    })
+    .await;
     assert!(
         evs.iter()
             .any(|e| matches!(e, RedstartEvent::PermissionRequest { request_id: 0, .. }))
@@ -282,8 +330,16 @@ async fn upstream_dialect_opencode_and_goose_normalize_permissions_errors_and_ve
         .send_prompt(sid, "hi".to_owned())
         .await
         .expect("goose prompt");
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-    let evs = events.lock().expect("lock").clone();
+    let evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::ConfigOptionsUpdated { options }
+                    if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
+            )
+        })
+    })
+    .await;
     assert!(evs.iter().any(|e| matches!(
         e,
         RedstartEvent::ConfigOptionsUpdated { options }
@@ -305,8 +361,19 @@ async fn upstream_dialect_qwen_fast_model_redstart_extension() {
         .new_session("/tmp".to_owned())
         .await
         .expect("qwen new");
-    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    let init_evs = events.lock().expect("lock").clone();
+    let init_evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::ConfigOptionsUpdated { options }
+                    if options.iter().any(|o| o.id == "fast_model"
+                        && o.category.as_deref() == Some("_redstart_fast_model")
+                        && o.options.iter().any(|c| c.value == "__default__")
+                        && o.options.iter().any(|c| c.value == "llama-fast"))
+            )
+        })
+    })
+    .await;
     assert!(init_evs.iter().any(|e| matches!(
         e,
         RedstartEvent::ConfigOptionsUpdated { options }
@@ -329,8 +396,22 @@ async fn upstream_dialect_qwen_fast_model_redstart_extension() {
         .set_config_option(sid, "fast_model".to_owned(), "__default__".to_owned())
         .await
         .expect("qwen fast_model reset to auto");
-    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    let all_evs = events.lock().expect("lock").clone();
+    let all_evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::ConfigOptionsUpdated { options }
+                    if options.iter().any(|o| o.id == "fast_model" && o.current_value == "llama-fast")
+            )
+        }) && evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::ConfigOptionsUpdated { options }
+                    if options.iter().any(|o| o.id == "fast_model" && o.current_value == "__default__")
+            )
+        })
+    })
+    .await;
     assert!(all_evs.iter().any(|e| matches!(
         e,
         RedstartEvent::ConfigOptionsUpdated { options }
@@ -484,8 +565,14 @@ async fn upstream_dialect_phase1_elicitation_and_prompt_queue_extensions() {
     assert_eq!(queued_val["result"]["stopReason"], "queued");
     assert_eq!(queued_val["result"]["_meta"]["redstart"]["queued"], true);
 
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    let all_evs = events.lock().expect("lock").clone();
+    let all_evs = wait_for_events(&events, |evs| {
+        evs.iter().any(|e| {
+            matches!(e, RedstartEvent::ElicitationCompleted { elicitation_id, .. } if elicitation_id == "el-1")
+        }) && evs.iter().any(|e| {
+            matches!(e, RedstartEvent::PromptQueueUpdated { session_id, .. } if session_id == &sid)
+        })
+    })
+    .await;
     assert!(all_evs.iter().any(|e| matches!(e, RedstartEvent::ElicitationCompleted { elicitation_id, .. } if elicitation_id == "el-1")));
     assert!(all_evs.iter().any(
         |e| matches!(e, RedstartEvent::PromptQueueUpdated { session_id, .. } if session_id == &sid)

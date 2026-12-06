@@ -223,8 +223,19 @@ async fn host_offloads_prompt_recovery_catalog_session_open_and_tool_classificat
         .send_prompt("sess-unloaded".to_owned(), "Hi after restart".to_owned())
         .await
         .expect("host recovered both session-not-found and busy error");
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let evs = events.lock().expect("lock").clone();
+    let mut evs = Vec::new();
+    for _ in 0..120 {
+        evs.clone_from(&events.lock().expect("lock"));
+        if evs.iter().any(|e| {
+            matches!(
+                e,
+                RedstartEvent::TextDelta { text, .. } if text.contains("Recovered cleanly!")
+            )
+        }) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     assert!(evs.iter().any(|e| matches!(
         e,
         RedstartEvent::TextDelta { text, .. } if text.contains("Recovered cleanly!")

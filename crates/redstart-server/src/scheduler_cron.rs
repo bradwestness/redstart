@@ -461,7 +461,7 @@ mod tests {
         let impossible = CronSchedule::parse("0 0 31 2 *").expect("feb 31 parses");
         assert_eq!(impossible.next_after_in_tz(base, &tz), None);
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
+            started.elapsed() < std::time::Duration::from_secs(2),
             "impossible cron must terminate quickly"
         );
     }

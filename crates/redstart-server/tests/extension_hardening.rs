@@ -1171,6 +1171,19 @@ done
     agent.shutdown();
 }
 
+async fn wait_for_requeue_count(pool: &sqlx::SqlitePool, session_id: &str, min_count: i64) {
+    for _ in 0..40 {
+        let items =
+            redstart_server::prompt_queue_store::list_queued_prompts(pool, Some(session_id))
+                .await
+                .expect("list");
+        if items.len() == 1 && items[0].requeue_count >= min_count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn restart_delay_skips_dispatch_without_burning_requeue_budget_and_bumps_child_gen() {
@@ -1257,9 +1270,9 @@ done
     assert_eq!(crash_gen, initial_gen + 1);
 
     // During the 2s RESTART_DELAY, prompt must be requeued once (count == 1) and stay at 1.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    wait_for_requeue_count(db.pool(), "s-crash", 1).await;
     queue.notify_change();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
     let during_delay = list_queued_prompts(db.pool(), Some("s-crash"))
         .await
         .expect("list");

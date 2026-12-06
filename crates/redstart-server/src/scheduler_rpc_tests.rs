@@ -287,9 +287,16 @@ done"#,
         agent.is_loading_session("sess-slow"),
         "SessionLoadTracker must remain active while session/load replay is still in flight"
     );
-    tokio::time::sleep(Duration::from_millis(260)).await;
+    let mut cleared = false;
+    for _ in 0..120 {
+        if !agent.is_loading_session("sess-slow") {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(
-        !agent.is_loading_session("sess-slow"),
+        cleared,
         "SessionLoadTracker must clear once the delayed session/load response arrives"
     );
 
