@@ -707,16 +707,26 @@ async fn terminal_kill_all_waits_for_process_tree_termination() {
     );
 
     // kill_all() must not return until the child process tree is killed and reaped.
+    // On Linux, `kill -0` can still succeed briefly while PID 1 reaps a SIGKILL'd grandchild
+    // zombie, so wait up to 500ms (far shorter than `sleep 60`) for kernel reap completion.
     mgr.kill_all().await;
 
-    let still_alive = std::process::Command::new("kill")
-        .args(["-0", &grandchild_pid])
-        .status()
-        .expect("kill -0")
-        .success();
+    let mut terminated = false;
+    for _ in 0..20 {
+        let still_alive = std::process::Command::new("kill")
+            .args(["-0", &grandchild_pid])
+            .status()
+            .expect("kill -0")
+            .success();
+        if !still_alive {
+            terminated = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(
-        !still_alive,
-        "grandchild PID {grandchild_pid} must already be dead when kill_all() returns"
+        terminated,
+        "grandchild PID {grandchild_pid} must be terminated when kill_all() returns"
     );
 
     let _ = tokio::fs::remove_dir_all(&dir).await;

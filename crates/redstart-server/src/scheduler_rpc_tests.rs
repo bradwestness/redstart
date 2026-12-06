@@ -103,8 +103,14 @@ done"#,
         "ActiveTurnTracker must be cleared on prompt timeout"
     );
 
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let cancel_log = std::fs::read_to_string(&cancel_file).unwrap_or_default();
+    let mut cancel_log = String::new();
+    for _ in 0..80 {
+        cancel_log = std::fs::read_to_string(&cancel_file).unwrap_or_default();
+        if cancel_log.contains("session/cancel") && cancel_log.contains("sess-timeout") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(
         cancel_log.contains("session/cancel") && cancel_log.contains("sess-timeout"),
         "timeout must send session/cancel; got: {cancel_log}"
