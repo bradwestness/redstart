@@ -14,7 +14,7 @@
   - Runs `redstart-server.exe setup` (agent discovery, 256-bit token, Tailscale HTTPS,
     least-privilege Windows logon task / Startup folder fallback, and QR pairing).
 #>
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Version = "",
     [ValidateSet("stable", "beta")]
