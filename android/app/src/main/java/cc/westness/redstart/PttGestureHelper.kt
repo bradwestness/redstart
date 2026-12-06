@@ -23,6 +23,8 @@ internal const val PTT_SWIPE_STALL_TIMEOUT_MS = 350L
 internal const val PTT_SWIPE_UP_SLOP_DP = 14f
 internal const val PTT_SWIPE_UP_THRESHOLD_DP = 56f
 internal const val MAX_CONSECUTIVE_EMPTY_RESTARTS = 12
+internal const val ALWAYS_LISTEN_HEALTHY_DURATION_MS = 1_500L
+internal const val MAX_CONSECUTIVE_RAPID_FAILURES = 5
 
 internal enum class PttReleaseAction {
     STOP_AND_SEND,
@@ -81,22 +83,37 @@ internal fun voiceBannerLabel(isRecordingAudioClip: Boolean, isPttLatched: Boole
 internal class ContinuousSpeechAccumulator {
     var continuousUntilStopped: Boolean = false
         private set
+    var keepListeningOnSilence: Boolean = false
+        private set
     var stopRequested: Boolean = false
         private set
     private var accumulated: String = ""
     private var lastPartial: String = ""
     private var consecutiveEmptyRestarts: Int = 0
+    private var consecutiveRapidFailures: Int = 0
 
-    fun reset(continuous: Boolean) {
+    fun reset(continuous: Boolean, keepListeningOnSilence: Boolean = false) {
         continuousUntilStopped = continuous
+        this.keepListeningOnSilence = keepListeningOnSilence
         stopRequested = false
         accumulated = ""
         lastPartial = ""
         consecutiveEmptyRestarts = 0
+        consecutiveRapidFailures = 0
     }
 
     fun requestStop() {
         stopRequested = true
+    }
+
+    fun silenceRestartDelayMs(): Long {
+        if (!keepListeningOnSilence || continuousUntilStopped) return 120L
+        return when (consecutiveRapidFailures) {
+            0 -> 350L
+            1 -> 700L
+            2 -> 1_500L
+            else -> 3_000L
+        }
     }
 
     fun updatePartial(partial: String): String {
@@ -104,6 +121,7 @@ internal class ContinuousSpeechAccumulator {
         if (clean.isNotEmpty()) {
             lastPartial = clean
             consecutiveEmptyRestarts = 0
+            consecutiveRapidFailures = 0
         }
         return combinedText()
     }
@@ -115,38 +133,62 @@ internal class ContinuousSpeechAccumulator {
 
     /**
      * Records a completed recognizer segment. Returns `null` when listening should silently
-     * continue (accumulating across pauses), or the final combined transcript when listening
-     * should finish and submit.
+     * continue (accumulating across pauses in PTT mode, or waiting for speech in always-listening
+     * Driving Mode), or the final combined transcript when listening should finish and submit.
      */
-    fun onSegmentResult(segment: String): String? {
+    fun onSegmentResult(segment: String, rapidFailure: Boolean = false): String? {
         val clean = segment.trim().ifEmpty { lastPartial.trim() }
         if (clean.isNotEmpty()) {
             accumulated = listOf(accumulated, clean).filter(String::isNotEmpty).joinToString(" ")
             consecutiveEmptyRestarts = 0
+            consecutiveRapidFailures = 0
         } else {
             consecutiveEmptyRestarts += 1
         }
         lastPartial = ""
-        val keepGoing = continuousUntilStopped && !stopRequested && consecutiveEmptyRestarts <= MAX_CONSECUTIVE_EMPTY_RESTARTS
-        return if (keepGoing) null else accumulated
+        val keepGoingContinuous = continuousUntilStopped && !stopRequested &&
+            consecutiveEmptyRestarts <= MAX_CONSECUTIVE_EMPTY_RESTARTS
+        val keepGoingAlwaysListen = keepListeningOnSilence && !continuousUntilStopped &&
+            !stopRequested && accumulated.isEmpty() &&
+            recordAlwaysListenOutcome(rapidFailure)
+        return if (keepGoingContinuous || keepGoingAlwaysListen) null else accumulated
     }
 
     /**
-     * Records a silence/no-match timeout and returns `true` if listening should restart,
-     * capped at [MAX_CONSECUTIVE_EMPTY_RESTARTS] (matching Web UI `voice.js`).
+     * Records a silence/no-match timeout and returns `true` if listening should restart.
+     * PTT continuous mode caps restarts at [MAX_CONSECUTIVE_EMPTY_RESTARTS]; Driving Mode
+     * always-listening stays active indefinitely across healthy silence timeouts while yielding
+     * immediately on non-empty partial transcripts and tripping a circuit breaker after
+     * [MAX_CONSECUTIVE_RAPID_FAILURES] consecutive rapid failures.
      */
-    fun recordSilenceAndShouldRestart(): Boolean {
-        if (!continuousUntilStopped || stopRequested) return false
+    fun recordSilenceAndShouldRestart(rapidFailure: Boolean = false): Boolean {
+        if (stopRequested) return false
+        if (keepListeningOnSilence && !continuousUntilStopped) {
+            if (combinedText().isNotEmpty()) return false
+            return recordAlwaysListenOutcome(rapidFailure)
+        }
+        if (!continuousUntilStopped) return false
         consecutiveEmptyRestarts += 1
         return consecutiveEmptyRestarts <= MAX_CONSECUTIVE_EMPTY_RESTARTS
     }
 
+    private fun recordAlwaysListenOutcome(rapidFailure: Boolean): Boolean {
+        if (rapidFailure) {
+            consecutiveRapidFailures += 1
+            return consecutiveRapidFailures < MAX_CONSECUTIVE_RAPID_FAILURES
+        }
+        consecutiveRapidFailures = 0
+        return true
+    }
+
     fun clear() {
         continuousUntilStopped = false
+        keepListeningOnSilence = false
         stopRequested = false
         accumulated = ""
         lastPartial = ""
         consecutiveEmptyRestarts = 0
+        consecutiveRapidFailures = 0
     }
 }
 

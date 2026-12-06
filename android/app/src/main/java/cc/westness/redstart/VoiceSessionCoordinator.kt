@@ -66,12 +66,20 @@ internal class VoiceSessionCoordinator(
     private var activeAudioToken: Long? = null
     @Volatile
     private var speechSuppression: SpeechSuppression? = null
+    @Volatile
+    private var appPaused: Boolean = false
     private val relistenLock = Any()
     private var autoRelistenJob: Job? = null
     private val drivingMode = DrivingModeCoordinator(
         state = state,
         callbacks = DrivingModeCallbacks(
-            onStartListening = { startPushToTalk(allowRawAudio = false, continuousUntilStopped = false) },
+            onStartListening = {
+                startPushToTalk(
+                    allowRawAudio = false,
+                    continuousUntilStopped = false,
+                    keepListeningOnSilence = true,
+                )
+            },
             onStopListening = ::stopPushToTalk,
             onCancelListening = ::cancelPushToTalk,
             onStopSpeaking = ::stopSpeaking,
@@ -80,6 +88,10 @@ internal class VoiceSessionCoordinator(
     )
 
     fun enterDrivingMode(): Boolean {
+        if (!hasRecordAudioPermission()) {
+            handleMissingRecordAudioPermission()
+            return false
+        }
         val entered = drivingMode.enter()
         if (entered) clearTurnSpeechSuppression()
         return entered
@@ -94,7 +106,35 @@ internal class VoiceSessionCoordinator(
 
     fun onDrivingModeTap(allowCancelTurn: Boolean) = drivingMode.handleTap(allowCancelTurn)
 
-    fun cancelAutoRelisten() {
+    fun onAppLifecycleChanged(paused: Boolean, backgrounded: Boolean = false) {
+        appPaused = paused
+        if (!paused) return
+        val s = state.value
+        val shouldCancelMic = if (backgrounded) {
+            s.isDrivingMode || s.isListening || s.isRecordingAudioClip
+        } else {
+            s.isDrivingMode || (s.isListening && !s.isPttLatched)
+        }
+        if (shouldCancelMic) {
+            cancelPushToTalk()
+        } else {
+            cancelAutoRelisten()
+        }
+    }
+
+    fun onSyncedActiveTurnState(wasGenerating: Boolean, isGenerating: Boolean) {
+        if ((!wasGenerating && isGenerating) || (!isGenerating && hasUnresolvedInteractiveItem(state.value.items))) {
+            onIncomingTurnActivity(wasGenerating = false)
+        } else if (wasGenerating && !isGenerating) {
+            resumeDrivingModeListeningIfEligible()
+        }
+    }
+
+    fun resumeDrivingModeListeningIfEligible() {
+        if (state.value.isDrivingMode) scheduleAutoRelistenIfEligible()
+    }
+
+    private fun cancelAutoRelisten() {
         synchronized(relistenLock) {
             autoRelistenJob?.cancel()
             autoRelistenJob = null
@@ -103,7 +143,11 @@ internal class VoiceSessionCoordinator(
 
     fun onTurnStarted() {
         clearTurnSpeechSuppression()
-        cancelAutoRelisten()
+        if (state.value.isListening || state.value.isRecordingAudioClip) {
+            cancelPushToTalk()
+        } else {
+            cancelAutoRelisten()
+        }
         voice.stopSpeaking()
         if (state.value.isSpeaking || state.value.speakingItemId != null) {
             state.update { it.copy(isSpeaking = false, speakingItemId = null) }
@@ -116,9 +160,14 @@ internal class VoiceSessionCoordinator(
 
     fun onIncomingTurnActivity(wasGenerating: Boolean) {
         if (wasGenerating) return
-        val existing = speechSuppression ?: return
-        if (existing.finalized && existing.turnGen == callbacks.currentTurnGen()) {
+        val existing = speechSuppression
+        if (existing != null && existing.finalized && existing.turnGen == callbacks.currentTurnGen()) {
             speechSuppression = null
+        }
+        cancelAutoRelisten()
+        val s = state.value
+        if (s.isDrivingMode && s.isListening && s.partialTranscript.isBlank()) {
+            cancelPushToTalk()
         }
     }
 
@@ -171,11 +220,20 @@ internal class VoiceSessionCoordinator(
         }
     }
 
-    fun scheduleAutoRelistenIfEligible() {
+    private fun scheduleAutoRelistenIfEligible() {
+        if (!canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground())) {
+            cancelAutoRelisten()
+            return
+        }
+        if (!hasRecordAudioPermission()) {
+            cancelAutoRelisten()
+            if (state.value.isDrivingMode) handleMissingRecordAudioPermission()
+            return
+        }
         synchronized(relistenLock) {
             autoRelistenJob?.cancel()
             autoRelistenJob = null
-            if (voice.hasActiveSpeech() || !canAutoRelistenAfterSpeech(state.value, TurnActionBridge.isAppInForeground)) {
+            if (voice.hasActiveSpeech() || !canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground())) {
                 return
             }
             var launched: Job? = null
@@ -191,9 +249,13 @@ internal class VoiceSessionCoordinator(
                 }
                 if (stillCurrent &&
                     !voice.hasActiveSpeech() &&
-                    canAutoRelistenAfterSpeech(state.value, TurnActionBridge.isAppInForeground)
+                    canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground())
                 ) {
-                    startPushToTalk(allowRawAudio = false, continuousUntilStopped = false)
+                    startPushToTalk(
+                        allowRawAudio = false,
+                        continuousUntilStopped = false,
+                        keepListeningOnSilence = state.value.isDrivingMode,
+                    )
                 }
             }
             autoRelistenJob = launched
@@ -213,11 +275,7 @@ internal class VoiceSessionCoordinator(
                 mediaButton.updateState(isActive = false)
             }
             MediaButtonAction.START_LISTENING -> {
-                val hasMic = ContextCompat.checkSelfPermission(
-                    application,
-                    Manifest.permission.RECORD_AUDIO,
-                ) == PackageManager.PERMISSION_GRANTED
-                if (hasMic && s.isConnected && s.sessionId != null) {
+                if (hasRecordAudioPermission() && s.isConnected && s.sessionId != null) {
                     startPushToTalk()
                     mediaButton.updateState(isActive = true)
                 }
@@ -243,6 +301,26 @@ internal class VoiceSessionCoordinator(
         }
     }
 
+    fun speakPhoneAnnouncement(text: String) {
+        if (text.isBlank()) return
+        val s = state.value
+        if (s.isDrivingMode && s.isListening && s.partialTranscript.isBlank()) {
+            cancelPushToTalk()
+        } else if (s.isListening || s.isRecordingAudioClip) {
+            return
+        } else {
+            cancelAutoRelisten()
+        }
+        if (!s.isGenerating) clearTurnSpeechSuppression()
+        if (s.speakingItemId != null) {
+            state.update { it.copy(speakingItemId = null) }
+        }
+        voice.speakFullText(text)
+        if (!voice.hasActiveSpeech()) {
+            resumeDrivingModeListeningIfEligible()
+        }
+    }
+
     fun stopSpeaking() {
         if (state.value.isGenerating) {
             muteCurrentTurn()
@@ -265,10 +343,15 @@ internal class VoiceSessionCoordinator(
         allowRawAudio: Boolean = true,
         continuousUntilStopped: Boolean = true,
         onSent: () -> Unit = {},
+        keepListeningOnSilence: Boolean = false,
     ) {
         cancelAutoRelisten()
         val s = state.value
         if (s.sessionId == null || !s.isConnected) return
+        if (!hasRecordAudioPermission()) {
+            handleMissingRecordAudioPermission()
+            return
+        }
         if (s.isGenerating) {
             muteCurrentTurn()
         }
@@ -297,9 +380,14 @@ internal class VoiceSessionCoordinator(
             },
             onError = { errMsg ->
                 if (!isPttContextActive(pttCtx)) return@startListening
+                if (errMsg == "Microphone permission required" && state.value.isDrivingMode) {
+                    drivingMode.exit()
+                }
                 state.update { it.copy(bannerMessage = errMsg, isListening = false, isPttLatched = false) }
             },
             continuousUntilStopped = continuousUntilStopped,
+            keepListeningOnSilence = keepListeningOnSilence,
+            canRestart = ::isAppResumedInForeground,
         )
     }
 
@@ -360,6 +448,27 @@ internal class VoiceSessionCoordinator(
     }
 
     private fun isTurnSpeechSuppressed(): Boolean = speechSuppression?.turnGen == callbacks.currentTurnGen()
+
+    private fun isAppResumedInForeground(): Boolean = TurnActionBridge.isAppInForeground && !appPaused
+
+    private fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            application,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun handleMissingRecordAudioPermission() {
+        if (state.value.isDrivingMode) {
+            drivingMode.exit()
+        }
+        state.update {
+            it.copy(
+                bannerMessage = "Microphone permission required",
+                isListening = false,
+                isPttLatched = false,
+            )
+        }
+    }
 
     private fun isPttContextActive(ctx: PttSessionContext): Boolean =
         state.value.isConnected &&

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -15,38 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-
-internal class TtsUtteranceTracker {
-    private val activeIds = ConcurrentHashMap.newKeySet<String>()
-
-    fun register(id: String) {
-        activeIds.add(id)
-    }
-
-    fun contains(id: String?): Boolean = id != null && id in activeIds
-
-    /** Removes [id]; returns `true` only if [id] was active and no active utterances remain. */
-    fun complete(id: String?): Boolean {
-        if (id == null) return false
-        return activeIds.remove(id) && activeIds.isEmpty()
-    }
-
-    fun clear() {
-        activeIds.clear()
-    }
-
-    fun isEmpty(): Boolean = activeIds.isEmpty()
-}
-
-data class TtsVoiceOption(
-    val name: String,
-    val displayName: String,
-    val detail: String,
-    val isOffline: Boolean,
-    val quality: Int,
-)
 
 data class VoiceUiState(
     val isListening: Boolean = false,
@@ -66,11 +36,14 @@ class VoiceController(
     private var speechRecognizer: SpeechRecognizer? = null
     private var onFinalCallback: ((String) -> Unit)? = null
     private var onErrorCallback: ((String) -> Unit)? = null
+    private var canRestartCallback: (() -> Boolean)? = null
     private val speechAcc = ContinuousSpeechAccumulator()
     private var restartPending = false
     private var restartRunnable: Runnable? = null
     private var dispatchedResult = false
     private var busyRetried = false
+    private var segmentReadyForSpeech = false
+    private var segmentStartedAtMs = 0L
     private var speechSessionGen = 0L
 
     private var tts: TextToSpeech? = null
@@ -177,34 +150,22 @@ class VoiceController(
                         }
                     }
 
-                    override fun onDone(utteranceId: String?) {
+                    private fun finishUtterance(utteranceId: String?, notifyDrained: Boolean = false) {
                         if (activeUtterances.complete(utteranceId)) {
                             _state.update { it.copy(isSpeaking = false) }
                             val isPreview = utteranceId?.startsWith("redstart-tts-preview-") == true
-                            if (!isPreview) {
+                            if (notifyDrained && !isPreview) {
                                 mainHandler.post { onSpeechDrained?.invoke() }
                             }
                         }
                     }
 
-                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                        if (activeUtterances.complete(utteranceId)) {
-                            _state.update { it.copy(isSpeaking = false) }
-                        }
-                    }
+                    override fun onDone(utteranceId: String?) = finishUtterance(utteranceId, notifyDrained = true)
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) = finishUtterance(utteranceId)
 
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        if (activeUtterances.complete(utteranceId)) {
-                            _state.update { it.copy(isSpeaking = false) }
-                        }
-                    }
-
-                    override fun onError(utteranceId: String?, errorCode: Int) {
-                        if (activeUtterances.complete(utteranceId)) {
-                            _state.update { it.copy(isSpeaking = false) }
-                        }
-                    }
+                    override fun onError(utteranceId: String?) = finishUtterance(utteranceId)
+                    override fun onError(utteranceId: String?, errorCode: Int) = finishUtterance(utteranceId)
                 })
                 val voices = loadTtsVoiceOptions(engine)
                 _state.update { it.copy(availableVoices = voices) }
@@ -251,22 +212,39 @@ class VoiceController(
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        if (speechAcc.keepListeningOnSilence) {
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_200L)
+        }
     }
 
     private fun scheduleContinuousRestart(delayMs: Long = 120L) {
         if (released || dispatchedResult || speechAcc.stopRequested) return
+        if (canRestartCallback?.invoke() == false) {
+            finishListening(speechAcc.combinedText(), errorMessage = null)
+            return
+        }
         val gen = speechSessionGen
         restartRunnable?.let(mainHandler::removeCallbacks)
         restartPending = true
         val runnable = Runnable {
             restartPending = false
             if (released || dispatchedResult || speechAcc.stopRequested || gen != speechSessionGen) return@Runnable
+            if (canRestartCallback?.invoke() == false) {
+                finishListening(speechAcc.combinedText(), errorMessage = null)
+                return@Runnable
+            }
+            segmentStartedAtMs = SystemClock.uptimeMillis()
+            segmentReadyForSpeech = false
             runCatching { ensureRecognizer().startListening(buildSpeechIntent()) }
                 .onFailure { finishListening(speechAcc.combinedText(), errorMessage = null) }
         }
         restartRunnable = runnable
         mainHandler.postDelayed(runnable, delayMs)
     }
+
+    private fun isRapidEmptyFailure(): Boolean =
+        !segmentReadyForSpeech || (SystemClock.uptimeMillis() - segmentStartedAtMs) < ALWAYS_LISTEN_HEALTHY_DURATION_MS
 
     private fun clearSpeechSession() {
         speechSessionGen += 1
@@ -275,8 +253,11 @@ class VoiceController(
         restartPending = false
         dispatchedResult = true
         busyRetried = false
+        segmentReadyForSpeech = false
+        segmentStartedAtMs = 0L
         onFinalCallback = null
         onErrorCallback = null
+        canRestartCallback = null
         speechAcc.clear()
     }
 
@@ -284,6 +265,8 @@ class VoiceController(
         onFinalResult: (String) -> Unit,
         onError: (String) -> Unit,
         continuousUntilStopped: Boolean = false,
+        keepListeningOnSilence: Boolean = false,
+        canRestart: () -> Boolean = { true },
     ) {
         if (released) return
         stopSpeaking()
@@ -296,14 +279,12 @@ class VoiceController(
             }
             speechSessionGen += 1
             restartRunnable?.let(mainHandler::removeCallbacks)
-            restartRunnable = null
-            restartPending = false
-            busyRetried = false
-            onFinalCallback = onFinalResult
-            onErrorCallback = onError
-            speechAcc.reset(continuousUntilStopped)
+            restartRunnable = null; restartPending = false; busyRetried = false
+            onFinalCallback = onFinalResult; onErrorCallback = onError; canRestartCallback = canRestart
+            speechAcc.reset(continuousUntilStopped, keepListeningOnSilence)
             dispatchedResult = false
-
+            segmentStartedAtMs = SystemClock.uptimeMillis()
+            segmentReadyForSpeech = false
             val recognizer = ensureRecognizer()
             _state.update { it.copy(isListening = true, partialTranscript = "", rmsDb = 0f) }
             runCatching { recognizer.startListening(buildSpeechIntent()) }.onFailure { err ->
@@ -404,6 +385,7 @@ class VoiceController(
             override fun onReadyForSpeech(params: Bundle?) {
                 if (!isActiveRecognizer(recognizer)) return
                 busyRetried = false
+                segmentReadyForSpeech = true
             }
 
             override fun onBeginningOfSpeech() {}
@@ -424,10 +406,11 @@ class VoiceController(
             override fun onResults(results: Bundle?) {
                 if (!isActiveRecognizer(recognizer)) return
                 val segment = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-                val finalToEmit = speechAcc.onSegmentResult(segment)
+                val rapidEmpty = segment.isEmpty() && isRapidEmptyFailure()
+                val finalToEmit = speechAcc.onSegmentResult(segment, rapidFailure = rapidEmpty)
                 if (finalToEmit == null) {
                     _state.update { it.copy(partialTranscript = speechAcc.combinedText()) }
-                    scheduleContinuousRestart()
+                    scheduleContinuousRestart(speechAcc.silenceRestartDelayMs())
                 } else {
                     finishListening(finalToEmit, errorMessage = null)
                 }
@@ -436,8 +419,8 @@ class VoiceController(
             override fun onError(error: Int) {
                 if (!isActiveRecognizer(recognizer)) return
                 val isSilence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                if (isSilence && speechAcc.recordSilenceAndShouldRestart()) {
-                    scheduleContinuousRestart()
+                if (isSilence && speechAcc.recordSilenceAndShouldRestart(rapidFailure = isRapidEmptyFailure())) {
+                    scheduleContinuousRestart(speechAcc.silenceRestartDelayMs())
                     return
                 }
                 if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !speechAcc.stopRequested && !busyRetried) {
@@ -469,6 +452,9 @@ class VoiceController(
         val errCb = onErrorCallback
         onFinalCallback = null
         onErrorCallback = null
+        canRestartCallback = null
+        segmentReadyForSpeech = false
+        segmentStartedAtMs = 0L
         speechAcc.clear()
 
         if (finalText.isNotBlank()) {

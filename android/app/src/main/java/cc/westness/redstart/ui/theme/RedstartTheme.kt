@@ -3,6 +3,7 @@ package cc.westness.redstart.ui.theme
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -11,6 +12,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -132,6 +134,25 @@ private val RedstartTypography = Typography(
     ),
 )
 
+data class AgentBrandColors(
+    val primary: Color,
+    val secondary: Color,
+    val container: Color,
+)
+
+fun agentBrandColorsFor(agentId: String?): AgentBrandColors {
+    val raw = agentId?.trim()?.lowercase().orEmpty()
+    return when {
+        "qwen" in raw -> AgentBrandColors(Color(0xFF8B5CF6), Color(0xFFC4B5FD), Color(0xFF2E1A5C))
+        "claude" in raw -> AgentBrandColors(Color(0xFFD97757), Color(0xFFF5B097), Color(0xFF4B2418))
+        "codex" in raw -> AgentBrandColors(Color(0xFF10A37F), Color(0xFF5EEAD4), Color(0xFF0A3D30))
+        "gemini" in raw -> AgentBrandColors(Color(0xFF4285F4), Color(0xFF7DD3FC), Color(0xFF172C54))
+        "opencode" in raw -> AgentBrandColors(Color(0xFF06B6D4), Color(0xFF67E8F9), Color(0xFF0B3B46))
+        "goose" in raw -> AgentBrandColors(Color(0xFFEAB308), Color(0xFFFDE047), Color(0xFF453407))
+        else -> AgentBrandColors(FlameDark, EmberDark, Color(0xFF4A1D14))
+    }
+}
+
 private data class AgentAccent(
     val darkPrimary: Color,
     val darkPrimaryContainer: Color,
@@ -197,6 +218,36 @@ private fun agentAccentFor(agentId: String?): AgentAccent? {
     }
 }
 
+internal fun onPrimaryColorFor(primary: Color): Color =
+    if (primary.luminance() > 0.20f) Slate950 else Color.White
+
+internal fun redstartColorScheme(
+    darkTheme: Boolean,
+    agentId: String? = null,
+): ColorScheme {
+    val baseScheme = if (darkTheme) RedstartDarkColors else RedstartLightColors
+    val brand = agentAccentFor(agentId) ?: return baseScheme
+    return if (darkTheme) {
+        baseScheme.copy(
+            primary = brand.darkPrimary,
+            onPrimary = onPrimaryColorFor(brand.darkPrimary),
+            primaryContainer = brand.darkPrimaryContainer,
+            onPrimaryContainer = brand.darkOnPrimaryContainer,
+            secondaryContainer = brand.darkPrimaryContainer,
+            onSecondaryContainer = brand.darkOnPrimaryContainer,
+        )
+    } else {
+        baseScheme.copy(
+            primary = brand.lightPrimary,
+            onPrimary = onPrimaryColorFor(brand.lightPrimary),
+            primaryContainer = brand.lightPrimaryContainer,
+            onPrimaryContainer = brand.lightOnPrimaryContainer,
+            secondaryContainer = brand.lightPrimaryContainer,
+            onSecondaryContainer = brand.lightOnPrimaryContainer,
+        )
+    }
+}
+
 @Composable
 fun RedstartTheme(
     preference: ThemePreference = ThemePreference.SYSTEM,
@@ -218,30 +269,8 @@ fun RedstartTheme(
         }
     }
 
-    val baseScheme = if (darkTheme) RedstartDarkColors else RedstartLightColors
-    val brand = agentAccentFor(agentId)
-    val colorScheme = if (brand == null) {
-        baseScheme
-    } else if (darkTheme) {
-        baseScheme.copy(
-            primary = brand.darkPrimary,
-            primaryContainer = brand.darkPrimaryContainer,
-            onPrimaryContainer = brand.darkOnPrimaryContainer,
-            secondaryContainer = brand.darkPrimaryContainer,
-            onSecondaryContainer = brand.darkOnPrimaryContainer,
-        )
-    } else {
-        baseScheme.copy(
-            primary = brand.lightPrimary,
-            primaryContainer = brand.lightPrimaryContainer,
-            onPrimaryContainer = brand.lightOnPrimaryContainer,
-            secondaryContainer = brand.lightPrimaryContainer,
-            onSecondaryContainer = brand.lightOnPrimaryContainer,
-        )
-    }
-
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = redstartColorScheme(darkTheme = darkTheme, agentId = agentId),
         shapes = RedstartShapes,
         typography = RedstartTypography,
         content = content,

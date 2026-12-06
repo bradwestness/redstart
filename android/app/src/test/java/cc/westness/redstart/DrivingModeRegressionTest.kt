@@ -1,5 +1,6 @@
 package cc.westness.redstart
 
+import android.Manifest
 import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 
@@ -158,6 +160,7 @@ class DrivingModeRegressionTest {
     @Test
     fun voiceCoordinatorSyncsStateOnCancelStopAndDrainedAndRelistensOnSilentTurnFinish() {
         val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         val dispatcher = StandardTestDispatcher()
         val scope = TestScope(dispatcher)
         val state = MutableStateFlow(

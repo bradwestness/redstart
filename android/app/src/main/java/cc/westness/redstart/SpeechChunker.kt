@@ -3,6 +3,37 @@ package cc.westness.redstart
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+data class TtsVoiceOption(
+    val name: String,
+    val displayName: String,
+    val detail: String,
+    val isOffline: Boolean,
+    val quality: Int,
+)
+
+internal class TtsUtteranceTracker {
+    private val activeIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun register(id: String) {
+        activeIds.add(id)
+    }
+
+    fun contains(id: String?): Boolean = id != null && id in activeIds
+
+    /** Removes [id]; returns `true` only if [id] was active and no active utterances remain. */
+    fun complete(id: String?): Boolean {
+        if (id == null) return false
+        return activeIds.remove(id) && activeIds.isEmpty()
+    }
+
+    fun clear() {
+        activeIds.clear()
+    }
+
+    fun isEmpty(): Boolean = activeIds.isEmpty()
+}
 
 internal fun loadTtsVoiceOptions(engine: TextToSpeech): List<TtsVoiceOption> {
     val rawVoices = runCatching { engine.voices }.getOrNull().orEmpty()

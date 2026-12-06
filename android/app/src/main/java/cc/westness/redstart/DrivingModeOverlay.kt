@@ -74,8 +74,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-private val DRIVING_BG = Color(0xFF05070D)
-private val DRIVING_SURFACE = Color(0xFF131926)
 private val DRIVING_ICON_MUTED = Color(0xFFC5D0E0)
 private val DISMISS_DRAG_THRESHOLD_DP = 110.dp
 
@@ -125,6 +123,7 @@ internal fun DrivingModeHost(
             phase = phase,
             voiceRmsDb = state.voiceRmsDb,
             isPaused = state.drivingModePaused,
+            agentId = state.activeAgentId,
             onCanvasTap = onCanvasTap,
             onPrimaryTap = onPrimaryTap,
             onTogglePause = onTogglePause,
@@ -147,6 +146,7 @@ internal fun DrivingModeOverlay(
     onTogglePause: () -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    agentId: String? = null,
 ) {
     val view = LocalView.current
     val haptics = LocalHapticFeedback.current
@@ -176,7 +176,10 @@ internal fun DrivingModeOverlay(
         }
     }
 
-    val palette = paletteForDrivingPhase(phase)
+    val palette = paletteForDrivingPhase(phase, agentId)
+    val surfaces = drivingSurfaceColorsFor(agentId)
+    val bgColor by animateColorAsState(surfaces.background, tween(320), label = "driving_bg")
+    val surfaceColor by animateColorAsState(surfaces.surface, tween(320), label = "driving_surface")
     val accent by animateColorAsState(
         targetValue = palette.primary,
         animationSpec = tween(durationMillis = 320),
@@ -188,7 +191,7 @@ internal fun DrivingModeOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(DRIVING_BG)
+            .background(bgColor)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -248,7 +251,7 @@ internal fun DrivingModeOverlay(
                     .navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                DrivingTopBar(phase = phase, accent = accent)
+                DrivingTopBar(phase = phase, accent = accent, surfaceColor = surfaceColor)
 
                 val canvasInteraction = remember { MutableInteractionSource() }
                 Box(
@@ -272,6 +275,7 @@ internal fun DrivingModeOverlay(
                     DrivingModeOscilloscope(
                         phase = phase,
                         voiceRmsDb = voiceRmsDb,
+                        agentId = agentId,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -279,6 +283,8 @@ internal fun DrivingModeOverlay(
                 DrivingActionDock(
                     phase = phase,
                     accent = accent,
+                    bgColor = bgColor,
+                    surfaceColor = surfaceColor,
                     isPaused = isPaused,
                     onTogglePause = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -299,7 +305,7 @@ internal fun DrivingModeOverlay(
 }
 
 @Composable
-private fun DrivingTopBar(phase: DrivingPhase, accent: Color) {
+private fun DrivingTopBar(phase: DrivingPhase, accent: Color, surfaceColor: Color) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -318,7 +324,7 @@ private fun DrivingTopBar(phase: DrivingPhase, accent: Color) {
         )
         Surface(
             shape = CircleShape,
-            color = DRIVING_SURFACE,
+            color = surfaceColor,
             border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f)),
             modifier = Modifier.size(52.dp),
         ) {
@@ -338,6 +344,8 @@ private fun DrivingTopBar(phase: DrivingPhase, accent: Color) {
 private fun DrivingActionDock(
     phase: DrivingPhase,
     accent: Color,
+    bgColor: Color,
+    surfaceColor: Color,
     isPaused: Boolean,
     onTogglePause: () -> Unit,
     onPrimaryTap: () -> Unit,
@@ -353,7 +361,7 @@ private fun DrivingActionDock(
         val pauseBorder = if (isPaused) accent.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f)
         Surface(
             shape = CircleShape,
-            color = DRIVING_SURFACE,
+            color = surfaceColor,
             border = BorderStroke(1.5.dp, pauseBorder),
             modifier = Modifier
                 .size(68.dp)
@@ -374,8 +382,8 @@ private fun DrivingActionDock(
         }
 
         val primaryEnabled = phase != DrivingPhase.DISCONNECTED
-        val primaryFill = if (primaryEnabled) accent else DRIVING_SURFACE
-        val primaryTint = if (primaryEnabled) DRIVING_BG else accent
+        val primaryFill = if (primaryEnabled) accent else surfaceColor
+        val primaryTint = if (primaryEnabled) bgColor else accent
         Surface(
             shape = CircleShape,
             color = primaryFill,
@@ -400,7 +408,7 @@ private fun DrivingActionDock(
 
         Surface(
             shape = CircleShape,
-            color = DRIVING_SURFACE,
+            color = surfaceColor,
             border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.14f)),
             modifier = Modifier
                 .size(68.dp)
@@ -443,13 +451,12 @@ private fun drivingPhaseBadgeDescription(phase: DrivingPhase): String = when (ph
 }
 
 private fun drivingPrimaryButtonIcon(phase: DrivingPhase): ImageVector = when (phase) {
-    DrivingPhase.LISTENING,
-    DrivingPhase.THINKING,
-    -> Icons.Rounded.Stop
+    DrivingPhase.THINKING -> Icons.Rounded.Stop
     DrivingPhase.DISCONNECTED -> Icons.Rounded.CloudOff
+    DrivingPhase.PAUSED -> Icons.Rounded.MicOff
+    DrivingPhase.LISTENING,
     DrivingPhase.SPEAKING,
     DrivingPhase.NEEDS_INPUT,
-    DrivingPhase.PAUSED,
     DrivingPhase.READY,
     -> Icons.Rounded.Mic
 }

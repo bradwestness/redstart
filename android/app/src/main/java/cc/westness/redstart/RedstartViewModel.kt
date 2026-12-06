@@ -679,13 +679,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 needsTailscaleReminder = if (vpnNow) false else it.needsTailscaleReminder,
             )
         }
+        voiceCoordinator.onAppLifecycleChanged(paused = false)
         val s = _state.value
-        if (s.showConnectionEditor) {
-            lanDiscovery.start()
-        }
-        if (!s.isGenerating) {
-            stopTurnService()
-        }
+        if (s.showConnectionEditor) lanDiscovery.start()
+        if (!s.isGenerating) stopTurnService()
         s.sessionId?.let { activeSid ->
             RedstartNotifications.clearSessionNotification(getApplication(), activeSid)
             _state.update { SessionHistoryReconciler.clearSessionAttention(it, activeSid) }
@@ -703,6 +700,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         } else if (s.url.isNotBlank() && s.isConnected && !pendingConnectActions.isConnectInFlight()) {
             syncActiveTurns()
             refreshCurrentSessionSnapshotSilently()
+            voiceCoordinator.resumeDrivingModeListeningIfEligible()
         }
     }
 
@@ -716,12 +714,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             if (myEpoch != connectionEpoch.get() || _state.value.url.trim() != reqUrl) return@launch
             val turnMap = turns.associateBy { it.sessionId }
             var shouldCatchUp = false
+            var wasGenerating = false
             _state.update { cur ->
-                val hasLocal = hasActiveLocalPromptFor(cur.sessionId)
-                val res = SessionForegroundSync.applyActiveTurnsResult(cur, turnMap, hasLocal)
+                wasGenerating = cur.isGenerating
+                val res = SessionForegroundSync.applyActiveTurnsResult(cur, turnMap, hasActiveLocalPromptFor(cur.sessionId))
                 shouldCatchUp = res.shouldSilentCatchUp
                 res.state
             }
+            voiceCoordinator.onSyncedActiveTurnState(wasGenerating, _state.value.isGenerating)
             stopTurnServiceIfIdle()
             if (shouldCatchUp) refreshCurrentSessionSnapshotSilently()
         }
@@ -739,10 +739,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     val preFetchPending = SessionForegroundSync.unresolvedInteractiveKeys(_state.value.items)
                     val snap = SessionHostApi.fetchSnapshot(reqUrl, s.token, sid, s.activeAgentId) ?: return@launch
                     if (myEpoch != connectionEpoch.get() || _state.value.sessionId != sid) return@launch
+                    var wasGenerating = false
                     _state.update { cur ->
-                        val hasLocal = hasActiveLocalPromptFor(cur.sessionId)
-                        SessionForegroundSync.applySilentSnapshot(cur, snap, hasLocal, preFetchPending)
+                        wasGenerating = cur.isGenerating
+                        SessionForegroundSync.applySilentSnapshot(cur, snap, hasActiveLocalPromptFor(cur.sessionId), preFetchPending)
                     }
+                    voiceCoordinator.onSyncedActiveTurnState(wasGenerating, _state.value.isGenerating)
                     stopTurnServiceIfIdle()
                     searchIndex.indexSession(sid, _state.value.items)
                 } finally {
@@ -753,18 +755,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onAppPausing() {
+        voiceCoordinator.onAppLifecycleChanged(paused = true, backgrounded = false)
         val s = _state.value
         if (s.isConnected && s.isGenerating) {
             val status = s.activityLabel ?: "Thinking…"
-            if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, showStopAction = true)) {
-                lastServiceStatus = status
-            }
+            if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, showStopAction = true)) lastServiceStatus = status
         }
     }
 
     fun onAppBackgrounded() {
         lanDiscovery.stop()
-        if (_state.value.isDrivingMode) voiceCoordinator.cancelPushToTalk()
+        voiceCoordinator.onAppLifecycleChanged(paused = true, backgrounded = true)
         stopTurnServiceIfIdle()
     }
 
@@ -1300,7 +1301,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
-        if (committed) return true
+        if (committed) { voiceCoordinator.resumeDrivingModeListeningIfEligible(); return true }
         if (epoch != connectionEpoch.get() || clientHolder.isCleared) {
             clientHolder.clearIfSame(nextClient)
             disconnectNonCancellable(nextClient)
@@ -2912,8 +2913,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun applyPhoneBridgeEvent(params: JSONObject) {
         val ev = parsePhoneBridgeEvent(params) ?: return
         if (ev is PhoneBridgeEvent.Speak) {
-            if (ev.interrupt) voice.stopSpeaking()
-            voice.speakFullText(ev.text)
+            voiceCoordinator.speakPhoneAnnouncement(ev.text)
         }
         _state.update { applyPhoneBridgeEventToState(it, ev) }
     }

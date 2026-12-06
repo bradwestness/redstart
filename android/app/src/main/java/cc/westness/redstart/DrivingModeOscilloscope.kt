@@ -21,7 +21,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.agentBrandColorsFor
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
@@ -127,42 +129,61 @@ internal data class DrivingPhasePalette(
     val ambient: Color,
 )
 
-internal fun paletteForDrivingPhase(phase: DrivingPhase): DrivingPhasePalette = when (phase) {
-    DrivingPhase.LISTENING -> DrivingPhasePalette(
-        primary = Color(0xFF22E58A),
-        secondary = Color(0xFF38D9F5),
-        ambient = Color(0xFF0E3B2B),
+internal data class DrivingSurfaceColors(
+    val background: Color,
+    val surface: Color,
+)
+
+internal fun drivingSurfaceColorsFor(agentId: String?): DrivingSurfaceColors {
+    val brand = agentBrandColorsFor(agentId)
+    return DrivingSurfaceColors(
+        background = lerp(Color(0xFF05070D), brand.container, 0.16f),
+        surface = lerp(Color(0xFF111622), brand.container, 0.26f),
     )
-    DrivingPhase.SPEAKING -> DrivingPhasePalette(
-        primary = Color(0xFF8B7BFF),
-        secondary = Color(0xFF4CC9F0),
-        ambient = Color(0xFF211A4A),
-    )
-    DrivingPhase.THINKING -> DrivingPhasePalette(
-        primary = Color(0xFFF5A623),
-        secondary = Color(0xFFFF7A59),
-        ambient = Color(0xFF3A240B),
-    )
-    DrivingPhase.NEEDS_INPUT -> DrivingPhasePalette(
-        primary = Color(0xFFFF8C42),
-        secondary = Color(0xFFFFC145),
-        ambient = Color(0xFF3F200C),
-    )
-    DrivingPhase.READY -> DrivingPhasePalette(
-        primary = Color(0xFF6B85A6),
-        secondary = Color(0xFF4A6282),
-        ambient = Color(0xFF121C2B),
-    )
-    DrivingPhase.PAUSED -> DrivingPhasePalette(
-        primary = Color(0xFF53657D),
-        secondary = Color(0xFF39485C),
-        ambient = Color(0xFF0F1622),
-    )
-    DrivingPhase.DISCONNECTED -> DrivingPhasePalette(
-        primary = Color(0xFFE05263),
-        secondary = Color(0xFF9C3444),
-        ambient = Color(0xFF301118),
-    )
+}
+
+internal fun paletteForDrivingPhase(
+    phase: DrivingPhase,
+    agentId: String? = null,
+): DrivingPhasePalette {
+    val brand = agentBrandColorsFor(agentId)
+    return when (phase) {
+        DrivingPhase.LISTENING -> DrivingPhasePalette(
+            primary = brand.primary,
+            secondary = brand.secondary,
+            ambient = brand.container,
+        )
+        DrivingPhase.SPEAKING -> DrivingPhasePalette(
+            primary = brand.secondary,
+            secondary = brand.primary,
+            ambient = lerp(brand.container, brand.primary, 0.22f),
+        )
+        DrivingPhase.THINKING -> DrivingPhasePalette(
+            primary = lerp(brand.primary, Color(0xFFFFD166), 0.34f),
+            secondary = brand.secondary,
+            ambient = lerp(brand.container, Color(0xFF3A240B), 0.30f),
+        )
+        DrivingPhase.NEEDS_INPUT -> DrivingPhasePalette(
+            primary = Color(0xFFFF9F43),
+            secondary = brand.primary,
+            ambient = Color(0xFF3F200C),
+        )
+        DrivingPhase.READY -> DrivingPhasePalette(
+            primary = lerp(brand.primary, Color(0xFF64748B), 0.52f),
+            secondary = lerp(brand.secondary, Color(0xFF475569), 0.58f),
+            ambient = lerp(brand.container, Color(0xFF0B101B), 0.55f),
+        )
+        DrivingPhase.PAUSED -> DrivingPhasePalette(
+            primary = lerp(brand.primary, Color(0xFF7A8CA3), 0.68f),
+            secondary = Color(0xFF53657D),
+            ambient = lerp(brand.container, Color(0xFF0A0F1A), 0.72f),
+        )
+        DrivingPhase.DISCONNECTED -> DrivingPhasePalette(
+            primary = Color(0xFFE05263),
+            secondary = Color(0xFF9C3444),
+            ambient = Color(0xFF301118),
+        )
+    }
 }
 
 @Composable
@@ -170,13 +191,14 @@ internal fun DrivingModeOscilloscope(
     phase: DrivingPhase,
     voiceRmsDb: Float,
     modifier: Modifier = Modifier,
+    agentId: String? = null,
 ) {
     val latestPhase by rememberUpdatedState(phase)
     val latestRms by rememberUpdatedState(voiceRmsDb)
     var timeSec by remember { mutableFloatStateOf(0f) }
     var displayAmplitude by remember { mutableFloatStateOf(0.12f) }
 
-    val targetPalette = paletteForDrivingPhase(phase)
+    val targetPalette = paletteForDrivingPhase(phase, agentId)
     val primaryColor by animateColorAsState(
         targetValue = targetPalette.primary,
         animationSpec = tween(durationMillis = COLOR_TRANSITION_MS),

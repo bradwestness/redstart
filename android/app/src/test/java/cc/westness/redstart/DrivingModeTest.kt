@@ -1,5 +1,7 @@
 package cc.westness.redstart
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -9,6 +11,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import cc.westness.redstart.ui.theme.RedstartTheme
+import cc.westness.redstart.ui.theme.redstartColorScheme
+import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.junit.Assert.assertEquals
@@ -304,5 +309,130 @@ class DrivingModeTest {
             DrivingPhase.READY,
             resolveDrivingPhase(true, true, false, false, false, false, false),
         )
+    }
+
+    @Test
+    fun alwaysListeningAccumulatorSurvivesSilenceAndAutoSendsFirstUtterance() {
+        val acc = ContinuousSpeechAccumulator()
+        acc.reset(continuous = false, keepListeningOnSilence = true)
+
+        // Survives arbitrary silence timeouts without dropping out of Driving Mode listening.
+        repeat(MAX_CONSECUTIVE_EMPTY_RESTARTS + 10) {
+            assertTrue(acc.recordSilenceAndShouldRestart())
+        }
+        // Empty OEM onResults("") during silence keeps listening.
+        assertEquals(null, acc.onSegmentResult(""))
+        assertEquals(350L, acc.silenceRestartDelayMs())
+
+        // First real spoken utterance finishes immediately so it auto-sends without holding a button.
+        assertEquals("run the tests", acc.onSegmentResult("run the tests"))
+
+        // Explicit stop request terminates silence restarts cleanly.
+        acc.reset(continuous = false, keepListeningOnSilence = true)
+        acc.requestStop()
+        assertFalse(acc.recordSilenceAndShouldRestart())
+        assertEquals("", acc.onSegmentResult(""))
+    }
+
+    @Test
+    fun drivingModePaletteMatchesCurrentAgentBrandColorScheme() {
+        assertEquals(Color(0xFF8B5CF6), paletteForDrivingPhase(DrivingPhase.LISTENING, "qwen").primary)
+        assertEquals(Color(0xFFD97757), paletteForDrivingPhase(DrivingPhase.LISTENING, "claude").primary)
+        assertEquals(Color(0xFF10A37F), paletteForDrivingPhase(DrivingPhase.LISTENING, "codex").primary)
+        assertEquals(Color(0xFF4285F4), paletteForDrivingPhase(DrivingPhase.LISTENING, "gemini").primary)
+        assertEquals(Color(0xFF06B6D4), paletteForDrivingPhase(DrivingPhase.LISTENING, "opencode").primary)
+        assertEquals(Color(0xFFEAB308), paletteForDrivingPhase(DrivingPhase.LISTENING, "goose").primary)
+        assertEquals(Color(0xFFE85D3F), paletteForDrivingPhase(DrivingPhase.LISTENING, "agy").primary)
+
+        // Different agents get distinct tinted dark cockpit backgrounds while staying OLED-dark.
+        val qwenBg = drivingSurfaceColorsFor("qwen").background
+        val codexBg = drivingSurfaceColorsFor("codex").background
+        assertFalse(qwenBg == codexBg)
+        assertTrue(qwenBg.red < 0.2f && qwenBg.green < 0.2f && qwenBg.blue < 0.25f)
+    }
+
+    private fun wcagContrastRatio(a: Color, b: Color): Float {
+        val l1 = max(a.luminance(), b.luminance())
+        val l2 = min(a.luminance(), b.luminance())
+        return (l1 + 0.05f) / (l2 + 0.05f)
+    }
+
+    @Test
+    fun alwaysListeningAccumulatorBacksOffRapidFailuresAndPreservesPartialsOnSilence() {
+        val acc = ContinuousSpeechAccumulator()
+        acc.reset(continuous = false, keepListeningOnSilence = true)
+
+        // Rapid failures apply exponential backoff and trip circuit breaker on the 5th failure.
+        val expectedDelays = listOf(700L, 1_500L, 3_000L, 3_000L)
+        for (expectedDelay in expectedDelays) {
+            assertTrue(acc.recordSilenceAndShouldRestart(rapidFailure = true))
+            assertEquals(expectedDelay, acc.silenceRestartDelayMs())
+        }
+        assertFalse(acc.recordSilenceAndShouldRestart(rapidFailure = true))
+
+        // A healthy silence resets backoff back to 350ms so genuine Driving Mode silence survives.
+        acc.reset(continuous = false, keepListeningOnSilence = true)
+        assertTrue(acc.recordSilenceAndShouldRestart(rapidFailure = true))
+        assertEquals(700L, acc.silenceRestartDelayMs())
+        assertTrue(acc.recordSilenceAndShouldRestart(rapidFailure = false))
+        assertEquals(350L, acc.silenceRestartDelayMs())
+
+        // Non-empty partial transcript must NOT be swallowed by silence restart.
+        acc.updatePartial("run the test suite")
+        assertFalse(acc.recordSilenceAndShouldRestart(rapidFailure = false))
+        assertEquals("run the test suite", acc.combinedText())
+    }
+
+    @Test
+    fun redstartThemeOnPrimaryMeetsContrastAcrossAllAgentsInDarkAndLightMode() {
+        val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose")
+        for (agent in agents) {
+            for (dark in listOf(true, false)) {
+                val scheme = redstartColorScheme(darkTheme = dark, agentId = agent)
+                val ratio = wcagContrastRatio(scheme.primary, scheme.onPrimary)
+                assertTrue(
+                    "Expected primary/onPrimary contrast >= 3.0 for $agent (dark=$dark), got $ratio",
+                    ratio >= 3.0f,
+                )
+            }
+        }
+        // Bright agents (Goose yellow/gold, OpenCode cyan) must pick dark onPrimary (>= 4.5:1).
+        for (brightAgent in listOf("goose", "opencode")) {
+            for (dark in listOf(true, false)) {
+                val scheme = redstartColorScheme(darkTheme = dark, agentId = brightAgent)
+                val ratio = wcagContrastRatio(scheme.primary, scheme.onPrimary)
+                assertTrue(
+                    "Expected primary/onPrimary contrast >= 4.5 for $brightAgent (dark=$dark), got $ratio",
+                    ratio >= 4.5f,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun drivingModePausedAndAllPhasesMeetWcagIconContrastForEveryAgent() {
+        val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose")
+        for (agent in agents) {
+            val surfaces = drivingSurfaceColorsFor(agent)
+            val paused = paletteForDrivingPhase(DrivingPhase.PAUSED, agent)
+            val pausedOnSurface = wcagContrastRatio(paused.primary, surfaces.surface)
+            val pausedOnBg = wcagContrastRatio(paused.primary, surfaces.background)
+            assertTrue(
+                "Expected PAUSED contrast >= 4.5 on surface for $agent, got $pausedOnSurface",
+                pausedOnSurface >= 4.5f,
+            )
+            assertTrue(
+                "Expected PAUSED contrast >= 5.0 on background for $agent, got $pausedOnBg",
+                pausedOnBg >= 5.0f,
+            )
+            for (phase in DrivingPhase.entries) {
+                val palette = paletteForDrivingPhase(phase, agent)
+                val ratio = wcagContrastRatio(palette.primary, surfaces.surface)
+                assertTrue(
+                    "Expected $phase contrast >= 3.0 on surface for $agent, got $ratio",
+                    ratio >= 3.0f,
+                )
+            }
+        }
     }
 }
