@@ -2,16 +2,11 @@ package cc.westness.redstart
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -26,6 +21,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -86,13 +85,8 @@ internal fun MarkdownCalloutCard(
     val style = calloutStyleFor(kind, isDark)
     val context = LocalContext.current
     val workspaceFileHandler = LocalWorkspaceFileHandler.current
-    val annotated = remember(text, codeBg, primaryColor, workspaceFileHandler, context) {
-        renderInlineMarkdown(
-            text = text,
-            codeBg = codeBg,
-            primaryColor = primaryColor,
-            onWorkspaceFile = workspaceFileHandler,
-        ) { safeUrl ->
+    val openUrl: (String) -> Unit = remember(context) {
+        { safeUrl ->
             runCatching {
                 context.startActivity(
                     android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)),
@@ -100,47 +94,60 @@ internal fun MarkdownCalloutCard(
             }
         }
     }
-    val displayText = if (caretAlpha > 0f) annotated.withStreamingCaret(primaryColor, caretAlpha) else annotated
+    val segments = remember(text) { splitMultilineWithInlineImages(text) }
+    val lastTextIdx = remember(segments) { segments.indexOfLast { it is MdBlock.TextBlock } }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .background(style.accent.copy(alpha = if (isDark) 0.11f else 0.08f), RoundedCornerShape(8.dp)),
-    ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .background(style.accent, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)),
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = style.icon,
-                    contentDescription = null,
-                    tint = style.accent,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = style.label,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = style.accent,
-                )
+            .clip(RoundedCornerShape(8.dp))
+            .background(style.accent.copy(alpha = if (isDark) 0.11f else 0.08f))
+            .drawBehind {
+                drawRect(color = style.accent, topLeft = Offset.Zero, size = Size(3.dp.toPx(), size.height))
             }
-            if (text.isNotBlank()) {
-                Text(
-                    text = displayText,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+            .padding(start = 13.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = style.icon,
+                contentDescription = null,
+                tint = style.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = style.label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = style.accent,
+            )
+        }
+        segments.forEachIndexed { idx, seg ->
+            when (seg) {
+                is MdBlock.ImageBlock -> MarkdownImageCard(alt = seg.alt, url = seg.url)
+                is MdBlock.TextBlock -> {
+                    val annotated = remember(seg.text, codeBg, primaryColor, workspaceFileHandler, openUrl) {
+                        renderInlineMarkdown(
+                            text = seg.text,
+                            codeBg = codeBg,
+                            primaryColor = primaryColor,
+                            onWorkspaceFile = workspaceFileHandler,
+                            onOpenUrl = openUrl,
+                        )
+                    }
+                    val displayText = if (caretAlpha > 0f && idx == lastTextIdx) {
+                        annotated.withStreamingCaret(primaryColor, caretAlpha)
+                    } else {
+                        annotated
+                    }
+                    Text(
+                        text = displayText,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                else -> Unit
             }
         }
     }

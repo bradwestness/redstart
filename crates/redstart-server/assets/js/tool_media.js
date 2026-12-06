@@ -4,9 +4,20 @@ const toolMediaBlobCache = new Map();
 const toolMediaInFlight = new Map();
 let toolMediaCacheBytes = 0;
 
+function pinToolMediaEntryForMount(entry) {
+  if (!entry) return;
+  entry.pendingMounts = (entry.pendingMounts || 0) + 1;
+  Promise.resolve()
+    .then(() => Promise.resolve())
+    .then(() => Promise.resolve())
+    .then(() => {
+      entry.pendingMounts = Math.max(0, (entry.pendingMounts || 1) - 1);
+    });
+}
+
 function isToolMediaUrlInDom(url) {
   if (!url || typeof document === 'undefined') return false;
-  const nodes = document.querySelectorAll('.rs-tool-media-slot img, .rs-tool-media-slot audio, .rs-tool-media-slot video');
+  const nodes = document.querySelectorAll('.rs-tool-media-slot img, .rs-tool-media-slot audio, .rs-tool-media-slot video, .rs-ws-media-card img, .rs-ws-media-card audio, .rs-ws-media-card video, #rs-viewer-body img');
   for (const el of nodes) {
     if (el.src === url || (typeof el.getAttribute === 'function' && el.getAttribute('src') === url)) {
       return true;
@@ -20,6 +31,7 @@ function getToolMediaBlobUrl(cacheKey) {
   if (!entry) return null;
   toolMediaBlobCache.delete(cacheKey);
   toolMediaBlobCache.set(cacheKey, entry);
+  pinToolMediaEntryForMount(entry);
   return entry.url;
 }
 
@@ -37,7 +49,7 @@ function putToolMediaBlob(cacheKey, blob) {
   while (toolMediaBlobCache.size >= TOOL_MEDIA_MAX_ENTRIES || toolMediaCacheBytes + bytes > TOOL_MEDIA_MAX_BYTES) {
     let victimKey = null;
     for (const [k, entry] of toolMediaBlobCache.entries()) {
-      if (!isToolMediaUrlInDom(entry.url)) {
+      if (!(entry.pendingMounts > 0) && !isToolMediaUrlInDom(entry.url)) {
         victimKey = k;
         break;
       }
@@ -50,7 +62,9 @@ function putToolMediaBlob(cacheKey, blob) {
     }
     toolMediaBlobCache.delete(victimKey);
   }
-  toolMediaBlobCache.set(cacheKey, { url, bytes });
+  const entry = { url, bytes, pendingMounts: 0 };
+  pinToolMediaEntryForMount(entry);
+  toolMediaBlobCache.set(cacheKey, entry);
   toolMediaCacheBytes += bytes;
   return url;
 }
@@ -85,19 +99,20 @@ function normalizePosixPath(p) {
   return (isAbs ? '/' : '') + stack.join('/');
 }
 
+const TOOL_MEDIA_EXT_MIME = Object.assign(Object.create(null), {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  gif: 'image/gif', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
+  svg: 'image/svg+xml', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg',
+  m4a: 'audio/mp4', flac: 'audio/flac', mp4: 'video/mp4', webm: 'video/webm',
+  mov: 'video/quicktime', pdf: 'application/pdf',
+});
+
 function mediaMimeFromExt(p) {
   const name = String(p || '').split('/').pop() || '';
   const dot = name.lastIndexOf('.');
   if (dot < 0) return null;
   const ext = name.slice(dot + 1).toLowerCase();
-  const map = {
-    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
-    gif: 'image/gif', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
-    svg: 'image/svg+xml', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg',
-    m4a: 'audio/mp4', flac: 'audio/flac', mp4: 'video/mp4', webm: 'video/webm',
-    mov: 'video/quicktime', pdf: 'application/pdf',
-  };
-  return map[ext] || null;
+  return Object.hasOwn(TOOL_MEDIA_EXT_MIME, ext) ? TOOL_MEDIA_EXT_MIME[ext] : null;
 }
 
 function resolveToolMediaTarget(title, kind, detail, sessionCwd) {
@@ -178,6 +193,15 @@ function resolveToolMediaTarget(title, kind, detail, sessionCwd) {
   return { fetchCwd, fetchPath, fileName, mimeType, isRenderableImage, badgeLabel, candidates: [[fetchCwd, fetchPath], ...fallbacks] };
 }
 
+async function fetchMediaWithRetry(url, init) {
+  const delays = [200, 500];
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, init);
+    if (res.status !== 503 || attempt >= delays.length) return res;
+    await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+  }
+}
+
 async function fetchToolMediaBlobUrl(cacheKey, candidates) {
   const cached = getToolMediaBlobUrl(cacheKey);
   if (cached) return cached;
@@ -186,7 +210,7 @@ async function fetchToolMediaBlobUrl(cacheKey, candidates) {
     try {
       let blob = null;
       for (const [candCwd, candPath] of candidates) {
-        const res = await fetch(`${basePrefix}/workspace/raw?cwd=${encodeURIComponent(candCwd)}&path=${encodeURIComponent(candPath)}`, {
+        const res = await fetchMediaWithRetry(`${basePrefix}/workspace/raw?cwd=${encodeURIComponent(candCwd)}&path=${encodeURIComponent(candPath)}`, {
           headers: authHeaders(),
         });
         if (res.ok) {

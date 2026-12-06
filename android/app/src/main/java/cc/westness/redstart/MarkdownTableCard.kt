@@ -5,10 +5,13 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +33,7 @@ import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -137,47 +141,111 @@ internal fun MarkdownTableCard(
                 ) {
                     table.headers.forEachIndexed { c, cell ->
                         val colAlign = table.alignments.getOrElse(c) { TableAlign.LEFT }
-                        val formatted = remember(cell, codeBg, primaryColor, workspaceFileHandler) {
-                            buildAnnotatedString {
-                                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                                    appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler)
-                                }
-                            }
-                        }
-                        Box(
-                            contentAlignment = tableAlignmentToBoxAlign(colAlign),
-                            modifier = Modifier.padding(horizontal = CELL_H_PAD, vertical = HEADER_V_PAD),
-                        ) {
-                            Text(
-                                text = formatted,
-                                style = cellStyle,
-                                textAlign = tableAlignmentToTextAlign(colAlign),
-                            )
-                        }
+                        MarkdownTableCellContent(
+                            cell = cell,
+                            isHeader = true,
+                            colAlign = colAlign,
+                            cellStyle = cellStyle,
+                            codeBg = codeBg,
+                            primaryColor = primaryColor,
+                            openUrl = openUrl,
+                            workspaceFileHandler = workspaceFileHandler,
+                        )
                     }
 
                     table.rows.forEach { row ->
                         for (c in 0 until colCount) {
                             val cell = row.getOrElse(c) { "" }
                             val colAlign = table.alignments.getOrElse(c) { TableAlign.LEFT }
-                            val formatted = remember(cell, codeBg, primaryColor, workspaceFileHandler) {
-                                buildAnnotatedString {
-                                    appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler)
-                                }
-                            }
-                            Box(
-                                contentAlignment = tableAlignmentToBoxAlign(colAlign),
-                                modifier = Modifier.padding(horizontal = CELL_H_PAD, vertical = CELL_V_PAD),
-                            ) {
-                                Text(
-                                    text = formatted,
-                                    style = cellStyle,
-                                    textAlign = tableAlignmentToTextAlign(colAlign),
-                                )
-                            }
+                            MarkdownTableCellContent(
+                                cell = cell,
+                                isHeader = false,
+                                colAlign = colAlign,
+                                cellStyle = cellStyle,
+                                codeBg = codeBg,
+                                primaryColor = primaryColor,
+                                openUrl = openUrl,
+                                workspaceFileHandler = workspaceFileHandler,
+                            )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableCellContent(
+    cell: String,
+    isHeader: Boolean,
+    colAlign: TableAlign,
+    cellStyle: TextStyle,
+    codeBg: Color,
+    primaryColor: Color,
+    openUrl: (String) -> Unit,
+    workspaceFileHandler: ((String) -> Unit)?,
+) {
+    val segments = remember(cell) { splitLineWithInlineImages(cell) { MdBlock.TextBlock(it) } }
+    val vPad = if (isHeader) HEADER_V_PAD else CELL_V_PAD
+    if (segments == null) {
+        val formatted = remember(cell, isHeader, codeBg, primaryColor, workspaceFileHandler) {
+            buildAnnotatedString {
+                if (isHeader) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                    }
+                } else {
+                    appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                }
+            }
+        }
+        Box(
+            contentAlignment = tableAlignmentToBoxAlign(colAlign),
+            modifier = Modifier.padding(horizontal = CELL_H_PAD, vertical = vPad),
+        ) {
+            Text(
+                text = formatted,
+                style = cellStyle,
+                textAlign = tableAlignmentToTextAlign(colAlign),
+            )
+        }
+        return
+    }
+    val colHorizontalAlign = when (colAlign) {
+        TableAlign.CENTER -> Alignment.CenterHorizontally
+        TableAlign.RIGHT -> Alignment.End
+        TableAlign.LEFT -> Alignment.Start
+    }
+    Column(
+        horizontalAlignment = colHorizontalAlign,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .widthIn(min = 180.dp)
+            .padding(horizontal = CELL_H_PAD, vertical = vPad),
+    ) {
+        segments.forEach { seg ->
+            when (seg) {
+                is MdBlock.ImageBlock -> MarkdownImageCard(alt = seg.alt, url = seg.url)
+                is MdBlock.TextBlock -> {
+                    val formatted = remember(seg.text, isHeader, codeBg, primaryColor, workspaceFileHandler) {
+                        buildAnnotatedString {
+                            if (isHeader) {
+                                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                                    appendFormattedRuns(seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                                }
+                            } else {
+                                appendFormattedRuns(seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                            }
+                        }
+                    }
+                    Text(
+                        text = formatted,
+                        style = cellStyle,
+                        textAlign = tableAlignmentToTextAlign(colAlign),
+                    )
+                }
+                else -> Unit
             }
         }
     }

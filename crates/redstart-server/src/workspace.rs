@@ -342,36 +342,7 @@ pub async fn list_workspace_files(
     }
 }
 
-/// Infers a MIME type from a file path's extension.
-#[must_use]
-pub fn infer_mime_type(path: &str) -> &'static str {
-    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        "svg" => "image/svg+xml",
-        "ico" => "image/x-icon",
-        "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
-        "flac" => "audio/flac",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "pdf" => "application/pdf",
-        "md" | "markdown" => "text/markdown; charset=utf-8",
-        "json" => "application/json; charset=utf-8",
-        "html" | "htm" => "text/html; charset=utf-8",
-        "xml" => "application/xml; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "zip" | "jar" | "apk" => "application/zip",
-        "wasm" => "application/wasm",
-        _ => "text/plain; charset=utf-8",
-    }
-}
+pub use crate::workspace_media::infer_mime_type;
 
 fn is_likely_binary(path: &str, bytes: &[u8]) -> bool {
     let mime = infer_mime_type(path);

@@ -79,7 +79,11 @@ private fun normalizeHomeAlias(path: String): String =
     path.replace(Regex("^/var/home/"), "/home/").trimEnd('/')
 
 internal fun resolveWorkspaceFileHref(fileHref: String, cwd: String): ResolvedWorkspaceFileLink? {
-    val trimmed = fileHref.trim()
+    var trimmed = fileHref.trim()
+    if (trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length >= 2) {
+        trimmed = trimmed.substring(1, trimmed.length - 1).trim()
+    }
+    if (trimmed.any { it.isISOControl() || it == '<' || it == '>' }) return null
     if (!trimmed.startsWith("file://", ignoreCase = true)) return null
     val rawPath = trimmed
         .substring(7)

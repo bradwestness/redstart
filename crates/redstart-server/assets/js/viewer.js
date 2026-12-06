@@ -4,6 +4,7 @@ function viewerIconBtn(id, icon, title, extraClass = 'outline secondary') {
 
 function revokeViewerBlobUrls(container) {
   if (!container) return;
+  if (typeof teardownMediaElements === 'function') teardownMediaElements(container);
   container.querySelectorAll('img').forEach((img) => {
     img._rsBlobSeq = (img._rsBlobSeq || 0) + 1;
     const u = img.dataset && img.dataset.blobUrl;
@@ -12,6 +13,16 @@ function revokeViewerBlobUrls(container) {
       delete img.dataset.blobUrl;
     }
   });
+}
+
+function cleanupViewerBody() {
+  const body = $('rs-viewer-body');
+  if (body) {
+    revokeViewerBlobUrls(body);
+    body.innerHTML = '';
+  }
+  const extra = $('rs-viewer-extra-actions');
+  if (extra) extra.innerHTML = '';
 }
 
 function openViewerDialog({ title, subtitle = '', actionsHtml = '', bodyHtml = '' }) {
@@ -26,21 +37,13 @@ function openViewerDialog({ title, subtitle = '', actionsHtml = '', bodyHtml = '
   revokeViewerBlobUrls(body);
   body.innerHTML = bodyHtml;
   body.scrollTop = 0;
-  body.querySelectorAll('.rs-copy-code').forEach((btn) => {
-    btn.onclick = () => {
-      navigator.clipboard.writeText(decodeURIComponent(btn.dataset.code || '')).catch(() => {});
-      btn.innerHTML = lucideSvg('check', 13);
-      setTimeout(() => { btn.innerHTML = lucideSvg('copy', 13); }, 1200);
-    };
-  });
-  if (typeof hydrateSvgCards === 'function') hydrateSvgCards(body);
-  if (typeof hydrateCodeCards === 'function') hydrateCodeCards(body);
   if (!dlg.open) dlg.showModal();
+  if (typeof wireCopyCodeButtons === 'function') wireCopyCodeButtons(body);
   return body;
 }
 
 function closeViewerDialog() {
-  revokeViewerBlobUrls($('rs-viewer-body'));
+  cleanupViewerBody();
   const dlg = $('rs-viewer-dialog');
   if (dlg && dlg.open) dlg.close();
 }

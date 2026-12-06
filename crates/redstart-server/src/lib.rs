@@ -111,6 +111,7 @@ pub mod web_session_epoch;
 pub mod workspace;
 pub mod workspace_cmd;
 pub mod workspace_download;
+pub mod workspace_media;
 
 /// Compiled server version string, honoring an optional `REDSTART_VERSION` CI release override
 /// and falling back to `CARGO_PKG_VERSION`.

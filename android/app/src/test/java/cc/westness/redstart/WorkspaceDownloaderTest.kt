@@ -42,6 +42,17 @@ class WorkspaceDownloaderTest {
         assertEquals("c++/app-1.0+2.aab", mixed?.path)
         assertTrue(mixed?.isArtifact == true)
         assertTrue(mixed?.isRelative == true)
+
+        val bracketed = resolveWorkspaceFileHref(
+            fileHref = "<file:///home/brad/repo/my report (v2).pdf>",
+            cwd = "/var/home/brad/repo",
+        )
+        assertNotNull(bracketed)
+        assertEquals("my report (v2).pdf", bracketed?.path)
+        assertTrue(bracketed?.isArtifact == true)
+        assertTrue(bracketed?.isRelative == true)
+
+        assertNull(resolveWorkspaceFileHref("<file:///home/brad/repo/bad<name>.pdf>", "/home/brad/repo"))
     }
 
     @Test

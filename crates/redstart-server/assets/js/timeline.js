@@ -29,7 +29,10 @@ function patchAgentNode(div, item, idx, isTopLevel = true, groupHasTools = false
     const staleThought = div.querySelector(':scope > details.rs-thought');
     if (staleThought) staleThought.remove();
     const staleBody = div.querySelector(':scope > .rs-agent-body');
-    if (staleBody) staleBody.remove();
+    if (staleBody) {
+      if (typeof teardownMediaElements === 'function') teardownMediaElements(staleBody);
+      staleBody.remove();
+    }
     const staleFooter = div.querySelector(':scope > .rs-agent-footer');
     if (staleFooter) staleFooter.remove();
     let labelEl = div.querySelector(':scope > .rs-group-thought-label');
@@ -117,7 +120,10 @@ function patchAgentNode(div, item, idx, isTopLevel = true, groupHasTools = false
   } else {
     div._rsBody = '';
     const staleBody = div.querySelector(':scope > .rs-agent-body');
-    if (staleBody) staleBody.remove();
+    if (staleBody) {
+      if (typeof teardownMediaElements === 'function') teardownMediaElements(staleBody);
+      staleBody.remove();
+    }
     const staleFooter = div.querySelector(':scope > .rs-agent-footer');
     if (staleFooter) staleFooter.remove();
   }
@@ -135,6 +141,7 @@ function renderTimeline(forceReset = false) {
     : null;
   if (!state.seenTimelineKeys) state.seenTimelineKeys = new Set();
   if (forceReset) {
+    if (typeof teardownMediaElements === 'function') teardownMediaElements(el);
     el.innerHTML = '';
     state.seenTimelineKeys.clear();
   }
@@ -156,8 +163,10 @@ function renderTimeline(forceReset = false) {
       node.addEventListener('animationend', () => node.classList.remove('rs-enter'), { once: true });
     }
     const existing = container.children[idx];
-    if (existing) existing.replaceWith(node);
-    else container.appendChild(node);
+    if (existing) {
+      if (typeof teardownMediaElements === 'function') teardownMediaElements(existing);
+      existing.replaceWith(node);
+    } else container.appendChild(node);
   };
 
   const buildSingleNode = (item, idx, isTopLevel = true, groupHasTools = false, isStreaming = false) => {
@@ -403,7 +412,10 @@ function renderTimeline(forceReset = false) {
         }
         if (body) {
           entry.entries.forEach((child, cIdx) => reconcileSingleNode(body, cIdx, child.item, child.idx, false, groupHasTools));
-          while (body.children.length > entry.entries.length) body.lastElementChild.remove();
+          while (body.children.length > entry.entries.length) {
+            if (typeof teardownMediaElements === 'function') teardownMediaElements(body.lastElementChild);
+            body.lastElementChild.remove();
+          }
         }
         existing.dataset.rsSig = entry.sig;
         return;
@@ -424,6 +436,7 @@ function renderTimeline(forceReset = false) {
     reconcileSingleNode(el, renderIdx, entry.item, entry.idx, true);
   });
   while (el.children.length > displayEntries.length) {
+    if (typeof teardownMediaElements === 'function') teardownMediaElements(el.lastElementChild);
     el.lastElementChild.remove();
   }
   if (state.isPinnedToBottom) {

@@ -265,7 +265,8 @@ private fun MarkdownBlockItem(
 }
 
 @Composable
-private fun MarkdownImageCard(alt: String, url: String) {
+internal fun MarkdownImageCard(alt: String, url: String) {
+    if (tryRenderWorkspaceMediaCard(alt, url)) return
     val isInlineData = url.startsWith("data:image/", ignoreCase = true)
     var bitmap by remember(url) { mutableStateOf(MarkdownImageCache.get(url)) }
     var userApprovedLoad by remember(url) { mutableStateOf(isInlineData || bitmap != null) }
@@ -445,17 +446,6 @@ private fun MarkdownTaskList(
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         items.forEach { item ->
-            val annotated = remember(item.text, item.checked, codeBg, primaryColor, workspaceFileHandler) {
-                buildAnnotatedString {
-                    if (item.checked) {
-                        withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                            appendFormattedRuns(item.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
-                        }
-                    } else {
-                        appendFormattedRuns(item.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
-                    }
-                }
-            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -471,14 +461,13 @@ private fun MarkdownTaskList(
                         .padding(top = 2.dp)
                         .size(16.dp),
                 )
-                Text(
-                    text = annotated,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (item.checked) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                MarkdownTaskItemContent(
+                    item = item,
+                    codeBg = codeBg,
+                    primaryColor = primaryColor,
+                    openUrl = openUrl,
+                    workspaceFileHandler = workspaceFileHandler,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -1003,13 +992,13 @@ private fun AnnotatedString.Builder.tryAppendMarkdownLink(
 ): Int {
     val closeBracket = findClosingLinkBracket(line, start)
     val validBrackets = closeBracket > start + 1 && closeBracket + 1 < line.length && line[closeBracket + 1] == '('
-    val closeParen = if (validBrackets) line.indexOf(')', closeBracket + 2) else -1
-    if (closeParen <= closeBracket + 2) {
+    val dest = if (validBrackets) parseMarkdownLinkDestination(line, closeBracket + 1) else null
+    if (dest == null) {
         append('[')
         return start + 1
     }
     val label = line.substring(start + 1, closeBracket)
-    val url = line.substring(closeBracket + 2, closeParen).trim()
+    val url = dest.url
     val linkStyle = TextLinkStyles(
         style = SpanStyle(
             color = ctx.primaryColor,
@@ -1017,12 +1006,9 @@ private fun AnnotatedString.Builder.tryAppendMarkdownLink(
             textDecoration = TextDecoration.Underline,
         ),
     )
-    val isWebUrl = url.startsWith("https://", ignoreCase = true) ||
-        url.startsWith("http://", ignoreCase = true) ||
-        url.startsWith("mailto:", ignoreCase = true)
     val fileHandler = ctx.onWorkspaceFile
     when {
-        url.startsWith("file:///", ignoreCase = true) && fileHandler != null -> {
+        isSafeFileLinkUrl(url) && fileHandler != null -> {
             withLink(
                 LinkAnnotation.Clickable(
                     tag = "workspace_file",
@@ -1033,7 +1019,7 @@ private fun AnnotatedString.Builder.tryAppendMarkdownLink(
                 ),
             ) { append(label) }
         }
-        isWebUrl -> {
+        isSafeWebLinkUrl(url) -> {
             withLink(
                 LinkAnnotation.Url(
                     url = url,
@@ -1048,7 +1034,7 @@ private fun AnnotatedString.Builder.tryAppendMarkdownLink(
             withStyle(SpanStyle(color = ctx.primaryColor, fontWeight = FontWeight.Medium)) { append(label) }
         }
     }
-    return closeParen + 1
+    return dest.endExclusive
 }
 
 internal fun AnnotatedString.Builder.appendFormattedRuns(
