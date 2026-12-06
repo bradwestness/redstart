@@ -2,6 +2,23 @@ package cc.westness.redstart
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONObject
+
+internal data class PromptExecutionOutcome(
+    val error: Throwable?,
+    val acceptedAsync: Boolean,
+    val stopReason: String?,
+)
+
+internal fun parsePromptStopReason(rawJson: String): String? {
+    if (rawJson.isBlank()) return null
+    val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+    return root.optJSONObject("result")?.optString("stopReason").orEmpty().ifBlank { null }
+        ?: root.optString("stopReason").takeIf { it.isNotBlank() }
+}
+
+internal fun isNonRelistenStopReason(stopReason: String?): Boolean =
+    stopReason?.trim()?.lowercase() in setOf("cancelled", "canceled", "error")
 
 internal enum class DrivingPhase {
     DISCONNECTED,
@@ -71,17 +88,18 @@ internal fun resolveDrivingTapAction(
 internal fun canAutoRelistenAfterSpeech(
     state: RedstartUiState,
     isAppInForeground: Boolean,
+    allowForVoiceElicitation: Boolean = false,
 ): Boolean =
     isAppInForeground &&
         state.serverHandshake?.isHardIncompatible() != true &&
         state.handsFreeEnabled &&
         state.isConnected &&
         state.sessionId != null &&
-        !state.isGenerating &&
+        (!state.isGenerating || allowForVoiceElicitation) &&
         !state.isListening &&
         !state.isRecordingAudioClip &&
         !state.isSpeaking &&
-        !hasUnresolvedInteractiveItem(state.items) &&
+        (allowForVoiceElicitation || !hasUnresolvedInteractiveItem(state.items)) &&
         !(state.isDrivingMode && state.drivingModePaused)
 
 internal data class DrivingModeCallbacks(
@@ -90,6 +108,7 @@ internal data class DrivingModeCallbacks(
     val onCancelListening: () -> Unit,
     val onStopSpeaking: () -> Unit,
     val onCancelTurn: () -> Unit,
+    val onInterruptSpeakingAndListen: (() -> Unit)? = null,
 )
 
 /**
@@ -125,7 +144,7 @@ internal class DrivingModeCoordinator(
                 pttAutoSendEnabled = cur.pttAutoSendEnabled,
             )
             shouldCancelPriorCapture = cur.isListening || cur.isRecordingAudioClip
-            shouldStartListening = !cur.isGenerating && !cur.isSpeaking
+            shouldStartListening = !cur.isGenerating && !cur.isSpeaking && !hasUnresolvedInteractiveItem(cur.items)
             state.update {
                 it.copy(
                     isDrivingMode = true,
@@ -197,7 +216,8 @@ internal class DrivingModeCoordinator(
                     !cur.isGenerating &&
                     !cur.isSpeaking &&
                     !cur.isListening &&
-                    !cur.isRecordingAudioClip
+                    !cur.isRecordingAudioClip &&
+                    !hasUnresolvedInteractiveItem(cur.items)
             }
             state.update { it.copy(drivingModePaused = nextPaused) }
         }
@@ -224,8 +244,11 @@ internal class DrivingModeCoordinator(
             DrivingTapAction.NO_OP -> Unit
             DrivingTapAction.STOP_AND_SEND_LISTENING -> callbacks.onStopListening()
             DrivingTapAction.INTERRUPT_SPEAKING_AND_LISTEN -> {
-                callbacks.onStopSpeaking()
-                unpauseAndListen()
+                state.update { if (it.isDrivingMode && it.drivingModePaused) it.copy(drivingModePaused = false) else it }
+                callbacks.onInterruptSpeakingAndListen?.invoke() ?: run {
+                    callbacks.onStopSpeaking()
+                    callbacks.onStartListening()
+                }
             }
             DrivingTapAction.START_LISTENING -> unpauseAndListen()
             DrivingTapAction.CANCEL_TURN -> callbacks.onCancelTurn()

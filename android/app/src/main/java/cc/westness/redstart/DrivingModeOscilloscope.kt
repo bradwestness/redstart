@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import cc.westness.redstart.ui.theme.agentBrandColorsFor
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
@@ -106,7 +108,13 @@ internal object DrivingOscilloscopeMath {
         val mix = when (phase) {
             DrivingPhase.LISTENING -> 0.56f * primary + 0.28f * secondary + 0.16f * tertiary
             DrivingPhase.SPEAKING -> 0.48f * primary + 0.34f * secondary + 0.18f * tertiary
-            DrivingPhase.THINKING -> 0.74f * primary + 0.26f * secondary
+            DrivingPhase.THINKING -> {
+                // Traveling Gaussian wave packet sweeping smoothly across the scope.
+                val packetCenter = 0.5f + 0.34f * sin(timeSec * 1.9f + harmonicIndex * 0.7f)
+                val dist = x - packetCenter
+                val packet = exp(-(dist * dist) / 0.028f)
+                (0.32f + 0.68f * packet) * (0.72f * primary + 0.28f * secondary)
+            }
             DrivingPhase.NEEDS_INPUT -> 0.66f * primary + 0.34f * tertiary
             DrivingPhase.READY,
             DrivingPhase.PAUSED,
@@ -250,33 +258,34 @@ internal fun DrivingModeOscilloscope(
         )
         drawScopeGraticule(w = w, h = h, centerY = centerY, accent = primaryColor)
 
-        if (phase == DrivingPhase.NEEDS_INPUT) {
-            val pulse = sin(timeSec * 3.2f).coerceAtLeast(0f)
-            val baseR = minOf(w, h) * 0.19f
-            drawCircle(
-                color = primaryColor.copy(alpha = 0.22f * (1f - pulse * 0.5f)),
-                radius = baseR + pulse * 32.dp.toPx(),
-                center = Offset(w * 0.5f, centerY),
-                style = Stroke(width = 2.dp.toPx()),
-            )
-        }
-
         val frame = OscilloscopeFrame(w, centerY, maxDeflection, phase, displayAmplitude, timeSec)
+        drawPhaseOverlayAnimation(
+            frame = frame,
+            height = h,
+            primaryColor = primaryColor,
+            secondaryColor = secondaryColor,
+        )
+
         buildOscilloscopePath(tracePaths[2], frame, 2)
         buildOscilloscopePath(tracePaths[1], frame, 1)
         buildOscilloscopePath(tracePaths[0], frame, 0)
 
+        val traceDash = if (phase == DrivingPhase.DISCONNECTED) {
+            PathEffect.dashPathEffect(floatArrayOf(14.dp.toPx(), 10.dp.toPx()), timeSec * 24f)
+        } else {
+            null
+        }
         drawPath(
             path = tracePaths[2],
             color = secondaryColor.copy(alpha = 0.20f),
-            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = traceDash),
         )
         drawPath(
             path = tracePaths[1],
             color = secondaryColor.copy(alpha = 0.42f),
-            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = traceDash),
         )
-        drawPhosphorPrimaryTrace(tracePaths[0], primaryColor)
+        drawPhosphorPrimaryTrace(tracePaths[0], primaryColor, traceDash)
     }
 }
 
@@ -346,20 +355,101 @@ private fun buildOscilloscopePath(
     }
 }
 
-private fun DrawScope.drawPhosphorPrimaryTrace(path: Path, primaryColor: Color) {
+private fun DrawScope.drawPhaseOverlayAnimation(
+    frame: OscilloscopeFrame,
+    height: Float,
+    primaryColor: Color,
+    secondaryColor: Color,
+) {
+    val center = Offset(frame.width * 0.5f, frame.centerY)
+    val baseR = minOf(frame.width, height) * 0.19f
+    val timeSec = frame.timeSec
+    when (frame.phase) {
+        DrivingPhase.NEEDS_INPUT -> {
+            // Staggered double-beat radar pulse rings signal hands-free input attention.
+            for (ring in 0..1) {
+                val p = ((timeSec * 0.85f + ring * 0.5f) % 1f)
+                val alpha = ((1f - p) * 0.34f).coerceIn(0f, 0.34f)
+                drawCircle(
+                    color = primaryColor.copy(alpha = alpha),
+                    radius = baseR * 0.85f + p * 54.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 2.2.dp.toPx()),
+                )
+            }
+        }
+        DrivingPhase.THINKING -> {
+            // Rotating 3-node orbital ring visually distinguishes thinking from listening/speaking.
+            val orbitR = baseR * 0.92f
+            drawCircle(
+                color = primaryColor.copy(alpha = 0.14f),
+                radius = orbitR,
+                center = center,
+                style = Stroke(width = 1.4.dp.toPx()),
+            )
+            for (i in 0..2) {
+                val angle = timeSec * 2.4f + i * (TWO_PI / 3f)
+                val dot = Offset(center.x + cos(angle) * orbitR, center.y + sin(angle) * orbitR)
+                drawCircle(
+                    color = if (i == 0) primaryColor.copy(alpha = 0.85f) else secondaryColor.copy(alpha = 0.55f),
+                    radius = if (i == 0) 4.5.dp.toPx() else 3.2.dp.toPx(),
+                    center = dot,
+                )
+            }
+        }
+        DrivingPhase.SPEAKING -> {
+            // Subtle breathing outer ring indicates acoustic barge-in is armed while speaking.
+            val breathe = 0.5f + 0.5f * sin(timeSec * 3.1f)
+            drawCircle(
+                color = secondaryColor.copy(alpha = 0.12f + 0.12f * breathe),
+                radius = baseR * (1.05f + 0.12f * frame.amplitude),
+                center = center,
+                style = Stroke(width = 1.8.dp.toPx()),
+            )
+        }
+        DrivingPhase.LISTENING -> {
+            // Responsive live voice ring expanding with microphone RMS energy.
+            val ringR = baseR * (0.72f + 0.45f * frame.amplitude)
+            drawCircle(
+                color = primaryColor.copy(alpha = (0.14f + 0.24f * frame.amplitude).coerceIn(0f, 0.38f)),
+                radius = ringR,
+                center = center,
+                style = Stroke(width = 1.8.dp.toPx()),
+            )
+        }
+        DrivingPhase.PAUSED -> {
+            val breathe = 0.5f + 0.5f * sin(timeSec * 1.1f)
+            drawCircle(
+                color = primaryColor.copy(alpha = 0.08f + 0.06f * breathe),
+                radius = baseR * 0.75f,
+                center = center,
+                style = Stroke(width = 1.4.dp.toPx()),
+            )
+        }
+        DrivingPhase.READY,
+        DrivingPhase.DISCONNECTED,
+        -> Unit
+    }
+}
+
+private fun DrawScope.drawPhosphorPrimaryTrace(
+    path: Path,
+    primaryColor: Color,
+    pathEffect: PathEffect? = null,
+) {
     drawPath(
         path = path,
         color = primaryColor.copy(alpha = 0.14f),
-        style = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        style = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = pathEffect),
     )
     drawPath(
         path = path,
         color = primaryColor.copy(alpha = 0.34f),
-        style = Stroke(width = 6.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        style = Stroke(width = 6.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = pathEffect),
     )
     drawPath(
         path = path,
         color = primaryColor.copy(alpha = 0.96f),
-        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = pathEffect),
     )
 }

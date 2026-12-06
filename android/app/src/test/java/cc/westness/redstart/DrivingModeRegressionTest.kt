@@ -313,9 +313,12 @@ class DrivingModeRegressionTest {
         composeRule.mainClock.advanceTimeBy(64L)
         assertFalse(textFieldFocused)
 
-        val textNodes = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
+        // Only the glanceable 1-2 word state label is visible; underlying chat/chrome text must stay hidden.
+        val visibleTexts = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
             .fetchSemanticsNodes()
-        assertEquals(0, textNodes.size)
+            .flatMap { it.config[SemanticsProperties.Text] }
+            .map { it.text }
+        assertEquals(listOf("Ready"), visibleTexts)
 
         val clickableNodes = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick))
             .fetchSemanticsNodes()

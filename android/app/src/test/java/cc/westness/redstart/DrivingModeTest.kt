@@ -212,10 +212,12 @@ class DrivingModeTest {
         }
         composeRule.mainClock.advanceTimeBy(64L)
 
-        // Strict zero-text guarantee: no visible Text semantics nodes on Driving Mode screen.
-        val textNodes = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
+        // Glanceable 1-2 word state indicator only: no chat transcripts or extra text nodes.
+        val visibleTexts = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
             .fetchSemanticsNodes()
-        assertEquals(0, textNodes.size)
+            .flatMap { it.config[SemanticsProperties.Text] }
+            .map { it.text }
+        assertEquals(listOf("Listening"), visibleTexts)
 
         composeRule.onNodeWithContentDescription("Driving mode listening").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Audio oscilloscope, tap to send").assertIsDisplayed().performClick()

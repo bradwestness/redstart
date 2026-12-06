@@ -1,0 +1,489 @@
+package cc.westness.redstart
+
+import android.Manifest
+import android.app.Application
+import android.content.ComponentName
+import android.content.IntentFilter
+import android.os.Bundle
+import android.speech.RecognitionService
+import android.speech.SpeechRecognizer
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.core.app.ApplicationProvider
+import cc.westness.redstart.ui.theme.RedstartTheme
+import kotlin.math.abs
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowSpeechRecognizer
+import uniffi.redstart_core.ElicitationFieldInfo
+import uniffi.redstart_core.ElicitationOptionInfo
+import uniffi.redstart_core.PermissionOption
+import uniffi.redstart_core.UserQuestionInfo
+import uniffi.redstart_core.UserQuestionOptionInfo
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class DrivingModeV2Test {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private class FakeEarconSink : DrivingEarconSink {
+        val played = mutableListOf<DrivingEarcon>()
+        var released = false
+        override fun play(earcon: DrivingEarcon) {
+            played += earcon
+        }
+        override fun release() {
+            released = true
+        }
+    }
+
+    private class FakeBargeInController : DrivingBargeInController {
+        override var isMonitoring: Boolean = false
+        var startCount = 0
+        var stopCount = 0
+        var released = false
+        private var onDetected: (() -> Unit)? = null
+
+        override fun start(onBargeInDetected: () -> Unit) {
+            isMonitoring = true
+            startCount += 1
+            onDetected = onBargeInDetected
+        }
+
+        override fun stop() {
+            if (isMonitoring) stopCount += 1
+            isMonitoring = false
+            onDetected = null
+        }
+
+        override fun release() {
+            stop()
+            released = true
+        }
+
+        fun simulateSpeechBargeIn() {
+            val cb = onDetected ?: return
+            isMonitoring = false
+            onDetected = null
+            cb.invoke()
+        }
+    }
+
+    private fun registerFakeRecognitionService(app: Application) {
+        val component = ComponentName("com.example.speech", "com.example.speech.FakeRecognitionService")
+        val pm = shadowOf(app.packageManager)
+        pm.addServiceIfNotPresent(component)
+        pm.addIntentFilterForService(component, IntentFilter(RecognitionService.SERVICE_INTERFACE))
+    }
+
+    @Test
+    fun earconSynthesizerProducesBoundedClickFreeWaveformsForAllCues() {
+        for (earcon in DrivingEarcon.entries) {
+            val pcm = DrivingEarconSynthesizer.synthesize(earcon)
+            assertTrue("Expected non-empty waveform for $earcon", pcm.size > 400)
+            assertEquals("Earcon $earcon must start cleanly at zero", 0, pcm.first().toInt())
+            assertEquals("Earcon $earcon must end cleanly at zero", 0, pcm.last().toInt())
+            val peak = pcm.maxOf { abs(it.toInt()) }
+            assertTrue("Earcon $earcon peak ($peak) must be audible", peak > 2_000)
+            assertTrue("Earcon $earcon peak ($peak) must stay subtle and unclipped", peak < 14_000)
+        }
+    }
+
+    @Test
+    fun bargeInDetectorSuppressesGraceAndNoiseSpikesAndTriggersOnSustainedSpeech() {
+        val detector = DrivingBargeInDetector(BargeInConfig.HARDWARE_AEC)
+        detector.reset(nowMs = 1_000L)
+
+        // Loud TTS onset during 450ms grace window must never trigger.
+        for (t in 1_000L..1_420L step 20L) {
+            assertFalse("Grace window must suppress barge-in at $t", detector.onRmsFrame(0.60f, t))
+        }
+
+        // Steady moderate cabin/road noise adapts floor without triggering.
+        for (t in 1_500L..2_100L step 20L) {
+            assertFalse(detector.onRmsFrame(0.05f, t))
+        }
+
+        // Short transient bump (120ms < 240ms sustainedSpeechMs) must NOT trigger.
+        for (t in 2_120L..2_240L step 20L) {
+            assertFalse(detector.onRmsFrame(0.32f, t))
+        }
+        assertFalse(detector.onRmsFrame(0.02f, 2_260L))
+        assertFalse(detector.onRmsFrame(0.02f, 2_320L))
+
+        // Invalid NaN/Inf/negative inputs are ignored safely.
+        assertFalse(detector.onRmsFrame(Float.NaN, 2_340L))
+        assertFalse(detector.onRmsFrame(Float.POSITIVE_INFINITY, 2_360L))
+        assertFalse(detector.onRmsFrame(-0.5f, 2_380L))
+
+        // Sustained human speech (>= 240ms) with one brief 20ms consonant dip triggers cleanly once.
+        var firedAt = -1L
+        val speechFrames = listOf(
+            2_500L to 0.35f,
+            2_520L to 0.38f,
+            2_540L to 0.34f,
+            2_560L to 0.04f, // brief consonant dip within 45ms tolerance
+            2_580L to 0.36f,
+            2_600L to 0.40f,
+            2_640L to 0.37f,
+            2_700L to 0.39f,
+            2_740L to 0.41f,
+        )
+        for ((t, rms) in speechFrames) {
+            if (detector.onRmsFrame(rms, t)) {
+                firedAt = t
+                break
+            }
+        }
+        assertEquals(2_740L, firedAt)
+
+        // Detector must not fire a second time until explicitly reset.
+        assertFalse(detector.onRmsFrame(0.50f, 2_760L))
+
+        // RMS calculation helper bounds and accuracy check.
+        assertEquals(0f, DrivingBargeInDetector.computeNormalizedRms(ShortArray(0), 0), 0.0001f)
+        val halfScale = ShortArray(320) { (Short.MAX_VALUE / 2).toShort() }
+        assertEquals(0.5f, DrivingBargeInDetector.computeNormalizedRms(halfScale, halfScale.size), 0.01f)
+    }
+
+    @Test
+    fun voiceElicitationClassifierAndParserEnforceSafetyAndAccuracy() {
+        val allowOnce = PermissionOption("opt-once", "Allow once", "allow_once")
+        val allowAlways = PermissionOption("opt-always", "Allow always", "allow_always")
+        val deny = PermissionOption("opt-deny", "Deny", "reject_once")
+        val perm = TimelineItem.Permission(
+            id = "p-1",
+            requestId = 42uL,
+            title = "Run `cargo test`",
+            options = listOf(allowOnce, allowAlways, deny),
+        )
+        val permPlan = DrivingVoiceElicitation.classify(perm) as DrivingInteractivePlan.PermissionApproval
+        val spoken = DrivingVoiceElicitation.formatSpokenPrompt(permPlan)
+        assertTrue(spoken.contains("Run cargo test"))
+        assertTrue(spoken.contains("allow, allow always, or deny"))
+
+        // Ambiguous "yes" / "allow" strictly maps to allow_once (never escalates to allow_always).
+        val yesAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "Yes, go ahead") as DrivingVoiceAnswer.ResolvePermission
+        assertEquals(allowOnce, yesAns.option)
+        val allowAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "allow") as DrivingVoiceAnswer.ResolvePermission
+        assertEquals(allowOnce, allowAns.option)
+
+        // Explicit "allow always" maps to allow_always.
+        val alwaysAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "allow always") as DrivingVoiceAnswer.ResolvePermission
+        assertEquals(allowAlways, alwaysAns.option)
+
+        // Negated allow MUST map to deny, never allow!
+        val dontAllowAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "don't allow") as DrivingVoiceAnswer.ResolvePermission
+        assertEquals(deny, dontAllowAns.option)
+        val noAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "No, deny it") as DrivingVoiceAnswer.ResolvePermission
+        assertEquals(deny, noAns.option)
+        assertEquals(DrivingVoiceAnswer.RepeatPrompt, DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "repeat"))
+
+        // Single-choice enum elicitation supports numbers, ordinals, label match, and cancel.
+        val enumItem = TimelineItem.Elicitation(
+            id = "el-1",
+            requestIdJson = "7",
+            mode = "form",
+            message = "Pick deploy environment",
+            fields = listOf(
+                ElicitationFieldInfo(
+                    name = "env",
+                    title = "Environment",
+                    description = null,
+                    fieldType = "enum",
+                    required = true,
+                    options = listOf(
+                        ElicitationOptionInfo("staging", "Staging (recommended)", null),
+                        ElicitationOptionInfo("prod", "Production", null),
+                    ),
+                    defaultValue = null,
+                ),
+            ),
+        )
+        val enumPlan = DrivingVoiceElicitation.classify(enumItem) as DrivingInteractivePlan.SingleChoiceQuestion
+        val pick2 = DrivingVoiceElicitation.parseVoiceAnswer(enumPlan, "option two") as DrivingVoiceAnswer.ResolveElicitation
+        assertEquals("accept", pick2.action)
+        assertTrue(pick2.contentJson?.contains("\"prod\"") == true)
+        val pickRec = DrivingVoiceElicitation.parseVoiceAnswer(enumPlan, "recommended") as DrivingVoiceAnswer.ResolveElicitation
+        assertTrue(pickRec.contentJson?.contains("\"staging\"") == true)
+        val pickCancel = DrivingVoiceElicitation.parseVoiceAnswer(enumPlan, "cancel") as DrivingVoiceAnswer.ResolveElicitation
+        assertEquals("cancel", pickCancel.action)
+
+        // Screen-only safety classification: URL, sensitive password/API key, multi-field, multiSelect, >5 options.
+        val urlItem = TimelineItem.Elicitation(id = "el-url", requestIdJson = "8", mode = "url", message = "Sign in", url = "https://example.com")
+        assertTrue(DrivingVoiceElicitation.classify(urlItem) is DrivingInteractivePlan.ScreenOnly)
+
+        val secretItem = TimelineItem.Elicitation(
+            id = "el-sec",
+            requestIdJson = "9",
+            mode = "form",
+            message = "Enter credentials",
+            fields = listOf(ElicitationFieldInfo("api_key", "API Key", null, "enum", true, listOf(ElicitationOptionInfo("a", "A", null)), null)),
+        )
+        assertTrue(DrivingVoiceElicitation.classify(secretItem) is DrivingInteractivePlan.ScreenOnly)
+
+        val multiField = TimelineItem.Elicitation(
+            id = "el-multi",
+            requestIdJson = "10",
+            mode = "form",
+            message = "Configure build",
+            fields = listOf(
+                ElicitationFieldInfo("a", "A", null, "boolean", true, emptyList(), null),
+                ElicitationFieldInfo("b", "B", null, "boolean", true, emptyList(), null),
+            ),
+        )
+        assertTrue(DrivingVoiceElicitation.classify(multiField) is DrivingInteractivePlan.ScreenOnly)
+
+        val multiSelectPerm = TimelineItem.Permission(
+            id = "p-ms",
+            requestId = 43uL,
+            title = "Select features",
+            options = listOf(allowOnce),
+            questions = listOf(
+                UserQuestionInfo(
+                    question = "Which features?",
+                    header = null,
+                    options = listOf(UserQuestionOptionInfo("A", null), UserQuestionOptionInfo("B", null)),
+                    multiSelect = true,
+                ),
+            ),
+        )
+        assertTrue(DrivingVoiceElicitation.classify(multiSelectPerm) is DrivingInteractivePlan.ScreenOnly)
+    }
+
+    @Test
+    fun bargeInStopsTtsCancelsActiveTurnPlaysEarconAndStartsListening() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        registerFakeRecognitionService(app)
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val earcons = FakeEarconSink()
+        val bargeIn = FakeBargeInController()
+        var turnCancelled = 0
+        val sentPrompts = mutableListOf<String>()
+        val state = MutableStateFlow(
+            RedstartUiState(
+                isConnected = true,
+                sessionId = "sess-1",
+                isGenerating = true,
+                isSpeaking = true,
+                voiceRepliesEnabled = true,
+                handsFreeEnabled = true,
+                isDrivingMode = true,
+            ),
+        )
+        val voice = VoiceController(app)
+        val recorder = AudioClipRecorder(app)
+        val coordinator = VoiceSessionCoordinator(
+            application = app,
+            scope = scope,
+            state = state,
+            voice = voice,
+            audioRecorder = recorder,
+            callbacks = VoiceSessionCallbacks(
+                currentEpoch = { 1L },
+                currentSelectGen = { 1L },
+                onSendPrompt = { text, _ -> sentPrompts += text },
+                onUpdateDraft = {},
+                onCancelActiveTurn = { turnCancelled += 1 },
+            ),
+            earcons = earcons,
+            bargeInMonitor = bargeIn,
+        )
+        TurnActionBridge.resetForTest(defaultForeground = true)
+        try {
+            // Voice state reports speaking -> barge-in monitor must arm automatically.
+            coordinator.syncDrivingModeState()
+            assertTrue("Barge-in monitor must arm while Driving Mode is speaking", bargeIn.isMonitoring)
+
+            // Driver starts talking over TTS -> stops TTS, cancels turn, plays INTERRUPTED, opens SpeechRecognizer.
+            bargeIn.simulateSpeechBargeIn()
+            ShadowLooper.idleMainLooper()
+
+            assertFalse("Barge-in monitor must be stopped before SpeechRecognizer starts", bargeIn.isMonitoring)
+            assertFalse("TTS must stop on barge-in", state.value.isSpeaking)
+            assertEquals("Active streaming turn must be cancelled on barge-in", 1, turnCancelled)
+            assertTrue("SpeechRecognizer must open immediately on barge-in", state.value.isListening)
+            assertTrue("INTERRUPTED earcon must play on barge-in", DrivingEarcon.INTERRUPTED in earcons.played)
+
+            // Deliver the driver's interrupting prompt -> SENT earcon plays and prompt is dispatched.
+            val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            shadowRec.triggerOnResults(
+                Bundle().apply {
+                    putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("actually check the git log"))
+                },
+            )
+            assertEquals(listOf("actually check the git log"), sentPrompts)
+            assertTrue("SENT earcon must play when voice prompt dispatches", DrivingEarcon.SENT in earcons.played)
+        } finally {
+            coordinator.release()
+            voice.release()
+            TurnActionBridge.resetForTest(defaultForeground = false)
+        }
+    }
+
+    @Test
+    fun spokenPermissionResolvesHandsFreeAndScreenOnlyElicitationPausesSafely() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        registerFakeRecognitionService(app)
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val earcons = FakeEarconSink()
+        val bargeIn = FakeBargeInController()
+        val resolvedPerms = mutableListOf<Pair<ULong, PermissionOption?>>()
+        val sentPrompts = mutableListOf<String>()
+        val allowOnce = PermissionOption("allow-1", "Allow once", "allow_once")
+        val deny = PermissionOption("deny-1", "Deny", "reject_once")
+        val permItem = TimelineItem.Permission(
+            id = "p-99",
+            requestId = 99uL,
+            title = "Edit Cargo.toml",
+            options = listOf(allowOnce, deny),
+        )
+        val state = MutableStateFlow(
+            RedstartUiState(
+                isConnected = true,
+                sessionId = "sess-voice-el",
+                isGenerating = true,
+                voiceRepliesEnabled = true,
+                handsFreeEnabled = true,
+                pttAutoSendEnabled = true,
+                isDrivingMode = true,
+                items = listOf(permItem),
+            ),
+        )
+        val voice = VoiceController(app)
+        val recorder = AudioClipRecorder(app)
+        val coordinator = VoiceSessionCoordinator(
+            application = app,
+            scope = scope,
+            state = state,
+            voice = voice,
+            audioRecorder = recorder,
+            callbacks = VoiceSessionCallbacks(
+                currentEpoch = { 1L },
+                currentSelectGen = { 1L },
+                onSendPrompt = { text, _ -> sentPrompts += text },
+                onUpdateDraft = {},
+                onCancelActiveTurn = {},
+                onResolvePermission = { reqId, opt, _ ->
+                    resolvedPerms += reqId to opt
+                    state.update { cur ->
+                        cur.copy(items = cur.items.map { if (it is TimelineItem.Permission) it.copy(resolvedLabel = "Allowed") else it })
+                    }
+                },
+            ),
+            earcons = earcons,
+            bargeInMonitor = bargeIn,
+        )
+        TurnActionBridge.resetForTest(defaultForeground = true)
+        try {
+            // 1. Permission arrives in Driving Mode -> plays NEEDS_INPUT and speaks prompt via TTS.
+            coordinator.syncDrivingModeState(checkInteractiveItems = true)
+            assertTrue(DrivingEarcon.NEEDS_INPUT in earcons.played)
+            assertTrue("Expected spoken permission prompt in TTS", voice.hasActiveSpeech())
+
+            // 2. TTS finishes speaking -> automatically listens for the driver's spoken decision.
+            voice.stopSpeaking()
+            coordinator.onSpeechDrained()
+            scope.advanceTimeBy(400L)
+            scope.runCurrent()
+            ShadowLooper.idleMainLooper()
+            assertTrue("Must auto-listen for spoken permission answer", state.value.isListening)
+
+            // 3. Driver says "allow" -> resolves permission directly, plays CONFIRMED, does NOT send chat prompt!
+            val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            assertNotNull(shadowRec)
+            shadowRec.triggerOnResults(
+                Bundle().apply {
+                    putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("allow"))
+                },
+            )
+            assertEquals(listOf(99uL to allowOnce), resolvedPerms)
+            assertTrue("Spoken permission answer must NOT be sent as a chat message", sentPrompts.isEmpty())
+            assertTrue(DrivingEarcon.CONFIRMED in earcons.played)
+
+            // 4. Screen-only URL elicitation arrives -> plays SCREEN_ONLY, announces pull-over, does NOT auto-listen.
+            val urlEl = TimelineItem.Elicitation(
+                id = "el-oauth",
+                requestIdJson = "\"req-1\"",
+                mode = "url",
+                message = "Complete OAuth sign-in",
+                url = "https://auth.example.com",
+            )
+            state.update { it.copy(items = it.items + urlEl, isListening = false) }
+            coordinator.syncDrivingModeState(checkInteractiveItems = true)
+            assertTrue(DrivingEarcon.SCREEN_ONLY in earcons.played)
+
+            voice.stopSpeaking()
+            coordinator.onSpeechDrained()
+            scope.advanceTimeBy(400L)
+            scope.runCurrent()
+            ShadowLooper.idleMainLooper()
+            assertFalse("Screen-only elicitation must NOT auto-listen", state.value.isListening)
+            assertFalse("Screen-only elicitation must NOT arm barge-in", bargeIn.isMonitoring)
+        } finally {
+            coordinator.release()
+            voice.release()
+            TurnActionBridge.resetForTest(defaultForeground = false)
+        }
+    }
+
+    @Test
+    fun drivingModeOverlayShowsOnlyGlanceableOneToTwoWordStateLabelForEveryPhase() {
+        val expected = mapOf(
+            DrivingPhase.LISTENING to "Listening",
+            DrivingPhase.THINKING to "Thinking…",
+            DrivingPhase.SPEAKING to "Speaking",
+            DrivingPhase.NEEDS_INPUT to "Needs input",
+            DrivingPhase.PAUSED to "Paused",
+            DrivingPhase.READY to "Ready",
+            DrivingPhase.DISCONNECTED to "Offline",
+        )
+        for ((phase, label) in expected) {
+            assertTrue("Label '$label' must be 1-2 words", label.split(' ').size in 1..2)
+            assertEquals(label, drivingPhaseLabel(phase))
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            RedstartTheme {
+                DrivingModeOverlay(
+                    phase = DrivingPhase.NEEDS_INPUT,
+                    voiceRmsDb = 4f,
+                    isPaused = false,
+                    onCanvasTap = {},
+                    onPrimaryTap = {},
+                    onTogglePause = {},
+                    onExit = {},
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(64L)
+
+        val visibleTexts = composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
+            .fetchSemanticsNodes()
+            .flatMap { it.config[SemanticsProperties.Text] }
+            .map { it.text }
+        assertEquals(listOf("Needs input"), visibleTexts)
+    }
+}

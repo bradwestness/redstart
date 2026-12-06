@@ -82,6 +82,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             onSendPrompt = ::sendPrompt,
             onUpdateDraft = ::updateComposerDraft,
             onCancelActiveTurn = ::cancelActiveTurn,
+            onResolvePermission = ::respondToPermission,
+            onResolveElicitation = ::respondToElicitation,
         ),
     )
     private var searchJob: Job? = null
@@ -127,9 +129,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         voice.onSpeechDrained = { voiceCoordinator.onSpeechDrained() }
         viewModelScope.launch {
             voice.state.collect { v ->
-                if (!v.isListening && !v.isSpeaking) {
-                    mediaButton.updateState(isActive = false)
-                }
+                if (!v.isListening && !v.isSpeaking) mediaButton.updateState(isActive = false)
                 _state.update {
                     it.copy(
                         isListening = v.isListening,
@@ -140,6 +140,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         availableVoices = v.availableVoices,
                     )
                 }
+                voiceCoordinator.syncDrivingModeState()
             }
         }
         viewModelScope.launch {
@@ -2167,6 +2168,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = displayBody, imageCount = imagesToSend.size),
             )
         }
+        voiceCoordinator.syncDrivingModeState()
     }
 
     @Suppress("LongParameterList")
@@ -2362,48 +2364,43 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            voiceCoordinator.syncDrivingModeState()
             stopTurnServiceIfIdle()
+        }
+    }
+
+    private fun sameSessionContext(epoch: Long, selectGen: Long, sessionId: String?): Boolean =
+        epoch == connectionEpoch.get() && selectGen == selectSessionGen.get() && _state.value.sessionId == sessionId
+
+    private fun launchInteractiveResponse(rpc: suspend () -> Unit, revert: (RedstartUiState, Throwable) -> RedstartUiState) {
+        val myEpoch = connectionEpoch.get(); val mySelectGen = selectSessionGen.get(); val targetSid = _state.value.sessionId
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { rpc() }.onFailure { err ->
+                if (err is CancellationException) throw err
+                var reverted = false
+                _state.update { cur ->
+                    val same = myEpoch == connectionEpoch.get() && mySelectGen == selectSessionGen.get() && cur.sessionId == targetSid
+                    reverted = same
+                    if (same) revert(cur, err) else cur
+                }
+                if (reverted && sameSessionContext(myEpoch, mySelectGen, targetSid)) {
+                    voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, resetInteractiveAnnouncement = true)
+                }
+            }
         }
     }
 
     fun respondToElicitation(requestIdJson: String, action: String, contentJson: String?) {
         val activeClient = client ?: return
-        val myEpoch = connectionEpoch.get()
-        voiceCoordinator.clearTurnSpeechSuppression()
         _state.update { ElicitationStateReducers.resolveElicitation(it, requestIdJson, action) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { activeClient.respondElicitation(requestIdJson, action, contentJson) }
-                .onFailure { err ->
-                    if (err is CancellationException) throw err
-                    if (myEpoch == connectionEpoch.get()) {
-                        _state.update {
-                            ElicitationStateReducers.revertElicitationResolution(
-                                current = it,
-                                requestIdJson = requestIdJson,
-                                errorBanner = "Failed sending response: ${formatError(err)}",
-                            )
-                        }
-                    }
-                }
+        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        launchInteractiveResponse({ activeClient.respondElicitation(requestIdJson, action, contentJson) }) { cur, err ->
+            ElicitationStateReducers.revertElicitationResolution(cur, requestIdJson, "Failed sending response: ${formatError(err)}")
         }
     }
 
-    private fun submitPermissionResponse(requestId: ULong, rpc: suspend () -> Unit) {
-        val myEpoch = connectionEpoch.get()
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { rpc() }.onFailure { err ->
-                if (err is CancellationException) throw err
-                if (myEpoch == connectionEpoch.get()) {
-                    _state.update {
-                        ElicitationStateReducers.revertPermissionResolution(
-                            current = it,
-                            requestId = requestId,
-                            errorBanner = "Failed sending permission response: ${formatError(err)}",
-                        )
-                    }
-                }
-            }
-        }
+    private fun submitPermissionResponse(requestId: ULong, rpc: suspend () -> Unit) = launchInteractiveResponse(rpc) { cur, err ->
+        ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatError(err)}")
     }
 
     fun respondToPermission(
@@ -2413,8 +2410,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     ) {
         RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
         val activeClient = client ?: return
-        voiceCoordinator.clearTurnSpeechSuppression()
         _state.update { ElicitationStateReducers.resolvePermission(it, requestId, option, answers) }
+        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         submitPermissionResponse(requestId) {
             if (answers.isNotEmpty()) {
                 activeClient.respondPermissionWithAnswers(requestId, option?.optionId, answers)
@@ -2433,8 +2430,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
         RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
         val activeClient = client ?: return
-        voiceCoordinator.clearTurnSpeechSuppression()
         _state.update { ElicitationStateReducers.markPermissionApproved(it, requestId) }
+        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         submitPermissionResponse(requestId) { activeClient.respondPermission(requestId, optionId) }
     }
 
@@ -2467,8 +2464,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         mutator: (MutableList<TimelineItem>) -> Unit,
         uiUpdater: (RedstartUiState, List<TimelineItem>) -> RedstartUiState = { cur, list -> cur.copy(items = list) },
     ) {
-        if (clearsBufferedTurnFinished && !replayBuffer.isBuffering) voiceCoordinator.onIncomingTurnActivity(_state.value.isGenerating)
+        val shouldNotifyTurnActivity = clearsBufferedTurnFinished && !replayBuffer.isBuffering
+        val wasGenerating = _state.value.isGenerating
         replayBuffer.mutateTimeline(_state, eventSessionId, clearsBufferedTurnFinished, mutator, uiUpdater)
+        if (shouldNotifyTurnActivity) voiceCoordinator.onIncomingTurnActivity(wasGenerating)
     }
 
     private fun matchesActiveSession(eventSessionId: String): Boolean {
@@ -2666,7 +2665,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val extractedPlan = extractPlanStepsFromTool(effectiveTitleHint, event.detail)
                 if (extractedPlan != null) {
                     if (!replayBuffer.bufferPlanIfReplaying(extractedPlan)) {
-                        voiceCoordinator.onIncomingTurnActivity(_state.value.isGenerating)
+                        val wasGenerating = _state.value.isGenerating
                         _state.update {
                             it.copy(
                                 planSteps = extractedPlan,
@@ -2674,6 +2673,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                                 activityLabel = "Working…",
                             )
                         }
+                        voiceCoordinator.onIncomingTurnActivity(wasGenerating)
                     }
                     if (isChecklistToolTitle(effectiveTitleHint)) {
                         return
@@ -2797,19 +2797,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     clearsBufferedTurnFinished = true,
                     mutator = { list -> ElicitationStateReducers.upsertPermissionItem(list, permItem) },
                     uiUpdater = { current, list ->
-                        current.copy(
-                            isGenerating = true,
-                            activityLabel = "Waiting for input…",
-                            hapticEventSeq = current.hapticEventSeq + 1,
-                            items = list,
-                        )
+                        current.copy(isGenerating = true, activityLabel = "Waiting for input…", hapticEventSeq = current.hapticEventSeq + 1, items = list)
                     },
                 )
+                voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true)
             }
             is RedstartEvent.ElicitationRequest -> handleElicitationRequest(event)
             is RedstartEvent.ElicitationCompleted -> {
                 if (bgIndexer.isIndexing(event.sessionId) || !matchesActiveSession(event.sessionId)) return
                 replayBuffer.recordElicitationCompleted(_state, event.sessionId, event.elicitationId)
+                voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
             }
             is RedstartEvent.PromptQueueUpdated -> handlePushQueueUpdate(event)
             is RedstartEvent.SessionCompacted -> {
@@ -2859,6 +2856,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             if (sid.isBlank() || matchesActiveSession(sid)) {
                 replayBuffer.recordInteractiveResolved(_state, sid, kind, reqIdJson)
+                voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
             }
             return
         }
@@ -2978,6 +2976,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             mutator = { ElicitationStateReducers.upsertElicitationItem(it, item) },
             uiUpdater = { cur, list -> cur.copy(isGenerating = true, activityLabel = "Waiting for input…", hapticEventSeq = cur.hapticEventSeq + 1, items = list) },
         )
+        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true)
     }
 
     private fun handlePushQueueUpdate(event: RedstartEvent.PromptQueueUpdated) {

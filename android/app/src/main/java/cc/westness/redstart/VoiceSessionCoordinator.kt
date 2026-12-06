@@ -12,28 +12,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import uniffi.redstart_core.PermissionOption
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 private const val AUTO_RELISTEN_DELAY_MS = 350L
-
-internal data class PromptExecutionOutcome(
-    val error: Throwable?,
-    val acceptedAsync: Boolean,
-    val stopReason: String?,
-)
-
-internal fun parsePromptStopReason(rawJson: String): String? {
-    if (rawJson.isBlank()) return null
-    val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
-    val nested = root.optJSONObject("result")?.optString("stopReason").orEmpty()
-    if (nested.isNotBlank()) return nested
-    return root.optString("stopReason").takeIf { it.isNotBlank() }
-}
-
-internal fun isNonRelistenStopReason(stopReason: String?): Boolean {
-    val low = stopReason?.trim()?.lowercase().orEmpty()
-    return low == "cancelled" || low == "canceled" || low == "error"
-}
 
 internal data class VoiceSessionCallbacks(
     val currentEpoch: () -> Long,
@@ -42,16 +25,15 @@ internal data class VoiceSessionCallbacks(
     val onSendPrompt: (String, RecordedAudioClip?) -> Unit,
     val onUpdateDraft: (String) -> Unit,
     val onCancelActiveTurn: () -> Unit,
+    val onResolvePermission: (ULong, PermissionOption?, Map<String, String>) -> Unit = { _, _, _ -> },
+    val onResolveElicitation: (String, String, String?) -> Unit = { _, _, _ -> },
 )
 
-private data class SpeechSuppression(
-    val turnGen: Long,
-    val finalized: Boolean = false,
-)
+private data class SpeechSuppression(val turnGen: Long, val finalized: Boolean = false)
 
 /**
- * Coordinates Push-to-Talk speech recognition, raw audio clip capture, TTS playback, and Bluetooth
- * media-button routing against the active session epoch and generation.
+ * Coordinates Push-to-Talk speech recognition, raw audio clip capture, TTS playback, Driving Mode v2
+ * earcons/barge-in/spoken elicitations, and Bluetooth media-button routing.
  */
 internal class VoiceSessionCoordinator(
     private val application: Application,
@@ -60,32 +42,51 @@ internal class VoiceSessionCoordinator(
     private val voice: VoiceController,
     private val audioRecorder: AudioClipRecorder,
     private val callbacks: VoiceSessionCallbacks,
+    earcons: DrivingEarconSink = DrivingEarconPlayer(),
+    bargeInMonitor: DrivingBargeInController = DrivingBargeInMonitor(application),
 ) {
     private var pttAudioContext: PttSessionContext? = null
-    @Volatile
-    private var activeAudioToken: Long? = null
-    @Volatile
-    private var speechSuppression: SpeechSuppression? = null
-    @Volatile
-    private var appPaused: Boolean = false
+    @Volatile private var activeAudioToken: Long? = null
+    @Volatile private var speechSuppression: SpeechSuppression? = null
+    @Volatile private var appPaused: Boolean = false
     private val relistenLock = Any()
     private var autoRelistenJob: Job? = null
+    private val listeningGen = AtomicLong(0L)
+    private val speechCancelPending = AtomicInteger(0)
+    private val audioClipStopPending = AtomicInteger(0)
     private val drivingMode = DrivingModeCoordinator(
         state = state,
         callbacks = DrivingModeCallbacks(
-            onStartListening = {
-                startPushToTalk(
-                    allowRawAudio = false,
-                    continuousUntilStopped = false,
-                    keepListeningOnSilence = true,
-                )
-            },
+            onStartListening = ::startDrivingListening,
             onStopListening = ::stopPushToTalk,
             onCancelListening = ::cancelPushToTalk,
-            onStopSpeaking = ::stopSpeaking,
+            onStopSpeaking = { stopSpeaking() },
             onCancelTurn = callbacks.onCancelActiveTurn,
+            onInterruptSpeakingAndListen = { drivingV2.runListeningHandoff { stopSpeaking(); startDrivingListening() } },
         ),
     )
+    private val drivingV2 = DrivingModeV2Engine(
+        state = state,
+        earcons = earcons,
+        bargeIn = bargeInMonitor,
+        callbacks = DrivingModeV2Callbacks(
+            isAppInForeground = ::isAppResumedInForeground,
+            hasRecordAudioPermission = ::hasRecordAudioPermission,
+            hasActiveSpeech = voice::hasActiveSpeech,
+            isSpeechCancelPending = { speechCancelPending.get() > 0 || audioClipStopPending.get() > 0 },
+            onStartListening = ::startDrivingListening,
+            onCancelListening = ::cancelPushToTalk,
+            onStopSpeaking = { stopSpeaking() },
+            onStopElicitationSpeech = { stopSpeaking(muteGeneratingTurn = false) },
+            onSpeakElicitation = { prompt -> voice.speakFullText(prompt) },
+            onCancelTurn = callbacks.onCancelActiveTurn,
+            onResolvePermission = callbacks.onResolvePermission,
+            onResolveElicitation = callbacks.onResolveElicitation,
+            onScheduleRelistenForElicitation = { scheduleAutoRelistenIfEligible(allowForVoiceElicitation = true) },
+        ),
+    )
+
+    init { voice.onSpeechPlaybackStarted = drivingV2::onSpeechPlaybackStarted }
 
     fun enterDrivingMode(): Boolean {
         if (!hasRecordAudioPermission()) {
@@ -93,21 +94,44 @@ internal class VoiceSessionCoordinator(
             return false
         }
         val entered = drivingMode.enter()
-        if (entered) clearTurnSpeechSuppression()
+        if (entered) {
+            clearTurnSpeechSuppression()
+            drivingV2.onEnterDrivingMode()
+        }
         return entered
     }
-    fun exitDrivingMode() = drivingMode.exit()
-    fun toggleDrivingModePause() {
-        drivingMode.togglePause()
-        if (state.value.drivingModePaused) {
-            cancelAutoRelisten()
-        }
+
+    fun exitDrivingMode() {
+        drivingMode.exit()
+        drivingV2.onExitDrivingMode()
     }
 
-    fun onDrivingModeTap(allowCancelTurn: Boolean) = drivingMode.handleTap(allowCancelTurn)
+    fun toggleDrivingModePause() {
+        drivingMode.togglePause()
+        val paused = state.value.drivingModePaused
+        if (paused) cancelAutoRelisten()
+        drivingV2.onPauseChanged(paused)
+    }
+
+    fun onDrivingModeTap(allowCancelTurn: Boolean) {
+        if (shouldDeferDrivingModeMic(state.value)) return
+        drivingMode.handleTap(allowCancelTurn)
+    }
+
+    fun syncDrivingModeState(
+        checkInteractiveItems: Boolean = false,
+        clearSpeechSuppression: Boolean = false,
+        resetInteractiveAnnouncement: Boolean = false,
+    ) {
+        if (clearSpeechSuppression) clearTurnSpeechSuppression()
+        if (resetInteractiveAnnouncement) drivingV2.clearAnnouncedInteractiveItem()
+        if (checkInteractiveItems) drivingV2.onInteractiveItemsChanged(state.value.items, state.value.sessionId)
+        else drivingV2.syncBargeInState()
+    }
 
     fun onAppLifecycleChanged(paused: Boolean, backgrounded: Boolean = false) {
         appPaused = paused
+        drivingV2.onAppLifecycleChanged(paused)
         if (!paused) return
         val s = state.value
         val shouldCancelMic = if (backgrounded) {
@@ -115,11 +139,7 @@ internal class VoiceSessionCoordinator(
         } else {
             s.isDrivingMode || (s.isListening && !s.isPttLatched)
         }
-        if (shouldCancelMic) {
-            cancelPushToTalk()
-        } else {
-            cancelAutoRelisten()
-        }
+        if (shouldCancelMic) cancelPushToTalk() else cancelAutoRelisten()
     }
 
     fun onSyncedActiveTurnState(wasGenerating: Boolean, isGenerating: Boolean) {
@@ -128,10 +148,14 @@ internal class VoiceSessionCoordinator(
         } else if (wasGenerating && !isGenerating) {
             resumeDrivingModeListeningIfEligible()
         }
+        drivingV2.onInteractiveItemsChanged(state.value.items, state.value.sessionId)
     }
 
     fun resumeDrivingModeListeningIfEligible() {
-        if (state.value.isDrivingMode) scheduleAutoRelistenIfEligible()
+        if (state.value.isDrivingMode) {
+            val allowElicitation = drivingV2.shouldAutoRelistenForVoiceElicitation(state.value.items)
+            scheduleAutoRelistenIfEligible(allowForVoiceElicitation = allowElicitation)
+        }
     }
 
     private fun cancelAutoRelisten() {
@@ -143,52 +167,36 @@ internal class VoiceSessionCoordinator(
 
     fun onTurnStarted() {
         clearTurnSpeechSuppression()
-        if (state.value.isListening || state.value.isRecordingAudioClip) {
-            cancelPushToTalk()
-        } else {
-            cancelAutoRelisten()
-        }
+        if (state.value.isListening || state.value.isRecordingAudioClip) cancelPushToTalk() else cancelAutoRelisten()
         voice.stopSpeaking()
-        if (state.value.isSpeaking || state.value.speakingItemId != null) {
-            state.update { it.copy(isSpeaking = false, speakingItemId = null) }
-        }
+        clearSpeakingUiState()
+        drivingV2.onTurnStarted()
     }
 
-    fun clearTurnSpeechSuppression() {
-        speechSuppression = null
-    }
+    fun clearTurnSpeechSuppression() { speechSuppression = null }
 
     fun onIncomingTurnActivity(wasGenerating: Boolean) {
         if (wasGenerating) return
         val existing = speechSuppression
-        if (existing != null && existing.finalized && existing.turnGen == callbacks.currentTurnGen()) {
-            speechSuppression = null
-        }
+        if (existing != null && existing.finalized && existing.turnGen == callbacks.currentTurnGen()) speechSuppression = null
         cancelAutoRelisten()
         val s = state.value
-        if (s.isDrivingMode && s.isListening && s.partialTranscript.isBlank()) {
-            cancelPushToTalk()
-        }
+        if (s.isDrivingMode && s.isListening && s.partialTranscript.isBlank()) cancelPushToTalk()
+        drivingV2.syncBargeInState()
     }
 
     fun appendResponseChunk(chunk: String) {
         val s = state.value
-        if (!s.isGenerating ||
-            !s.voiceRepliesEnabled ||
-            s.isListening ||
-            s.isRecordingAudioClip ||
-            isTurnSpeechSuppressed()
-        ) {
-            return
-        }
+        if (!s.isGenerating || !s.voiceRepliesEnabled || s.isListening || s.isRecordingAudioClip || isTurnSpeechSuppressed()) return
         voice.appendResponseChunk(chunk)
     }
 
     fun onSpeechDrained() {
         val stillSpeaking = voice.state.value.isSpeaking
         state.update { it.copy(speakingItemId = null, isSpeaking = stillSpeaking) }
-        if (!stillSpeaking && !isTurnSpeechSuppressed()) {
-            scheduleAutoRelistenIfEligible()
+        val elicitationRelisten = !stillSpeaking && drivingV2.onSpeechDrained()
+        if (!stillSpeaking && (elicitationRelisten || !isTurnSpeechSuppressed())) {
+            scheduleAutoRelistenIfEligible(allowForVoiceElicitation = elicitationRelisten)
         }
     }
 
@@ -203,25 +211,20 @@ internal class VoiceSessionCoordinator(
             if (suppressed) markSuppressedTurnFinalized()
             if (discardPendingSpeech) cancelAutoRelisten()
             voice.stopSpeaking()
-            if (s.isSpeaking || s.speakingItemId != null) {
-                state.update { it.copy(isSpeaking = false, speakingItemId = null) }
-            }
+            clearSpeakingUiState()
+            drivingV2.syncBargeInState()
             return
         }
-        if (s.voiceRepliesEnabled) {
-            voice.flushResponseSpeech()
-        }
+        if (s.voiceRepliesEnabled) voice.flushResponseSpeech()
         if (allowAutoRelisten && !voice.hasActiveSpeech()) {
-            val stillSpeaking = voice.state.value.isSpeaking
-            if (!stillSpeaking && state.value.isSpeaking) {
-                state.update { it.copy(isSpeaking = false, speakingItemId = null) }
-            }
+            if (!voice.state.value.isSpeaking && state.value.isSpeaking) clearSpeakingUiState()
             scheduleAutoRelistenIfEligible()
         }
+        drivingV2.syncBargeInState()
     }
 
-    private fun scheduleAutoRelistenIfEligible() {
-        if (!canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground())) {
+    private fun scheduleAutoRelistenIfEligible(allowForVoiceElicitation: Boolean = false) {
+        if (!canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground(), allowForVoiceElicitation)) {
             cancelAutoRelisten()
             return
         }
@@ -233,29 +236,21 @@ internal class VoiceSessionCoordinator(
         synchronized(relistenLock) {
             autoRelistenJob?.cancel()
             autoRelistenJob = null
-            if (voice.hasActiveSpeech() || !canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground())) {
+            if (voice.hasActiveSpeech() || !canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground(), allowForVoiceElicitation)) {
                 return
             }
             var launched: Job? = null
             launched = scope.launch {
                 delay(AUTO_RELISTEN_DELAY_MS)
                 val stillCurrent = synchronized(relistenLock) {
-                    if (autoRelistenJob === launched) {
-                        autoRelistenJob = null
-                        true
-                    } else {
-                        false
-                    }
+                    (autoRelistenJob === launched).also { if (it) autoRelistenJob = null }
                 }
+                val allowNow = allowForVoiceElicitation && drivingV2.shouldAutoRelistenForVoiceElicitation(state.value.items)
                 if (stillCurrent &&
                     !voice.hasActiveSpeech() &&
-                    canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground())
+                    canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground(), allowNow)
                 ) {
-                    startPushToTalk(
-                        allowRawAudio = false,
-                        continuousUntilStopped = false,
-                        keepListeningOnSilence = state.value.isDrivingMode,
-                    )
+                    startPushToTalk(allowRawAudio = false, continuousUntilStopped = false, keepListeningOnSilence = state.value.isDrivingMode)
                 }
             }
             autoRelistenJob = launched
@@ -277,12 +272,7 @@ internal class VoiceSessionCoordinator(
                 stopPushToTalk()
                 mediaButton.updateState(isActive = false)
             }
-            MediaButtonAction.START_LISTENING -> {
-                if (hasRecordAudioPermission() && canStartVoiceSession(s)) {
-                    startPushToTalk()
-                    mediaButton.updateState(isActive = true)
-                }
-            }
+            MediaButtonAction.START_LISTENING -> startMediaButtonListening(s, mediaButton)
             MediaButtonAction.CANCEL_OR_STOP -> {
                 if (s.isSpeaking) stopSpeaking()
                 if (s.isListening || s.isRecordingAudioClip) cancelPushToTalk()
@@ -315,30 +305,26 @@ internal class VoiceSessionCoordinator(
             cancelAutoRelisten()
         }
         if (!s.isGenerating) clearTurnSpeechSuppression()
-        if (s.speakingItemId != null) {
-            state.update { it.copy(speakingItemId = null) }
-        }
+        if (s.speakingItemId != null) state.update { it.copy(speakingItemId = null) }
         voice.speakFullText(text)
-        if (!voice.hasActiveSpeech()) {
-            resumeDrivingModeListeningIfEligible()
-        }
+        if (!voice.hasActiveSpeech()) resumeDrivingModeListeningIfEligible()
     }
 
-    fun stopSpeaking() {
-        if (state.value.isGenerating) {
-            muteCurrentTurn()
-        }
+    fun stopSpeaking(muteGeneratingTurn: Boolean = true) {
+        if (muteGeneratingTurn && state.value.isGenerating) muteCurrentTurn()
         cancelAutoRelisten()
         voice.stopSpeaking()
-        state.update { it.copy(isSpeaking = false, speakingItemId = null) }
+        clearSpeakingUiState()
+        drivingV2.syncBargeInState()
     }
 
     fun stopActiveVoice() {
         clearTurnSpeechSuppression()
         cancelAutoRelisten()
         voice.stopSpeaking()
-        state.update { it.copy(isSpeaking = false, speakingItemId = null) }
+        clearSpeakingUiState()
         cancelPushToTalk()
+        drivingV2.onSessionContextReset()
     }
 
     fun startPushToTalk(
@@ -350,48 +336,68 @@ internal class VoiceSessionCoordinator(
     ) {
         cancelAutoRelisten()
         val s = state.value
-        if (!canStartVoiceSession(s)) return
+        if (!canStartVoiceSession(s) || shouldDeferDrivingModeMic(s)) return
         if (!hasRecordAudioPermission()) {
             handleMissingRecordAudioPermission()
             return
         }
-        if (s.isGenerating) {
-            muteCurrentTurn()
-        }
-        voice.stopSpeaking()
+        if (s.isGenerating) muteCurrentTurn()
+        val effectiveAllowRawAudio = allowRawAudio && !s.isDrivingMode
         val pttCtx = PttSessionContext(s.sessionId, callbacks.currentEpoch(), callbacks.currentSelectGen(), draftPrefix, onSent)
-        if (allowRawAudio && s.rawAudioPromptsEnabled && s.agentCapabilities?.audioPrompt == true) {
-            val recToken = audioRecorder.start()
-            if (recToken != null) {
-                activeAudioToken = recToken
-                pttAudioContext = pttCtx
-                state.update { it.copy(isRecordingAudioClip = true, isPttLatched = false, isSpeaking = false, speakingItemId = null) }
-                return
-            }
+        drivingV2.runListeningHandoff {
+            voice.stopSpeaking()
+            drivingV2.prepareForListening()
+            if (tryStartRawAudioCapture(s, pttCtx, effectiveAllowRawAudio)) return@runListeningHandoff
+            val myListenGen = listeningGen.incrementAndGet()
+            state.update { it.copy(isListening = true, isPttLatched = false, isSpeaking = false, speakingItemId = null) }
+            voice.startListening(
+                onFinalResult = { spoken -> handleSpeechFinalResult(myListenGen, pttCtx, spoken) },
+                onError = { errMsg -> handleSpeechError(myListenGen, pttCtx, errMsg) },
+                continuousUntilStopped = continuousUntilStopped,
+                keepListeningOnSilence = keepListeningOnSilence,
+                canRestart = ::isAppResumedInForeground,
+                onAborted = { reconcileListeningStopped(expectedListenGen = myListenGen) },
+            )
         }
-        state.update { it.copy(isListening = true, isPttLatched = false, isSpeaking = false, speakingItemId = null) }
-        voice.startListening(
-            onFinalResult = { spoken ->
-                if (!isPttContextActive(pttCtx)) return@startListening
-                val combined = pttCtx.combineTranscript(spoken)
-                if (state.value.pttAutoSendEnabled) {
-                    onSent()
-                    callbacks.onSendPrompt(combined, null)
-                } else {
-                    callbacks.onUpdateDraft(combined)
-                }
-            },
-            onError = { errMsg ->
-                if (!isPttContextActive(pttCtx)) return@startListening
-                if (errMsg == "Microphone permission required" && state.value.isDrivingMode) {
-                    drivingMode.exit()
-                }
-                state.update { it.copy(bannerMessage = errMsg, isListening = false, isPttLatched = false) }
-            },
-            continuousUntilStopped = continuousUntilStopped,
-            keepListeningOnSilence = keepListeningOnSilence,
-            canRestart = ::isAppResumedInForeground,
-        )
+    }
+
+    private fun startMediaButtonListening(s: RedstartUiState, mediaButton: MediaButtonController) {
+        if (shouldDeferDrivingModeMic(s)) return
+        if (hasRecordAudioPermission() && canStartVoiceSession(s)) {
+            if (s.isDrivingMode) startDrivingListening() else startPushToTalk()
+            mediaButton.updateState(isActive = true)
+        }
+    }
+
+    private fun tryStartRawAudioCapture(s: RedstartUiState, pttCtx: PttSessionContext, allowRawAudio: Boolean): Boolean {
+        if (!allowRawAudio || !s.rawAudioPromptsEnabled || s.agentCapabilities?.audioPrompt != true) return false
+        val recToken = audioRecorder.start() ?: return false
+        activeAudioToken = recToken
+        pttAudioContext = pttCtx
+        state.update { it.copy(isRecordingAudioClip = true, isPttLatched = false, isSpeaking = false, speakingItemId = null) }
+        return true
+    }
+
+    private fun handleSpeechFinalResult(myListenGen: Long, pttCtx: PttSessionContext, spoken: String) {
+        if (myListenGen != listeningGen.get() || !isPttContextActive(pttCtx)) return
+        state.update { it.copy(isListening = false, isPttLatched = false, partialTranscript = "", voiceRmsDb = 0f) }
+        if (drivingV2.tryConsumeSpokenAnswer(spoken, state.value.items)) return
+        val combined = pttCtx.combineTranscript(spoken)
+        if (state.value.pttAutoSendEnabled) {
+            drivingV2.onPromptDispatched()
+            pttCtx.onSent?.invoke()
+            callbacks.onSendPrompt(combined, null)
+        } else {
+            callbacks.onUpdateDraft(combined)
+            drivingV2.syncBargeInState()
+        }
+    }
+
+    private fun handleSpeechError(myListenGen: Long, pttCtx: PttSessionContext, errMsg: String) {
+        if (myListenGen != listeningGen.get() || !isPttContextActive(pttCtx)) return
+        if (errMsg == "Microphone permission required" && state.value.isDrivingMode) exitDrivingMode()
+        state.update { it.copy(bannerMessage = errMsg, isListening = false, isPttLatched = false) }
+        drivingV2.syncBargeInState()
     }
 
     fun latchPushToTalk() {
@@ -402,9 +408,13 @@ internal class VoiceSessionCoordinator(
         if (state.value.isRecordingAudioClip) {
             val ctx = pttAudioContext.also { pttAudioContext = null }
             val recToken = activeAudioToken.also { activeAudioToken = null }
+            audioClipStopPending.incrementAndGet()
             state.update { it.copy(isRecordingAudioClip = false, isPttLatched = false) }
             scope.launch(Dispatchers.IO) {
-                val clip = audioRecorder.stop(recToken) ?: return@launch
+                val clip = try { audioRecorder.stop(recToken) } finally {
+                    audioClipStopPending.decrementAndGet()
+                    drivingV2.syncBargeInState()
+                } ?: return@launch
                 withContext(Dispatchers.Main) {
                     if (ctx == null || !isPttContextActive(ctx)) return@withContext
                     ctx.onSent?.invoke()
@@ -418,62 +428,70 @@ internal class VoiceSessionCoordinator(
     }
 
     fun cancelPushToTalk() {
+        listeningGen.incrementAndGet()
         cancelAutoRelisten()
         if (state.value.isRecordingAudioClip) {
             val recToken = activeAudioToken.also { activeAudioToken = null }
             audioRecorder.cancel(recToken)
             pttAudioContext = null
             state.update { it.copy(isRecordingAudioClip = false, isPttLatched = false) }
+            drivingV2.syncBargeInState()
             return
         }
         state.update { it.copy(isListening = false, isPttLatched = false, partialTranscript = "", voiceRmsDb = 0f) }
-        voice.cancelListening()
+        speechCancelPending.incrementAndGet()
+        voice.cancelListening {
+            speechCancelPending.decrementAndGet()
+            reconcileListeningStopped()
+        }
     }
 
     fun release() {
         cancelAutoRelisten()
+        drivingV2.release()
         drivingMode.release()
         activeAudioToken = null
         pttAudioContext = null
         audioRecorder.cancel()
     }
 
-    private fun muteCurrentTurn() {
-        speechSuppression = SpeechSuppression(turnGen = callbacks.currentTurnGen(), finalized = false)
-    }
+    private fun muteCurrentTurn() { speechSuppression = SpeechSuppression(turnGen = callbacks.currentTurnGen()) }
 
     private fun markSuppressedTurnFinalized() {
-        val curGen = callbacks.currentTurnGen()
         val existing = speechSuppression
-        if (existing != null && existing.turnGen == curGen && !existing.finalized) {
+        if (existing != null && existing.turnGen == callbacks.currentTurnGen() && !existing.finalized) {
             speechSuppression = existing.copy(finalized = true)
         }
     }
 
     private fun isTurnSpeechSuppressed(): Boolean = speechSuppression?.turnGen == callbacks.currentTurnGen()
-
     private fun isAppResumedInForeground(): Boolean = TurnActionBridge.isAppInForeground && !appPaused
 
+    private fun shouldDeferDrivingModeMic(s: RedstartUiState): Boolean = s.isDrivingMode &&
+        (!isAppResumedInForeground() || drivingV2.blockIfScreenOnly(s.items, s.sessionId) || drivingV2.announceUnannouncedInteractiveIfNeeded())
+
+    private fun reconcileListeningStopped(expectedListenGen: Long? = null) {
+        if (expectedListenGen != null && expectedListenGen != listeningGen.get()) return
+        if (!voice.state.value.isListening && state.value.isListening) {
+            state.update { it.copy(isListening = false, isPttLatched = false, partialTranscript = "", voiceRmsDb = 0f) }
+        }
+        drivingV2.syncBargeInState()
+    }
+
+    private fun clearSpeakingUiState() {
+        if (state.value.isSpeaking || state.value.speakingItemId != null) state.update { it.copy(isSpeaking = false, speakingItemId = null) }
+    }
+
     private fun hasRecordAudioPermission(): Boolean =
-        ContextCompat.checkSelfPermission(
-            application,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
+        ContextCompat.checkSelfPermission(application, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun startDrivingListening() = startPushToTalk(allowRawAudio = false, continuousUntilStopped = false, keepListeningOnSilence = true)
 
     private fun handleMissingRecordAudioPermission() {
-        if (state.value.isDrivingMode) {
-            drivingMode.exit()
-        }
-        state.update {
-            it.copy(
-                bannerMessage = "Microphone permission required",
-                isListening = false,
-                isPttLatched = false,
-            )
-        }
+        if (state.value.isDrivingMode) exitDrivingMode()
+        state.update { it.copy(bannerMessage = "Microphone permission required", isListening = false, isPttLatched = false) }
     }
 
     private fun isPttContextActive(ctx: PttSessionContext): Boolean =
-        state.value.isConnected &&
-            ctx.matches(state.value.sessionId, callbacks.currentEpoch(), callbacks.currentSelectGen())
+        state.value.isConnected && ctx.matches(state.value.sessionId, callbacks.currentEpoch(), callbacks.currentSelectGen())
 }

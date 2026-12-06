@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class VoiceUiState(
     val isListening: Boolean = false,
@@ -45,6 +47,7 @@ class VoiceController(
     private var segmentReadyForSpeech = false
     private var segmentStartedAtMs = 0L
     private var speechSessionGen = 0L
+    private val speechControlGen = AtomicLong(0L)
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -54,7 +57,9 @@ class VoiceController(
     private val pendingUtterances = ArrayDeque<String>()
     private val utteranceCounter = AtomicInteger(1)
     private val activeUtterances = TtsUtteranceTracker()
+    private val playbackStartedInBurst = AtomicBoolean(false)
     var onSpeechDrained: (() -> Unit)? = null
+    var onSpeechPlaybackStarted: (() -> Unit)? = null
 
     // Streaming markdown-to-speech state (synchronized on ttsLock)
     private val ttsLock = Any()
@@ -69,39 +74,29 @@ class VoiceController(
             selectedVoiceName = voiceName
             speechRate = rate.coerceIn(0.6f, 2.0f)
             speechPitch = pitch.coerceIn(0.6f, 1.5f)
-            if (ttsReady) {
-                applyTtsSettingsLocked()
-            }
+            if (ttsReady) applyTtsSettingsLocked()
         }
     }
 
     fun setVoice(voiceName: String?, preview: Boolean = true) {
         synchronized(ttsLock) {
             selectedVoiceName = voiceName
-            if (ttsReady) {
-                applyTtsSettingsLocked()
-            }
+            if (ttsReady) applyTtsSettingsLocked()
         }
-        if (preview) {
-            previewVoice()
-        }
+        if (preview) previewVoice()
     }
 
     fun setSpeechRate(rate: Float) {
         synchronized(ttsLock) {
             speechRate = rate.coerceIn(0.6f, 2.0f)
-            if (ttsReady) {
-                tts?.setSpeechRate(speechRate)
-            }
+            if (ttsReady) tts?.setSpeechRate(speechRate)
         }
     }
 
     fun setSpeechPitch(pitch: Float) {
         synchronized(ttsLock) {
             speechPitch = pitch.coerceIn(0.6f, 1.5f)
-            if (ttsReady) {
-                tts?.setPitch(speechPitch)
-            }
+            if (ttsReady) tts?.setPitch(speechPitch)
         }
     }
 
@@ -114,10 +109,9 @@ class VoiceController(
             activeUtterances.register(id)
             _state.update { it.copy(isSpeaking = true) }
             val rc = engine.speak(sample, TextToSpeech.QUEUE_FLUSH, null, id)
-            if (rc != TextToSpeech.SUCCESS) {
-                if (activeUtterances.complete(id) || activeUtterances.isEmpty()) {
-                    _state.update { it.copy(isSpeaking = false) }
-                }
+            if (rc != TextToSpeech.SUCCESS && (activeUtterances.complete(id) || activeUtterances.isEmpty())) {
+                playbackStartedInBurst.set(false)
+                _state.update { it.copy(isSpeaking = false) }
             }
         }
     }
@@ -147,11 +141,15 @@ class VoiceController(
                     override fun onStart(utteranceId: String?) {
                         if (activeUtterances.contains(utteranceId)) {
                             _state.update { it.copy(isSpeaking = true) }
+                            if (playbackStartedInBurst.compareAndSet(false, true)) {
+                                onSpeechPlaybackStarted?.invoke()
+                            }
                         }
                     }
 
                     private fun finishUtterance(utteranceId: String?, notifyDrained: Boolean = false) {
                         if (activeUtterances.complete(utteranceId)) {
+                            playbackStartedInBurst.set(false)
                             _state.update { it.copy(isSpeaking = false) }
                             val isPreview = utteranceId?.startsWith("redstart-tts-preview-") == true
                             if (notifyDrained && !isPreview) {
@@ -267,11 +265,13 @@ class VoiceController(
         continuousUntilStopped: Boolean = false,
         keepListeningOnSilence: Boolean = false,
         canRestart: () -> Boolean = { true },
+        onAborted: (() -> Unit)? = null,
     ) {
-        if (released) return
+        if (released) { onAborted?.invoke(); return }
+        val myControlGen = speechControlGen.incrementAndGet()
         stopSpeaking()
         runOnMain {
-            if (released) return@runOnMain
+            if (released || speechControlGen.get() != myControlGen) { onAborted?.invoke(); return@runOnMain }
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 _state.update { it.copy(isListening = false, rmsDb = 0f) }
                 onError("On-device speech recognition is not available on this device.")
@@ -308,13 +308,17 @@ class VoiceController(
         }
     }
 
-    fun cancelListening() {
+    fun cancelListening(onCancelled: (() -> Unit)? = null) {
+        val myControlGen = speechControlGen.incrementAndGet()
         runOnMain {
-            clearSpeechSession()
-            runCatching { speechRecognizer?.cancel() }
-            runCatching { speechRecognizer?.destroy() }
-            speechRecognizer = null
-            _state.update { it.copy(isListening = false, partialTranscript = "", rmsDb = 0f) }
+            if (speechControlGen.get() == myControlGen) {
+                clearSpeechSession()
+                runCatching { speechRecognizer?.cancel() }
+                runCatching { speechRecognizer?.destroy() }
+                speechRecognizer = null
+                _state.update { it.copy(isListening = false, partialTranscript = "", rmsDb = 0f) }
+            }
+            onCancelled?.invoke()
         }
     }
 
@@ -348,6 +352,7 @@ class VoiceController(
             speechChunker.reset()
             pendingUtterances.clear()
             activeUtterances.clear()
+            playbackStartedInBurst.set(false)
             tts
         }
         runCatching { engine?.stop() }
@@ -355,12 +360,14 @@ class VoiceController(
     }
 
     fun release() {
+        speechControlGen.incrementAndGet()
         val engine = synchronized(ttsLock) {
             released = true
             ttsReady = false
             speechChunker.reset()
             pendingUtterances.clear()
             activeUtterances.clear()
+            playbackStartedInBurst.set(false)
             val prev = tts
             tts = null
             prev
@@ -481,10 +488,9 @@ class VoiceController(
         activeUtterances.register(id)
         _state.update { it.copy(isSpeaking = true) }
         val rc = engine.speak(text, TextToSpeech.QUEUE_ADD, null, id)
-        if (rc != TextToSpeech.SUCCESS) {
-            if (activeUtterances.complete(id) || activeUtterances.isEmpty()) {
-                _state.update { it.copy(isSpeaking = false) }
-            }
+        if (rc != TextToSpeech.SUCCESS && (activeUtterances.complete(id) || activeUtterances.isEmpty())) {
+            playbackStartedInBurst.set(false)
+            _state.update { it.copy(isSpeaking = false) }
         }
     }
 }
