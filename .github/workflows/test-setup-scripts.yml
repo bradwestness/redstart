@@ -435,6 +435,8 @@ jobs:
           $ErrorActionPreference = $prevEap
           if ($badVerRc -eq 0) { throw "Expected -Version '../evil' to fail" }
           if ($badChanRc -eq 0) { throw "Expected --channel 'bogus' to fail" }
+          Write-Host "Input guard checks passed (badVerRc=$badVerRc, badChanRc=$badChanRc)"
+          exit 0
 
       - name: Run Windows setup smoke test
         shell: powershell
