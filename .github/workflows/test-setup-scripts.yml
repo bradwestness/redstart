@@ -4,21 +4,28 @@ on:
   workflow_dispatch:
     inputs:
       install_mode:
-        description: "Bootstrap path to exercise (local checkout, standalone remote install, or both)"
+        description: "Bootstrap path to exercise (prebuilt = default tagged release path, local, standalone source, both source modes, or all)"
         required: true
         type: choice
-        default: local
+        default: prebuilt
         options:
+          - prebuilt
           - local
           - standalone
           - both
+          - all
+      release_version:
+        description: "Optional tagged release version for prebuilt mode (e.g. v0.2.0; empty = auto-detect latest)"
+        required: false
+        type: string
+        default: ""
       test_fresh_rustup:
         description: "Hide preinstalled cargo to test user-level rustup auto-installation end-to-end"
         required: false
         type: boolean
         default: false
       repo_ref:
-        description: "Branch/ref for standalone installs (defaults to the dispatched branch)"
+        description: "Branch/ref for standalone source installs (defaults to the dispatched branch)"
         required: false
         type: string
         default: ""
@@ -39,10 +46,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Linux (Ubuntu)
-            os: ubuntu-latest
-          - label: macOS
+          - label: Linux x86_64 (Ubuntu)
+            os: ubuntu-24.04
+            expected_target: x86_64-unknown-linux-musl
+          - label: Linux aarch64 (Ubuntu ARM)
+            os: ubuntu-24.04-arm
+            expected_target: aarch64-unknown-linux-musl
+          - label: macOS aarch64
             os: macos-latest
+            expected_target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v4
 
@@ -51,9 +63,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         if: ${{ !inputs.test_fresh_rustup }}
+        with:
+          key: setup-scripts-${{ matrix.expected_target }}
 
-      - name: Lint and syntax-check scripts/setup-server.sh
+      - name: Lint, syntax-check, and validate arch/input guards on scripts/setup-server.sh
         shell: bash
+        env:
+          EXPECTED_TARGET: ${{ matrix.expected_target }}
         run: |
           set -euo pipefail
           bash -n scripts/setup-server.sh
@@ -62,13 +78,40 @@ jobs:
           fi
           ./scripts/setup-server.sh --help | grep -q "Usage:"
 
+          # Verify target architecture detection on this runner matches expected release triple.
+          OS_NAME="$(uname -s)"
+          ARCH_NAME="$(uname -m)"
+          case "${OS_NAME}:${ARCH_NAME}" in
+            Linux:x86_64|Linux:amd64)    DETECTED="x86_64-unknown-linux-musl" ;;
+            Linux:aarch64|Linux:arm64)   DETECTED="aarch64-unknown-linux-musl" ;;
+            Darwin:arm64|Darwin:aarch64) DETECTED="aarch64-apple-darwin" ;;
+            Darwin:x86_64)               DETECTED="x86_64-apple-darwin" ;;
+            *) echo "ERROR: Unsupported host ${OS_NAME}:${ARCH_NAME}" >&2; exit 1 ;;
+          esac
+          echo "Detected target: ${DETECTED} (expected: ${EXPECTED_TARGET})"
+          test "${DETECTED}" = "${EXPECTED_TARGET}"
+
+          # Verify input guards reject traversal tags and bogus channels immediately.
+          if ./scripts/setup-server.sh --version "../evil" --non-interactive >/dev/null 2>&1; then
+            echo "ERROR: Expected --version '../evil' to be rejected" >&2
+            exit 1
+          fi
+          if ./scripts/setup-server.sh --channel "bogus" --non-interactive >/dev/null 2>&1; then
+            echo "ERROR: Expected --channel 'bogus' to be rejected" >&2
+            exit 1
+          fi
+
       - name: Run Unix setup smoke test
         shell: bash
         env:
           INSTALL_MODE: ${{ inputs.install_mode }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
           TEST_FRESH_RUSTUP: ${{ inputs.test_fresh_rustup }}
+          EXPECTED_TARGET: ${{ matrix.expected_target }}
+          GITHUB_REPO: ${{ github.repository }}
           REPO_URL: https://github.com/${{ github.repository }}.git
           REPO_REF: ${{ inputs.repo_ref || github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -77,19 +120,23 @@ jobs:
           export XDG_CONFIG_HOME="${RUNNER_TEMP}/xdg-config"
           mkdir -p "${XDG_CONFIG_HOME}"
 
+          strip_cargo_from_path() {
+            local clean=""
+            local dir
+            IFS=':' read -ra parts <<< "${PATH}"
+            for dir in "${parts[@]}"; do
+              if [[ -n "${dir}" && ! -x "${dir}/cargo" ]]; then
+                clean="${clean:+${clean}:}${dir}"
+              fi
+            done
+            printf '%s' "${clean}"
+          }
+
           if [[ "${TEST_FRESH_RUSTUP}" == "true" ]]; then
             export CARGO_HOME="${RUNNER_TEMP}/fresh-cargo"
             export RUSTUP_HOME="${RUNNER_TEMP}/fresh-rustup"
             mkdir -p "${CARGO_HOME}" "${RUSTUP_HOME}"
-            # Strip preinstalled cargo directories from PATH to exercise rustup auto-install.
-            CLEAN_PATH=""
-            IFS=':' read -ra PATH_PARTS <<< "${PATH}"
-            for dir in "${PATH_PARTS[@]}"; do
-              if [[ -n "${dir}" && ! -x "${dir}/cargo" ]]; then
-                CLEAN_PATH="${CLEAN_PATH:+${CLEAN_PATH}:}${dir}"
-              fi
-            done
-            export PATH="${CLEAN_PATH}"
+            export PATH="$(strip_cargo_from_path)"
             if command -v cargo >/dev/null 2>&1; then
               echo "ERROR: cargo still present on PATH: $(command -v cargo)" >&2
               exit 1
@@ -101,8 +148,8 @@ jobs:
           verify_setup_artifacts() {
             local port="$1"
             local log_file="$2"
+            local bin_path="$3"
             local env_file="${XDG_CONFIG_HOME}/redstart/server.env"
-            local bin_path="${CARGO_HOME}/bin/redstart-server"
 
             test -x "${bin_path}"
             "${bin_path}" --version
@@ -195,7 +242,94 @@ jobs:
             test "${auth_code}" = "200"
           }
 
-          if [[ "${INSTALL_MODE}" == "local" || "${INSTALL_MODE}" == "both" ]]; then
+          if [[ "${INSTALL_MODE}" == "prebuilt" || "${INSTALL_MODE}" == "all" ]]; then
+            echo "::group::Default standalone prebuilt-release setup-server.sh test (${EXPECTED_TARGET})"
+            PREBUILT_SCRIPT="${RUNNER_TEMP}/setup-server-prebuilt.sh"
+            PREBUILT_RUN_DIR="${RUNNER_TEMP}/prebuilt-run"
+            PREBUILT_BIN_DIR="${RUNNER_TEMP}/prebuilt-bin"
+            PREBUILT_LOG="${RUNNER_TEMP}/setup-prebuilt.log"
+            cp scripts/setup-server.sh "${PREBUILT_SCRIPT}"
+            rm -rf "${PREBUILT_RUN_DIR}" "${PREBUILT_BIN_DIR}"
+            mkdir -p "${PREBUILT_RUN_DIR}" "${PREBUILT_BIN_DIR}"
+            rm -f "${XDG_CONFIG_HOME}/redstart/server.env"
+
+            # Check whether a tagged release with prebuilt server binaries for EXPECTED_TARGET exists on GitHub.
+            HAS_PREBUILT="$(python3 - "${GITHUB_REPO}" "${EXPECTED_TARGET}" "${RELEASE_VERSION}" <<'PY'
+          import json, os, sys, urllib.request
+          repo, target, ver = sys.argv[1], sys.argv[2], sys.argv[3].strip()
+          headers = {"Accept": "application/vnd.github+json", "User-Agent": "redstart-ci"}
+          tok = os.environ.get("GH_TOKEN", "")
+          if tok:
+              headers["Authorization"] = f"Bearer {tok}"
+          if ver:
+              tag = ver if ver.startswith("v") else f"v{ver}"
+              url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+          else:
+              url = f"https://api.github.com/repos/{repo}/releases?per_page=20"
+          try:
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  data = json.loads(r.read().decode())
+              rels = data if isinstance(data, list) else [data]
+              for rel in rels:
+                  if rel.get("draft"):
+                      continue
+                  t = rel.get("tag_name") or ""
+                  names = {a.get("name") for a in (rel.get("assets") or [])}
+                  if f"redstart-server-{t}-{target}.tar.gz" in names and "SHA256SUMS.txt" in names:
+                      print("1")
+                      sys.exit(0)
+          except Exception:
+              pass
+          print("0")
+          PY
+            )"
+            echo "Published prebuilt release available for ${EXPECTED_TARGET}: ${HAS_PREBUILT}"
+
+            PREBUILT_ARGS=(
+              --rebuild
+              --non-interactive
+              --no-tailscale
+              --install-dir "${PREBUILT_BIN_DIR}"
+              --port 19125
+              --cwd "${WORKSPACE_DIR}"
+            )
+            if [[ -n "${RELEASE_VERSION}" ]]; then
+              PREBUILT_ARGS+=(--version "${RELEASE_VERSION}")
+            fi
+
+            if [[ "${HAS_PREBUILT}" == "1" ]]; then
+              echo "Testing zero-Rust prebuilt binary download (cargo stripped from PATH)..."
+              NO_CARGO_PATH="$(strip_cargo_from_path)"
+              (
+                cd "${PREBUILT_RUN_DIR}"
+                env PATH="${NO_CARGO_PATH}" bash -s -- "${PREBUILT_ARGS[@]}" < "${PREBUILT_SCRIPT}"
+              ) | tee "${PREBUILT_LOG}"
+              EXPECTED_BIN="${PREBUILT_BIN_DIR}/redstart-server"
+            else
+              if [[ -n "${RELEASE_VERSION}" ]]; then
+                echo "ERROR: Requested release_version=${RELEASE_VERSION} has no prebuilt asset for ${EXPECTED_TARGET}." >&2
+                exit 1
+              fi
+              echo "No server-binary GitHub Release exists yet for ${EXPECTED_TARGET}; verifying clean fallback to source build..."
+              (
+                cd "${PREBUILT_RUN_DIR}"
+                bash -s -- "${PREBUILT_ARGS[@]}" < "${PREBUILT_SCRIPT}"
+              ) | tee "${PREBUILT_LOG}"
+              grep -q "Falling back to building from source" "${PREBUILT_LOG}"
+              EXPECTED_BIN="${CARGO_HOME}/bin/redstart-server"
+            fi
+
+            if [[ -n "$(ls -A "${PREBUILT_RUN_DIR}")" ]]; then
+              echo "ERROR: Prebuilt standalone install left files behind in ${PREBUILT_RUN_DIR}:" >&2
+              ls -la "${PREBUILT_RUN_DIR}" >&2
+              exit 1
+            fi
+            verify_setup_artifacts 19125 "${PREBUILT_LOG}" "${EXPECTED_BIN}"
+            echo "::endgroup::"
+          fi
+
+          if [[ "${INSTALL_MODE}" == "local" || "${INSTALL_MODE}" == "both" || "${INSTALL_MODE}" == "all" ]]; then
             echo "::group::Local checkout setup-server.sh test"
             LOCAL_LOG="${RUNNER_TEMP}/setup-local.log"
             ./scripts/setup-server.sh \
@@ -204,12 +338,12 @@ jobs:
               --no-tailscale \
               --port 19123 \
               --cwd "${WORKSPACE_DIR}" | tee "${LOCAL_LOG}"
-            verify_setup_artifacts 19123 "${LOCAL_LOG}"
+            verify_setup_artifacts 19123 "${LOCAL_LOG}" "${CARGO_HOME}/bin/redstart-server"
             echo "::endgroup::"
           fi
 
-          if [[ "${INSTALL_MODE}" == "standalone" || "${INSTALL_MODE}" == "both" ]]; then
-            echo "::group::Standalone piped setup-server.sh test"
+          if [[ "${INSTALL_MODE}" == "standalone" || "${INSTALL_MODE}" == "both" || "${INSTALL_MODE}" == "all" ]]; then
+            echo "::group::Standalone piped source setup-server.sh test"
             STANDALONE_SCRIPT="${RUNNER_TEMP}/setup-server-standalone.sh"
             STANDALONE_DIR="${RUNNER_TEMP}/standalone-run"
             STANDALONE_LOG="${RUNNER_TEMP}/setup-standalone.log"
@@ -233,14 +367,24 @@ jobs:
               ls -la "${STANDALONE_DIR}" >&2
               exit 1
             fi
-            verify_setup_artifacts 19124 "${STANDALONE_LOG}"
+            verify_setup_artifacts 19124 "${STANDALONE_LOG}" "${CARGO_HOME}/bin/redstart-server"
             echo "::endgroup::"
           fi
 
   windows-setup:
-    name: Setup Script (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 25
+    name: Setup Script (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x86_64
+            os: windows-latest
+            expected_target: x86_64-pc-windows-msvc
+          - label: Windows aarch64
+            os: windows-11-arm
+            expected_target: aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
 
@@ -249,9 +393,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         if: ${{ !inputs.test_fresh_rustup }}
+        with:
+          key: setup-scripts-${{ matrix.expected_target }}
 
-      - name: Syntax-check scripts/setup-server.ps1
+      - name: Syntax-check and validate arch/input guards on scripts/setup-server.ps1
         shell: powershell
+        env:
+          EXPECTED_TARGET: ${{ matrix.expected_target }}
         run: |
           $ErrorActionPreference = "Stop"
           $tokens = $null
@@ -271,27 +419,52 @@ jobs:
             exit 1
           }
 
+          $isArm64 = ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") -or ($env:PROCESSOR_ARCHITEW6432 -eq "ARM64")
+          $detected = if ($isArm64) { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+          Write-Host "Detected Windows target: $detected (expected: $env:EXPECTED_TARGET)"
+          if ($detected -ne $env:EXPECTED_TARGET) {
+            throw "Windows target mismatch: got $detected, expected $env:EXPECTED_TARGET"
+          }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup-server.ps1" -Version "../evil" -NonInteractive *> $null
+          $badVerRc = $LASTEXITCODE
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\setup-server.ps1" --channel "bogus" -NonInteractive *> $null
+          $badChanRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($badVerRc -eq 0) { throw "Expected -Version '../evil' to fail" }
+          if ($badChanRc -eq 0) { throw "Expected --channel 'bogus' to fail" }
+
       - name: Run Windows setup smoke test
         shell: powershell
         env:
           INSTALL_MODE: ${{ inputs.install_mode }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
           TEST_FRESH_RUSTUP: ${{ inputs.test_fresh_rustup }}
+          EXPECTED_TARGET: ${{ matrix.expected_target }}
+          GITHUB_REPO: ${{ github.repository }}
           REPO_URL: https://github.com/${{ github.repository }}.git
           REPO_REF: ${{ inputs.repo_ref || github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
           $workspaceDir = Join-Path $env:RUNNER_TEMP "redstart-workspace"
           New-Item -ItemType Directory -Path $workspaceDir -Force | Out-Null
+
+          function Get-PathWithoutCargo {
+            $filtered = ($env:PATH -split ';') | Where-Object {
+              $_ -and -not (Test-Path (Join-Path $_ "cargo.exe"))
+            }
+            return ($filtered -join ';')
+          }
 
           if ($env:TEST_FRESH_RUSTUP -eq "true") {
             $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP "fresh-cargo"
             $env:RUSTUP_HOME = Join-Path $env:RUNNER_TEMP "fresh-rustup"
             New-Item -ItemType Directory -Path $env:CARGO_HOME -Force | Out-Null
             New-Item -ItemType Directory -Path $env:RUSTUP_HOME -Force | Out-Null
-            $filtered = ($env:PATH -split ';') | Where-Object {
-              $_ -and -not (Test-Path (Join-Path $_ "cargo.exe"))
-            }
-            $env:PATH = ($filtered -join ';')
+            $env:PATH = Get-PathWithoutCargo
             if (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue) {
               Write-Error "cargo.exe still on PATH before fresh rustup test"
               exit 1
@@ -301,13 +474,12 @@ jobs:
           }
 
           function Verify-SetupArtifacts {
-            param([int]$Port, [string]$LogFile)
+            param([int]$Port, [string]$LogFile, [string]$BinPath)
             $envFile = Join-Path $env:APPDATA "redstart\server.env"
             $launcherPath = Join-Path $env:APPDATA "redstart\start-redstart-server.ps1"
-            $binPath = Join-Path $env:CARGO_HOME "bin\redstart-server.exe"
 
-            if (-not (Test-Path $binPath)) { throw "Missing installed binary: $binPath" }
-            & $binPath --version
+            if (-not (Test-Path $BinPath)) { throw "Missing installed binary: $BinPath" }
+            & $BinPath --version
             if ($LASTEXITCODE -ne 0) { throw "redstart-server.exe --version failed" }
             if (-not (Test-Path $envFile)) { throw "Missing server.env: $envFile" }
 
@@ -345,7 +517,7 @@ jobs:
               } catch {}
 
               if (-not $healthy) {
-                $proc = Start-Process -FilePath $binPath -ArgumentList @("--env-file", $envFile) -PassThru -WindowStyle Hidden
+                $proc = Start-Process -FilePath $BinPath -ArgumentList @("--env-file", $envFile) -PassThru -WindowStyle Hidden
                 for ($i = 0; $i -lt 30; $i++) {
                   Start-Sleep -Milliseconds 250
                   try {
@@ -382,7 +554,92 @@ jobs:
             }
           }
 
-          if ($env:INSTALL_MODE -eq "local" -or $env:INSTALL_MODE -eq "both") {
+          if ($env:INSTALL_MODE -eq "prebuilt" -or $env:INSTALL_MODE -eq "all") {
+            Write-Host "::group::Default standalone prebuilt-release setup-server.ps1 test ($env:EXPECTED_TARGET)"
+            $prebuiltScript = Join-Path $env:RUNNER_TEMP "setup-server-prebuilt.ps1"
+            $prebuiltRunDir = Join-Path $env:RUNNER_TEMP "prebuilt-run"
+            $prebuiltBinDir = Join-Path $env:RUNNER_TEMP "prebuilt-bin"
+            $prebuiltLog = Join-Path $env:RUNNER_TEMP "setup-prebuilt.log"
+            Copy-Item "scripts\setup-server.ps1" $prebuiltScript -Force
+            if (Test-Path $prebuiltRunDir) { Remove-Item -Recurse -Force $prebuiltRunDir }
+            if (Test-Path $prebuiltBinDir) { Remove-Item -Recurse -Force $prebuiltBinDir }
+            New-Item -ItemType Directory -Path $prebuiltRunDir -Force | Out-Null
+            New-Item -ItemType Directory -Path $prebuiltBinDir -Force | Out-Null
+            Remove-Item (Join-Path $env:APPDATA "redstart\server.env") -Force -ErrorAction SilentlyContinue
+
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "redstart-ci" }
+            if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+            $hasPrebuilt = $false
+            try {
+              $apiUrl = if ($env:RELEASE_VERSION) {
+                $t = if ($env:RELEASE_VERSION.StartsWith("v")) { $env:RELEASE_VERSION } else { "v$env:RELEASE_VERSION" }
+                "https://api.github.com/repos/$env:GITHUB_REPO/releases/tags/$t"
+              } else {
+                "https://api.github.com/repos/$env:GITHUB_REPO/releases?per_page=20"
+              }
+              $rels = @(Invoke-RestMethod -Uri $apiUrl -Headers $headers -UseBasicParsing)
+              foreach ($rel in $rels) {
+                if (-not $rel -or $rel.draft) { continue }
+                $names = @($rel.assets | ForEach-Object { $_.name })
+                if (($names -contains "redstart-server-$($rel.tag_name)-$env:EXPECTED_TARGET.zip") -and ($names -contains "SHA256SUMS.txt")) {
+                  $hasPrebuilt = $true
+                  break
+                }
+              }
+            } catch {}
+            Write-Host "Published prebuilt release available for ${env:EXPECTED_TARGET}: $hasPrebuilt"
+
+            if (-not $hasPrebuilt -and $env:RELEASE_VERSION) {
+              throw "Requested release_version=$env:RELEASE_VERSION has no prebuilt asset for $env:EXPECTED_TARGET."
+            }
+
+            $escapedScript = $prebuiltScript.Replace("'", "''")
+            $escapedInstallDir = $prebuiltBinDir.Replace("'", "''")
+            $escapedWs = $workspaceDir.Replace("'", "''")
+            $verPart = if ($env:RELEASE_VERSION) { " -Version '$($env:RELEASE_VERSION.Replace("'", "''"))'" } else { "" }
+            $cmd = "& ([scriptblock]::Create((Get-Content -Raw '$escapedScript'))) -Rebuild -NonInteractive -InstallDir '$escapedInstallDir'$verPart --no-tailscale --port 19125 --cwd '$escapedWs'"
+
+            $origPath = $env:PATH
+            Push-Location $prebuiltRunDir
+            try {
+              if ($hasPrebuilt) {
+                Write-Host "Testing zero-Rust prebuilt binary download (cargo.exe stripped from PATH)..."
+                $env:PATH = Get-PathWithoutCargo
+              } else {
+                Write-Host "No server-binary GitHub Release exists yet for $env:EXPECTED_TARGET; verifying clean fallback to source build..."
+              }
+              $prevEap = $ErrorActionPreference
+              $ErrorActionPreference = "Continue"
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 |
+                ForEach-Object { "$_" } |
+                Tee-Object -FilePath $prebuiltLog
+              $rc = $LASTEXITCODE
+              $ErrorActionPreference = $prevEap
+              if ($rc -ne 0) { exit $rc }
+            } finally {
+              $env:PATH = $origPath
+              Pop-Location
+            }
+
+            $leftover = Get-ChildItem -Force $prebuiltRunDir
+            if ($leftover.Count -gt 0) {
+              throw "Prebuilt standalone install left files behind in ${prebuiltRunDir}: $($leftover.Name -join ', ')"
+            }
+            if ($hasPrebuilt) {
+              $expectedBin = Join-Path $prebuiltBinDir "redstart-server.exe"
+            } else {
+              $logText = Get-Content -Raw $prebuiltLog
+              if (-not $logText.Contains("Falling back to building from source")) {
+                throw "Expected graceful source fallback notice when no prebuilt release exists yet."
+              }
+              $expectedBin = Join-Path $env:CARGO_HOME "bin\redstart-server.exe"
+            }
+            Verify-SetupArtifacts -Port 19125 -LogFile $prebuiltLog -BinPath $expectedBin
+            Write-Host "::endgroup::"
+          }
+
+          if ($env:INSTALL_MODE -eq "local" -or $env:INSTALL_MODE -eq "both" -or $env:INSTALL_MODE -eq "all") {
             Write-Host "::group::Local checkout setup-server.ps1 test"
             $localLog = Join-Path $env:RUNNER_TEMP "setup-local.log"
             $prevEap = $ErrorActionPreference
@@ -394,11 +651,11 @@ jobs:
             $rc = $LASTEXITCODE
             $ErrorActionPreference = $prevEap
             if ($rc -ne 0) { exit $rc }
-            Verify-SetupArtifacts -Port 19123 -LogFile $localLog
+            Verify-SetupArtifacts -Port 19123 -LogFile $localLog -BinPath (Join-Path $env:CARGO_HOME "bin\redstart-server.exe")
             Write-Host "::endgroup::"
           }
 
-          if ($env:INSTALL_MODE -eq "standalone" -or $env:INSTALL_MODE -eq "both") {
+          if ($env:INSTALL_MODE -eq "standalone" -or $env:INSTALL_MODE -eq "both" -or $env:INSTALL_MODE -eq "all") {
             Write-Host "::group::Standalone scriptblock (irm | iex equivalent) setup-server.ps1 test"
             $standaloneScript = Join-Path $env:RUNNER_TEMP "setup-server-standalone.ps1"
             $standaloneDir = Join-Path $env:RUNNER_TEMP "standalone-run"
@@ -410,8 +667,6 @@ jobs:
 
             Push-Location $standaloneDir
             try {
-              # Invoke via ScriptBlock in a child PowerShell 5.1 process so $PSScriptRoot is empty
-              # (matching `irm ... | iex`) and `exit $LASTEXITCODE` does not terminate this runner step.
               $escapedScript = $standaloneScript.Replace("'", "''")
               $escapedUrl = $env:REPO_URL.Replace("'", "''")
               $escapedRef = $env:REPO_REF.Replace("'", "''")
@@ -432,6 +687,6 @@ jobs:
             if ($leftover.Count -gt 0) {
               throw "Standalone install left files behind in ${standaloneDir}: $($leftover.Name -join ', ')"
             }
-            Verify-SetupArtifacts -Port 19124 -LogFile $standaloneLog
+            Verify-SetupArtifacts -Port 19124 -LogFile $standaloneLog -BinPath (Join-Path $env:CARGO_HOME "bin\redstart-server.exe")
             Write-Host "::endgroup::"
           }
