@@ -11,11 +11,19 @@ const markPairSeen = () => {
   try { localStorage.setItem('rs_pair_onboarded', '1'); } catch {}
 };
 $('rs-continue-btn').onclick = () => {
+  if (typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer()) {
+    window.location.reload();
+    return;
+  }
   $('rs-continue-banner').hidden = true;
   boot();
 };
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState !== 'visible') return;
+  if (typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer()) {
+    $('rs-continue-banner').hidden = true;
+    return;
+  }
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
     $('rs-continue-msg').textContent = 'Redstart was paused while in the background.';
     $('rs-continue-banner').hidden = false;

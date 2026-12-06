@@ -243,7 +243,7 @@ function finalizePttText(spoken) {
 }
 
 function startPtt() {
-  if (pttState.active) return;
+  if (pttState.active || (typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer())) return;
   ttsStop();
   const seq = ++pttState.sessionSeq;
   const startSid = state.sessionId;

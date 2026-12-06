@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tracing::{debug, info};
 
+use crate::agent_frame_security::{frame_has_json_escapes, has_jsonrpc_method, rpc_ids_equal};
 pub(crate) use crate::agent_rpc_waiter::read_bounded_line_lossy;
 
 const REPLAY_RING_CAPACITY: usize = 512;
@@ -29,7 +30,7 @@ pub(crate) struct EventRingBuffer {
 
 impl EventRingBuffer {
     pub(crate) fn record_if_session_update(&self, line: &str) -> Option<u64> {
-        if !line.contains("\"session/update\"") {
+        if !frame_has_json_escapes(line) && !line.contains("\"session/update\"") {
             return None;
         }
         let Ok(val) = serde_json::from_str::<Value>(line) else {
@@ -209,7 +210,7 @@ impl InitCache {
         let removed = {
             let mut guard = self.lock();
             let before = guard.pending_ids.len();
-            guard.pending_ids.retain(|p| p != id);
+            guard.pending_ids.retain(|p| !rpc_ids_equal(p, id));
             guard.pending_ids.len() != before
         };
         if removed {
@@ -227,7 +228,7 @@ impl InitCache {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
         };
-        if value.get("method").is_some() {
+        if has_jsonrpc_method(&value) {
             return;
         }
         let Some(id) = value.get("id") else {
@@ -239,7 +240,7 @@ impl InitCache {
             if guard.cached_result.is_some() {
                 return;
             }
-            let Some(pos) = guard.pending_ids.iter().position(|pending| pending == id) else {
+            let Some(pos) = guard.pending_ids.iter().position(|p| rpc_ids_equal(p, id)) else {
                 return;
             };
             if let Some(result) = value.get("result") {
@@ -366,7 +367,7 @@ impl LiveEmptySessionCache {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
         };
-        if value.get("method").is_some() {
+        if has_jsonrpc_method(&value) {
             return;
         }
         let Some(id) = value.get("id") else {

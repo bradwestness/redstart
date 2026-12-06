@@ -34,6 +34,13 @@ impl Phase3State {
         let synthetic = json!({ "result": init_result });
         self.auth_caps = parse_raw_auth_capabilities(&synthetic);
         if !self.auth_caps.supports_logout && self.auth_caps.methods.is_empty() {
+            if let Some(rs_obj) = init_result
+                .get_mut("_meta")
+                .and_then(|m| m.get_mut("redstart"))
+                .and_then(Value::as_object_mut)
+            {
+                rs_obj.remove("auth");
+            }
             return;
         }
         let methods_json: Vec<Value> = self

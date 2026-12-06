@@ -35,6 +35,7 @@ import uniffi.redstart_core.RedstartEventListener
 import uniffi.redstart_core.RedstartException
 import uniffi.redstart_core.SessionInfo
 import uniffi.redstart_core.SlashCommandInfo
+import uniffi.redstart_core.evaluateInitializeCompatibility
 import uniffi.redstart_core.parsePairingUri
 
 class RedstartViewModel(application: Application) : AndroidViewModel(application) {
@@ -158,7 +159,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 if (active && !prevVpnActive) {
                     val cur = _state.value
-                    if (cur.url.isNotBlank() && !cur.isConnected && connectJob?.isActive != true) {
+                    if (SessionLifecycleReducers.shouldAutoReconnect(cur, connectInFlight = false, connectJobActive = connectJob?.isActive == true)) {
                         reconnectCoordinator.cancel(resetAttempts = true)
                         connect(
                             url = cur.url,
@@ -687,7 +688,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             RedstartNotifications.clearSessionNotification(getApplication(), activeSid)
             _state.update { SessionHistoryReconciler.clearSessionAttention(it, activeSid) }
         }
-        if (s.url.isNotBlank() && !s.isConnected && !pendingConnectActions.isConnectInFlight() && connectJob?.isActive != true) {
+        if (SessionLifecycleReducers.shouldAutoReconnect(s, pendingConnectActions.isConnectInFlight(), connectJob?.isActive == true)) {
             reconnectCoordinator.cancel(resetAttempts = true)
             connect(
                 url = s.url,
@@ -821,10 +822,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun scheduleAutoReconnect() {
         reconnectCoordinator.schedule(
             scope = viewModelScope,
-            canSchedule = { _state.value.url.isNotBlank() },
+            canSchedule = { _state.value.url.isNotBlank() && _state.value.serverHandshake?.isHardIncompatible() != true },
             canFire = {
                 val cur = _state.value
-                !cur.isConnected && cur.url.isNotBlank() && connectJob?.isActive != true
+                !cur.isConnected && cur.url.isNotBlank() && cur.serverHandshake?.isHardIncompatible() != true && connectJob?.isActive != true
             },
             onTrigger = {
                 val cur = _state.value
@@ -972,13 +973,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(showConnectionEditor = next) }
     }
 
-    fun dismissBanner() {
-        _state.update { it.copy(bannerMessage = null, bannerSessionId = null) }
-    }
-
-    fun dismissErrorDialog() {
-        _state.update { it.copy(errorDialogMessage = null) }
-    }
+    fun dismissBanner() = _state.update { it.copy(bannerMessage = null, bannerSessionId = null) }
+    fun dismissCompatibilityBanner() = _state.update(SessionLifecycleReducers::dismissCompatibilityBanner)
+    fun dismissErrorDialog() = _state.update { it.copy(errorDialogMessage = null) }
 
     fun applyPairingPayload(raw: String) {
         val parsed = parsePairingUri(raw)
@@ -1073,17 +1070,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     if (epoch != connectionEpoch.get() || clientHolder.isCleared) return@launch
 
                     val listener = object : RedstartEventListener {
-                        override fun onEvent(event: RedstartEvent) {
-                            handleEvent(epoch, event)
-                        }
+                        override fun onEvent(event: RedstartEvent) = handleEvent(epoch, event)
                     }
-                    val nextClient = runCatching {
-                        RedstartClient(
-                            url = trimmedUrl,
-                            token = reqToken,
-                            listener = listener,
-                        )
-                    }.getOrElse { err ->
+                    val nextClient = runCatching { RedstartClient(trimmedUrl, reqToken, listener) }.getOrElse { err ->
                         handleConnectFailure(err, epoch, null, trimmedUrl, isAutoReconnect)
                         return@launch
                     }
@@ -1094,8 +1083,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     runCatching {
                         nextClient.connect()
                         if (epoch != connectionEpoch.get()) throw CancellationException()
-                        nextClient.initialize()
+                        val initJson = nextClient.initialize()
                         if (epoch != connectionEpoch.get()) throw CancellationException()
+                        if (resolveInitializeHandshake(epoch, initJson)?.isHardIncompatible() == true) {
+                            abortConnectForHardIncompatibility(epoch, nextClient, trimmedUrl, isAutoReconnect)
+                            return@launch
+                        }
                         val remoteState = if (!isAutoReconnect) {
                             runCatching { WorkspaceClient.fetchClientState(trimmedUrl, reqToken) }.getOrNull()
                         } else {
@@ -1234,7 +1227,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                                 pendingPromptAfterConnect = null
                                 withContext(Dispatchers.Main) {
                                     if (epoch == connectionEpoch.get()) {
-                                        sendPrompt(queued.text, queued.audioClip)
+                                        if (_state.value.serverHandshake?.isHardIncompatible() == true) {
+                                            _state.update { it.copy(composerDraft = it.composerDraft.ifBlank { queued.text }) }
+                                        } else {
+                                            sendPrompt(queued.text, queued.audioClip)
+                                        }
                                     }
                                 }
                             }
@@ -1285,20 +1282,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 cur
             } else {
                 committed = true
-                val cleaned = SessionHistoryReconciler.clearSessionAttention(cur, activeSession)
-                val applyDraft = restoredDraft != null &&
-                    cleaned.composerDraft.isEmpty() && cleaned.pendingImages.isEmpty() && cleaned.pendingResources.isEmpty()
-                cleaned.copy(
-                    sessions = updatedSessions,
-                    sessionId = activeSession,
-                    isConnected = true,
-                    isLoadingSession = false,
-                    needsTailscaleReminder = false,
-                    errorDialogMessage = null,
-                    composerDraft = if (applyDraft) restoredDraft.text else cleaned.composerDraft,
-                    pendingImages = if (applyDraft) restoredDraft.images else cleaned.pendingImages,
-                    pendingResources = if (applyDraft) restoredDraft.resources else cleaned.pendingResources,
-                )
+                SessionLifecycleReducers.applyConnectSuccess(cur, activeSession, updatedSessions, restoredDraft)
             }
         }
         if (committed) { voiceCoordinator.resumeDrivingModeListeningIfEligible(); return true }
@@ -1322,6 +1306,26 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             if (replaySid != null) discardReplayBuffer(replaySid)
             throw SessionSwitchSupersededException()
         }
+    }
+
+    private fun resolveInitializeHandshake(epoch: Long, initJson: String): uniffi.redstart_core.ServerHandshakeEventInfo? {
+        val parsed = runCatching { evaluateInitializeCompatibility(initJson) }.getOrNull() ?: return _state.value.serverHandshake
+        if (parsed != _state.value.serverHandshake) handleServerHandshakeEvent(epoch, parsed)
+        return parsed
+    }
+
+    private suspend fun abortConnectForHardIncompatibility(epoch: Long, nextClient: RedstartClient, trimmedUrl: String, isAutoReconnect: Boolean = false) {
+        val nextEpoch = epoch + 1
+        val claimed = connectionEpoch.compareAndSet(epoch, nextEpoch)
+        pendingConnectActions.finishConnectWithoutDrain(epoch)
+        clientHolder.clearIfSame(nextClient)
+        if (claimed) {
+            reconnectCoordinator.cancel(resetAttempts = true)
+            val queued = pendingPromptAfterConnect?.takeIf { it.targetUrl == trimmedUrl }?.also { pendingPromptAfterConnect = null }
+            voiceCoordinator.exitDrivingMode(); voiceCoordinator.stopActiveVoice(); stopTurnService()
+            _state.update { if (connectionEpoch.get() == nextEpoch) SessionLifecycleReducers.applyHardIncompatibleConnect(it, queued?.text, isAutoReconnect) else it }
+        }
+        disconnectNonCancellable(nextClient)
     }
 
     private suspend fun teardownDisconnectedConnectClient(epoch: Long, nextClient: RedstartClient) {
@@ -1959,6 +1963,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun sendQueuedPromptNow(id: String) {
         val s = _state.value
+        if (s.serverHandshake?.isHardIncompatible() == true) return
         val sid = s.sessionId ?: return
         val (item, remaining) = promptQueueStore.takeById(sid, id)
         _state.update { cur -> if (cur.sessionId == sid) cur.copy(queuedPrompts = remaining) else cur }
@@ -2049,19 +2054,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         return true
     }
 
-    fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null) {
+    fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null) =
         dispatchPromptInternal(text, audioClip, interruptOverride = false, overrideImages = null, overrideResources = null)
-    }
 
     private fun isStaleTurn(myTurnGen: Long, myEpoch: Long): Boolean =
         myTurnGen != turnGeneration.get() || myEpoch != connectionEpoch.get()
-
-    private fun hasPromptContent(
-        trimmed: String,
-        images: List<PendingImageAttachment>,
-        resources: List<PromptResourceAttachment>,
-        audioClip: RecordedAudioClip?,
-    ): Boolean = trimmed.isNotEmpty() || images.isNotEmpty() || resources.isNotEmpty() || audioClip != null
 
     private fun dispatchPromptInternal(
         text: String,
@@ -2075,7 +2072,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val trimmed = text.trim()
         val imagesToSend = overrideImages ?: currentState.pendingImages
         val resourcesToSend = overrideResources ?: currentState.pendingResources
-        if (!hasPromptContent(trimmed, imagesToSend, resourcesToSend, audioClip)) return
+        if (!SessionLifecycleReducers.canDispatchPrompt(currentState, trimmed, imagesToSend, resourcesToSend, audioClip)) return
         ElicitationReplyHelper.resolveComposerReply(currentState.items, trimmed, imagesToSend, resourcesToSend, audioClip)?.let { reply ->
             handleComposerElicitationReply(currentState.sessionId, reply); return
         }
@@ -2478,6 +2475,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         return eventSessionId.isBlank() || current == eventSessionId
     }
 
+    private fun handleServerHandshakeEvent(epoch: Long, handshake: uniffi.redstart_core.ServerHandshakeEventInfo) {
+        var hardIncompatible = false
+        _state.update {
+            if (!clientHolder.isEpochCurrent(epoch, connectionEpoch::get)) it
+            else { hardIncompatible = handshake.isHardIncompatible(); SessionLifecycleReducers.applyServerHandshake(it, handshake) }
+        }
+        if (hardIncompatible) { reconnectCoordinator.cancel(resetAttempts = true); voiceCoordinator.exitDrivingMode(); voiceCoordinator.stopActiveVoice() }
+    }
+
     private fun handleEvent(epoch: Long, event: RedstartEvent) {
         if (epoch != connectionEpoch.get()) return
         when (event) {
@@ -2497,18 +2503,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     if (epoch != connectionEpoch.get()) {
                         it
                     } else {
-                        val effectiveConnected = connected && !pendingConnectActions.isConnectInFlight()
-                        it.copy(
-                            connectionState = if (suppressErrorDialog && !connected) "Reconnecting…" else label,
-                            isConnected = effectiveConnected,
-                            isGenerating = if (!connected) false else it.isGenerating,
-                            activityLabel = if (!connected) null else it.activityLabel,
-                            errorDialogMessage = when {
-                                connected -> null
-                                suppressErrorDialog -> null
-                                errMsg != null -> errMsg
-                                else -> it.errorDialogMessage
-                            },
+                        SessionLifecycleReducers.applyConnectionChanged(
+                            current = it,
+                            label = label,
+                            connected = connected,
+                            errMsg = errMsg,
+                            connectInFlight = pendingConnectActions.isConnectInFlight(),
+                            suppressErrorDialog = suppressErrorDialog,
                         )
                     }
                 }
@@ -2532,8 +2533,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
-            is RedstartEvent.AgentCapabilitiesUpdated -> {
-                _state.update { it.copy(agentCapabilities = event.capabilities) }
+            is RedstartEvent.ServerHandshakeUpdated -> handleServerHandshakeEvent(epoch, event.handshake)
+            is RedstartEvent.AgentCapabilitiesUpdated -> _state.update {
+                if (!clientHolder.isEpochLive(epoch, connectionEpoch::get)) it else it.copy(agentCapabilities = event.capabilities)
             }
             is RedstartEvent.UserTextDelta -> {
                 if (bgIndexer.captureChunk(event.sessionId, "You", event.text)) return

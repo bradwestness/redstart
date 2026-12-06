@@ -208,7 +208,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val isVolKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-        if (isVolKey && vm.state.value.volumeKeyPttEnabled) {
+        val st = vm.state.value
+        if (isVolKey && st.volumeKeyPttEnabled && st.serverHandshake?.isHardIncompatible() != true) {
             if (event?.repeatCount == 0 && !volumeKeyPttActive) {
                 val hasMic = ContextCompat.checkSelfPermission(
                     this,
@@ -282,14 +283,16 @@ fun RedstartApp(
         }
     }
     val requestEnterDrivingMode: () -> Unit = {
-        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (hasMic) {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            vm.enterDrivingMode()
-        } else {
-            pendingEnterDrivingMode = true
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        if (state.serverHandshake?.isHardIncompatible() != true) {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                vm.enterDrivingMode()
+            } else {
+                pendingEnterDrivingMode = true
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -440,8 +443,8 @@ fun RedstartApp(
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
-    LaunchedEffect(state.pendingQuickVoice, state.isConnected, state.sessionId) {
-        if (state.pendingQuickVoice && state.isConnected && state.sessionId != null) {
+    LaunchedEffect(state.pendingQuickVoice, state.isConnected, state.sessionId, state.serverHandshake) {
+        if (state.pendingQuickVoice && state.isConnected && state.sessionId != null && state.serverHandshake?.isHardIncompatible() != true) {
             vm.consumeQuickVoice()
             val hasMic = ContextCompat.checkSelfPermission(
                 context,
@@ -1136,7 +1139,26 @@ fun RedstartApp(
                     }
                 }
 
-                if (!state.isConnected && state.url.isNotBlank() && !state.showConnectionEditor && !showTailscaleCard) {
+                if (!state.isDrivingMode) {
+                    ServerCompatibilityNotice(
+                        handshake = state.serverHandshake,
+                        dismissedKey = state.dismissedCompatibilityKey,
+                        onDismissSoftBanner = vm::dismissCompatibilityBanner,
+                        onRetryConnect = {
+                            vm.connect(
+                                url = state.url,
+                                cwd = state.cwd,
+                                token = state.token,
+                                hostName = state.hostName,
+                                preferredSessionId = state.sessionId,
+                            )
+                        },
+                        onOpenHostSettings = vm::toggleConnectionEditor,
+                        suppressDialogs = state.isDrivingMode,
+                    )
+                }
+
+                if (!state.isConnected && state.url.isNotBlank() && !state.showConnectionEditor && !showTailscaleCard && state.serverHandshake?.isHardIncompatible() != true) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = MaterialTheme.shapes.small,
@@ -1326,7 +1348,8 @@ fun RedstartApp(
                     }
                 }
 
-                val canSend = (state.sessionId != null && state.isConnected) || state.url.isNotBlank()
+                val hardIncompatible = state.serverHandshake?.isHardIncompatible() == true
+                val canSend = !hardIncompatible && ((state.sessionId != null && state.isConnected) || state.url.isNotBlank())
                 val pttScale by animateFloatAsState(
                     targetValue = if (state.isListening) 1.14f else 1f,
                     label = "pttScale",
@@ -1821,7 +1844,7 @@ fun RedstartApp(
 
                 PromptQueueBar(
                     queued = state.queuedPrompts,
-                    onSendNow = vm::sendQueuedPromptNow,
+                    onSendNow = { id -> if (!hardIncompatible) vm.sendQueuedPromptNow(id) },
                     onEdit = vm::editQueuedPrompt,
                     onRemove = vm::removeQueuedPrompt,
                 )
@@ -1945,35 +1968,37 @@ fun RedstartApp(
                         val focusManager = LocalFocusManager.current
                         val keyboardController = LocalSoftwareKeyboardController.current
                         val sendCurrentDraft = {
-                            val localAction = if (!hasAttachments) parseLocalSlashCommand(promptInput) else null
-                            if (localAction != null) {
-                                vm.updateComposerDraft("")
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                                dispatchLocalSlashAction(
-                                    action = localAction,
-                                    state = state,
-                                    vm = vm,
-                                    callbacks = LocalSlashCallbacks(
-                                        onOpenUsage = { showUsageSheet = true },
-                                        onOpenWorkspaceTab = { tab ->
-                                            workspaceInitialTab = tab
-                                            vm.refreshWorkspace()
-                                            showWorkspaceSheet = true
-                                        },
-                                        onOpenConfigOption = { opt -> activeConfigSheet = opt },
-                                        onOpenSchedules = {
-                                            vm.refreshSchedules()
-                                            showSchedulesSheet = true
-                                        },
-                                        onExport = { shareSessionTranscript(context, state) },
-                                    ),
-                                )
-                            } else if (canSend && (promptInput.isNotBlank() || hasAttachments)) {
-                                vm.sendPrompt(promptInput)
-                                vm.updateComposerDraft("")
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
+                            if (!hardIncompatible) {
+                                val localAction = if (!hasAttachments) parseLocalSlashCommand(promptInput) else null
+                                if (localAction != null) {
+                                    vm.updateComposerDraft("")
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    dispatchLocalSlashAction(
+                                        action = localAction,
+                                        state = state,
+                                        vm = vm,
+                                        callbacks = LocalSlashCallbacks(
+                                            onOpenUsage = { showUsageSheet = true },
+                                            onOpenWorkspaceTab = { tab ->
+                                                workspaceInitialTab = tab
+                                                vm.refreshWorkspace()
+                                                showWorkspaceSheet = true
+                                            },
+                                            onOpenConfigOption = { opt -> activeConfigSheet = opt },
+                                            onOpenSchedules = {
+                                                vm.refreshSchedules()
+                                                showSchedulesSheet = true
+                                            },
+                                            onExport = { shareSessionTranscript(context, state) },
+                                        ),
+                                    )
+                                } else if (canSend && (promptInput.isNotBlank() || hasAttachments)) {
+                                    vm.sendPrompt(promptInput)
+                                    vm.updateComposerDraft("")
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                }
                             }
                         }
 

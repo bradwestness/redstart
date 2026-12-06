@@ -2,6 +2,10 @@ use serde_json::{Map, Value, json};
 use tracing::debug;
 
 use crate::agent_dialect_config::normalize_config_options_in_container;
+use crate::agent_frame_security::{
+    MethodSanitizeResult, canonicalize_jsonrpc_id, frame_has_json_escapes,
+    is_reserved_host_session_update, sanitize_outbound_method, strip_untrusted_redstart_meta_map,
+};
 
 pub const CANONICAL_ACP_V1: u32 = 1;
 pub const SUPPORTED_CANONICAL_VERSIONS: &[u32] = &[CANONICAL_ACP_V1];
@@ -82,19 +86,10 @@ pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: 
                 json!(SUPPORTED_CANONICAL_VERSIONS),
             );
             rs_obj.insert("normalized".to_owned(), Value::Bool(true));
-            rs_obj.insert(
-                "extensions".to_owned(),
-                json!([
-                    "fast_model",
-                    "prompt_queue",
-                    "steer",
-                    "elicitation",
-                    "session_compact",
-                    "system_prompt",
-                    "inline_commands",
-                    "subagents",
-                    "auth_lifecycle",
-                ]),
+            redstart_protocol::stamp_server_handshake_meta(
+                rs_obj,
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
             );
         }
     }
@@ -164,7 +159,7 @@ pub(crate) fn resolve_abs_cwd(raw_cwd: &str) -> Option<String> {
 /// Also auto-declines `elicitation/create` (`mode: "url"`) requests carrying an unsafe URL.
 #[must_use]
 pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String> {
-    if !line.contains("\"method\"") || !line.contains("\"id\"") {
+    if !frame_has_json_escapes(line) && (!line.contains("\"method\"") || !line.contains("\"id\"")) {
         return None;
     }
     let value = serde_json::from_str::<Value>(line).ok()?;
@@ -202,60 +197,68 @@ pub(crate) fn try_handle_unsupported_agent_request(line: &str) -> Option<String>
 }
 
 /// Normalizes outbound ACP stdout frames into canonical ACP v1 before replay buffering,
-/// SQLite indexing, and WebSocket fan-out.
+/// SQLite indexing, and WebSocket fan-out. Fails closed by dropping any frame that is not
+/// a strict JSON object accepted by `serde_json` (closing JS `JSON.parse` differentials).
 #[must_use]
 pub(crate) fn normalize_outbound_frame(line: String) -> OutboundAction {
-    let maybe_needs_work = line.len() > OVERSIZED_COMMANDS_UPDATE_BYTES
-        || line.contains("\"session/update\"")
-        || line.contains("\"configOptions\"")
-        || line.contains("\"availableModes\"")
-        || line.contains("\"availableModels\"")
-        || line.contains("\"elicitation/create\"")
-        || line.contains("\"session/create_elicitation\"")
-        || line.contains("\"error\"");
-    if !maybe_needs_work {
-        return OutboundAction::Forward(line);
-    }
     let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
-        return OutboundAction::Forward(line);
+        debug!("Dropping outbound ACP frame that failed strict JSON parsing");
+        return OutboundAction::Drop;
+    };
+    if !value.is_object() {
+        debug!("Dropping non-object outbound ACP JSON frame");
+        return OutboundAction::Drop;
+    }
+
+    let mut modified = match sanitize_outbound_method(&mut value) {
+        MethodSanitizeResult::Drop => return OutboundAction::Drop,
+        MethodSanitizeResult::Modified => true,
+        MethodSanitizeResult::Unchanged => frame_has_json_escapes(&line),
     };
 
     if value.get("method").and_then(Value::as_str) == Some("session/update") {
-        return normalize_session_update_frame(line, &mut value);
+        return normalize_session_update_frame(line, &mut value, modified);
     }
-    if crate::agent_elicitation::normalize_elicitation_frame(&mut value)
-        && let Ok(rewritten) = serde_json::to_string(&value)
-    {
-        return OutboundAction::Forward(rewritten);
+    modified |= canonicalize_jsonrpc_id(&mut value);
+    if let Some(params_obj) = value.get_mut("params").and_then(Value::as_object_mut) {
+        modified |= strip_untrusted_redstart_meta_map(params_obj);
     }
+    modified |= crate::agent_elicitation::normalize_elicitation_frame(&mut value);
 
-    let mut modified = false;
     if let Some(err_obj) = value.get_mut("error").and_then(Value::as_object_mut) {
         modified |= normalize_rpc_error(err_obj);
     }
     if let Some(res_obj) = value.get_mut("result").and_then(Value::as_object_mut) {
+        modified |= strip_untrusted_redstart_meta_map(res_obj);
         modified |= normalize_config_options_in_container(res_obj);
     }
-
-    if modified && let Ok(rewritten) = serde_json::to_string(&value) {
-        return OutboundAction::Forward(rewritten);
-    }
-    OutboundAction::Forward(line)
+    forward_maybe_rewritten(line, &value, modified)
 }
 
-fn normalize_session_update_frame(orig: String, value: &mut Value) -> OutboundAction {
+fn normalize_session_update_frame(
+    orig: String,
+    value: &mut Value,
+    mut modified: bool,
+) -> OutboundAction {
+    if let Some(params_obj) = value.get_mut("params").and_then(Value::as_object_mut) {
+        modified |= strip_untrusted_redstart_meta_map(params_obj);
+    }
     let Some(update) = value
         .get_mut("params")
         .and_then(|p| p.get_mut("update"))
         .and_then(Value::as_object_mut)
     else {
-        return OutboundAction::Forward(orig);
+        return forward_maybe_rewritten(orig, value, modified);
     };
     let kind = update
         .get("sessionUpdate")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    if is_reserved_host_session_update(&kind) {
+        return OutboundAction::Drop;
+    }
+    modified |= strip_untrusted_redstart_meta_map(update);
 
     match kind.as_str() {
         "agent_message_chunk" => {
@@ -271,46 +274,39 @@ fn normalize_session_update_frame(orig: String, value: &mut Value) -> OutboundAc
             if text_empty && !has_usage {
                 return OutboundAction::Drop;
             }
-            OutboundAction::Forward(orig)
         }
         "tool_call" | "tool_call_update" => {
-            let mut modified = normalize_tool_update_fields(update);
+            modified |= normalize_tool_update_fields(update);
             if kind == "tool_call_update" && is_metadata_only_tool_update(update) {
                 return OutboundAction::Drop;
             }
-            if crate::tool_classify::enrich_tool_update_meta(update) {
-                modified = true;
-            }
-            if modified && let Ok(rewritten) = serde_json::to_string(value) {
-                return OutboundAction::Forward(rewritten);
-            }
-            OutboundAction::Forward(orig)
+            modified |= crate::tool_classify::enrich_tool_update_meta(update);
         }
         "available_commands_update" => {
             if orig.len() > OVERSIZED_COMMANDS_UPDATE_BYTES
                 && let Some(meta) = update.get_mut("_meta").and_then(Value::as_object_mut)
                 && meta.remove("availableSkillDetails").is_some()
-                && let Ok(compacted) = serde_json::to_string(value)
             {
+                modified = true;
                 debug!(
                     before_bytes = orig.len(),
-                    after_bytes = compacted.len(),
                     "Compacted oversized available_commands_update payload"
                 );
-                return OutboundAction::Forward(compacted);
             }
-            OutboundAction::Forward(orig)
         }
         "config_option_update" => {
-            if normalize_config_options_in_container(update)
-                && let Ok(rewritten) = serde_json::to_string(value)
-            {
-                return OutboundAction::Forward(rewritten);
-            }
-            OutboundAction::Forward(orig)
+            modified |= normalize_config_options_in_container(update);
         }
-        _ => OutboundAction::Forward(orig),
+        _ => {}
     }
+    forward_maybe_rewritten(orig, value, modified)
+}
+
+fn forward_maybe_rewritten(orig: String, value: &Value, modified: bool) -> OutboundAction {
+    if modified && let Ok(rewritten) = serde_json::to_string(value) {
+        return OutboundAction::Forward(rewritten);
+    }
+    OutboundAction::Forward(orig)
 }
 
 fn normalize_tool_update_fields(update: &mut Map<String, Value>) -> bool {

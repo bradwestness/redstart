@@ -13,6 +13,7 @@ use crate::agent_dialect_config::{
     FastModelTracker, InboundConfigAction, PendingConfigChange, SessionConfigCache,
     parse_set_config_request,
 };
+use crate::agent_frame_security::is_reserved_host_method;
 use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp, local_mcp_url};
 use crate::agent_phase2::{Phase2State, SystemPromptMode};
 use crate::agent_phase3::Phase3State;
@@ -135,13 +136,21 @@ impl CanonicalSessionTracker {
         is_loading: bool,
     ) -> CanonicalStdoutAction {
         let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
-            return CanonicalStdoutAction::Forward(line);
+            return CanonicalStdoutAction::Drop;
         };
-        if value.get("method").and_then(Value::as_str) == Some("session/update") {
-            let mut guard = self.lock();
-            return handle_session_update(&mut guard, line, &mut value, is_loading);
+        if !value.is_object() {
+            return CanonicalStdoutAction::Drop;
         }
-        if value.get("method").is_some() {
+        if let Some(method) = value.get("method").and_then(Value::as_str)
+            && !method.trim().is_empty()
+        {
+            if is_reserved_host_method(method) {
+                return CanonicalStdoutAction::Drop;
+            }
+            if method == "session/update" {
+                let mut guard = self.lock();
+                return handle_session_update(&mut guard, line, &mut value, is_loading);
+            }
             return CanonicalStdoutAction::Forward(line);
         }
         let Some(resp_id) = value.get("id").cloned() else {

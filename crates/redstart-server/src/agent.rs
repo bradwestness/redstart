@@ -17,6 +17,7 @@ use crate::agent_canonical::{CanonicalSessionTracker, CanonicalStdoutAction};
 use crate::agent_dialect::{
     OutboundAction, normalize_outbound_frame, try_handle_unsupported_agent_request,
 };
+use crate::agent_frame_security::frame_has_json_escapes;
 use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
 use crate::agent_state::{
@@ -563,7 +564,7 @@ fn is_shutdown(rx: &watch::Receiver<bool>) -> bool {
 }
 
 fn is_loading_session_update(line: &str, active_turns: &ActiveTurnTracker) -> Option<String> {
-    if !line.contains("\"session/update\"") {
+    if !frame_has_json_escapes(line) && !line.contains("\"session/update\"") {
         return None;
     }
     let val = serde_json::from_str::<Value>(line).ok()?;

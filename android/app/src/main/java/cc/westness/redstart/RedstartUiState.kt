@@ -6,6 +6,7 @@ import uniffi.redstart_core.AuthMethodInfo
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.PlanStep
 import uniffi.redstart_core.PromptResourceAttachment
+import uniffi.redstart_core.ServerHandshakeEventInfo
 import uniffi.redstart_core.SessionInfo
 import uniffi.redstart_core.SlashCommandInfo
 
@@ -27,6 +28,8 @@ data class RedstartUiState(
     val availableAgents: List<ServerAgentInfo> = emptyList(),
     val activeAgentId: String? = null,
     val agentCapabilities: AgentCapabilitiesInfo? = null,
+    val serverHandshake: ServerHandshakeEventInfo? = null,
+    val dismissedCompatibilityKey: String? = null,
     val authSupportsLogout: Boolean = false,
     val authMethods: List<AuthMethodInfo> = emptyList(),
     val pendingAuthPrompt: PendingAuthPrompt? = null,

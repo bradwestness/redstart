@@ -9,6 +9,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tracing::warn;
 
+use crate::agent_frame_security::{frame_has_json_escapes, has_jsonrpc_method};
 use crate::agent_load_tracker::MAX_RPC_SESSION_ID_BYTES;
 
 const MAX_PREEMPT_ENTRIES: usize = 256;
@@ -56,20 +57,19 @@ impl PendingRpcMap {
     }
 
     pub(crate) fn try_resolve(&self, line: &str) {
-        if self.lock().is_empty() || !line.contains("\"id\"") {
+        if self.lock().is_empty() || (!line.contains("\"id\"") && !frame_has_json_escapes(line)) {
             return;
         }
         let Ok(val) = serde_json::from_str::<Value>(line) else {
             return;
         };
-        if val.get("method").is_some() {
+        if has_jsonrpc_method(&val) {
             return;
         }
         let Some(id_str) = val.get("id").and_then(Value::as_str) else {
             return;
         };
-        let tx = self.lock().remove(id_str);
-        if let Some((_, sender)) = tx {
+        if let Some((_, sender)) = self.lock().remove(id_str) {
             let _ = sender.send(val);
         }
     }

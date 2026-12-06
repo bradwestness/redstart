@@ -6,6 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use crate::agent_frame_security::{frame_has_json_escapes, has_jsonrpc_method};
+
 const MAX_LOADING_SESSIONS: usize = 256;
 const MAX_IDS_PER_SESSION: usize = 64;
 const LOADING_SESSION_TTL: Duration = Duration::from_secs(120);
@@ -46,13 +48,13 @@ pub fn is_reserved_internal_rpc_id_str(id_str: &str) -> bool {
 /// forwarded raw to WebSocket clients.
 #[must_use]
 pub fn is_internal_host_rpc_frame(line: &str) -> bool {
-    if !line.contains("\"id\"") {
+    if !frame_has_json_escapes(line) && !line.contains("\"id\"") {
         return false;
     }
     let Ok(val) = serde_json::from_str::<Value>(line) else {
         return false;
     };
-    if val.get("method").is_some() {
+    if has_jsonrpc_method(&val) {
         return false;
     }
     val.get("id")
@@ -404,26 +406,35 @@ impl ClientLoadTracker {
         &mut self,
         frame: &crate::agent::OutboundFrame,
     ) -> Option<String> {
+        if !frame.line.trim_start().starts_with('{') {
+            return None;
+        }
         if let Some(ref load_sid) = frame.loading_session_id {
             return self
                 .loads
                 .contains_key(load_sid)
                 .then(|| frame.line.clone());
         }
-        if frame.line.contains("\"id\"")
-            && let Ok(mut value) = serde_json::from_str::<Value>(&frame.line)
-            && value.get("method").is_none()
-            && let Some(id_str) = value.get("id").and_then(Value::as_str).map(str::to_owned)
-        {
-            if let Some((_, orig_id)) = self.rewritten_ids.remove(&id_str) {
-                self.remove_load_id(&id_str);
-                if let Some(obj) = value.as_object_mut() {
-                    obj.insert("id".to_owned(), orig_id);
-                }
-                return serde_json::to_string(&value).ok();
-            }
-            if is_reserved_internal_rpc_id_str(&id_str) {
+        if frame.line.contains("\"id\"") || frame_has_json_escapes(&frame.line) {
+            let Ok(mut value) = serde_json::from_str::<Value>(&frame.line) else {
                 return None;
+            };
+            if !value.is_object() {
+                return None;
+            }
+            if !has_jsonrpc_method(&value)
+                && let Some(id_str) = value.get("id").and_then(Value::as_str).map(str::to_owned)
+            {
+                if let Some((_, orig_id)) = self.rewritten_ids.remove(&id_str) {
+                    self.remove_load_id(&id_str);
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("id".to_owned(), orig_id);
+                    }
+                    return serde_json::to_string(&value).ok();
+                }
+                if is_reserved_internal_rpc_id_str(&id_str) {
+                    return None;
+                }
             }
         }
         Some(frame.line.clone())

@@ -95,6 +95,10 @@ internal open class EpochClientHolder<T : Any> {
         !cleared && epoch == currentEpoch() && disconnectedEpoch != epoch
     }
 
+    fun isEpochCurrent(epoch: Long, currentEpoch: () -> Long): Boolean = synchronized(lock) {
+        !cleared && epoch == currentEpoch()
+    }
+
     fun markCleared(): T? = synchronized(lock) {
         cleared = true
         val prev = client

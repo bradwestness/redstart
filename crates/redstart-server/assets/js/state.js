@@ -58,6 +58,8 @@ const state = {
   pendingElicitations: new Map(),
   resolvedInteractiveIds: new Set(),
   authCaps: null,
+  serverHandshake: null,
+  compatBannerDismissedKey: null,
   queueFetchSeq: new Map(),
   refreshSessionsSeq: 0,
   activeTurnsTimer: null,

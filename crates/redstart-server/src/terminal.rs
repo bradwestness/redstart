@@ -10,6 +10,8 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch};
 use tracing::{debug, warn};
 
+use crate::agent_frame_security::frame_has_json_escapes;
+
 const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 64 * 1024;
 const MAX_OUTPUT_BYTE_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_CONCURRENT_TERMINALS: usize = 32;
@@ -66,16 +68,7 @@ impl TerminalManager {
     /// `id` that should be handled by this manager instead of broadcast to clients.
     #[must_use]
     pub fn is_terminal_request(line: &str) -> bool {
-        if !line.contains("\"terminal/") {
-            return false;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return false;
-        };
-        let Some(method) = value.get("method").and_then(Value::as_str) else {
-            return false;
-        };
-        method.starts_with("terminal/") && value.get("id").is_some_and(|id| !id.is_null())
+        parse_terminal_request(line).is_some()
     }
 
     /// Terminates and removes all active terminal subprocesses (e.g., on agent restart/shutdown),
@@ -110,21 +103,9 @@ impl TerminalManager {
     /// If so, executes it on the workstation and returns the JSON-RPC response string to
     /// write back to the agent's stdin.
     pub async fn try_handle_agent_request(&self, line: &str) -> Option<String> {
-        if !line.contains("\"terminal/") {
-            return None;
-        }
-        let value: Value = serde_json::from_str(line).ok()?;
-        let method = value.get("method").and_then(Value::as_str)?;
-        if !method.starts_with("terminal/") {
-            return None;
-        }
-        let id = value.get("id")?.clone();
-        if id.is_null() {
-            return None;
-        }
-        let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+        let (method, id, params) = parse_terminal_request(line)?;
 
-        let result = match method {
+        let result = match method.as_str() {
             "terminal/create" => self.handle_create(&params).await,
             "terminal/output" => self.handle_output(&params).await,
             "terminal/wait_for_exit" => self.handle_wait_for_exit(&params).await,
@@ -352,6 +333,21 @@ impl TerminalManager {
             .map(|active| Arc::clone(&active.entry))
             .ok_or_else(|| format!("unknown terminalId `{term_id}`"))
     }
+}
+
+fn parse_terminal_request(line: &str) -> Option<(String, Value, Value)> {
+    if !frame_has_json_escapes(line) && !line.contains("\"terminal/") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(line).ok()?;
+    let method = value
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|m| m.starts_with("terminal/"))?
+        .to_owned();
+    let id = value.get("id").filter(|id| !id.is_null())?.clone();
+    let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    Some((method, id, params))
 }
 
 async fn drain_or_abort(handle: &mut tokio::task::JoinHandle<()>) {

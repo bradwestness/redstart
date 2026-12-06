@@ -6,6 +6,149 @@ function resetReplayState() {
   state.replayUsage = null;
 }
 
+const MAX_HANDSHAKE_U32 = 0xFFFFFFFF;
+const MAX_HANDSHAKE_TOKEN_LEN = 64;
+const MAX_HANDSHAKE_CAPABILITIES = 64;
+const SAFE_SERVER_VERSION_RE = /^[A-Za-z0-9._+-]+$/;
+const SAFE_CAPABILITY_RE = /^[A-Za-z0-9_./-]+$/;
+const ALLOWED_HOST_OS = new Set(['linux', 'macos', 'windows', 'freebsd']);
+
+function parsePositiveU32(val, fallback) {
+  return (typeof val === 'number' && Number.isInteger(val) && val >= 1 && val <= MAX_HANDSHAKE_U32)
+    ? val
+    : fallback;
+}
+
+function sanitizeServerVersion(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_HANDSHAKE_TOKEN_LEN) return null;
+  return SAFE_SERVER_VERSION_RE.test(trimmed) ? trimmed : null;
+}
+
+function sanitizeCapabilities(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seen = new Set();
+  const limit = Math.min(rawList.length, MAX_HANDSHAKE_CAPABILITIES);
+  for (let i = 0; i < limit; i += 1) {
+    const item = rawList[i];
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > MAX_HANDSHAKE_TOKEN_LEN || !SAFE_CAPABILITY_RE.test(trimmed)) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function sanitizeHostOs(raw) {
+  if (typeof raw !== 'string') return null;
+  const norm = raw.trim().toLowerCase();
+  if (!norm) return null;
+  return ALLOWED_HOST_OS.has(norm) ? norm : 'other';
+}
+
+function parseServerHandshakeFromInit(init) {
+  const rs = init && init._meta && init._meta.redstart && typeof init._meta.redstart === 'object'
+    ? init._meta.redstart
+    : null;
+  const rawApi = rs ? parsePositiveU32(rs.apiVersion, 0) : 0;
+  const minClient = rs ? parsePositiveU32(rs.minClientApiVersion, 1) : 1;
+  const serverVersion = rs ? sanitizeServerVersion(rs.serverVersion) : null;
+  const capabilities = rs ? sanitizeCapabilities(rs.capabilities) : [];
+  const hostOs = rs ? sanitizeHostOs(rs.hostOs) : null;
+  return {
+    serverVersion,
+    apiVersion: rawApi,
+    minClientApiVersion: minClient,
+    capabilities,
+    hostOs,
+    legacyUnversioned: rawApi === 0,
+    hardIncompatible: false,
+  };
+}
+
+function isHardIncompatibleServer() {
+  return Boolean(state.serverHandshake && state.serverHandshake.hardIncompatible);
+}
+
+function buildWebInitializeParams() {
+  const pageVersion = sanitizeServerVersion(shell && shell.dataset && shell.dataset.serverVersion) || '0.1.0';
+  const pageApi = parsePositiveU32(
+    Number.parseInt((shell && shell.dataset && shell.dataset.apiVersion) || '1', 10),
+    1,
+  );
+  return {
+    protocolVersion: 1,
+    clientCapabilities: { terminal: true, elicitation: { form: {}, url: {} } },
+    clientInfo: { name: 'redstart-web', version: pageVersion },
+    _meta: {
+      redstart: {
+        supportedCanonicalVersions: [1],
+        clientApiVersion: pageApi,
+        minServerApiVersion: 1,
+      },
+    },
+  };
+}
+
+function hasServerCapability(cap) {
+  return Boolean(state.serverHandshake && Array.isArray(state.serverHandshake.capabilities) && state.serverHandshake.capabilities.includes(cap));
+}
+
+function applyServerHandshakeFromInit(init) {
+  const hs = parseServerHandshakeFromInit(init);
+  const pageVersion = sanitizeServerVersion(shell && shell.dataset && shell.dataset.serverVersion) || '';
+  const pageApi = parsePositiveU32(
+    Number.parseInt((shell && shell.dataset && shell.dataset.apiVersion) || '1', 10),
+    1,
+  );
+  let hard = false;
+  let message = '';
+  if (!hs.legacyUnversioned && pageApi < hs.minClientApiVersion) {
+    hard = true;
+    message = `Redstart server${hs.serverVersion ? ` v${hs.serverVersion}` : ''} requires Web UI API v${hs.minClientApiVersion} (loaded tab is v${pageApi}). Reload to update.`;
+  } else if (!hs.legacyUnversioned && (hs.apiVersion !== pageApi || (pageVersion && hs.serverVersion && hs.serverVersion !== pageVersion))) {
+    message = `Redstart server updated${hs.serverVersion ? ` to v${hs.serverVersion}` : ''}. Reload this tab for the latest UI.`;
+  }
+  hs.hardIncompatible = hard;
+  state.serverHandshake = hs;
+  if (hard) {
+    if (typeof stopPtt === 'function' && typeof pttState !== 'undefined' && pttState.active) stopPtt(true);
+    const cont = $('rs-continue-banner');
+    if (cont) cont.hidden = true;
+  }
+  if (typeof syncComposerActionButton === 'function') syncComposerActionButton();
+  if (typeof renderPromptQueue === 'function') renderPromptQueue();
+  const banner = $('rs-compat-banner');
+  const msgEl = $('rs-compat-msg');
+  const dismissBtn = $('rs-compat-dismiss-btn');
+  const reloadBtn = $('rs-compat-reload-btn');
+  if (!banner || !msgEl) return hs;
+  const key = `${hs.serverVersion || ''}:${hs.apiVersion}:${hs.minClientApiVersion}:${hard ? 'hard' : 'soft'}`;
+  if (!message || (!hard && state.compatBannerDismissedKey === key)) {
+    banner.hidden = true;
+    return hs;
+  }
+  msgEl.textContent = message;
+  banner.hidden = false;
+  if (reloadBtn && !reloadBtn._rsBound) {
+    reloadBtn._rsBound = true;
+    reloadBtn.addEventListener('click', () => window.location.reload());
+  }
+  if (dismissBtn) {
+    dismissBtn.hidden = hard;
+    dismissBtn.onclick = () => {
+      state.compatBannerDismissedKey = key;
+      banner.hidden = true;
+    };
+  }
+  return hs;
+}
+
 function handleWsClosed(ws) {
   if (state.ws !== ws) return;
   state.loadingSessions.clear();
@@ -16,6 +159,11 @@ function handleWsClosed(ws) {
   if (typeof updateAgentChipActivity === 'function') updateAgentChipActivity();
   rejectPendingRpcs('Disconnected');
   setLiveActivity(null);
+  if (isHardIncompatibleServer()) {
+    $('rs-conn-status').textContent = 'Reload required';
+    $('rs-continue-banner').hidden = true;
+    return;
+  }
   $('rs-conn-status').textContent = 'Paused';
   $('rs-continue-msg').textContent = 'Redstart is paused or active on another device.';
   $('rs-continue-banner').hidden = false;
@@ -92,8 +240,17 @@ async function connectAgent(agentId) {
     if (state.ws !== ws) return;
     $('rs-continue-banner').hidden = true;
     try {
-      const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true, elicitation: { form: {}, url: {} } }, clientInfo: { name: 'redstart-web', version: '0.1.0' }, _meta: { redstart: { supportedCanonicalVersions: [1] } } });
+      const init = await rpcCall('initialize', buildWebInitializeParams());
       if (state.ws !== ws) return;
+      const hs = applyServerHandshakeFromInit(init);
+      if (hs && hs.hardIncompatible) {
+        $('rs-conn-status').textContent = 'Reload required';
+        const titleEl = $('rs-session-title');
+        if (titleEl && titleEl.textContent === 'Loading…') titleEl.textContent = 'Update required';
+        renderTimeline();
+        try { ws.close(); } catch {}
+        return;
+      }
       if (typeof applyAuthCapabilitiesFromInit === 'function') applyAuthCapabilitiesFromInit(init);
       const info = init.agentInfo || {};
       $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
@@ -118,6 +275,7 @@ async function connectAgent(agentId) {
 }
 
 async function ensureSessionConnectedForSend() {
+  if (isHardIncompatibleServer()) return false;
   $('rs-continue-banner').hidden = true;
   const pendingSid = state.sessionId;
   while (state.ws && state.ws.readyState === WebSocket.OPEN && state.isReplaying && state.openSessionPromise) {
@@ -159,8 +317,15 @@ async function ensureSessionConnectedForSend() {
       if (state.ws !== ws) { finish(false); return; }
       $('rs-continue-banner').hidden = true;
       try {
-        const init = await rpcCall('initialize', { protocolVersion: 1, clientCapabilities: { terminal: true, elicitation: { form: {}, url: {} } }, clientInfo: { name: 'redstart-web', version: '0.1.0' }, _meta: { redstart: { supportedCanonicalVersions: [1] } } });
+        const init = await rpcCall('initialize', buildWebInitializeParams());
         if (state.ws !== ws) { finish(false); return; }
+        const hs = applyServerHandshakeFromInit(init);
+        if (hs && hs.hardIncompatible) {
+          $('rs-conn-status').textContent = 'Reload required';
+          try { ws.close(); } catch {}
+          finish(false);
+          return;
+        }
         if (typeof applyAuthCapabilitiesFromInit === 'function') applyAuthCapabilitiesFromInit(init);
         const info = init.agentInfo || {};
         $('rs-conn-status').textContent = `${info.name || 'ACP'} ${info.version || ''}`.trim();
@@ -215,6 +380,7 @@ async function boot() {
       b.className = 'rs-chip' + (a.id === initialAgent ? ' active' : '');
       b.textContent = a.label;
       b.onclick = () => {
+        if (isHardIncompatibleServer()) return;
         wrap.querySelectorAll('.rs-chip').forEach((c) => c.classList.remove('active'));
         b.classList.add('active');
         persistClientState({ active_agent_id: a.id });

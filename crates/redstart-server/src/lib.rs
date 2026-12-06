@@ -7,6 +7,7 @@ pub mod agent_dialect_config;
 pub mod agent_discovery;
 pub mod agent_elicitation;
 pub mod agent_fast_model;
+pub mod agent_frame_security;
 pub mod agent_interactive;
 pub mod agent_list_fanout;
 pub mod agent_load_tracker;

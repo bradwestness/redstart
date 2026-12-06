@@ -62,7 +62,11 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                 script src=(assets.htmx_js) {}
             }
             body {
-                div class="rs-shell" data-base-prefix=(base_prefix) data-default-cwd=(default_cwd) {
+                div class="rs-shell"
+                    data-base-prefix=(base_prefix)
+                    data-default-cwd=(default_cwd)
+                    data-server-version=(env!("CARGO_PKG_VERSION"))
+                    data-api-version=(redstart_protocol::CURRENT_SERVER_API_VERSION) {
                     // Left Sidebar: Agents, Search, Filters, Sessions
                     aside class="rs-sidebar" {
                         div class="rs-brand" {
@@ -139,6 +143,19 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         div class="rs-continue-banner" id="rs-continue-banner" hidden {
                             span id="rs-continue-msg" { "Connection paused." }
                             button type="button" class="rs-sm-btn" id="rs-continue-btn" { "Continue here" }
+                        }
+
+                        div class="rs-continue-banner" id="rs-compat-banner" role="status" hidden {
+                            span id="rs-compat-msg" {}
+                            div style="display:flex;align-items:center;gap:0.4rem;flex-shrink:0;" {
+                                button type="button" class="rs-sm-btn" id="rs-compat-reload-btn" style="display:inline-flex;align-items:center;gap:0.3rem;" {
+                                    (lucide(ICON_REFRESH, 14))
+                                    span { "Reload" }
+                                }
+                                button type="button" class="outline secondary rs-icon-btn" id="rs-compat-dismiss-btn" title="Dismiss notice" aria-label="Dismiss compatibility notice" {
+                                    (lucide(ICON_X, 14))
+                                }
+                            }
                         }
 
                         div class="rs-timeline-wrap" {

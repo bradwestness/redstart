@@ -262,6 +262,9 @@ internal class VoiceSessionCoordinator(
         }
     }
 
+    private fun canStartVoiceSession(s: RedstartUiState): Boolean =
+        s.isConnected && s.sessionId != null && !s.isHardIncompatibleHost()
+
     fun handleMediaButtonKey(keyCode: Int, mediaButton: MediaButtonController) {
         val s = state.value
         if (!s.mediaButtonEnabled) return
@@ -275,7 +278,7 @@ internal class VoiceSessionCoordinator(
                 mediaButton.updateState(isActive = false)
             }
             MediaButtonAction.START_LISTENING -> {
-                if (hasRecordAudioPermission() && s.isConnected && s.sessionId != null) {
+                if (hasRecordAudioPermission() && canStartVoiceSession(s)) {
                     startPushToTalk()
                     mediaButton.updateState(isActive = true)
                 }
@@ -347,7 +350,7 @@ internal class VoiceSessionCoordinator(
     ) {
         cancelAutoRelisten()
         val s = state.value
-        if (s.sessionId == null || !s.isConnected) return
+        if (!canStartVoiceSession(s)) return
         if (!hasRecordAudioPermission()) {
             handleMissingRecordAudioPermission()
             return

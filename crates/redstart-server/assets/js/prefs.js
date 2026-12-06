@@ -9,7 +9,9 @@ function hasComposerDraftContent() {
 function syncComposerActionButton() {
   const btn = $('rs-send-btn');
   if (!btn) return;
-  const canPtt = Boolean(SpeechRecognitionCtor || hasMediaRecorder);
+  const hardIncompat = typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer();
+  btn.disabled = hardIncompat;
+  const canPtt = !hardIncompat && Boolean(SpeechRecognitionCtor || hasMediaRecorder);
   let mode = 'send';
   if (pttState.active) mode = pttState.toggleMode ? 'recording-latched' : 'recording-held';
   else if (!hasComposerDraftContent() && canPtt) mode = 'ptt';
@@ -22,13 +24,15 @@ function syncComposerActionButton() {
 
   const awaitingElicit = typeof getActivePendingElicitation === 'function' && Boolean(getActivePendingElicitation());
   if (promptInputEl) {
-    promptInputEl.placeholder = awaitingElicit
-      ? 'Reply to agent\'s question…'
-      : (state.isGenerating
-        ? (prefs.busySendMode === 'interrupt' ? 'Interrupt & steer…' : 'Queue a follow-up message…')
-        : (prefs.enterToSend
-          ? 'Message, /command, or @file…'
-          : 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)'));
+    promptInputEl.placeholder = hardIncompat
+      ? 'Reload this tab to update Redstart before sending…'
+      : (awaitingElicit
+        ? 'Reply to agent\'s question…'
+        : (state.isGenerating
+          ? (prefs.busySendMode === 'interrupt' ? 'Interrupt & steer…' : 'Queue a follow-up message…')
+          : (prefs.enterToSend
+            ? 'Message, /command, or @file…'
+            : 'Message, /command, or @file… (Ctrl/Cmd+Enter to send)')));
   }
   if (mode === 'recording-latched') {
     if (prevMode !== 'recording-latched') btn.innerHTML = lucideSvg('square', 19);

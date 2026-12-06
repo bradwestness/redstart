@@ -1,5 +1,6 @@
 $('rs-composer-form').onsubmit = async (e) => {
   e.preventDefault();
+  if (typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer()) return;
   if (typeof resetComposerHistoryNav === 'function') resetComposerHistoryNav();
   const input = $('rs-prompt-input');
   const text = input.value.trim();
@@ -94,6 +95,10 @@ function removeOptimisticPromptItem(sid, item, token) {
 }
 
 async function dispatchPrompt({ text, images = [], files = [], interrupt = false }) {
+  if (typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer()) {
+    restoreFailedComposerDraft(text, images, files, state.sessionId);
+    return;
+  }
   const originSid = state.sessionId;
   const ready = await ensureSessionConnectedForSend();
   if (!ready || !state.sessionId || (originSid && state.sessionId !== originSid)) {

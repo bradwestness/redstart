@@ -1,4 +1,5 @@
 mod elicitation;
+mod handshake;
 mod pairing;
 mod phase2;
 mod phase3;
@@ -9,6 +10,13 @@ pub use elicitation::{
     ElicitationField, ElicitationOption, ElicitationPrompt, QueuedPromptSnapshotItem,
     build_elicitation_response, is_safe_elicitation_url, parse_elicitation_complete,
     parse_elicitation_request, parse_queue_update,
+};
+pub use handshake::{
+    CLIENT_API_VERSION, CLIENT_MIN_SERVER_API_VERSION, CURRENT_MIN_CLIENT_API_VERSION,
+    CURRENT_SERVER_API_VERSION, SERVER_CAPABILITIES, ServerCompatibilityReport,
+    ServerCompatibilityStatus, ServerHandshakeInfo, evaluate_server_compatibility,
+    parse_healthz_handshake, parse_server_handshake, parse_server_handshake_value,
+    stamp_server_handshake_meta,
 };
 pub use pairing::{PairingUri, has_embedded_token_query, has_url_userinfo};
 pub use phase2::{
@@ -160,7 +168,9 @@ pub fn build_initialize_request(id: u64, client_name: &str, client_version: &str
             },
             "_meta": {
                 "redstart": {
-                    "supportedCanonicalVersions": [1]
+                    "supportedCanonicalVersions": [1],
+                    "clientApiVersion": CLIENT_API_VERSION,
+                    "minServerApiVersion": CLIENT_MIN_SERVER_API_VERSION
                 }
             }
         }

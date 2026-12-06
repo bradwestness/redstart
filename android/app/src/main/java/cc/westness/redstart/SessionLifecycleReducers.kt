@@ -1,8 +1,56 @@
 package cc.westness.redstart
 
+import uniffi.redstart_core.PromptResourceAttachment
 import uniffi.redstart_core.RedstartEvent
+import uniffi.redstart_core.ServerHandshakeEventInfo
+import uniffi.redstart_core.SessionInfo
 
 internal object SessionLifecycleReducers {
+    fun canDispatchPrompt(
+        state: RedstartUiState,
+        trimmed: String,
+        images: List<PendingImageAttachment>,
+        resources: List<PromptResourceAttachment>,
+        audioClip: RecordedAudioClip?,
+    ): Boolean = !state.isHardIncompatibleHost() &&
+        (trimmed.isNotEmpty() || images.isNotEmpty() || resources.isNotEmpty() || audioClip != null)
+
+    fun applyServerHandshake(
+        current: RedstartUiState,
+        handshake: ServerHandshakeEventInfo,
+    ): RedstartUiState = current.copy(serverHandshake = handshake)
+
+    fun dismissCompatibilityBanner(current: RedstartUiState): RedstartUiState =
+        current.copy(dismissedCompatibilityKey = current.serverHandshake?.compatibilityKey())
+
+    fun shouldAutoReconnect(
+        state: RedstartUiState,
+        connectInFlight: Boolean,
+        connectJobActive: Boolean,
+    ): Boolean = state.url.isNotBlank() &&
+        !state.isConnected &&
+        !state.isHardIncompatibleHost() &&
+        !connectInFlight &&
+        !connectJobActive
+
+    fun applyHardIncompatibleConnect(
+        current: RedstartUiState,
+        restoredDraftText: String? = null,
+        isAutoReconnect: Boolean = false,
+    ): RedstartUiState = current.copy(
+        isConnected = false,
+        isLoadingSession = false,
+        isGenerating = false,
+        activityLabel = null,
+        connectionState = "Update required",
+        showConnectionEditor = if (isAutoReconnect) current.showConnectionEditor else false,
+        errorDialogMessage = null,
+        composerDraft = if (!restoredDraftText.isNullOrBlank()) {
+            current.composerDraft.ifBlank { restoredDraftText }
+        } else {
+            current.composerDraft
+        },
+    )
     fun applyAuthResult(
         current: RedstartUiState,
         success: Boolean,
@@ -134,6 +182,8 @@ internal object SessionLifecycleReducers {
             queuedPrompts = emptyList(),
             activeTurns = emptyMap(),
             sessionsAwaitingAttention = emptySet(),
+            serverHandshake = null,
+            dismissedCompatibilityKey = null,
         )
 
     private fun resolveNextAgentId(
@@ -149,6 +199,48 @@ internal object SessionLifecycleReducers {
             else -> currentAgentId
         }
     }
+
+    fun applyConnectSuccess(
+        current: RedstartUiState,
+        activeSession: String,
+        updatedSessions: List<SessionInfo>,
+        restoredDraft: SessionDraft?,
+    ): RedstartUiState {
+        val cleaned = SessionHistoryReconciler.clearSessionAttention(current, activeSession)
+        val applyDraft = restoredDraft != null &&
+            cleaned.composerDraft.isEmpty() && cleaned.pendingImages.isEmpty() && cleaned.pendingResources.isEmpty()
+        return cleaned.copy(
+            sessions = updatedSessions,
+            sessionId = activeSession,
+            isConnected = true,
+            isLoadingSession = false,
+            needsTailscaleReminder = false,
+            errorDialogMessage = null,
+            composerDraft = if (applyDraft) restoredDraft.text else cleaned.composerDraft,
+            pendingImages = if (applyDraft) restoredDraft.images else cleaned.pendingImages,
+            pendingResources = if (applyDraft) restoredDraft.resources else cleaned.pendingResources,
+        )
+    }
+
+    fun applyConnectionChanged(
+        current: RedstartUiState,
+        label: String,
+        connected: Boolean,
+        errMsg: String?,
+        connectInFlight: Boolean,
+        suppressErrorDialog: Boolean,
+    ): RedstartUiState = current.copy(
+        connectionState = if (suppressErrorDialog && !connected) "Reconnecting…" else label,
+        isConnected = connected && !connectInFlight,
+        isGenerating = if (!connected) false else current.isGenerating,
+        activityLabel = if (!connected) null else current.activityLabel,
+        errorDialogMessage = when {
+            connected -> null
+            suppressErrorDialog -> null
+            errMsg != null -> errMsg
+            else -> current.errorDialogMessage
+        },
+    )
 
     fun applyConnectError(
         current: RedstartUiState,

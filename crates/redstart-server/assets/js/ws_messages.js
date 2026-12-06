@@ -13,7 +13,7 @@ function extractToolUpdatePayload(u) {
 function handleWsMessage(raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch { return; }
-  if (!msg.method && msg.id != null) {
+  if (msg.method === undefined && msg.id != null) {
     const pending = state.pendingRpc.get(msg.id);
     if (pending) {
       state.pendingRpc.delete(msg.id);

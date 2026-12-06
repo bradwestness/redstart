@@ -68,6 +68,16 @@ struct HealthResponse {
     agent_running: bool,
     connected_clients: usize,
     agents: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_version: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_client_api_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<&'static [&'static str]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_os: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -935,6 +945,11 @@ async fn health_handler(
             agent_running: state.app.registry.is_default_running(),
             connected_clients: 0,
             agents: Vec::new(),
+            server_version: None,
+            api_version: None,
+            min_client_api_version: None,
+            capabilities: None,
+            host_os: None,
         });
     }
     let catalog = state.app.registry.list_agents();
@@ -943,6 +958,11 @@ async fn health_handler(
         agent_running: state.app.registry.is_default_running(),
         connected_clients: state.app.connected_clients.load(Ordering::Relaxed),
         agents: catalog.agents.into_iter().map(|a| a.id).collect(),
+        server_version: Some(env!("CARGO_PKG_VERSION")),
+        api_version: Some(redstart_protocol::CURRENT_SERVER_API_VERSION),
+        min_client_api_version: Some(redstart_protocol::CURRENT_MIN_CLIENT_API_VERSION),
+        capabilities: Some(redstart_protocol::SERVER_CAPABILITIES),
+        host_os: Some(std::env::consts::OS),
     })
 }
 

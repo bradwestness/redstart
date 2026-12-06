@@ -4,6 +4,9 @@ use tracing::debug;
 use crate::agent_canonical::{CanonicalState, CanonicalStdoutAction};
 use crate::agent_dialect::stamp_canonical_init_meta;
 use crate::agent_dialect_config::resolve_set_config_response;
+use crate::agent_frame_security::{
+    is_reserved_host_session_update, rpc_ids_equal, strip_untrusted_redstart_meta,
+};
 
 pub(crate) fn handle_stdout_response(
     guard: &mut CanonicalState,
@@ -11,14 +14,22 @@ pub(crate) fn handle_stdout_response(
     line: String,
     value: &mut Value,
 ) -> CanonicalStdoutAction {
-    let is_auth_rpc = if let Some(pos) = guard.pending_auth_ids.iter().position(|p| p == resp_id) {
+    let is_auth_rpc = if let Some(pos) = guard
+        .pending_auth_ids
+        .iter()
+        .position(|p| rpc_ids_equal(p, resp_id))
+    {
         guard.pending_auth_ids.remove(pos);
         true
     } else {
         false
     };
 
-    if let Some(pos) = guard.pending_steer_ids.iter().position(|p| p == resp_id) {
+    if let Some(pos) = guard
+        .pending_steer_ids
+        .iter()
+        .position(|p| rpc_ids_equal(p, resp_id))
+    {
         guard.pending_steer_ids.remove(pos);
         if value.get("error").is_none_or(Value::is_null)
             && let Some(res) = value.get_mut("result").and_then(Value::as_object_mut)
@@ -35,7 +46,7 @@ pub(crate) fn handle_stdout_response(
     if let Some(pos) = guard
         .pending_prompt_ids
         .iter()
-        .position(|(p, _)| p == resp_id)
+        .position(|(p, _)| rpc_ids_equal(p, resp_id))
     {
         let (_, sid) = guard.pending_prompt_ids.remove(pos);
         if value.get("error").is_none_or(Value::is_null) {
@@ -59,7 +70,7 @@ pub(crate) fn handle_stdout_response(
     if let Some(pos) = guard
         .pending_config_reqs
         .iter()
-        .position(|p| &p.req_id == resp_id)
+        .position(|p| rpc_ids_equal(&p.req_id, resp_id))
     {
         let default_cwd = guard.default_cwd.clone();
         let CanonicalState {
@@ -93,6 +104,16 @@ pub(crate) fn handle_session_update(
     value: &mut Value,
     is_loading: bool,
 ) -> CanonicalStdoutAction {
+    let kind = value
+        .get("params")
+        .and_then(|p| p.get("update"))
+        .and_then(|u| u.get("sessionUpdate"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if is_reserved_host_session_update(&kind) {
+        return CanonicalStdoutAction::Drop;
+    }
     let Some(sid) = value
         .get("params")
         .and_then(|p| p.get("sessionId"))
@@ -101,19 +122,6 @@ pub(crate) fn handle_session_update(
     else {
         return CanonicalStdoutAction::Forward(line);
     };
-    let kind = value
-        .get("params")
-        .and_then(|p| p.get("update"))
-        .and_then(|u| u.get("sessionUpdate"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    if kind == "_redstart_auth_required"
-        || kind == "_redstart_queue_update"
-        || kind == "_redstart_interactive_resolved"
-    {
-        return CanonicalStdoutAction::Drop;
-    }
     match kind.as_str() {
         "config_option_update" => {
             if let Some(opts) = value
@@ -206,6 +214,7 @@ fn apply_init_response(
         guard.supports_native_steering = crate::agent_elicitation::detect_native_steering(result);
         guard.mcp_transport = crate::agent_mcp_inject::detect_mcp_transport(result);
         guard.phase2.observe_init_result(result);
+        strip_untrusted_redstart_meta(result);
         stamp_canonical_init_meta(result, negotiated);
         guard.phase3.observe_and_stamp_init_auth(result);
         if let Ok(rewritten) = serde_json::to_string(value) {
@@ -225,7 +234,7 @@ fn handle_session_lifecycle_response(
     if let Some(pos) = guard
         .pending_init_ids
         .iter()
-        .position(|(p, _)| p == resp_id)
+        .position(|(p, _)| rpc_ids_equal(p, resp_id))
     {
         let (_, negotiated) = guard.pending_init_ids.remove(pos);
         return Some(apply_init_response(
@@ -235,7 +244,11 @@ fn handle_session_lifecycle_response(
             value,
         ));
     }
-    if let Some(pos) = guard.pending_new_ids.iter().position(|(p, _)| p == resp_id) {
+    if let Some(pos) = guard
+        .pending_new_ids
+        .iter()
+        .position(|(p, _)| rpc_ids_equal(p, resp_id))
+    {
         let (_, req_cwd) = guard.pending_new_ids.remove(pos);
         let sid = value
             .get("result")
@@ -260,7 +273,7 @@ fn handle_session_lifecycle_response(
     if let Some(pos) = guard
         .pending_load_ids
         .iter()
-        .position(|(p, _, _)| p == resp_id)
+        .position(|(p, _, _)| rpc_ids_equal(p, resp_id))
     {
         let (_, sid, req_cwd) = guard.pending_load_ids.remove(pos);
         guard.fast_model.record_session_cwd(&sid, req_cwd);

@@ -698,7 +698,7 @@ process.on('exit', (code) => { if (code === 0 && !__round2Done) { console.error(
     syncTabStatus: () => {},
     applyPrefsUI: () => {},
     renderSlashPopup: () => {},
-    prefs: { busySendMode: 'queue', enterToSend: true, browserNotifications: false },
+    prefs: { busySendMode: 'queue', enterToSend: true, browserNotifications: false, voiceReplies: false, ttsRate: 1.0 },
     promptInputEl: stubEl(),
     enqueuePrompt: (sid, payload) => queued.push({ sid, payload }),
     drainPromptQueue: () => {},
@@ -919,7 +919,7 @@ process.on('exit', (code) => { if (code === 0 && !__round3Done) { console.error(
     clearSessionNeedsInput: (sid) => clearedNeedsInput.push(sid),
     isAskQuestionTitle: () => false,
     parseAskQuestionTool: () => null,
-    prefs: { busySendMode: 'queue', enterToSend: true, browserNotifications: false },
+    prefs: { busySendMode: 'queue', enterToSend: true, browserNotifications: false, voiceReplies: false, ttsRate: 1.0 },
     promptInputEl: getEl('rs-prompt-input'),
     enqueuePrompt: () => {},
     drainPromptQueue: () => {},
@@ -1281,7 +1281,7 @@ const ROUND4_INTERACTIVE_AND_BUSY_JS: &str = r"
       matchMedia: () => ({ matches: false }),
       addEventListener: () => {},
     },
-    prefs: { busySendMode: 'queue', enterToSend: true, browserNotifications: false },
+    prefs: { busySendMode: 'queue', enterToSend: true, browserNotifications: false, voiceReplies: false, ttsRate: 1.0 },
     pttState: { active: false },
     stopPtt: () => {},
     promptInputEl: stubEl(),
@@ -1555,4 +1555,389 @@ const ROUND4_INTERACTIVE_AND_BUSY_JS: &str = r"
 #[test]
 fn js_round4_interactive_lifecycle_replay_and_transient_busy_fixes() {
     run_node_test(ROUND4_INTERACTIVE_AND_BUSY_JS);
+}
+
+const SERVER_HANDSHAKE_JS: &str = r"
+const els = new Map();
+function getEl(id) {
+  if (!els.has(id)) els.set(id, stubEl());
+  return els.get(id);
+}
+const shellEl = stubEl();
+shellEl.dataset = { basePrefix: '', defaultCwd: '/tmp', serverVersion: '0.1.0', apiVersion: '1' };
+const ctx = vm.createContext({
+  window: { location: { protocol: 'http:', host: '127.0.0.1:9123', search: '', reload: () => {} } },
+  document: {
+    body: stubEl(),
+    querySelector: (sel) => (sel === '.rs-shell' ? shellEl : null),
+    getElementById: (id) => getEl(id),
+  },
+  URLSearchParams,
+  sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  WebSocket: { OPEN: 1 },
+  setTimeout, clearTimeout, console,
+});
+const evalIn = loadMods(ctx, ['state.js', 'ws.js']);
+const state = evalIn('state');
+const banner = getEl('rs-compat-banner');
+const msg = getEl('rs-compat-msg');
+const dismiss = getEl('rs-compat-dismiss-btn');
+
+// 1. Matching version/API keeps banner hidden and populates capabilities.
+ctx.applyServerHandshakeFromInit({
+  _meta: {
+    redstart: {
+      serverVersion: '0.1.0',
+      apiVersion: 1,
+      minClientApiVersion: 1,
+      hostOs: 'linux',
+      capabilities: ['version_handshake', 'prompt_queue'],
+    },
+  },
+});
+assert.strictEqual(banner.hidden, true);
+assert.strictEqual(ctx.hasServerCapability('version_handshake'), true);
+assert.strictEqual(ctx.hasServerCapability('self_update'), false);
+
+// 2. Soft server version drift shows dismissible reload banner.
+ctx.applyServerHandshakeFromInit({
+  _meta: {
+    redstart: {
+      serverVersion: '0.2.0',
+      apiVersion: 1,
+      minClientApiVersion: 1,
+      capabilities: ['version_handshake'],
+    },
+  },
+});
+assert.strictEqual(banner.hidden, false);
+assert.strictEqual(dismiss.hidden, false);
+assert.ok(msg.textContent.includes('0.2.0'));
+dismiss.onclick();
+assert.strictEqual(banner.hidden, true);
+
+// 3. Hard minClientApiVersion mismatch shows non-dismissible reload banner even after prior dismiss.
+ctx.applyServerHandshakeFromInit({
+  _meta: {
+    redstart: {
+      serverVersion: '0.3.0',
+      apiVersion: 3,
+      minClientApiVersion: 2,
+      capabilities: ['version_handshake'],
+    },
+  },
+});
+assert.strictEqual(banner.hidden, false);
+assert.strictEqual(dismiss.hidden, true);
+assert.strictEqual(state.serverHandshake.hardIncompatible, true);
+assert.strictEqual(ctx.isHardIncompatibleServer(), true);
+assert.ok(msg.textContent.includes('API v2'));
+
+// 4. SEC-02: BiDi/control-char/oversized version, u32 overflow, unbounded caps, and hostOs allowlist.
+const hugeCaps = Array.from({ length: 1000 }, (_, i) => (i === 0 ? ' prompt_queue ' : (i === 1 ? 'prompt_queue' : (i === 2 ? '\u202Espoof' : (i === 3 ? 'bad\ncap' : `cap_${i}`)))));
+const parsedEvil = ctx.parseServerHandshakeFromInit({
+  _meta: {
+    redstart: {
+      serverVersion: '\u202E2.0.0 — click Reload\nnow',
+      apiVersion: 1e20,
+      minClientApiVersion: 1e20,
+      hostOs: 'Plan9',
+      capabilities: hugeCaps,
+    },
+  },
+});
+assert.strictEqual(parsedEvil.serverVersion, null);
+assert.strictEqual(parsedEvil.apiVersion, 0);
+assert.strictEqual(parsedEvil.minClientApiVersion, 1);
+assert.strictEqual(parsedEvil.legacyUnversioned, true);
+assert.strictEqual(parsedEvil.hostOs, 'other');
+assert.ok(parsedEvil.capabilities.length <= 64);
+assert.strictEqual(parsedEvil.capabilities[0], 'prompt_queue');
+assert.strictEqual(parsedEvil.capabilities.includes('\u202Espoof'), false);
+assert.strictEqual(parsedEvil.capabilities.includes('bad\ncap'), false);
+assert.strictEqual(parsedEvil.capabilities.filter((c) => c === 'prompt_queue').length, 1);
+assert.strictEqual(ctx.parseServerHandshakeFromInit({ _meta: { redstart: { hostOs: 'FreeBSD' } } }).hostOs, 'freebsd');
+";
+
+const SERVER_HANDSHAKE_LOCKOUT_JS: &str = r"
+let __done = false;
+process.on('exit', (code) => { if (code === 0 && !__done) { console.error('Test exited early!'); process.exit(1); } });
+(async () => {
+  const els = new Map();
+  const getEl = (id) => {
+    if (!els.has(id)) els.set(id, stubEl());
+    return els.get(id);
+  };
+  const shellEl = stubEl();
+  shellEl.dataset = { basePrefix: '', defaultCwd: '/repo', serverVersion: '0.1.0', apiVersion: '1' };
+  shellEl.style = { setProperty: () => {} };
+  let wsClosed = 0;
+  let refreshCount = 0;
+  let apiPosts = 0;
+  const initPayloads = [];
+  class MockWs {
+    constructor() { this.readyState = 1; }
+    close() { wsClosed += 1; this.readyState = 3; if (this.onclose) this.onclose(); }
+    send() {}
+  }
+  MockWs.OPEN = 1;
+  MockWs.CLOSED = 3;
+  const promptInput = getEl('rs-prompt-input');
+  const sendBtn = getEl('rs-send-btn');
+
+  const ctx = vm.createContext({
+    console, Date, setTimeout, clearTimeout, URLSearchParams, performance,
+    WebSocket: MockWs,
+    document: {
+      querySelector: () => shellEl,
+      getElementById: getEl,
+      body: { addEventListener: () => {} },
+      documentElement: { setAttribute: () => {} },
+      addEventListener: () => {},
+      createElement: () => stubEl(),
+    },
+    window: { location: { protocol: 'http:', host: '127.0.0.1:9123', search: '', reload: () => {} }, matchMedia: () => ({ matches: false }), addEventListener: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    SpeechRecognitionCtor: null,
+    hasMediaRecorder: false,
+    hasSpeechSynthesis: false,
+    lucideSvg: () => '<svg></svg>',
+    escapeHtml: (s) => String(s),
+    pttState: { active: false },
+    stopPtt: () => {},
+    ttsStop: () => {},
+    ttsFlush: () => {},
+    updateTopbarCwd: () => {},
+    setLiveActivity: () => {},
+    renderTimeline: () => {},
+    scheduleRenderTimeline: () => {},
+    refreshInspector: () => {},
+    syncTabStatus: () => {},
+    renderSlashPopup: () => {},
+    prefs: { busySendMode: 'queue', enterToSend: true, browserNotifications: false, voiceReplies: false, ttsRate: 1.0 },
+    promptInputEl: promptInput,
+  });
+  const evalIn = loadMods(ctx, ['state.js', 'prefs.js', 'queue.js', 'ws.js', 'composer.js']);
+  const state = evalIn('state');
+  ctx.state = state;
+  ctx.renderSessions = () => {};
+  ctx.renderConfigOptions = () => {};
+  ctx.renderPlanBar = () => {};
+  ctx.updateJumpLatestBtn = () => {};
+  ctx.restoreDraft = () => {};
+  ctx.saveCurrentDraft = () => {};
+  ctx.saveSessionCache = () => {};
+  ctx.updateAgentChipActivity = () => {};
+  ctx.renderPendingAttachments = () => {};
+  ctx.refreshSessions = async () => { refreshCount += 1; };
+  ctx.syncActiveTurns = async () => { refreshCount += 1; };
+  ctx.selectSession = async () => { refreshCount += 1; };
+  ctx.startNewSession = async () => { refreshCount += 1; return true; };
+  ctx.apiPost = async () => { apiPosts += 1; return { id: 'q1' }; };
+
+  // 1. ensureSessionConnectedForSend() sends handshake metadata and aborts on hard incompatibility.
+  state.ws = { readyState: MockWs.CLOSED, close: () => {} };
+  state.sessionId = 'S1';
+  state.activeAgentId = 'agy';
+  ctx.rpcCall = async (method, params) => {
+    if (method === 'initialize') {
+      initPayloads.push(params);
+      return {
+        agentInfo: { name: 'ACP', version: '2.0' },
+        _meta: { redstart: { serverVersion: '0.2.0', apiVersion: 2, minClientApiVersion: 2, hostOs: 'linux', capabilities: ['version_handshake'] } },
+      };
+    }
+    throw new Error(`unexpected RPC ${method}`);
+  };
+  const sendRecon = ctx.ensureSessionConnectedForSend();
+  await state.ws.onopen();
+  const ok = await sendRecon;
+  assert.strictEqual(ok, false, 'hard-incompatible reconnect-on-send must return false');
+  assert.strictEqual(initPayloads.length, 1);
+  assert.strictEqual(initPayloads[0].clientInfo.version, '0.1.0');
+  assert.strictEqual(initPayloads[0]._meta.redstart.clientApiVersion, 1);
+  assert.strictEqual(initPayloads[0]._meta.redstart.minServerApiVersion, 1);
+  assert.strictEqual(refreshCount, 0, 'hard-incompatible reconnect must not run session RPCs');
+  assert.strictEqual(wsClosed, 1, 'hard-incompatible WS must close cleanly');
+  assert.strictEqual(getEl('rs-compat-banner').hidden, false);
+  assert.strictEqual(getEl('rs-compat-dismiss-btn').hidden, true);
+  assert.strictEqual(getEl('rs-continue-banner').hidden, true);
+  assert.strictEqual(sendBtn.disabled, true);
+
+  // 2. Hard incompatibility blocks dispatchPrompt, enqueuePrompt, sendQueuedPromptNow, and restores draft.
+  promptInput.value = '';
+  await ctx.dispatchPrompt({ text: 'keep my draft' });
+  assert.strictEqual(promptInput.value, 'keep my draft');
+  state.promptQueues.set('S1', [{ id: 'srv-1', text: 'queued item' }]);
+  await ctx.enqueuePrompt('S1', { text: 'new queued' });
+  await ctx.sendQueuedPromptNow('S1', 'srv-1');
+  assert.strictEqual(apiPosts, 0, 'queue POST/send-now must be blocked when hard-incompatible');
+  assert.strictEqual(state.promptQueues.get('S1').length, 1);
+
+  // 3. connectAgent() also aborts before session RPCs on hard incompatibility, and preserves
+  //    state.serverHandshake during reconnect so early close keeps lockout & hides continue banner (R1-LSP-03).
+  refreshCount = 0;
+  await ctx.connectAgent('agy');
+  assert.strictEqual(ctx.isHardIncompatibleServer(), true, 'connectAgent must preserve serverHandshake before initialize resolves');
+  // Simulate WS closing before initialize resolves: continue banner must stay hidden.
+  state.ws.close();
+  assert.strictEqual(getEl('rs-continue-banner').hidden, true, 'early close during hard-incompat connectAgent must keep continue banner hidden');
+  assert.strictEqual(getEl('rs-conn-status').textContent, 'Reload required');
+  // Re-open via connectAgent and finish initialize.
+  await ctx.connectAgent('agy');
+  await state.ws.onopen();
+  assert.strictEqual(refreshCount, 0, 'connectAgent must abort before session RPCs on hard incompatibility');
+  assert.strictEqual(ctx.isHardIncompatibleServer(), true);
+  assert.strictEqual(getEl('rs-continue-banner').hidden, true);
+  __done = true;
+})().catch((e) => { console.error(e); process.exit(1); });
+";
+
+const HANDSHAKE_HARDENING_ROUND1_JS: &str = r"
+let __done = false;
+process.on('exit', (code) => { if (code === 0 && !__done) { console.error('Test exited early!'); process.exit(1); } });
+(async () => {
+  const els = new Map();
+  const getEl = (id) => {
+    if (!els.has(id)) {
+      const el = stubEl();
+      el.children = [];
+      el.appendChild = (c) => { el.children.push(c); };
+      el.closest = () => null;
+      els.set(id, el);
+    }
+    return els.get(id);
+  };
+  const shellEl = stubEl();
+  shellEl.dataset = { basePrefix: '', defaultCwd: '/repo', serverVersion: '0.1.0', apiVersion: '1' };
+  shellEl.style = { setProperty: () => {} };
+  const docListeners = {};
+  let reloadCount = 0;
+  let bootCalls = 0;
+  let persistCalls = 0;
+  let wsOpens = 0;
+  class MockWs {
+    constructor() { wsOpens += 1; this.readyState = 3; }
+    close() { this.readyState = 3; if (this.onclose) this.onclose(); }
+    send() {}
+  }
+  MockWs.OPEN = 1;
+  MockWs.CLOSED = 3;
+
+  const ctx = vm.createContext({
+    console, Date, setTimeout, clearTimeout, URLSearchParams, performance,
+    WebSocket: MockWs,
+    document: {
+      visibilityState: 'visible',
+      querySelector: () => shellEl,
+      getElementById: getEl,
+      body: { addEventListener: () => {} },
+      documentElement: { setAttribute: () => {} },
+      addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+      createElement: () => {
+        const el = stubEl();
+        el.children = [];
+        el.appendChild = (c) => { el.children.push(c); };
+        return el;
+      },
+    },
+    window: {
+      innerWidth: 1280,
+      location: { protocol: 'http:', host: '127.0.0.1:9123', search: '?nopair=1', reload: () => { reloadCount += 1; } },
+      matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      addEventListener: () => {},
+    },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    localStorage: { getItem: () => '1', setItem: () => {}, removeItem: () => {} },
+    pttState: { active: false },
+    stopPtt: () => {},
+    ttsStop: () => {},
+    updateTopbarCwd: () => {},
+    setLiveActivity: () => {},
+    renderTimeline: () => {},
+    scheduleRenderTimeline: () => {},
+    refreshInspector: () => {},
+    syncTabStatus: () => {},
+    renderSlashPopup: () => {},
+    lucideSvg: () => '<svg></svg>',
+    escapeHtml: (s) => String(s),
+    openNewSessionDialog: () => {},
+    closeViewerDialog: () => {},
+    revokeViewerBlobUrls: () => {},
+    persistClientState: () => { persistCalls += 1; },
+    applyAgentAccentTheme: () => {},
+    renderPlanBar: () => {},
+    updateJumpLatestBtn: () => {},
+    restoreDraft: () => {},
+    saveCurrentDraft: () => {},
+    saveSessionCache: () => {},
+    renderConfigOptions: () => {},
+    renderSessions: () => {},
+    updateAgentChipActivity: () => {},
+    syncComposerActionButton: () => {},
+    renderPromptQueue: () => {},
+  });
+  const evalIn = loadMods(ctx, ['state.js', 'ws_messages.js', 'ws.js']);
+  const state = evalIn('state');
+  ctx.state = state;
+  ctx.apiGet = async (url) => {
+    if (url === '/agents') return { default: 'agy', agents: [{ id: 'agy', label: 'Agy' }, { id: 'qwen', label: 'Qwen' }] };
+    return null;
+  };
+  ctx.persistClientState = () => { persistCalls += 1; };
+
+  // 1. SEC-2: ws_messages.js must NOT resolve pending RPCs when msg.method is null, '', false, or 0.
+  let resolved = 0;
+  state.pendingRpc.set(42, { resolve: () => { resolved += 1; }, reject: () => {} });
+  for (const bad of [null, '', false, 0]) {
+    ctx.handleWsMessage(JSON.stringify({ jsonrpc: '2.0', id: 42, method: bad, result: { protocolVersion: 1 } }));
+  }
+  assert.strictEqual(resolved, 0, 'falsy non-undefined msg.method must not resolve pending RPC');
+  assert.strictEqual(state.pendingRpc.has(42), true);
+  ctx.handleWsMessage(JSON.stringify({ jsonrpc: '2.0', id: 42, result: { protocolVersion: 1 } }));
+  assert.strictEqual(resolved, 1, 'valid response without method must resolve pending RPC');
+
+  // 2. R1-LSP-03: agent chip clicks short-circuit during hard incompatibility (no persistClientState or new WS).
+  await ctx.boot();
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.3.0', apiVersion: 2, minClientApiVersion: 2 } },
+  });
+  assert.strictEqual(ctx.isHardIncompatibleServer(), true);
+  const opensBeforeChip = wsOpens;
+  const chips = getEl('rs-agent-chips').children;
+  assert.strictEqual(chips.length, 2);
+  chips[1].onclick();
+  assert.strictEqual(persistCalls, 0, 'agent chip click must not persist state when hard-incompatible');
+  assert.strictEqual(wsOpens, opensBeforeChip, 'agent chip click must not reconnect when hard-incompatible');
+
+  // 3. R1-LSP-04: visibilitychange keeps #rs-continue-banner hidden and #rs-continue-btn reloads page.
+  const origBoot = ctx.boot;
+  ctx.boot = () => { bootCalls += 1; };
+  loadMods(ctx, ['ui.js']);
+  bootCalls = 0;
+  getEl('rs-continue-banner').hidden = true;
+  state.ws = { readyState: MockWs.CLOSED };
+  for (const fn of (docListeners.visibilitychange || [])) {
+    await fn();
+  }
+  assert.strictEqual(getEl('rs-continue-banner').hidden, true, 'visibilitychange must keep continue banner hidden during hard incompatibility');
+  getEl('rs-continue-btn').onclick();
+  assert.strictEqual(reloadCount, 1, 'continue button must reload page during hard incompatibility');
+  assert.strictEqual(bootCalls, 0, 'continue button must not call boot() during hard incompatibility');
+  ctx.boot = origBoot;
+  __done = true;
+})().catch((e) => { console.error(e); process.exit(1); });
+";
+
+#[test]
+fn js_server_handshake_version_and_capability_detection() {
+    let html = render_web_ui("devbox", "/tmp", "/acp").into_string();
+    assert!(html.contains("data-server-version="));
+    assert!(html.contains("data-api-version="));
+    assert!(html.contains(r#"id="rs-compat-banner""#));
+    run_node_test(SERVER_HANDSHAKE_JS);
+    run_node_test(SERVER_HANDSHAKE_LOCKOUT_JS);
+    run_node_test(HANDSHAKE_HARDENING_ROUND1_JS);
 }

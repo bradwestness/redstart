@@ -182,6 +182,32 @@ pub struct PermissionOption {
     pub kind: Option<String>,
 }
 
+/// Compatibility classification between the connected `redstart-server` and this client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ServerCompatibilityKind {
+    Compatible,
+    ServerUpdateRecommended,
+    ClientUpdateRecommended,
+    ServerTooOld,
+    ClientTooOld,
+}
+
+/// Structured server version, capability, and compatibility metadata exported over `UniFFI`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerHandshakeEventInfo {
+    pub server_version: Option<String>,
+    pub server_api_version: u32,
+    pub min_client_api_version: u32,
+    pub client_api_version: u32,
+    pub min_server_api_version: u32,
+    pub capabilities: Vec<String>,
+    pub host_os: Option<String>,
+    pub legacy_unversioned: bool,
+    pub supports_self_update: bool,
+    pub compatibility: ServerCompatibilityKind,
+    pub message: Option<String>,
+}
+
 /// High-level connection lifecycle state for UI binding.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum ConnectionState {
@@ -200,6 +226,9 @@ pub enum RedstartEvent {
     AgentInitialized {
         name: String,
         version: String,
+    },
+    ServerHandshakeUpdated {
+        handshake: ServerHandshakeEventInfo,
     },
     AgentCapabilitiesUpdated {
         capabilities: AgentCapabilitiesInfo,

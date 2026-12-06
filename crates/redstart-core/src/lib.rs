@@ -8,8 +8,9 @@ pub use types::{
     AgentCapabilitiesInfo, AuthMethodInfo, ConfigOptionChoice, ConfigOptionInfo, ConnectionState,
     ElicitationFieldInfo, ElicitationOptionInfo, McpServerConfig, PairingConfig, PermissionOption,
     PlanStep, PromptAudioAttachment, PromptImageAttachment, PromptResourceAttachment,
-    QueuedPromptSnapshot, RedstartError, RedstartEvent, RedstartEventListener, SessionInfo,
-    SlashCommandInfo, UserQuestionInfo, UserQuestionOptionInfo,
+    QueuedPromptSnapshot, RedstartError, RedstartEvent, RedstartEventListener,
+    ServerCompatibilityKind, ServerHandshakeEventInfo, SessionInfo, SlashCommandInfo,
+    UserQuestionInfo, UserQuestionOptionInfo,
 };
 
 use std::collections::HashMap;
@@ -19,18 +20,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
 use redstart_protocol::{
-    PairingUri, PromptAudio, PromptImage, PromptResource, build_authenticate_request,
-    build_cancel_notification, build_close_session_request, build_compact_session_request,
-    build_elicitation_response, build_fork_session_request, build_initialize_request,
-    build_list_sessions_request, build_list_sessions_request_for_cwd, build_logout_request,
-    build_new_session_request_with_system_prompt, build_permission_response,
+    CLIENT_API_VERSION, CLIENT_MIN_SERVER_API_VERSION, PairingUri, PromptAudio, PromptImage,
+    PromptResource, ServerCompatibilityReport, ServerCompatibilityStatus,
+    build_authenticate_request, build_cancel_notification, build_close_session_request,
+    build_compact_session_request, build_elicitation_response, build_fork_session_request,
+    build_initialize_request, build_list_sessions_request, build_list_sessions_request_for_cwd,
+    build_logout_request, build_new_session_request_with_system_prompt, build_permission_response,
     build_permission_response_raw_id, build_permission_response_raw_id_with_answers,
     build_permission_response_with_answers, build_ping_request,
     build_prompt_request_with_queue_mode_and_cwd, build_resume_session_request,
     build_session_lifecycle_request, build_set_config_option_request, build_set_mode_request,
-    build_set_model_request, format_rpc_error, has_embedded_token_query, has_url_userinfo,
-    parse_agent_capabilities, parse_agent_info, parse_auth_capabilities, parse_context_usage,
-    parse_inline_available_commands, parse_session_list, parse_stop_reason,
+    build_set_model_request, evaluate_server_compatibility, format_rpc_error,
+    has_embedded_token_query, has_url_userinfo, parse_agent_capabilities, parse_agent_info,
+    parse_auth_capabilities, parse_context_usage, parse_healthz_handshake,
+    parse_inline_available_commands, parse_server_handshake, parse_server_handshake_value,
+    parse_session_list, parse_stop_reason,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -57,6 +61,59 @@ pub(crate) const MAX_FFI_ERROR_CHARS: usize = 4096;
 pub(crate) const MAX_FFI_RAW_NOTIFICATION_CHARS: usize = 65_536;
 
 uniffi::setup_scaffolding!();
+
+fn map_handshake_report(report: ServerCompatibilityReport) -> ServerHandshakeEventInfo {
+    let compatibility = match report.status {
+        ServerCompatibilityStatus::Compatible => ServerCompatibilityKind::Compatible,
+        ServerCompatibilityStatus::ServerUpdateRecommended => {
+            ServerCompatibilityKind::ServerUpdateRecommended
+        }
+        ServerCompatibilityStatus::ClientUpdateRecommended => {
+            ServerCompatibilityKind::ClientUpdateRecommended
+        }
+        ServerCompatibilityStatus::ServerTooOld => ServerCompatibilityKind::ServerTooOld,
+        ServerCompatibilityStatus::ClientTooOld => ServerCompatibilityKind::ClientTooOld,
+    };
+    ServerHandshakeEventInfo {
+        server_version: report.server_version,
+        server_api_version: report.server_api_version,
+        min_client_api_version: report.min_client_api_version,
+        client_api_version: report.client_api_version,
+        min_server_api_version: report.min_server_api_version,
+        capabilities: report.capabilities,
+        host_os: report.host_os,
+        legacy_unversioned: report.legacy_unversioned,
+        supports_self_update: report.supports_self_update,
+        compatibility,
+        message: report.message,
+    }
+}
+
+/// Evaluates client ↔ server compatibility from an authenticated `GET /healthz` JSON payload.
+#[uniffi::export]
+#[must_use]
+pub fn evaluate_healthz_compatibility(healthz_json: &str) -> Option<ServerHandshakeEventInfo> {
+    let info = parse_healthz_handshake(healthz_json)?;
+    Some(map_handshake_report(evaluate_server_compatibility(
+        &info,
+        CLIENT_API_VERSION,
+        CLIENT_MIN_SERVER_API_VERSION,
+    )))
+}
+
+/// Evaluates client ↔ server compatibility from an ACP `initialize` response JSON payload.
+#[uniffi::export]
+#[must_use]
+pub fn evaluate_initialize_compatibility(
+    initialize_response_json: &str,
+) -> ServerHandshakeEventInfo {
+    let info = parse_server_handshake(initialize_response_json);
+    map_handshake_report(evaluate_server_compatibility(
+        &info,
+        CLIENT_API_VERSION,
+        CLIENT_MIN_SERVER_API_VERSION,
+    ))
+}
 
 /// Parses a `redstart://connect?...` QR or deep-link URI.
 #[uniffi::export]
@@ -431,6 +488,16 @@ impl RedstartClient {
             )
             .await;
         }
+        let handshake = map_handshake_report(evaluate_server_compatibility(
+            &parse_server_handshake_value(&resp),
+            CLIENT_API_VERSION,
+            CLIENT_MIN_SERVER_API_VERSION,
+        ));
+        self.emit(
+            Some(ep),
+            RedstartEvent::ServerHandshakeUpdated { handshake },
+        )
+        .await;
         let caps = parse_agent_capabilities(&resp);
         self.emit(
             Some(ep),

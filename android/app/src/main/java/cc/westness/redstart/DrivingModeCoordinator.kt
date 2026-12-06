@@ -73,6 +73,7 @@ internal fun canAutoRelistenAfterSpeech(
     isAppInForeground: Boolean,
 ): Boolean =
     isAppInForeground &&
+        state.serverHandshake?.isHardIncompatible() != true &&
         state.handsFreeEnabled &&
         state.isConnected &&
         state.sessionId != null &&
@@ -108,6 +109,9 @@ internal class DrivingModeCoordinator(
         var shouldStartListening = false
         val entered = synchronized(lock) {
             val cur = state.value
+            if (cur.serverHandshake?.isHardIncompatible() == true) {
+                return@synchronized false
+            }
             if (!cur.isConnected || cur.sessionId == null) {
                 state.update { it.copy(bannerMessage = "Connect to a host first to enter Driving Mode.") }
                 return@synchronized false
@@ -189,6 +193,7 @@ internal class DrivingModeCoordinator(
             } else {
                 shouldStartListening = cur.isConnected &&
                     cur.sessionId != null &&
+                    cur.serverHandshake?.isHardIncompatible() != true &&
                     !cur.isGenerating &&
                     !cur.isSpeaking &&
                     !cur.isListening &&
@@ -205,7 +210,7 @@ internal class DrivingModeCoordinator(
 
     fun handleTap(allowCancelTurn: Boolean) {
         val cur = state.value
-        if (!cur.isDrivingMode) return
+        if (!cur.isDrivingMode || cur.serverHandshake?.isHardIncompatible() == true) return
         val phase = resolveDrivingPhase(
             isConnected = cur.isConnected,
             hasSession = cur.sessionId != null,

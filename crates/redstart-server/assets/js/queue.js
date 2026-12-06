@@ -64,7 +64,7 @@ async function fetchSessionQueue(sid) {
 }
 
 async function enqueuePrompt(sid, entry) {
-  if (!sid) return;
+  if (!sid || (typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer())) return;
   const { blocks, combinedText, attachCount } = buildQueueBlocks(entry);
   const displayLabel = (entry.text || '').replace(/\s+/g, ' ').trim()
     || (attachCount === 1 ? '[1 attachment]' : `[${attachCount} attachments]`);
@@ -178,6 +178,7 @@ async function editQueuedPrompt(sid, id) {
 }
 
 async function sendQueuedPromptNow(sid, id) {
+  if (typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer()) return;
   const q = getSessionQueue(sid);
   const idx = q.findIndex((item) => item.id === id);
   const item = idx >= 0 ? q.splice(idx, 1)[0] : null;
@@ -328,7 +329,9 @@ function renderPromptQueue() {
       </div>
     `;
     const sid = state.sessionId;
-    row.querySelector('.rs-q-send').onclick = () => sendQueuedPromptNow(sid, item.id);
+    const sendNowBtn = row.querySelector('.rs-q-send');
+    sendNowBtn.disabled = typeof isHardIncompatibleServer === 'function' && isHardIncompatibleServer();
+    sendNowBtn.onclick = () => sendQueuedPromptNow(sid, item.id);
     row.querySelector('.rs-q-edit').onclick = () => editQueuedPrompt(sid, item.id);
     row.querySelector('.rs-q-del').onclick = () => removeQueuedPrompt(sid, item.id);
     tray.appendChild(row);

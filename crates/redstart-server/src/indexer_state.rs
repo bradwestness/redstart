@@ -94,6 +94,7 @@ pub(crate) fn broadcast_turn_finished(
 #[must_use]
 pub(crate) fn should_index_outbound(line: &str, has_finished_sid: bool, is_loading: bool) -> bool {
     has_finished_sid
+        || crate::agent_frame_security::frame_has_json_escapes(line)
         || (line.contains("\"session/update\"")
             && (!is_loading || line.contains("\"session_info_update\"")))
 }

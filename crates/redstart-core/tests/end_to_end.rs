@@ -720,3 +720,97 @@ async fn server_serves_fingerprinted_assets_and_htmx_partials() {
 
     agent.shutdown();
 }
+
+#[tokio::test]
+async fn server_handshake_advertised_on_initialize_and_authenticated_healthz() {
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec!["-u".to_owned(), "-c".to_owned(), MOCK_ACP_SCRIPT.to_owned()],
+        None,
+    );
+    let state = AppState {
+        registry: AgentRegistry::single("mock", "Mock", agent.clone()),
+        token: Some(Arc::new("handshake-secret".to_owned())),
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let db = ServerDb::open_in_memory().await.expect("test db");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router_with_db(state, db)).await;
+    });
+
+    // 1. Unauthenticated /healthz must omit version/capabilities/host_os metadata.
+    let unauth = raw_http(
+        addr,
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(unauth.starts_with("HTTP/1.1 200"));
+    let unauth_body = unauth.split("\r\n\r\n").nth(1).unwrap_or("");
+    assert!(!unauth_body.contains("server_version"));
+    assert!(!unauth_body.contains("api_version"));
+    assert!(!unauth_body.contains("host_os"));
+
+    // 2. Authenticated /healthz advertises version/API/capabilities/host_os and evaluates compatible.
+    let auth = raw_http(
+        addr,
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer handshake-secret\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(auth.starts_with("HTTP/1.1 200"));
+    let auth_body = auth.split("\r\n\r\n").nth(1).unwrap_or("");
+    let health_report =
+        redstart_core::evaluate_healthz_compatibility(auth_body).expect("parsed healthz handshake");
+    assert_eq!(
+        health_report.compatibility,
+        redstart_core::ServerCompatibilityKind::Compatible
+    );
+    assert_eq!(health_report.server_api_version, 1);
+    assert!(
+        health_report
+            .capabilities
+            .iter()
+            .any(|c| c == "version_handshake")
+    );
+    assert!(health_report.host_os.is_some());
+
+    // 3. WebSocket initialize emits ServerHandshakeUpdated with Compatible status.
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = RedstartClient::new(
+        format!("ws://{addr}/acp"),
+        Some("handshake-secret".to_owned()),
+        Box::new(RecordingListener {
+            events: Arc::clone(&events),
+        }),
+    );
+    client.connect().await.expect("connect");
+    let _ = client.initialize().await.expect("initialize");
+
+    let hs = {
+        let recorded = events.lock().expect("events lock");
+        recorded
+            .iter()
+            .find_map(|ev| match ev {
+                RedstartEvent::ServerHandshakeUpdated { handshake } => Some(handshake.clone()),
+                _ => None,
+            })
+            .expect("ServerHandshakeUpdated must be emitted on initialize")
+    };
+    assert_eq!(
+        hs.compatibility,
+        redstart_core::ServerCompatibilityKind::Compatible
+    );
+    assert_eq!(
+        hs.server_version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(hs.server_api_version, 1);
+    assert_eq!(hs.min_client_api_version, 1);
+    assert!(!hs.legacy_unversioned);
+    assert!(hs.capabilities.iter().any(|c| c == "version_handshake"));
+
+    client.disconnect().await;
+    agent.shutdown();
+}
