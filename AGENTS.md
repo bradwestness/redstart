@@ -51,12 +51,12 @@ Before committing or pushing any non-trivial new feature, protocol/auth/storage 
 
 ## Branch & Pull Request Workflow
 
-All changes MUST land via Pull Requests—never commit or push directly to `main`:
+All changes MUST land on `main` via short-lived, semantically named Pull Requests—never commit or push directly to `main`, and avoid long-lived version branches:
 
-1. **Always branch off up-to-date `main`:** Create a descriptive branch (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, or `docs/<slug>`) before making edits.
+1. **Always create a semantically named branch off up-to-date `main`:** Use conventional semantic prefixes (`feat/<slug>`, `fix/<slug>`, `refactor/<slug>`, `perf/<slug>`, `chore/<slug>`, or `docs/<slug>`) describing the change (e.g. `feat/minimalist-driving-mode`, `fix/diff-hunk-offsets`).
 2. **Run `review-loop` & all verification gates on the branch** before opening or updating the PR.
 3. **Open a Pull Request against `main`** (e.g. via `gh pr create`) with a concise summary, file links, and verification notes.
-4. **Wait for required CI checks (`rust` and `android-apk`)** to pass before merging; squash-merge or merge via GitHub PR and delete the feature branch once merged.
+4. **Wait for required CI checks (`rust` and `android-apk`)** to pass, then **squash-merge** into `main` (GitHub automatically deletes the merged branch). Cut release tags (`vX.Y.Z`) directly on `main` only when ready to ship a release.
 
 ## Repository Hygiene — Keep Everything In Sync
 
