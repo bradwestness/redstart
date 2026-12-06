@@ -92,6 +92,19 @@ pub fn is_disabled_by_env() -> bool {
     })
 }
 
+/// Test-only loopback override for `UpdateSource::default()` when compiled with
+/// `--features test-update-source`. Strictly restricted to loopback HTTP URLs.
+#[cfg(feature = "test-update-source")]
+#[must_use]
+pub(crate) fn test_update_api_base() -> Option<String> {
+    let raw = std::env::var("REDSTART_TEST_UPDATE_API_BASE").ok()?;
+    let trimmed = raw.trim().trim_end_matches('/');
+    let is_loopback = trimmed.starts_with("http://127.0.0.1:")
+        || trimmed.starts_with("http://localhost:")
+        || trimmed.starts_with("http://[::1]:");
+    is_loopback.then(|| trimmed.to_owned())
+}
+
 /// Detects whether this process appears to be running inside an OCI container (Podman/Docker/Flatpak).
 #[must_use]
 pub fn is_running_in_container() -> bool {

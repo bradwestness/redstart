@@ -11,7 +11,9 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
+#[cfg(unix)]
 use flate2::Compression;
+#[cfg(unix)]
 use flate2::write::GzEncoder;
 use redstart_server::agent::AgentHandle;
 use redstart_server::db::ServerDb;
@@ -20,7 +22,7 @@ use redstart_server::self_update::{
     UpdateChannel, UpdateSource, check_for_update, check_for_update_for_target,
     perform_update_to_path,
 };
-use redstart_server::self_update_guard::release_archive_name;
+use redstart_server::self_update_guard::{release_archive_name, release_target_triple};
 use redstart_server::self_update_swap::sha256_hex;
 use redstart_server::server::{AppState, build_router_with_db};
 use serde_json::{Value, json};
@@ -39,6 +41,7 @@ struct MockReleaseState {
     sums_text: String,
 }
 
+#[cfg(unix)]
 fn build_tar_gz_binary(binary_name: &str, payload: &[u8]) -> Vec<u8> {
     let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
     {
@@ -53,6 +56,21 @@ fn build_tar_gz_binary(binary_name: &str, payload: &[u8]) -> Vec<u8> {
         builder.finish().expect("finish tar");
     }
     gz.finish().expect("finish gz")
+}
+
+#[cfg(windows)]
+fn build_zip_binary(binary_name: &str, payload: &[u8]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file(binary_name, opts).expect("start zip");
+        writer.write_all(payload).expect("write zip");
+        writer.finish().expect("finish zip");
+    }
+    buf.into_inner()
 }
 
 async fn start_mock_github_server(
@@ -122,7 +140,7 @@ async fn start_mock_github_server(
 #[tokio::test]
 async fn self_update_downloads_verifies_smoke_tests_and_swaps_binary() {
     let _guard = UPDATE_TEST_LOCK.lock().await;
-    let target = "x86_64-unknown-linux-musl";
+    let target = release_target_triple().unwrap_or("x86_64-unknown-linux-musl");
     let fake_bin = b"#!/bin/sh\necho \"redstart-server 9.9.9\"\n";
     let archive = build_tar_gz_binary("redstart-server", fake_bin);
     let base_url = start_mock_github_server("v9.9.9", target, archive, None).await;
@@ -166,7 +184,7 @@ async fn self_update_downloads_verifies_smoke_tests_and_swaps_binary() {
 #[tokio::test]
 async fn self_update_rejects_checksum_mismatch_and_bad_smoke_test_without_clobbering_binary() {
     let _guard = UPDATE_TEST_LOCK.lock().await;
-    let target = "x86_64-unknown-linux-musl";
+    let target = release_target_triple().unwrap_or("x86_64-unknown-linux-musl");
     let archive_name = release_archive_name("v9.9.8", target);
 
     // 1. Checksum mismatch must leave existing binary untouched.
@@ -225,6 +243,49 @@ async fn self_update_rejects_checksum_mismatch_and_bad_smoke_test_without_clobbe
         .filter_map(Result::ok)
         .collect();
     assert_eq!(entries.len(), 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn self_update_windows_zip_verifies_smoke_tests_and_swaps_real_binary() {
+    let _guard = UPDATE_TEST_LOCK.lock().await;
+    let target = release_target_triple().expect("supported windows target");
+    let real_bin = fs::read(env!("CARGO_BIN_EXE_redstart-server")).expect("read built exe");
+    let archive = build_zip_binary("redstart-server.exe", &real_bin);
+    let base_url = start_mock_github_server("v9.9.9", target, archive, None).await;
+    let source = UpdateSource {
+        repo: "bradwestness/redstart".to_owned(),
+        api_base: base_url,
+        allow_loopback_http: true,
+    };
+
+    let check = check_for_update(&source, Some(UpdateChannel::Stable), None)
+        .await
+        .expect("check_for_update");
+    assert_eq!(check.latest_tag.as_deref(), Some("v9.9.9"));
+    assert!(check.update_available);
+
+    let dir = std::env::temp_dir().join(format!("redstart-win-e2e-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let exe_path = dir.join("redstart-server.exe");
+    fs::write(&exe_path, b"old-placeholder-exe").expect("write old");
+
+    let applied = perform_update_to_path(
+        &source,
+        exe_path.clone(),
+        target,
+        Some(UpdateChannel::Stable),
+        None,
+        false,
+    )
+    .await
+    .expect("windows perform_update_to_path");
+    assert!(applied.updated);
+    assert_eq!(applied.to_version, "9.9.9");
+    assert_eq!(fs::read(&exe_path).expect("read swapped"), real_bin);
 
     let _ = fs::remove_dir_all(&dir);
 }

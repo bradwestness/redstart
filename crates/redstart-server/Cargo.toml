@@ -6,6 +6,12 @@ license.workspace = true
 repository.workspace = true
 description = "Redstart ACP host server, Web UI, workspace/host inspector, MCP server, and SQLite FTS5 store"
 
+[features]
+default = []
+# Test-only harness enabling a strict loopback HTTP override (`REDSTART_TEST_UPDATE_API_BASE`)
+# for cross-platform self-update E2E workflows. Never enabled in default or release builds.
+test-update-source = []
+
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }

@@ -88,6 +88,14 @@ pub struct UpdateSource {
 
 impl Default for UpdateSource {
     fn default() -> Self {
+        #[cfg(feature = "test-update-source")]
+        if let Some(api_base) = crate::self_update_guard::test_update_api_base() {
+            return Self {
+                repo: DEFAULT_RELEASE_REPO.to_owned(),
+                api_base,
+                allow_loopback_http: true,
+            };
+        }
         Self {
             repo: DEFAULT_RELEASE_REPO.to_owned(),
             api_base: DEFAULT_API_BASE.to_owned(),

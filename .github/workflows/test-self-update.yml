@@ -1,0 +1,211 @@
+name: Test Server Self-Update
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-self-update-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unix-self-update:
+    name: Self-Update (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64 (musl)
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            musl: true
+            native: true
+          - label: Linux aarch64 (musl)
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
+            native: true
+          - label: macOS aarch64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            musl: false
+            native: true
+          - label: macOS x86_64 (cross)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            musl: false
+            native: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl-tools for static Linux build
+        if: ${{ matrix.musl }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: test-self-update-${{ matrix.target }}
+
+      - name: Run native Rust self-update & shutdown tests
+        if: ${{ matrix.native }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p redstart-server --lib self_update
+          cargo test -p redstart-server --test self_update_e2e --test shutdown_queue_drain
+
+      - name: Build production 9.9.9 release binary & package archive
+        shell: bash
+        env:
+          REDSTART_VERSION: "9.9.9"
+          TARGET: ${{ matrix.target }}
+          IS_MUSL: ${{ matrix.musl }}
+          IS_NATIVE: ${{ matrix.native }}
+        run: |
+          set -euo pipefail
+          if [[ "$IS_MUSL" == "true" ]]; then
+            TARGET_UNDERSCORE="${TARGET//-/_}"
+            TARGET_UPPER="${TARGET_UNDERSCORE^^}"
+            export "CC_${TARGET_UNDERSCORE}=musl-gcc"
+            export "CARGO_TARGET_${TARGET_UPPER}_LINKER=musl-gcc"
+          fi
+          cargo build --release --locked -p redstart-server --target "$TARGET"
+          BIN="target/${TARGET}/release/redstart-server"
+          test -x "$BIN"
+          file "$BIN"
+          if [[ "$IS_NATIVE" == "true" ]]; then
+            OUT="$("$BIN" --version)"
+            echo "Built 9.9.9 release binary: ${OUT}"
+            [[ "$OUT" == "redstart-server 9.9.9"* ]]
+          fi
+          mkdir -p "${RUNNER_TEMP}/release"
+          ARCHIVE="redstart-server-v9.9.9-${TARGET}.tar.gz"
+          tar -czf "${RUNNER_TEMP}/release/${ARCHIVE}" -C "target/${TARGET}/release" redstart-server
+          (
+            cd "${RUNNER_TEMP}/release"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${ARCHIVE}" > SHA256SUMS.txt
+            else
+              shasum -a 256 "${ARCHIVE}" > SHA256SUMS.txt
+            fi
+          )
+          cat "${RUNNER_TEMP}/release/SHA256SUMS.txt"
+
+      - name: Build 0.1.0 harness binary and run live CLI + HTTP self-update E2E
+        if: ${{ matrix.native }}
+        shell: bash
+        env:
+          REDSTART_VERSION: "0.1.0"
+          TARGET: ${{ matrix.target }}
+          IS_MUSL: ${{ matrix.musl }}
+        run: |
+          set -euo pipefail
+          if [[ "$IS_MUSL" == "true" ]]; then
+            TARGET_UNDERSCORE="${TARGET//-/_}"
+            TARGET_UPPER="${TARGET_UNDERSCORE^^}"
+            export "CC_${TARGET_UNDERSCORE}=musl-gcc"
+            export "CARGO_TARGET_${TARGET_UPPER}_LINKER=musl-gcc"
+          fi
+          cargo build --release --locked -p redstart-server --target "$TARGET" --features test-update-source
+          OLD_BIN="${RUNNER_TEMP}/redstart-server-0.1.0"
+          cp "target/${TARGET}/release/redstart-server" "${OLD_BIN}"
+          chmod 0755 "${OLD_BIN}"
+          python3 scripts/verify-self-update-e2e.py \
+            --old-bin "${OLD_BIN}" \
+            --archive "${RUNNER_TEMP}/release/redstart-server-v9.9.9-${TARGET}.tar.gz" \
+            --sums "${RUNNER_TEMP}/release/SHA256SUMS.txt"
+
+  windows-self-update:
+    name: Self-Update (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - label: Windows aarch64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: test-self-update-${{ matrix.target }}
+
+      - name: Run native Windows Rust self-update & shutdown tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test -p redstart-server --lib self_update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p redstart-server --test self_update_e2e --test shutdown_queue_drain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build production 9.9.9 release binary & package zip
+        shell: pwsh
+        env:
+          REDSTART_VERSION: "9.9.9"
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked -p redstart-server --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = "target\$env:TARGET\release\redstart-server.exe"
+          if (-not (Test-Path $bin)) { throw "Missing binary: $bin" }
+          $ver = (& $bin --version | Out-String).Trim()
+          Write-Host "Built 9.9.9 release binary: $ver"
+          if ($ver -notlike "redstart-server 9.9.9*") { throw "Unexpected version: $ver" }
+          $relDir = Join-Path $env:RUNNER_TEMP "release"
+          New-Item -ItemType Directory -Path $relDir -Force | Out-Null
+          $archiveName = "redstart-server-v9.9.9-$env:TARGET.zip"
+          $archivePath = Join-Path $relDir $archiveName
+          Compress-Archive -Path $bin -DestinationPath $archivePath -Force
+          $sha = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path $relDir "SHA256SUMS.txt"
+          Set-Content -Path $sumsPath -Value "$sha  $archiveName" -NoNewline -Encoding ASCII
+          Write-Host "SHA256SUMS.txt: $sha  $archiveName"
+
+      - name: Build 0.1.0 harness binary and run live CLI + HTTP self-update E2E
+        shell: pwsh
+        env:
+          REDSTART_VERSION: "0.1.0"
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked -p redstart-server --target $env:TARGET --features test-update-source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $oldBin = Join-Path $env:RUNNER_TEMP "redstart-server-0.1.0.exe"
+          Copy-Item -Path "target\$env:TARGET\release\redstart-server.exe" -Destination $oldBin -Force
+          $relDir = Join-Path $env:RUNNER_TEMP "release"
+          $archivePath = Join-Path $relDir "redstart-server-v9.9.9-$env:TARGET.zip"
+          $sumsPath = Join-Path $relDir "SHA256SUMS.txt"
+          python scripts\verify-self-update-e2e.py `
+            --old-bin $oldBin `
+            --archive $archivePath `
+            --sums $sumsPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
