@@ -1,10 +1,10 @@
 package cc.westness.redstart
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -48,11 +49,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val DRIVING_ICON_MUTED = Color(0xFFC5D0E0)
-private val DRIVING_LABEL_COLOR = Color(0xFFF3F6FB)
+private val DRIVING_ICON_MUTED = Color(0xFFA8B3C5)
+private val DRIVING_LABEL_COLOR = Color(0xFFE6ECF5)
 
 /**
- * Glanceable 1-2 word state indicator shown in Driving Mode v2.
+ * Glanceable 1-2 word state indicator shown in Driving Mode.
  * Strictly capped to 1-2 short words so drivers can read state peripherally with zero transcript text.
  */
 internal fun drivingPhaseLabel(phase: DrivingPhase): String = when (phase) {
@@ -66,58 +67,47 @@ internal fun drivingPhaseLabel(phase: DrivingPhase): String = when (phase) {
 }
 
 @Composable
-internal fun DrivingTopBar(phase: DrivingPhase, accent: Color, surfaceColor: Color) {
+internal fun DrivingTopBar(phase: DrivingPhase, accent: Color) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp, bottom = 8.dp),
+            .padding(top = 14.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         Box(
             modifier = Modifier
-                .width(44.dp)
-                .height(5.dp)
+                .width(36.dp)
+                .height(4.dp)
                 .background(
-                    color = Color.White.copy(alpha = 0.22f),
-                    shape = RoundedCornerShape(3.dp),
+                    color = Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(2.dp),
                 ),
         )
-        Surface(
-            shape = CircleShape,
-            color = surfaceColor,
-            border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f)),
-            modifier = Modifier.size(52.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
+        AnimatedContent(
+            targetState = phase,
+            transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
+            label = "driving_state_header",
+        ) { currentPhase ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
                 Icon(
-                    imageVector = drivingPhaseBadgeIcon(phase),
-                    contentDescription = drivingPhaseBadgeDescription(phase),
-                    tint = accent,
-                    modifier = Modifier.size(26.dp),
+                    imageVector = drivingPhaseBadgeIcon(currentPhase),
+                    contentDescription = drivingPhaseBadgeDescription(currentPhase),
+                    tint = accent.copy(alpha = 0.88f),
+                    modifier = Modifier.size(18.dp),
                 )
-            }
-        }
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = surfaceColor.copy(alpha = 0.92f),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.40f)),
-        ) {
-            AnimatedContent(
-                targetState = drivingPhaseLabel(phase),
-                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                label = "driving_state_label",
-            ) { label ->
                 Text(
-                    text = label,
-                    color = DRIVING_LABEL_COLOR,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.4.sp,
+                    text = drivingPhaseLabel(currentPhase),
+                    color = DRIVING_LABEL_COLOR.copy(alpha = 0.90f),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.5.sp,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Clip,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 7.dp),
                 )
             }
         }
@@ -128,7 +118,6 @@ internal fun DrivingTopBar(phase: DrivingPhase, accent: Color, surfaceColor: Col
 internal fun DrivingActionDock(
     phase: DrivingPhase,
     accent: Color,
-    bgColor: Color,
     surfaceColor: Color,
     isPaused: Boolean,
     onTogglePause: () -> Unit,
@@ -138,17 +127,18 @@ internal fun DrivingActionDock(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 28.dp, vertical = 28.dp),
+            .padding(horizontal = 36.dp, vertical = 32.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val pauseBorder = if (isPaused) accent.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f)
+        val secondaryFill = Color.White.copy(alpha = 0.05f)
+        val pauseBorder = if (isPaused) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f)
         Surface(
             shape = CircleShape,
-            color = surfaceColor,
-            border = BorderStroke(1.5.dp, pauseBorder),
+            color = if (isPaused) lerp(surfaceColor, accent, 0.12f) else secondaryFill,
+            border = BorderStroke(1.dp, pauseBorder),
             modifier = Modifier
-                .size(68.dp)
+                .size(62.dp)
                 .semantics {
                     contentDescription = if (isPaused) "Resume hands-free listening" else "Pause hands-free listening"
                     role = Role.Button
@@ -159,21 +149,31 @@ internal fun DrivingActionDock(
                 Icon(
                     imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                     contentDescription = null,
-                    tint = if (isPaused) accent else DRIVING_ICON_MUTED,
-                    modifier = Modifier.size(30.dp),
+                    tint = if (isPaused) accent else DRIVING_ICON_MUTED.copy(alpha = 0.82f),
+                    modifier = Modifier.size(25.dp),
                 )
             }
         }
 
         val primaryEnabled = phase != DrivingPhase.DISCONNECTED
-        val primaryFill = if (primaryEnabled) accent else surfaceColor
-        val primaryTint = if (primaryEnabled) bgColor else accent
+        val isActiveVoice = phase == DrivingPhase.LISTENING || phase == DrivingPhase.SPEAKING
+        val primaryFill = when {
+            !primaryEnabled -> secondaryFill
+            isActiveVoice -> lerp(surfaceColor, accent, 0.18f)
+            else -> lerp(surfaceColor, accent, 0.10f)
+        }
+        val primaryBorder = if (primaryEnabled) {
+            accent.copy(alpha = if (isActiveVoice) 0.62f else 0.38f)
+        } else {
+            Color.White.copy(alpha = 0.10f)
+        }
+        val primaryTint = if (primaryEnabled) accent else accent.copy(alpha = 0.65f)
         Surface(
             shape = CircleShape,
             color = primaryFill,
-            border = BorderStroke(3.dp, accent.copy(alpha = 0.35f)),
+            border = BorderStroke(1.5.dp, primaryBorder),
             modifier = Modifier
-                .size(88.dp)
+                .size(76.dp)
                 .semantics {
                     contentDescription = drivingPrimaryButtonDescription(phase)
                     role = Role.Button
@@ -185,17 +185,17 @@ internal fun DrivingActionDock(
                     imageVector = drivingPrimaryButtonIcon(phase),
                     contentDescription = null,
                     tint = primaryTint,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(31.dp),
                 )
             }
         }
 
         Surface(
             shape = CircleShape,
-            color = surfaceColor,
-            border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.14f)),
+            color = secondaryFill,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
             modifier = Modifier
-                .size(68.dp)
+                .size(62.dp)
                 .semantics {
                     contentDescription = "Exit driving mode"
                     role = Role.Button
@@ -206,8 +206,8 @@ internal fun DrivingActionDock(
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
-                    tint = DRIVING_ICON_MUTED,
-                    modifier = Modifier.size(34.dp),
+                    tint = DRIVING_ICON_MUTED.copy(alpha = 0.82f),
+                    modifier = Modifier.size(28.dp),
                 )
             }
         }

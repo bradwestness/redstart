@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Minimalist, Stillness-First Android Driving Mode Redesign (`android/`, `site/`, `assets/screenshots/`):**
+  - Redesigned [DrivingModeChrome.kt](android/app/src/main/java/cc/westness/redstart/DrivingModeChrome.kt), [DrivingModeOscilloscope.kt](android/app/src/main/java/cc/westness/redstart/DrivingModeOscilloscope.kt), and [DrivingModeOverlay.kt](android/app/src/main/java/cc/westness/redstart/DrivingModeOverlay.kt) for low-glare, zero-distraction night driving: deeper OLED obsidian palette, single borderless inline phase header (removing the stacked icon badge and pill frame), quiet dark-glass action dock buttons with refined hairline rings, and removal of oscilloscope graticules, orbital rings, and radar animations.
+  - Made the Driving Mode horizon **stillness-first** (idling at 0 fps with a flat, motionless edge-faded horizon during `Ready`, `Paused`, `Offline`, and silent `Listening`, gliding a single slow luminous shimmer during `Thinking…`, breathing gently on `Needs input`, and animating a restrained double-ribbon only when speech is actively heard or spoken); updated [DrivingModeTest.kt](android/app/src/test/java/cc/westness/redstart/DrivingModeTest.kt), [DrivingModeRegressionTest.kt](android/app/src/test/java/cc/westness/redstart/DrivingModeRegressionTest.kt), [site/index.html](site/index.html), and refreshed showcase screenshots (`android-driving.png`, `android-driving-listening.png`).
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

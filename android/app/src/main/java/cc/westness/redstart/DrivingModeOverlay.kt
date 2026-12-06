@@ -1,5 +1,8 @@
 package cc.westness.redstart
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -21,9 +24,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,9 +53,23 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.launch
 
 private val DISMISS_DRAG_THRESHOLD_DP = 110.dp
+
+private class SavedSystemBarAppearance {
+    var captured: Boolean = false
+    var lightStatusBars: Boolean = false
+    var lightNavigationBars: Boolean = false
+    var initialLightTheme: Boolean = false
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 /**
  * Suppresses accessibility semantics and keyboard/rotary focus traversal on underlying app chrome
@@ -143,11 +163,42 @@ internal fun DrivingModeOverlay(
         latestOnExit()
     }
 
+    // Always render light system-bar icons over Driving Mode's OLED-dark backdrop,
+    // even when the app is using Light theme, and restore prior appearance on exit.
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val latestLightTheme by rememberUpdatedState(isLightTheme)
+    val savedBarAppearance = remember(view) { SavedSystemBarAppearance() }
+
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            if (!savedBarAppearance.captured) {
+                savedBarAppearance.captured = true
+                savedBarAppearance.lightStatusBars = controller.isAppearanceLightStatusBars
+                savedBarAppearance.lightNavigationBars = controller.isAppearanceLightNavigationBars
+                savedBarAppearance.initialLightTheme = isLightTheme
+            }
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+        }
+    }
+
     DisposableEffect(view) {
         val prevKeepScreenOn = view.keepScreenOn
         view.keepScreenOn = true
         onDispose {
             view.keepScreenOn = prevKeepScreenOn
+            if (!view.isInEditMode && savedBarAppearance.captured) {
+                savedBarAppearance.captured = false
+                val window = view.context.findActivity()?.window ?: return@onDispose
+                val controller = WindowCompat.getInsetsController(window, view)
+                val themeChanged = latestLightTheme != savedBarAppearance.initialLightTheme
+                controller.isAppearanceLightStatusBars =
+                    if (themeChanged) latestLightTheme else savedBarAppearance.lightStatusBars
+                controller.isAppearanceLightNavigationBars =
+                    if (themeChanged) latestLightTheme else savedBarAppearance.lightNavigationBars
+            }
         }
     }
 
@@ -226,7 +277,7 @@ internal fun DrivingModeOverlay(
                     .navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                DrivingTopBar(phase = phase, accent = accent, surfaceColor = surfaceColor)
+                DrivingTopBar(phase = phase, accent = accent)
 
                 val canvasInteraction = remember { MutableInteractionSource() }
                 Box(
@@ -258,7 +309,6 @@ internal fun DrivingModeOverlay(
                 DrivingActionDock(
                     phase = phase,
                     accent = accent,
-                    bgColor = bgColor,
                     surfaceColor = surfaceColor,
                     isPaused = isPaused,
                     onTogglePause = {
