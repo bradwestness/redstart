@@ -132,23 +132,23 @@ internal object ElicitationReplyHelper {
     }
 
     fun parseInteractiveResolved(obj: JSONObject): Triple<String, String, String>? {
-        if (obj.optString("method") != "session/update") return null
+        if (obj.optSafeString("method") != "session/update") return null
         val p = obj.optJSONObject("params") ?: return null
         val u = p.optJSONObject("update") ?: return null
-        if (u.optString("sessionUpdate") != "_redstart_interactive_resolved") return null
+        if (u.optSafeString("sessionUpdate") != "_redstart_interactive_resolved") return null
         val reqIdJson = u.opt("requestId")?.let(::serializeRpcId) ?: return null
-        return Triple(p.optString("sessionId"), u.optString("kind"), reqIdJson)
+        return Triple(p.optSafeString("sessionId"), u.optSafeString("kind"), reqIdJson)
     }
 
     fun parsePendingElicitationJson(obj: JSONObject): TimelineItem.Elicitation? {
         val idVal = obj.opt("id") ?: return null
         val reqIdJson = serializeRpcId(idVal) ?: return null
         val params = obj.optJSONObject("params") ?: return null
-        val rawMode = params.optString("mode", "").trim().lowercase()
-        val url = params.optString("url", "").trim().takeIf { it.isNotEmpty() }
+        val rawMode = params.optSafeString("mode").trim().lowercase()
+        val url = params.optSafeString("url").trim().takeIf { it.isNotEmpty() }
         val mode = if (rawMode == "url" || (rawMode.isEmpty() && url != null)) "url" else "form"
-        val message = params.optString("message", "").trim().ifEmpty { "Input requested" }.take(2048)
-        val elicitationId = params.optString("elicitationId", "").trim().takeIf { it.isNotEmpty() }
+        val message = params.optSafeString("message").trim().ifEmpty { "Input requested" }.take(2048)
+        val elicitationId = params.optSafeString("elicitationId").trim().takeIf { it.isNotEmpty() }
         val fields = if (mode == "form") parseSchemaFields(params.optJSONObject("requestedSchema")) else emptyList()
         return TimelineItem.Elicitation(
             id = "el-$reqIdJson",
@@ -166,7 +166,7 @@ internal object ElicitationReplyHelper {
         val reqId = (idVal as? Number)?.toLong()?.takeIf { it >= 0L }?.toULong() ?: return null
         val params = obj.optJSONObject("params") ?: return null
         val tc = params.optJSONObject("toolCall")
-        val title = tc?.optString("title", "")?.trim().orEmpty().ifEmpty { "Permission requested" }
+        val title = tc?.optSafeString("title")?.trim().orEmpty().ifEmpty { "Permission requested" }
         val options = parsePermissionOptions(params.optJSONArray("options"))
         val rawQ = tc?.optJSONObject("_meta")?.optJSONArray("qwenQuestions")
             ?: tc?.optJSONObject("rawInput")?.optJSONArray("questions")
@@ -309,7 +309,7 @@ private fun parseSchemaFields(schema: JSONObject?): List<ElicitationFieldInfo> {
     val requiredSet = HashSet<String>()
     val reqArr = schema.optJSONArray("required")
     if (reqArr != null) {
-        for (i in 0 until reqArr.length()) reqArr.optString(i, "").takeIf { it.isNotEmpty() }?.let(requiredSet::add)
+        for (i in 0 until reqArr.length()) reqArr.optSafeString(i).takeIf { it.isNotEmpty() }?.let(requiredSet::add)
     }
     val out = ArrayList<ElicitationFieldInfo>()
     val keys = props.keys()
@@ -322,8 +322,8 @@ private fun parseSchemaFields(schema: JSONObject?): List<ElicitationFieldInfo> {
 }
 
 private fun parseSchemaField(name: String, prop: JSONObject, required: Boolean): ElicitationFieldInfo {
-    val title = prop.optString("title", "").trim().ifEmpty { name }.take(512)
-    val desc = prop.optString("description", "").trim().takeIf { it.isNotEmpty() }?.take(512)
+    val title = prop.optSafeString("title").trim().ifEmpty { name }.take(512)
+    val desc = prop.optSafeString("description").trim().takeIf { it.isNotEmpty() }?.take(512)
     var fieldType = resolveJsonSchemaType(prop.opt("type"))
     val options = if (fieldType == "array") {
         extractSchemaOptions(prop.optJSONObject("items")).also { if (it.isNotEmpty()) fieldType = "multi_enum" }
@@ -337,7 +337,7 @@ private fun parseSchemaField(name: String, prop: JSONObject, required: Boolean):
 private fun resolveJsonSchemaType(raw: Any?): String = when (raw) {
     is String -> raw.ifBlank { "string" }
     is JSONArray -> (0 until raw.length()).firstNotNullOfOrNull { i ->
-        raw.optString(i, "").takeIf { it.isNotEmpty() && it != "null" }
+        raw.optSafeString(i).takeIf { it.isNotEmpty() && it != "null" }
     } ?: "string"
     else -> "string"
 }
@@ -350,8 +350,8 @@ private fun extractSchemaOptions(obj: JSONObject?): List<ElicitationOptionInfo> 
             for (i in 0 until minOf(variants.length(), 64)) {
                 val v = variants.optJSONObject(i) ?: continue
                 val c = v.opt("const")?.takeIf { it !== JSONObject.NULL }?.toString() ?: continue
-                val label = v.optString("title", "").trim().ifEmpty { c }.take(512)
-                val desc = v.optString("description", "").trim().takeIf { it.isNotEmpty() }?.take(512)
+                val label = v.optSafeString("title").trim().ifEmpty { c }.take(512)
+                val desc = v.optSafeString("description").trim().takeIf { it.isNotEmpty() }?.take(512)
                 add(ElicitationOptionInfo(c, label, desc))
             }
         }
@@ -361,7 +361,7 @@ private fun extractSchemaOptions(obj: JSONObject?): List<ElicitationOptionInfo> 
     return buildList {
         for (i in 0 until minOf(enumArr.length(), 64)) {
             val v = enumArr.opt(i)?.takeIf { it !== JSONObject.NULL }?.toString() ?: continue
-            val lbl = names?.optString(i, "")?.trim().orEmpty().ifEmpty { v }.take(512)
+            val lbl = names?.optSafeString(i)?.trim().orEmpty().ifEmpty { v }.take(512)
             add(ElicitationOptionInfo(v, lbl, null))
         }
     }
@@ -372,9 +372,9 @@ private fun parsePermissionOptions(arr: JSONArray?): List<PermissionOption> {
     return buildList {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val id = o.optString("optionId", "").trim().takeIf { it.isNotEmpty() } ?: continue
-            val name = o.optString("name", "").trim().ifEmpty { id }
-            val kind = o.optString("kind", "").trim().takeIf { it.isNotEmpty() }
+            val id = o.optSafeString("optionId").trim().takeIf { it.isNotEmpty() } ?: continue
+            val name = o.optSafeString("name").trim().ifEmpty { id }
+            val kind = o.optSafeString("kind").trim().takeIf { it.isNotEmpty() }
             add(PermissionOption(id, name, kind))
         }
     }
@@ -385,8 +385,8 @@ private fun parsePermissionQuestions(arr: JSONArray?): List<UserQuestionInfo> {
     return buildList {
         for (i in 0 until arr.length()) {
             val q = arr.optJSONObject(i) ?: continue
-            val text = q.optString("question", "").trim().takeIf { it.isNotEmpty() } ?: continue
-            val header = q.optString("header", "").trim().takeIf { it.isNotEmpty() }
+            val text = q.optSafeString("question").trim().takeIf { it.isNotEmpty() } ?: continue
+            val header = q.optSafeString("header").trim().takeIf { it.isNotEmpty() }
             val multi = q.optBoolean("multiSelect", false) || q.optBoolean("multi_select", false)
             val opts = parsePermissionQuestionOptions(q.optJSONArray("options"))
             add(UserQuestionInfo(text, header, opts, multi))
@@ -402,9 +402,17 @@ private fun parsePermissionQuestionOptions(arr: JSONArray?): List<UserQuestionOp
             if (raw is String && raw.isNotBlank()) {
                 add(UserQuestionOptionInfo(raw.trim(), null))
             } else if (raw is JSONObject) {
-                val lbl = raw.optString("label", "").trim().ifEmpty { raw.optString("name", "").trim() }
-                if (lbl.isNotEmpty()) add(UserQuestionOptionInfo(lbl, raw.optString("description", "").trim().takeIf { it.isNotEmpty() }))
+                val lbl = raw.optSafeString("label").trim().ifEmpty { raw.optSafeString("name").trim() }
+                if (lbl.isNotEmpty()) {
+                    add(UserQuestionOptionInfo(lbl, raw.optSafeString("description").trim().takeIf { it.isNotEmpty() }))
+                }
             }
         }
     }
 }
+
+private fun JSONObject.optSafeString(key: String): String =
+    if (isNull(key)) "" else optString(key, "")
+
+private fun JSONArray.optSafeString(index: Int): String =
+    if (isNull(index)) "" else optString(index, "")

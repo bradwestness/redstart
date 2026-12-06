@@ -195,6 +195,15 @@ internal class PromptQueueStore {
     private val seq = AtomicLong(1L)
     private val lock = Any()
     private val bySession = mutableMapOf<String, MutableList<QueuedFollowUp>>()
+    private val sessionSeq = mutableMapOf<String, Long>()
+
+    private fun bumpSeqLocked(sessionId: String): Long {
+        val next = (sessionSeq[sessionId] ?: 0L) + 1L
+        sessionSeq[sessionId] = next
+        return next
+    }
+
+    fun beginFetchSeq(sessionId: String): Long = synchronized(lock) { bumpSeqLocked(sessionId) }
 
     fun enqueue(
         sessionId: String,
@@ -203,6 +212,7 @@ internal class PromptQueueStore {
         resources: List<PromptResourceAttachment>,
         audioClip: RecordedAudioClip?,
     ): Pair<QueuedFollowUp, List<QueuedFollowUp>> = synchronized(lock) {
+        bumpSeqLocked(sessionId)
         val list = bySession.getOrPut(sessionId) { mutableListOf() }
         val entry = QueuedFollowUp(
             id = "pending-${seq.getAndIncrement()}",
@@ -215,18 +225,33 @@ internal class PromptQueueStore {
         entry to list.toList()
     }
 
-    fun clear() = synchronized(lock) { bySession.clear() }
+    fun clear() = synchronized(lock) {
+        bySession.clear()
+        sessionSeq.clear()
+    }
 
     fun forSession(sessionId: String?): List<QueuedFollowUp> = synchronized(lock) {
         if (sessionId.isNullOrBlank()) emptyList() else bySession[sessionId]?.toList().orEmpty()
     }
 
     fun replaceSession(sessionId: String, items: List<QueuedFollowUp>): List<QueuedFollowUp> = synchronized(lock) {
+        bumpSeqLocked(sessionId)
+        if (items.isEmpty()) bySession.remove(sessionId) else bySession[sessionId] = items.toMutableList()
+        items
+    }
+
+    fun replaceSessionIfSeqMatches(
+        sessionId: String,
+        expectedSeq: Long,
+        items: List<QueuedFollowUp>,
+    ): List<QueuedFollowUp>? = synchronized(lock) {
+        if (sessionSeq[sessionId] != expectedSeq) return@synchronized null
         if (items.isEmpty()) bySession.remove(sessionId) else bySession[sessionId] = items.toMutableList()
         items
     }
 
     fun popNext(sessionId: String): Pair<QueuedFollowUp?, List<QueuedFollowUp>> = synchronized(lock) {
+        bumpSeqLocked(sessionId)
         val list = bySession[sessionId] ?: return@synchronized null to emptyList()
         if (list.isEmpty()) return@synchronized null to emptyList()
         val next = list.removeAt(0)
@@ -235,12 +260,22 @@ internal class PromptQueueStore {
     }
 
     fun takeById(sessionId: String, id: String): Pair<QueuedFollowUp?, List<QueuedFollowUp>> = synchronized(lock) {
+        bumpSeqLocked(sessionId)
         val list = bySession[sessionId] ?: return@synchronized null to emptyList()
         val idx = list.indexOfFirst { it.id == id }
         if (idx < 0) return@synchronized null to list.toList()
         val item = list.removeAt(idx)
         if (list.isEmpty()) bySession.remove(sessionId)
         item to list.toList()
+    }
+
+    fun restoreItemIfAbsent(sessionId: String, item: QueuedFollowUp): List<QueuedFollowUp> = synchronized(lock) {
+        bumpSeqLocked(sessionId)
+        val list = bySession.getOrPut(sessionId) { mutableListOf() }
+        if (list.none { it.id == item.id }) {
+            list.add(0, item)
+        }
+        list.toList()
     }
 }
 

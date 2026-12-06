@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +44,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -138,6 +140,7 @@ import uniffi.redstart_core.ConfigOptionInfo
 
 class MainActivity : ComponentActivity() {
     private val vm: RedstartViewModel by viewModels()
+    private val foregroundToken = Any()
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { _ -> }
@@ -145,12 +148,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         RedstartNotifications.ensureChannels(this)
+        IntentSecurityHelper.publishDynamicShortcuts(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !RedstartNotifications.hasNotificationPermission(this)
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        handleIncomingIntent(intent)
+        if (IntentSecurityHelper.shouldConsumeLaunchIntent(savedInstanceState, intent)) {
+            IntentSecurityHelper.dispatchIncomingIntent(this, intent, vm)
+        }
         enableEdgeToEdge()
         setContent {
             val state by vm.state.collectAsState()
@@ -168,25 +174,32 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        TurnActionBridge.isAppInForeground = true
+        TurnActionBridge.onActivityStarted(foregroundToken)
         RedstartNotifications.clearCompletionNotification(this)
     }
 
     override fun onPause() {
-        if (volumeKeyPttActive) {
-            volumeKeyPttActive = false
-            vm.stopPushToTalk()
+        if (!isChangingConfigurations) {
+            if (volumeKeyPttActive) {
+                volumeKeyPttActive = false
+                vm.stopPushToTalk()
+            }
+            vm.onAppPausing()
         }
         super.onPause()
     }
 
     override fun onStop() {
-        if (volumeKeyPttActive || vm.state.value.isPttLatched) {
-            volumeKeyPttActive = false
-            vm.stopPushToTalk()
+        val wentToBackground = TurnActionBridge.onActivityStopped(foregroundToken, isChangingConfigurations)
+        if (!isChangingConfigurations) {
+            if (volumeKeyPttActive || vm.state.value.isPttLatched) {
+                volumeKeyPttActive = false
+                vm.stopPushToTalk()
+            }
+            if (wentToBackground) {
+                vm.onAppBackgrounded()
+            }
         }
-        TurnActionBridge.isAppInForeground = false
-        vm.onAppBackgrounded()
         super.onStop()
     }
 
@@ -227,52 +240,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIncomingIntent(intent)
-    }
-
-    private fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
-        val notifSessionId = intent.getStringExtra(RedstartNotifications.EXTRA_SESSION_ID)
-        if (!notifSessionId.isNullOrBlank()) {
-            intent.removeExtra(RedstartNotifications.EXTRA_SESSION_ID)
-            vm.selectSessionById(notifSessionId)
-            return
-        }
-        val data = intent.dataString
-        if (data != null && data.startsWith("redstart://connect")) {
-            vm.handleExternalPairingUri(data)
-            return
-        }
-        if (data != null && data.startsWith("redstart://trigger")) {
-            vm.handleTriggerUri(data)
-            return
-        }
-        if (intent.action == ACTION_QUICK_VOICE) {
-            vm.requestQuickVoice()
-            return
-        }
-        if (intent.action == ACTION_NEW_SESSION) {
-            vm.startNewSession()
-            return
-        }
-        if (intent.action == Intent.ACTION_SEND) {
-            val type = intent.type.orEmpty()
-            if (type.startsWith("image/")) {
-                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-                if (uri != null) {
-                    vm.attachImageUri(uri)
-                }
-            }
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (!sharedText.isNullOrBlank()) {
-                vm.applySharedText(sharedText)
-            }
-        }
+        IntentSecurityHelper.dispatchIncomingIntent(this, intent, vm)
     }
 
     private fun launchQrScanner() {
@@ -347,7 +315,7 @@ fun RedstartApp(
                     }
                 }
             } else {
-                vm.attachImageUri(uri)
+                vm.attachImageUri(uri, deleteCaptureAfterEncode = true)
             }
         } else if (uri != null) {
             DeviceCaptureHelpers.deleteCaptureUri(context, uri)
@@ -1039,10 +1007,17 @@ fun RedstartApp(
                         trigger.agent?.let { Text("Agent: $it", style = MaterialTheme.typography.bodySmall) }
                         trigger.cwd?.let { Text("Workspace: $it", style = MaterialTheme.typography.bodySmall) }
                         trigger.prompt?.let {
-                            Text(
-                                text = it.take(400),
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 240.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = it,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                )
+                            }
                         }
                     }
                 },

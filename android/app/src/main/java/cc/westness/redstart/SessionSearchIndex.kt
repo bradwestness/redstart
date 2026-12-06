@@ -13,6 +13,11 @@ import android.database.sqlite.SQLiteOpenHelper
 class SessionSearchIndex(context: Context) :
     SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
+    private val dbLock = Any()
+
+    @Volatile
+    private var closed = false
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -47,7 +52,16 @@ class SessionSearchIndex(context: Context) :
         }
     }
 
-    fun getIndexedSessionIds(): Set<String> {
+    override fun close() {
+        synchronized(dbLock) {
+            if (closed) return
+            closed = true
+            runCatching { super.close() }
+        }
+    }
+
+    fun getIndexedSessionIds(): Set<String> = synchronized(dbLock) {
+        if (closed) return emptySet()
         val out = HashSet<String>()
         runCatching {
             readableDatabase.rawQuery("SELECT session_id FROM indexed_sessions", null).use { cursor ->
@@ -56,7 +70,7 @@ class SessionSearchIndex(context: Context) :
                 }
             }
         }
-        return out
+        out
     }
 
     /**
@@ -78,33 +92,38 @@ class SessionSearchIndex(context: Context) :
      */
     fun indexSessionMessages(sessionId: String, messages: List<Pair<String, String>>) {
         if (sessionId.isBlank()) return
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("session_turns", "session_id = ?", arrayOf(sessionId))
-            messages.forEach { (sender, body) ->
-                if (body.isNotBlank()) {
-                    val values = ContentValues().apply {
-                        put("session_id", sessionId)
-                        put("sender", sender)
-                        put("body", body.take(MAX_BODY_CHARS))
+        synchronized(dbLock) {
+            if (closed) return
+            runCatching {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    db.delete("session_turns", "session_id = ?", arrayOf(sessionId))
+                    messages.forEach { (sender, body) ->
+                        if (body.isNotBlank()) {
+                            val values = ContentValues().apply {
+                                put("session_id", sessionId)
+                                put("sender", sender)
+                                put("body", body.take(MAX_BODY_CHARS))
+                            }
+                            db.insert("session_turns", null, values)
+                        }
                     }
-                    db.insert("session_turns", null, values)
+                    val marker = ContentValues().apply {
+                        put("session_id", sessionId)
+                        put("indexed_at", System.currentTimeMillis())
+                    }
+                    db.insertWithOnConflict(
+                        "indexed_sessions",
+                        null,
+                        marker,
+                        SQLiteDatabase.CONFLICT_REPLACE,
+                    )
+                    db.setTransactionSuccessful()
+                } finally {
+                    runCatching { db.endTransaction() }
                 }
             }
-            val marker = ContentValues().apply {
-                put("session_id", sessionId)
-                put("indexed_at", System.currentTimeMillis())
-            }
-            db.insertWithOnConflict(
-                "indexed_sessions",
-                null,
-                marker,
-                SQLiteDatabase.CONFLICT_REPLACE,
-            )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -113,31 +132,34 @@ class SessionSearchIndex(context: Context) :
      */
     fun search(rawQuery: String, limit: Int = 30): Map<String, String> {
         val ftsQuery = buildFtsQuery(rawQuery) ?: return emptyMap()
-        val results = LinkedHashMap<String, String>()
-        val db = readableDatabase
-        runCatching {
-            db.rawQuery(
-                """
-                SELECT session_id, snippet(session_turns, '', '', '…', 2, 14)
-                FROM session_turns
-                WHERE body MATCH ?
-                LIMIT ?
-                """.trimIndent(),
-                arrayOf(ftsQuery, (limit * 2).toString()),
-            ).use { cursor ->
-                while (cursor.moveToNext() && results.size < limit) {
-                    val sid = cursor.getString(0) ?: continue
-                    val snippet = cursor.getString(1)
-                        ?.replace(Regex("\\s+"), " ")
-                        ?.trim()
-                        .orEmpty()
-                    if (sid !in results && snippet.isNotEmpty()) {
-                        results[sid] = snippet
+        return synchronized(dbLock) {
+            if (closed) return emptyMap()
+            val results = LinkedHashMap<String, String>()
+            runCatching {
+                val db = readableDatabase
+                db.rawQuery(
+                    """
+                    SELECT session_id, snippet(session_turns, '', '', '…', 2, 14)
+                    FROM session_turns
+                    WHERE body MATCH ?
+                    LIMIT ?
+                    """.trimIndent(),
+                    arrayOf(ftsQuery, (limit * 2).toString()),
+                ).use { cursor ->
+                    while (cursor.moveToNext() && results.size < limit) {
+                        val sid = cursor.getString(0) ?: continue
+                        val snippet = cursor.getString(1)
+                            ?.replace(Regex("\\s+"), " ")
+                            ?.trim()
+                            .orEmpty()
+                        if (sid !in results && snippet.isNotEmpty()) {
+                            results[sid] = snippet
+                        }
                     }
                 }
             }
+            results
         }
-        return results
     }
 
     companion object {

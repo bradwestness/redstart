@@ -424,4 +424,56 @@ class SessionForegroundSyncTest {
         freshDone.await()
         assertTrue(cancelledJob || !stuck.isCompleted)
     }
+
+    @Test
+    fun applySilentSnapshotNeverResurrectsLocallyResolvedInteractiveCards() {
+        val resolvedPerm = TimelineItem.Permission(
+            id = "p-42",
+            requestId = 42uL,
+            title = "Run command",
+            options = emptyList(),
+            resolvedLabel = "Allow once",
+        )
+        val resolvedElicit = TimelineItem.Elicitation(
+            id = "el-99",
+            requestIdJson = "99",
+            mode = "form",
+            message = "Pick option",
+            resolvedLabel = "Submitted",
+        )
+        val current = RedstartUiState(
+            sessionId = "s-1",
+            isLoadingSession = false,
+            items = listOf(
+                TimelineItem.Chat(id = "u-1", sender = "You", body = "Go"),
+                resolvedPerm,
+                resolvedElicit,
+            ),
+        )
+        val staleSnapshot = SessionSnapshotUi(
+            sessionId = "s-1",
+            loadedFromAgent = true,
+            shortCircuited = false,
+            replaySeq = 2L,
+            items = listOf(
+                TimelineItem.Chat(id = "u-1", sender = "You", body = "Go"),
+                TimelineItem.Chat(id = "a-1", sender = "Agent", body = "Running next step"),
+                resolvedPerm.copy(resolvedLabel = null),
+                resolvedElicit.copy(resolvedLabel = null),
+            ),
+            plan = emptyList(),
+            configOptions = emptyList(),
+            activeTurn = null,
+        )
+        val updated = SessionForegroundSync.applySilentSnapshot(
+            current = current,
+            snapshot = staleSnapshot,
+            hasLocalPrompt = false,
+            preFetchPendingKeys = setOf("p:42", "e:99"),
+        )
+        val permAfter = updated.items.filterIsInstance<TimelineItem.Permission>().single()
+        val elicitAfter = updated.items.filterIsInstance<TimelineItem.Elicitation>().single()
+        assertEquals("Allow once", permAfter.resolvedLabel)
+        assertEquals("Submitted", elicitAfter.resolvedLabel)
+    }
 }

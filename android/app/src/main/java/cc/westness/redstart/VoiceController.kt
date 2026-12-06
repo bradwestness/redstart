@@ -15,7 +15,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+
+internal class TtsUtteranceTracker {
+    private val activeIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun register(id: String) {
+        activeIds.add(id)
+    }
+
+    fun contains(id: String?): Boolean = id != null && id in activeIds
+
+    /** Removes [id]; returns `true` only if [id] was active and no active utterances remain. */
+    fun complete(id: String?): Boolean {
+        if (id == null) return false
+        return activeIds.remove(id) && activeIds.isEmpty()
+    }
+
+    fun clear() {
+        activeIds.clear()
+    }
+
+    fun isEmpty(): Boolean = activeIds.isEmpty()
+}
 
 data class TtsVoiceOption(
     val name: String,
@@ -57,7 +80,7 @@ class VoiceController(
     private var speechPitch: Float = 1.0f
     private val pendingUtterances = ArrayDeque<String>()
     private val utteranceCounter = AtomicInteger(1)
-    private val activeUtterances = AtomicInteger(0)
+    private val activeUtterances = TtsUtteranceTracker()
     var onSpeechDrained: (() -> Unit)? = null
 
     // Streaming markdown-to-speech state (synchronized on ttsLock)
@@ -115,12 +138,13 @@ class VoiceController(
             val engine = tts ?: return
             if (!ttsReady) return
             val id = "redstart-tts-preview-${utteranceCounter.getAndIncrement()}"
-            activeUtterances.incrementAndGet()
+            activeUtterances.register(id)
             _state.update { it.copy(isSpeaking = true) }
             val rc = engine.speak(sample, TextToSpeech.QUEUE_FLUSH, null, id)
             if (rc != TextToSpeech.SUCCESS) {
-                activeUtterances.set(0)
-                _state.update { it.copy(isSpeaking = false) }
+                if (activeUtterances.complete(id) || activeUtterances.isEmpty()) {
+                    _state.update { it.copy(isSpeaking = false) }
+                }
             }
         }
     }
@@ -148,12 +172,13 @@ class VoiceController(
                 engine.language = Locale.getDefault()
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        _state.update { it.copy(isSpeaking = true) }
+                        if (activeUtterances.contains(utteranceId)) {
+                            _state.update { it.copy(isSpeaking = true) }
+                        }
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        if (activeUtterances.decrementAndGet() <= 0) {
-                            activeUtterances.set(0)
+                        if (activeUtterances.complete(utteranceId)) {
                             _state.update { it.copy(isSpeaking = false) }
                             val isPreview = utteranceId?.startsWith("redstart-tts-preview-") == true
                             if (!isPreview) {
@@ -163,23 +188,20 @@ class VoiceController(
                     }
 
                     override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                        if (activeUtterances.decrementAndGet() <= 0) {
-                            activeUtterances.set(0)
+                        if (activeUtterances.complete(utteranceId)) {
                             _state.update { it.copy(isSpeaking = false) }
                         }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        if (activeUtterances.decrementAndGet() <= 0) {
-                            activeUtterances.set(0)
+                        if (activeUtterances.complete(utteranceId)) {
                             _state.update { it.copy(isSpeaking = false) }
                         }
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        if (activeUtterances.decrementAndGet() <= 0) {
-                            activeUtterances.set(0)
+                        if (activeUtterances.complete(utteranceId)) {
                             _state.update { it.copy(isSpeaking = false) }
                         }
                     }
@@ -228,7 +250,7 @@ class VoiceController(
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
     }
 
     private fun scheduleContinuousRestart(delayMs: Long = 120L) {
@@ -342,7 +364,7 @@ class VoiceController(
         val engine = synchronized(ttsLock) {
             speechChunker.reset()
             pendingUtterances.clear()
-            activeUtterances.set(0)
+            activeUtterances.clear()
             tts
         }
         runCatching { engine?.stop() }
@@ -355,7 +377,7 @@ class VoiceController(
             ttsReady = false
             speechChunker.reset()
             pendingUtterances.clear()
-            activeUtterances.set(0)
+            activeUtterances.clear()
             val prev = tts
             tts = null
             prev
@@ -466,14 +488,13 @@ class VoiceController(
     private fun speakCleanedLocked(text: String) {
         val engine = tts ?: return
         val id = "redstart-tts-${utteranceCounter.getAndIncrement()}"
-        // Increment BEFORE enqueueing so multi-sentence QUEUE_ADD streams never drop to 0
+        // Register BEFORE enqueueing so multi-sentence QUEUE_ADD streams never empty
         // between sentence 1's onDone and sentence 2's onStart.
-        activeUtterances.incrementAndGet()
+        activeUtterances.register(id)
         _state.update { it.copy(isSpeaking = true) }
         val rc = engine.speak(text, TextToSpeech.QUEUE_ADD, null, id)
         if (rc != TextToSpeech.SUCCESS) {
-            if (activeUtterances.decrementAndGet() <= 0) {
-                activeUtterances.set(0)
+            if (activeUtterances.complete(id) || activeUtterances.isEmpty()) {
                 _state.update { it.copy(isSpeaking = false) }
             }
         }

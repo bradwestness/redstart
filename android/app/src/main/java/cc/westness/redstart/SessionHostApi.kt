@@ -44,6 +44,9 @@ object SessionHostApi {
     private fun JSONObject.optCleanString(key: String): String? =
         if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+
     fun fetchCatalog(wsUrl: String, token: String?, agentId: String?): SessionCatalogUi? {
         if (wsUrl.isBlank()) return null
         val query = agentId?.trim()?.takeIf { it.isNotEmpty() }?.let { "agent=${enc(it)}" }.orEmpty()
@@ -80,7 +83,7 @@ object SessionHostApi {
         val obj = WorkspaceClient.postJson(
             wsUrl,
             token,
-            "/api/sessions/${enc(sessionId)}/open",
+            "/api/sessions/${ServerUrlResolver.encodePathSegment(sessionId)}/open",
             body,
             OPEN_READ_TIMEOUT_MS,
         ) ?: return null
@@ -98,7 +101,7 @@ object SessionHostApi {
         val obj = WorkspaceClient.getJson(
             wsUrl,
             token,
-            "/api/sessions/${enc(sessionId)}/snapshot",
+            "/api/sessions/${ServerUrlResolver.encodePathSegment(sessionId)}/snapshot",
             query,
             CATALOG_READ_TIMEOUT_MS,
         ) ?: return null
@@ -241,7 +244,7 @@ object SessionHostApi {
                 val row = arr.optJSONObject(i) ?: continue
                 val raw = row.optCleanString("name") ?: continue
                 val name = if (raw.startsWith("/")) raw else "/$raw"
-                add(SlashCommandInfo(name = name, description = row.optString("description", "")))
+                add(SlashCommandInfo(name = name, description = row.optNonNullString("description")))
             }
         }
     }
@@ -271,7 +274,7 @@ object SessionHostApi {
         when (d) {
             is TimelineItem.Tool -> mergeLiveTool(out, d)
             is TimelineItem.Subagent -> mergeLiveSubagent(out, d)
-            is TimelineItem.Permission -> if (out.none { it is TimelineItem.Permission && it.requestId == d.requestId }) out.add(d)
+            is TimelineItem.Permission -> mergeLivePermission(out, d)
             is TimelineItem.Elicitation -> mergeLiveElicitation(out, d)
             is TimelineItem.Chat -> mergeLiveChat(out, d)
             is TimelineItem.SystemDivider -> out.add(d)
@@ -304,9 +307,30 @@ object SessionHostApi {
         if (toolIdx >= 0) out[toolIdx] = d else out.add(d)
     }
 
+    private fun mergeLivePermission(out: MutableList<TimelineItem>, d: TimelineItem.Permission) {
+        val idx = out.indexOfFirst { it is TimelineItem.Permission && it.requestId == d.requestId }
+        if (idx >= 0) {
+            val existing = out[idx] as TimelineItem.Permission
+            out[idx] = d.copy(
+                id = existing.id,
+                resolvedLabel = d.resolvedLabel ?: existing.resolvedLabel,
+            )
+        } else {
+            out.add(d)
+        }
+    }
+
     private fun mergeLiveElicitation(out: MutableList<TimelineItem>, d: TimelineItem.Elicitation) {
         val idx = out.indexOfFirst { it is TimelineItem.Elicitation && it.requestIdJson == d.requestIdJson }
-        if (idx >= 0) out[idx] = d else out.add(d)
+        if (idx >= 0) {
+            val existing = out[idx] as TimelineItem.Elicitation
+            out[idx] = d.copy(
+                id = existing.id,
+                resolvedLabel = d.resolvedLabel ?: existing.resolvedLabel,
+            )
+        } else {
+            out.add(d)
+        }
     }
 
     private fun mergeLiveChat(out: MutableList<TimelineItem>, d: TimelineItem.Chat) {
@@ -330,6 +354,7 @@ object SessionHostApi {
         liveDeltas: List<TimelineItem>,
         livePlan: List<PlanStep>,
     ): RedstartUiState {
+        if (current.sessionId != snapshot.sessionId) return current
         val items = appendLiveDeltas(snapshot.items, liveDeltas)
         val nextUsage = current.sessionUsage ?: snapshot.usage
         return current.copy(
@@ -368,13 +393,13 @@ object SessionHostApi {
                 val kind = row.optCleanString("kind") ?: continue
                 val id = row.optCleanString("id") ?: "snap-$kind-$i"
                 when (kind) {
-                    "user" -> add(TimelineItem.Chat(id = id, sender = "You", body = row.optString("body", "")))
+                    "user" -> add(TimelineItem.Chat(id = id, sender = "You", body = row.optNonNullString("body")))
                     "agent" -> add(
                         TimelineItem.Chat(
                             id = id,
                             sender = "Agent",
-                            body = row.optString("body", ""),
-                            thought = row.optString("thought", ""),
+                            body = row.optNonNullString("body"),
+                            thought = row.optNonNullString("thought"),
                         ),
                     )
                     "tool" -> {
@@ -425,7 +450,7 @@ object SessionHostApi {
             id = id,
             name = opt.optCleanString("name") ?: id,
             category = opt.optCleanString("category"),
-            currentValue = opt.optCleanString("currentValue") ?: opt.optString("currentValue", ""),
+            currentValue = opt.optNonNullString("currentValue"),
             options = choices,
         )
     }

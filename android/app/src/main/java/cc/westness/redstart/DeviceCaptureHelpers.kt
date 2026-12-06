@@ -32,44 +32,62 @@ data class RedstartTriggerPayload(
 )
 
 object DeviceCaptureHelpers {
+    private const val MAX_TRIGGER_URI_CHARS = 2048
+    private const val MAX_TRIGGER_PROMPT_CHARS = 2048
+    private const val MAX_TRIGGER_FIELD_CHARS = 512
+
     /**
      * Parses a `redstart://trigger?...` URI (from an NFC NDEF tag or shortcut deep link).
      * Pure JVM implementation so it can be unit-tested without Android framework stubs.
      */
     fun parseTriggerUri(rawUri: String?): RedstartTriggerPayload? {
         val text = rawUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (text.length > MAX_TRIGGER_URI_CHARS) return null
+        if (IntentSecurityHelper.containsForbiddenChars(text, allowNewlines = false)) return null
         val parsed = runCatching { URI(text) }.getOrNull() ?: return null
         if (!parsed.scheme.equals("redstart", ignoreCase = true)) return null
         if (!parsed.host.equals("trigger", ignoreCase = true)) return null
 
-        val params = mutableMapOf<String, String>()
-        val rawQuery = parsed.rawQuery.orEmpty()
-        if (rawQuery.isNotEmpty()) {
-            for (pair in rawQuery.split('&')) {
-                if (pair.isEmpty()) continue
-                val eq = pair.indexOf('=')
-                val key = if (eq >= 0) pair.substring(0, eq) else pair
-                val value = if (eq >= 0) pair.substring(eq + 1) else ""
-                val decodedKey = runCatching { URLDecoder.decode(key, "UTF-8") }.getOrDefault(key)
-                val decodedVal = runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
-                if (decodedKey.isNotBlank()) {
-                    params[decodedKey.lowercase(Locale.ROOT)] = decodedVal.trim()
-                }
-            }
-        }
-
-        val cwd = params["cwd"]?.takeIf { it.isNotEmpty() }
-        val prompt = params["prompt"]?.takeIf { it.isNotEmpty() }
-        val agent = params["agent"]?.takeIf { it.isNotEmpty() }
+        val params = parseTriggerParams(parsed.rawQuery.orEmpty())
+        val cwd = validateTriggerField(params["cwd"], MAX_TRIGGER_FIELD_CHARS, allowNewlines = false) ?: return null
+        val prompt = validateTriggerField(params["prompt"], MAX_TRIGGER_PROMPT_CHARS, allowNewlines = true) ?: return null
+        val agent = validateTriggerField(params["agent"], MAX_TRIGGER_FIELD_CHARS, allowNewlines = false) ?: return null
         val autoSend = params["autosend"].equals("true", ignoreCase = true) || params["autosend"] == "1"
 
-        if (cwd == null && prompt == null && agent == null) return null
+        val cleanCwd = cwd.takeIf { it.isNotEmpty() }
+        val cleanPrompt = prompt.takeIf { it.isNotEmpty() }
+        val cleanAgent = agent.takeIf { it.isNotEmpty() }
+        if (cleanCwd == null && cleanPrompt == null && cleanAgent == null) return null
         return RedstartTriggerPayload(
-            cwd = cwd,
-            prompt = prompt,
-            agent = agent,
+            cwd = cleanCwd,
+            prompt = cleanPrompt,
+            agent = cleanAgent,
             autoSend = autoSend,
         )
+    }
+
+    private fun parseTriggerParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isEmpty()) return emptyMap()
+        val params = mutableMapOf<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            val key = if (eq >= 0) pair.substring(0, eq) else pair
+            val value = if (eq >= 0) pair.substring(eq + 1) else ""
+            val decodedKey = runCatching { URLDecoder.decode(key, "UTF-8") }.getOrDefault(key)
+            val decodedVal = runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+            if (decodedKey.isNotBlank()) {
+                params[decodedKey.lowercase(Locale.ROOT)] = decodedVal.trim()
+            }
+        }
+        return params
+    }
+
+    private fun validateTriggerField(raw: String?, maxLen: Int, allowNewlines: Boolean): String? {
+        if (raw.isNullOrEmpty()) return ""
+        if (raw.length > maxLen) return null
+        if (IntentSecurityHelper.containsForbiddenChars(raw, allowNewlines = allowNewlines)) return null
+        return raw
     }
 
     /**

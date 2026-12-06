@@ -487,7 +487,7 @@ object WorkspaceClient {
     }
 
     fun deleteSchedule(wsUrl: String, token: String?, id: String): Boolean {
-        val encoded = enc(id)
+        val encoded = ServerUrlResolver.encodePathSegment(id)
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, "/api/schedules/$encoded")) {
             var authRejected = false
             val ok = runCatching {
@@ -518,7 +518,7 @@ object WorkspaceClient {
     }
 
     fun runScheduleNow(wsUrl: String, token: String?, id: String): Result<ScheduledTaskUi> {
-        val encoded = enc(id)
+        val encoded = ServerUrlResolver.encodePathSegment(id)
         val res = postJsonResult(wsUrl, token, "/api/schedules/$encoded/run", "{}")
         return res.mapCatching { json ->
             parseScheduledTask(json) ?: error("Invalid schedule response")
@@ -818,7 +818,7 @@ object WorkspaceClient {
 
     fun fetchSessionHistory(wsUrl: String, token: String?, sessionId: String): SessionHistoryUi? {
         if (sessionId.isBlank()) return null
-        val obj = getJson(wsUrl, token, "/api/sessions/${enc(sessionId)}/history", "") ?: return null
+        val obj = getJson(wsUrl, token, "/api/sessions/${ServerUrlResolver.encodePathSegment(sessionId)}/history", "") ?: return null
         return SessionHistoryReconciler.parseSessionHistoryJson(obj, sessionId)
     }
 

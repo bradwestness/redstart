@@ -42,7 +42,7 @@ internal object PromptQueueApi {
         return out
     }
 
-    fun enqueuePrompt(wsUrl: String, token: String?, req: EnqueuePromptPayload): Boolean {
+    fun enqueuePrompt(wsUrl: String, token: String?, req: EnqueuePromptPayload): String? {
         val blocks = JSONArray()
         req.images.forEach { img ->
             blocks.put(
@@ -94,16 +94,17 @@ internal object PromptQueueApi {
             put("blocks", blocks)
             put("attachment_count", attachCount)
         }.toString()
-        return requestCandidates(wsUrl, "/api/queue", "", "POST", token, payload) != null
+        val raw = requestCandidates(wsUrl, "/api/queue", "", "POST", token, payload) ?: return null
+        return runCatching { JSONObject(raw).optString("id", "") }.getOrDefault("")
     }
 
     fun deleteQueuedPrompt(wsUrl: String, token: String?, id: String): Boolean {
-        val encId = URLEncoder.encode(id, "UTF-8")
+        val encId = ServerUrlResolver.encodePathSegment(id)
         return requestCandidates(wsUrl, "/api/queue/$encId", "", "DELETE", token, null) != null
     }
 
     fun sendQueuedPromptNow(wsUrl: String, token: String?, id: String): Boolean {
-        val encId = URLEncoder.encode(id, "UTF-8")
+        val encId = ServerUrlResolver.encodePathSegment(id)
         return requestCandidates(wsUrl, "/api/queue/$encId/send-now", "", "POST", token, "{}") != null
     }
 
@@ -152,24 +153,33 @@ internal object PromptQueueApi {
 
 internal fun loadSavedHostsFromPrefs(prefs: android.content.SharedPreferences): List<HostProfile> {
     val raw = prefs.getString("saved_hosts_json", null) ?: return emptyList()
-    return runCatching {
+    var needsMigration = false
+    val loaded = runCatching {
         val arr = JSONArray(raw)
         buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val u = obj.optString("url").trim()
                 if (u.isEmpty()) continue
+                val storedToken = obj.optString("token").takeIf { it.isNotBlank() }
+                if (storedToken != null && !TokenCipher.isEncrypted(storedToken)) {
+                    needsMigration = true
+                }
                 add(
                     HostProfile(
                         name = obj.optString("name").ifBlank { "Redstart" },
                         url = u,
                         cwd = obj.optString("cwd").ifBlank { "." },
-                        token = obj.optString("token").takeIf { it.isNotBlank() },
+                        token = TokenCipher.decrypt(storedToken),
                     ),
                 )
             }
         }
     }.getOrDefault(emptyList())
+    if (needsMigration && loaded.isNotEmpty()) {
+        saveHostProfilesToPrefs(prefs, loaded)
+    }
+    return loaded
 }
 
 internal fun saveHostProfilesToPrefs(prefs: android.content.SharedPreferences, hosts: List<HostProfile>) {
@@ -180,7 +190,8 @@ internal fun saveHostProfilesToPrefs(prefs: android.content.SharedPreferences, h
                 put("name", h.name)
                 put("url", h.url)
                 put("cwd", h.cwd)
-                if (!h.token.isNullOrBlank()) put("token", h.token)
+                val encToken = TokenCipher.encrypt(h.token)
+                if (!encToken.isNullOrBlank()) put("token", encToken)
             },
         )
     }

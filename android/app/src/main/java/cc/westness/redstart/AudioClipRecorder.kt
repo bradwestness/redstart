@@ -19,12 +19,15 @@ data class RecordedAudioClip(
 class AudioClipRecorder(
     private val context: Context,
 ) {
+    private val lock = Any()
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
     private var startedAtMs: Long = 0L
+    private var nextToken: Long = 1L
+    private var activeToken: Long = 0L
 
-    fun start(): Boolean {
-        cancel()
+    fun start(): Long? = synchronized(lock) {
+        cancelLocked()
         val file = File(context.cacheDir, "redstart-ptt-${System.currentTimeMillis()}.m4a")
         val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(context)
@@ -32,7 +35,7 @@ class AudioClipRecorder(
             @Suppress("DEPRECATION")
             MediaRecorder()
         }
-        return runCatching {
+        runCatching {
             rec.setAudioSource(MediaRecorder.AudioSource.MIC)
             rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -41,29 +44,35 @@ class AudioClipRecorder(
             rec.setOutputFile(file.absolutePath)
             rec.prepare()
             rec.start()
+            val token = nextToken++
             recorder = rec
             outputFile = file
             startedAtMs = System.currentTimeMillis()
-            true
+            activeToken = token
+            token
         }.getOrElse {
             runCatching { rec.release() }
             file.delete()
-            false
+            null
         }
     }
 
-    fun stop(): RecordedAudioClip? {
-        val rec = recorder ?: return null
-        val file = outputFile
-        val durationMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
-        recorder = null
-        outputFile = null
-
-        val stoppedOk = runCatching {
-            rec.stop()
-            true
-        }.getOrDefault(false)
-        runCatching { rec.release() }
+    fun stop(expectedToken: Long? = null): RecordedAudioClip? {
+        val (file, durationMs, stoppedOk) = synchronized(lock) {
+            val rec = recorder ?: return null
+            if (expectedToken != null && activeToken != expectedToken) return null
+            val outFile = outputFile
+            val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+            recorder = null
+            outputFile = null
+            activeToken = 0L
+            val ok = runCatching {
+                rec.stop()
+                true
+            }.getOrDefault(false)
+            runCatching { rec.release() }
+            Triple(outFile, elapsed, ok)
+        }
 
         if (!stoppedOk || file == null || !file.exists() || durationMs < 250L) {
             file?.delete()
@@ -93,11 +102,19 @@ class AudioClipRecorder(
         }
     }
 
-    fun cancel() {
+    fun cancel(expectedToken: Long? = null) {
+        synchronized(lock) {
+            if (expectedToken != null && activeToken != expectedToken) return
+            cancelLocked()
+        }
+    }
+
+    private fun cancelLocked() {
         val rec = recorder
         val file = outputFile
         recorder = null
         outputFile = null
+        activeToken = 0L
         if (rec != null) {
             runCatching { rec.stop() }
             runCatching { rec.release() }

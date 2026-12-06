@@ -19,17 +19,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
 
-object TurnActionBridge {
-    @Volatile
-    var isAppInForeground: Boolean = true
-
-    @Volatile
-    var onCancelTurn: (() -> Unit)? = null
-
-    @Volatile
-    var onPermissionDecision: ((requestId: ULong, optionId: String?) -> Unit)? = null
-}
-
 /**
  * Tactile system haptics for agent attention events (works both in-app and when backgrounded).
  */
@@ -136,6 +125,7 @@ object RedstartNotifications {
             setShowBadge(true)
             enableVibration(true)
             vibrationPattern = longArrayOf(0L, 45L, 75L, 65L)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
         nm.createNotificationChannel(activeChannel)
@@ -188,6 +178,8 @@ object RedstartNotifications {
             .setContentIntent(openPending)
             .setCategory(if (showStopAction) NotificationCompat.CATEGORY_PROGRESS else NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicAlert(context, CHANNEL_ACTIVE_TURN, "Redstart", "Active agent turn"))
 
         if (showStopAction) {
             val stopIntent = Intent(context, NotificationActionReceiver::class.java).apply {
@@ -199,10 +191,38 @@ object RedstartNotifications {
                 stopIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.addAction(android.R.drawable.ic_media_pause, "Stop", stopPending)
+            builder.addAction(buildSecureAction(android.R.drawable.ic_media_pause, "Stop", stopPending))
         }
 
         return builder.build()
+    }
+
+    private fun buildPublicAlert(context: Context, channelId: String, title: String, text: String): Notification =
+        NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(text)
+            .build()
+
+    private fun buildSecureAction(icon: Int, label: CharSequence, pendingIntent: PendingIntent): NotificationCompat.Action =
+        NotificationCompat.Action.Builder(icon, label, pendingIntent)
+            .setAuthenticationRequired(true)
+            .build()
+
+    private fun openSessionPendingIntent(context: Context, notifId: Int, sessionId: String?): PendingIntent {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!sessionId.isNullOrBlank()) {
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                IntentSecurityHelper.stampInternalIntent(context, this)
+            }
+        }
+        return PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     fun notifyTurnCompleted(
@@ -226,18 +246,7 @@ object RedstartNotifications {
         } else {
             COMPLETION_NOTIFICATION_ID
         }
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (!sessionId.isNullOrBlank()) {
-                putExtra(EXTRA_SESSION_ID, sessionId)
-            }
-        }
-        val openPending = PendingIntent.getActivity(
-            context,
-            notifId,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val openPending = openSessionPendingIntent(context, notifId, sessionId)
 
         val cleanSnippet = replyPreview
             .replace(Regex("""```[\s\S]*?```"""), "[code]")
@@ -258,6 +267,8 @@ object RedstartNotifications {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Agent reply ready"))
             .apply {
                 if (!sessionId.isNullOrBlank()) {
                     addExtras(Bundle().apply { putString(EXTRA_SESSION_ID, sessionId) })
@@ -286,16 +297,7 @@ object RedstartNotifications {
         ensureChannels(context)
 
         val notifId = waitingNotificationId(sessionId)
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_SESSION_ID, sessionId)
-        }
-        val openPending = PendingIntent.getActivity(
-            context,
-            notifId,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val openPending = openSessionPendingIntent(context, notifId, sessionId)
 
         val titleSuffix = if (isQuestion) "Needs your answer" else "Waiting for response"
         val cleanPreview = messagePreview
@@ -316,6 +318,8 @@ object RedstartNotifications {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Agent is waiting for input"))
             .addExtras(Bundle().apply { putString(EXTRA_SESSION_ID, sessionId) })
             .build()
 
@@ -342,18 +346,7 @@ object RedstartNotifications {
         ensureChannels(context)
 
         val notifId = permissionNotificationId(requestId)
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (!sessionId.isNullOrBlank()) {
-                putExtra(EXTRA_SESSION_ID, sessionId)
-            }
-        }
-        val openPending = PendingIntent.getActivity(
-            context,
-            notifId,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val openPending = openSessionPendingIntent(context, notifId, sessionId)
 
         val notifTitle = if (!sessionTitle.isNullOrBlank()) {
             "$sessionTitle · Permission requested"
@@ -372,6 +365,8 @@ object RedstartNotifications {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Permission requested"))
 
         if (approveOptionId != null) {
             val approveIntent = Intent(context, NotificationActionReceiver::class.java).apply {
@@ -385,7 +380,7 @@ object RedstartNotifications {
                 approveIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.addAction(android.R.drawable.ic_input_add, approveLabel, approvePending)
+            builder.addAction(buildSecureAction(android.R.drawable.ic_input_add, approveLabel, approvePending))
         }
 
         val denyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
@@ -398,7 +393,7 @@ object RedstartNotifications {
             denyIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        builder.addAction(android.R.drawable.ic_delete, "Deny", denyPending)
+        builder.addAction(buildSecureAction(android.R.drawable.ic_delete, "Deny", denyPending))
 
         if (!sessionId.isNullOrBlank()) {
             builder.addExtras(Bundle().apply { putString(EXTRA_SESSION_ID, sessionId) })

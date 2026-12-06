@@ -37,6 +37,19 @@ class DeviceCaptureHelpersTest {
     }
 
     @Test
+    fun rejectsOverlongAndBidiOrControlTriggerPayloads() {
+        val longPrompt = "a".repeat(2100)
+        assertNull(DeviceCaptureHelpers.parseTriggerUri("redstart://trigger?prompt=$longPrompt"))
+        val longCwd = "/" + "a".repeat(520)
+        assertNull(DeviceCaptureHelpers.parseTriggerUri("redstart://trigger?cwd=$longCwd"))
+        assertNull(DeviceCaptureHelpers.parseTriggerUri("redstart://trigger?prompt=Hello%E2%80%AEworld"))
+        assertNull(DeviceCaptureHelpers.parseTriggerUri("redstart://trigger?cwd=/tmp/%00evil"))
+        assertNull(DeviceCaptureHelpers.parseTriggerUri("redstart://trigger?agent=agy%0Aevil"))
+        val multiline = DeviceCaptureHelpers.parseTriggerUri("redstart://trigger?prompt=Line1%0ALine2")
+        assertEquals("Line1\nLine2", multiline?.prompt)
+    }
+
+    @Test
     fun formatsLocationContextWithAndWithoutCity() {
         assertEquals(
             "[Location: Austin, TX, US (30.2672, -97.7431)]",

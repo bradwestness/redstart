@@ -91,6 +91,33 @@ internal object ElicitationStateReducers {
         return current.copy(items = updated, activityLabel = nextActivity)
     }
 
+    fun revertElicitationResolution(
+        current: RedstartUiState,
+        requestIdJson: String,
+        errorBanner: String,
+    ): RedstartUiState {
+        var reverted = false
+        val updated = current.items.map { item ->
+            if (item is TimelineItem.Elicitation && item.requestIdJson == requestIdJson && item.resolvedLabel != null) {
+                reverted = true
+                item.copy(resolvedLabel = null)
+            } else {
+                item
+            }
+        }
+        val nextActivity = if (reverted && (current.activityLabel == "Working…" || current.activityLabel == null)) {
+            "Waiting for input…"
+        } else {
+            current.activityLabel
+        }
+        return current.copy(
+            items = updated,
+            activityLabel = nextActivity,
+            bannerMessage = errorBanner,
+            bannerSessionId = null,
+        )
+    }
+
     fun markElicitationCompletedInList(
         list: MutableList<TimelineItem>,
         elicitationId: String,
@@ -166,6 +193,33 @@ internal object ElicitationStateReducers {
         activityLabel = "Working…",
     )
 
+    fun revertPermissionResolution(
+        current: RedstartUiState,
+        requestId: ULong,
+        errorBanner: String,
+    ): RedstartUiState {
+        var reverted = false
+        val updated = current.items.map { item ->
+            if (item is TimelineItem.Permission && item.requestId == requestId && item.resolvedLabel != null) {
+                reverted = true
+                item.copy(resolvedLabel = null)
+            } else {
+                item
+            }
+        }
+        val nextActivity = if (reverted && current.activityLabel == "Working…") {
+            "Waiting for input…"
+        } else {
+            current.activityLabel
+        }
+        return current.copy(
+            items = updated,
+            activityLabel = nextActivity,
+            bannerMessage = errorBanner,
+            bannerSessionId = null,
+        )
+    }
+
     fun appendTranscriptChunk(
         messages: MutableList<Pair<String, String>>,
         sender: String,
@@ -178,12 +232,6 @@ internal object ElicitationStateReducers {
             messages.add(sender to text)
         }
     }
-
-    fun applyToggleVoiceReplies(current: RedstartUiState, next: Boolean): RedstartUiState = current.copy(
-        voiceRepliesEnabled = next,
-        handsFreeEnabled = if (!next) false else current.handsFreeEnabled,
-        speakingItemId = if (!next) null else current.speakingItemId,
-    )
 
     fun applyBackgroundAttention(
         current: RedstartUiState,
@@ -209,6 +257,47 @@ internal object ElicitationStateReducers {
             if (trimmed.isEmpty()) null else cmd.copy(name = if (trimmed.startsWith("/")) trimmed else "/$trimmed")
         }
 
+    fun selectQuickApproveOption(options: List<PermissionOption>): PermissionOption? {
+        options.firstOrNull { it.kind.equals("allow_once", ignoreCase = true) }?.let { return it }
+        options.firstOrNull {
+            val k = it.kind ?: return@firstOrNull false
+            k.contains("allow", ignoreCase = true) && !k.contains("always", ignoreCase = true)
+        }?.let { return it }
+        return options.firstOrNull { it.kind?.contains("allow", ignoreCase = true) == true }
+    }
+
+    fun upsertPermissionItem(
+        list: MutableList<TimelineItem>,
+        item: TimelineItem.Permission,
+    ) {
+        val idx = list.indexOfFirst { it is TimelineItem.Permission && it.requestId == item.requestId }
+        if (idx >= 0) {
+            val existing = list[idx] as TimelineItem.Permission
+            list[idx] = item.copy(
+                id = existing.id,
+                resolvedLabel = existing.resolvedLabel ?: item.resolvedLabel,
+            )
+        } else {
+            list.add(item)
+        }
+    }
+
+    fun upsertElicitationItem(
+        list: MutableList<TimelineItem>,
+        item: TimelineItem.Elicitation,
+    ) {
+        val idx = list.indexOfFirst { it is TimelineItem.Elicitation && it.requestIdJson == item.requestIdJson }
+        if (idx >= 0) {
+            val existing = list[idx] as TimelineItem.Elicitation
+            list[idx] = item.copy(
+                id = existing.id,
+                resolvedLabel = existing.resolvedLabel ?: item.resolvedLabel,
+            )
+        } else {
+            list.add(item)
+        }
+    }
+
     fun upsertToolCallItem(
         list: MutableList<TimelineItem>,
         event: RedstartEvent.ToolCall,
@@ -225,62 +314,6 @@ internal object ElicitationStateReducers {
             detail = event.detail ?: existing?.detail,
         )
         if (idx >= 0) list[idx] = toolItem else list.add(toolItem)
-    }
-}
-
-internal object SessionLifecycleReducers {
-    fun applyAuthResult(
-        current: RedstartUiState,
-        success: Boolean,
-        message: String,
-    ): RedstartUiState = current.copy(
-        pendingAuthPrompt = if (success) null else current.pendingAuthPrompt,
-        bannerMessage = message,
-        bannerSessionId = null,
-    )
-
-    fun applyCompactionFinished(
-        current: RedstartUiState,
-        sessionId: String,
-        errorMessage: String?,
-    ): RedstartUiState = if (current.sessionId == sessionId) {
-        current.copy(
-            isGenerating = false,
-            activityLabel = null,
-            bannerMessage = errorMessage ?: current.bannerMessage,
-            bannerSessionId = null,
-        )
-    } else {
-        current
-    }
-
-    fun applySteerFailed(
-        current: RedstartUiState,
-        sessionId: String,
-        errorMessage: String,
-    ): RedstartUiState = if (sessionId.isBlank() || sessionId == current.sessionId) {
-        current.copy(
-            isGenerating = false,
-            activityLabel = null,
-            bannerMessage = "Interrupt prompt failed: $errorMessage",
-            bannerSessionId = null,
-        )
-    } else {
-        current
-    }
-
-    fun applyUsageEvent(
-        current: RedstartUiState,
-        event: RedstartEvent.UsageUpdated,
-    ): RedstartUiState {
-        val merged = (current.sessionUsage ?: SessionUsageUi()).merge(event)
-        return current.copy(
-            usedTokens = merged.usedTokens,
-            maxTokens = merged.maxTokens,
-            sessionCostAmount = merged.costAmount,
-            sessionCostCurrency = merged.costCurrency,
-            sessionUsage = merged,
-        )
     }
 }
 

@@ -32,6 +32,18 @@ Guidance for AI agents and contributors working in this repository.
 5. **Web UI ↔ Android feature parity:** Any feature, UX improvement, workspace/git visualization, or bug fix MUST maintain parity across both the built-in Web UI (`crates/redstart-server/src/web*.rs` + `assets/js/`) and the Android app (`android/`) whenever possible. The only permitted exceptions are Android-native hardware or OS integrations that cannot be implemented in a standard web browser (e.g., camera / ML Kit Document Scanner / on-device OCR, volume-key Push-to-Talk, Bluetooth media-button triggers, NFC tag intents, foreground service notifications, and Home Screen widgets).
 6. **End-to-end test coverage:** Every new protocol message, server behavior, or `RedstartClient` capability must have unit tests in `redstart-protocol` and/or WebSocket integration tests in `crates/redstart-core/tests/`. New Android pure helpers and key Compose UI components should be covered by JVM unit tests and Robolectric Compose UI tests under `android/app/src/test/`. Keep Kotlin warning-free (`allWarningsAsErrors = true`) and Detekt-clean (`android/detekt.yml`).
 
+## Convergent Adversarial Review (`review-loop`)
+
+Before committing or pushing any non-trivial new feature, protocol/auth/storage change, concurrency or lifecycle refactor, Web UI JS/HTMX module, SVG/renderer change, or Android ViewModel/service update:
+
+1. **Run the repository's `review-loop` skill** (`.agents/skills/review-loop/SKILL.md` via `run_workflow` using `.agents/skills/review-loop/scripts/review_loop.py`) scoped to the newly added or modified files (typically 2–18 files, `min_severity="high"`, `max_rounds=4`), using angles tailored to the touched surface:
+   - **Security & Input Validation** (auth/tokens, XSS/SVG/HTML/URL sanitization, intents/permissions, path/command bounds)
+   - **Concurrency, Lifecycle & State Races** (WebSocket/HTTP/snapshot races, session switches, coroutine/lock ordering, foreground services & teardown)
+   - **Resource Bounds & Leak Hygiene** (Blob/ObjectURLs, timers/listeners/observers, SQLite/cache/subprocess bounds, `O(N)` parsers)
+   - **Protocol, Edge Cases & Cross-Platform Parity** (malformed payloads, offline/cancel recovery, Maud/HTMX/Android parity)
+2. **Fix every verified `critical`/`high` finding** and add targeted regression tests (Rust unit/integration tests, Node-backed JS tests in `web_ui_js_regression.rs`, or Android JVM/Robolectric tests) before committing.
+3. **Skip `review-loop` only for trivial changes** (docs-only edits, roadmap/changelog tweaks, single-line typo/copy fixes, or pure dependency version bumps).
+
 ## Repository Hygiene — Keep Everything In Sync
 
 After every notable feature, protocol change, or bug fix, update all user-facing artifacts in the same PR/commit:

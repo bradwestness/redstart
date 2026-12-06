@@ -156,7 +156,10 @@ object SessionForegroundSync {
         val ephemerals = current.items.filter {
             it is TimelineItem.SystemDivider || it is TimelineItem.Subagent
         } + midFetchPending
-        val mergedItems = SessionHostApi.appendLiveDeltas(snapshot.items, ephemerals)
+        val mergedItems = preserveLocallyResolvedInteractive(
+            current = current.items,
+            candidate = SessionHostApi.appendLiveDeltas(snapshot.items, ephemerals),
+        )
         val nextItems = if (shouldReplaceItems(current.items, mergedItems)) {
             mergedItems
         } else {
@@ -232,6 +235,32 @@ object SessionForegroundSync {
             current
         }
         return attachNewPendingInteractive(prunedCurrent, snapshotItems)
+    }
+
+    private fun preserveLocallyResolvedInteractive(
+        current: List<TimelineItem>,
+        candidate: List<TimelineItem>,
+    ): List<TimelineItem> {
+        val resolvedPerms = HashMap<ULong, String>()
+        val resolvedElicits = HashMap<String, String>()
+        for (item in current) {
+            when {
+                item is TimelineItem.Permission && item.resolvedLabel != null ->
+                    resolvedPerms[item.requestId] = item.resolvedLabel
+                item is TimelineItem.Elicitation && item.resolvedLabel != null ->
+                    resolvedElicits[item.requestIdJson] = item.resolvedLabel
+            }
+        }
+        if (resolvedPerms.isEmpty() && resolvedElicits.isEmpty()) return candidate
+        return candidate.map { item ->
+            when {
+                item is TimelineItem.Permission && item.resolvedLabel == null ->
+                    resolvedPerms[item.requestId]?.let { item.copy(resolvedLabel = it) } ?: item
+                item is TimelineItem.Elicitation && item.resolvedLabel == null ->
+                    resolvedElicits[item.requestIdJson]?.let { item.copy(resolvedLabel = it) } ?: item
+                else -> item
+            }
+        }
     }
 
     private fun attachNewPendingInteractive(
