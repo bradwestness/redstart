@@ -177,18 +177,34 @@ fn create_staged_file(path: &Path) -> Result<File> {
 
 /// Runs `<staged_binary> --version` under a tight timeout and validates the output starts with
 /// `redstart-server` before replacing the live binary.
+///
+/// Retries transient `ExecutableFileBusy` (`ETXTBSY`) errors caused by concurrent `fork()`/`exec()`
+/// in multi-threaded Linux processes briefly inheriting a writable file descriptor before `CLOEXEC`.
 pub async fn smoke_test_staged_binary(staged: &Path) -> Result<String> {
-    let mut cmd = tokio::process::Command::new(staged);
-    cmd.arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .env_remove("REDSTART_TOKEN")
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(SMOKE_TEST_TIMEOUT, cmd.output())
-        .await
-        .context("staged binary `--version` check timed out")?
-        .context("failed executing staged binary for `--version` smoke test")?;
+    let mut attempt = 0u32;
+    let output = loop {
+        let mut cmd = tokio::process::Command::new(staged);
+        cmd.arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .env_remove("REDSTART_TOKEN")
+            .kill_on_drop(true);
+        match tokio::time::timeout(SMOKE_TEST_TIMEOUT, cmd.output())
+            .await
+            .context("staged binary `--version` check timed out")?
+        {
+            Ok(out) => break out,
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 5 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(10 * (1u64 << attempt))).await;
+            }
+            Err(err) => {
+                return Err(err)
+                    .context("failed executing staged binary for `--version` smoke test");
+            }
+        }
+    };
     if !output.status.success() {
         bail!(
             "staged binary `--version` exited with status {}",
