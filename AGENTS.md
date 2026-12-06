@@ -49,6 +49,15 @@ Before committing or pushing any non-trivial new feature, protocol/auth/storage 
 2. **Fix every verified `critical`/`high` finding** and add targeted regression tests (Rust unit/integration tests, Node-backed JS tests in `web_ui_js_regression.rs`, or Android JVM/Robolectric tests) before committing.
 3. **Skip `review-loop` only for trivial changes** (docs-only edits, roadmap/changelog tweaks, single-line typo/copy fixes, or pure dependency version bumps).
 
+## Branch & Pull Request Workflow
+
+All changes MUST land via Pull Requests—never commit or push directly to `main`:
+
+1. **Always branch off up-to-date `main`:** Create a descriptive branch (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, or `docs/<slug>`) before making edits.
+2. **Run `review-loop` & all verification gates on the branch** before opening or updating the PR.
+3. **Open a Pull Request against `main`** (e.g. via `gh pr create`) with a concise summary, file links, and verification notes.
+4. **Wait for required CI checks (`rust` and `android-apk`)** to pass before merging; squash-merge or merge via GitHub PR and delete the feature branch once merged.
+
 ## Repository Hygiene — Keep Everything In Sync
 
 After every notable feature, protocol change, or bug fix, update all user-facing artifacts in the same PR/commit:

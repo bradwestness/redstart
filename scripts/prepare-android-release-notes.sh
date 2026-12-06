@@ -82,7 +82,8 @@ def extract_changelog_highlights(path: str, version: str) -> list[str]:
         if m:
             title = m.group(1).strip().rstrip(":")
             # Remove parenthetical crate/module lists like (`redstart-server`, `android/`)
-            title = re.sub(r"\s*\([^)]*`[^)]*\)\s*", "", title).strip().rstrip(":")
+            title = re.sub(r"\s*\([^)]*`[^)]*\)\s*", " ", title).strip().rstrip(":")
+            title = re.sub(r"\s{2,}", " ", title)
             # Remove inline backticks for clean Play Store plain text
             title = title.replace("`", "")
             if title:

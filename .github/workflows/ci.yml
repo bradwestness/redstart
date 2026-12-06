@@ -21,8 +21,8 @@ jobs:
       - run: ./scripts/check-file-sizes.sh
       - name: Check Web UI JS syntax
         run: |
-          ORDER="state tab_status svg_cards markdown_extras markdown plan usage tool_groups timeline tools sessions history viewer inspector schedules mentions commands queue ws voice prefs composer ui"
-          for m in $ORDER; do node --check "crates/redstart-server/assets/js/${m}.js"; done
+          for f in crates/redstart-server/assets/js/*.js; do node --check "$f"; done
+          ORDER="state tab_status diff_parse highlight svg_cards markdown_extras markdown plan usage tool_groups timeline tool_media tools sessions snapshot_merge history viewer host_stats inspector schedules mentions commands queue elicitation phase3 ws_messages ws voice prefs composer ui"
           (for m in $ORDER; do cat "crates/redstart-server/assets/js/${m}.js"; echo ""; done) | node --check
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
 ### Added
 - **Host-Side Semantic Syntax Highlighting & Semantic Git Railway Tracks across `redstart-server`, Web UI & Android (converged 4-round `review-loop` hardened, 14 fixes + regression suites):**
   - Added a pure-Rust host-side semantic syntax engine (`syntect` + `fancy-regex`, zero C dependencies) in [highlight.rs](crates/redstart-server/src/highlight.rs), [highlight_dialects.rs](crates/redstart-server/src/highlight_dialects.rs), [highlight_diff.rs](crates/redstart-server/src/highlight_diff.rs), and [highlight_routes.rs](crates/redstart-server/src/highlight_routes.rs): emits compact per-line UTF-16 semantic token spans (`[utf16_start, utf16_len, kind]` across 13 stable semantic kinds with graceful unknown-kind fallback), supports Kotlin/TypeScript/TOML dialect enrichments and multi-file unified & combined diffs (`diff --git`, `diff --cc`, `diff --combined`, `@@@`), attaches inline highlights to `/workspace/file`, `/workspace/diff`, and `/workspace/commit` ([workspace.rs](crates/redstart-server/src/workspace.rs), [git_graph.rs](crates/redstart-server/src/git_graph.rs), with standard `-m --first-parent` merge diffs and synthetic hunk headers for untracked files), and exposes authenticated `POST /api/highlight` (and `/acp/api/highlight`) with bounded SHA-256 caching and concurrency limits.
@@ -394,3 +396,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **UniFFI Rust Client Core (`redstart-core`):** Async `rustls` WebSocket + ACP client (`RedstartClient`, `RedstartEvent`, `RedstartEventListener`) exported to Kotlin via Mozilla UniFFI, bundled `uniffi-bindgen` binary, and end-to-end WebSocket streaming integration tests.
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
+
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/bradwestness/redstart/releases/tag/v0.1.0
