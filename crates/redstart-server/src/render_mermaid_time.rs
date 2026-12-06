@@ -4,6 +4,9 @@ use std::fmt::Write as _;
 use crate::render_svg::{SvgPalette, scaled_svg_dims, truncate_label, usize_to_f64, xml_escape};
 
 const MAX_GANTT_TASKS: usize = 48;
+const MAX_GANTT_DURATION_DAYS: f64 = 36_500.0;
+const MIN_ISO_DAY: i64 = -719_162; // 0001-01-01
+const MAX_ISO_DAY: i64 = 2_932_896; // 9999-12-31
 const MAX_TIMELINE_COLS: usize = 16;
 const MAX_TIMELINE_EVENTS: usize = 8;
 const MAX_JOURNEY_TASKS: usize = 36;
@@ -25,7 +28,8 @@ fn parse_iso_day(raw: &str) -> Option<i64> {
 }
 
 fn format_iso_day(days: i64) -> String {
-    let z = days + 719_468;
+    let clamped = days.clamp(MIN_ISO_DAY, MAX_ISO_DAY);
+    let z = clamped + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
@@ -40,21 +44,19 @@ fn format_iso_day(days: i64) -> String {
 
 fn parse_duration_days(raw: &str) -> Option<f64> {
     let s = raw.trim();
-    if let Some(n) = s.strip_suffix('d') {
-        n.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+    let days = if let Some(n) = s.strip_suffix('d') {
+        n.parse::<f64>().ok()?
     } else if let Some(n) = s.strip_suffix('w') {
-        n.parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .map(|v| v * 7.0)
-    } else if let Some(n) = s.strip_suffix('h') {
-        n.parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .map(|v| (v / 24.0).max(0.25))
+        n.parse::<f64>().ok()? * 7.0
     } else {
-        None
-    }
+        let n = s.strip_suffix('h')?;
+        let hours = n.parse::<f64>().ok()?;
+        if !hours.is_finite() || hours < 0.0 {
+            return None;
+        }
+        (hours / 24.0).max(0.25)
+    };
+    (days.is_finite() && (0.0..=MAX_GANTT_DURATION_DAYS).contains(&days)).then_some(days)
 }
 
 struct GanttTask {
@@ -139,6 +141,9 @@ fn parse_gantt(lines: &[&str]) -> (Option<String>, Vec<GanttTask>, bool) {
         } else {
             s + dur.unwrap_or(3.0).max(0.5)
         };
+        if !s.is_finite() || !e.is_finite() {
+            continue;
+        }
         cursor = e;
         if let Some(tid) = id {
             end_by_id.insert(tid, e);
@@ -160,6 +165,25 @@ fn i64_to_f64(v: i64) -> f64 {
     f64::from(i32::try_from(v).unwrap_or(0))
 }
 
+fn format_gantt_tick(val: f64, min_t: f64, uses_dates: bool) -> String {
+    if uses_dates {
+        let rounded = if val.is_finite() {
+            val.round().clamp(-719_162.0, 2_932_896.0)
+        } else {
+            0.0
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        format_iso_day(rounded as i64)
+    } else {
+        let delta = val - min_t;
+        if delta.is_finite() {
+            format!("D{delta:.0}")
+        } else {
+            "D0".to_owned()
+        }
+    }
+}
+
 /// Parses and renders a Mermaid `gantt` chart block to SVG.
 #[must_use]
 pub fn render_gantt_svg(lines: &[&str], pal: SvgPalette) -> Option<String> {
@@ -174,13 +198,24 @@ pub fn render_gantt_svg(lines: &[&str], pal: SvgPalette) -> Option<String> {
         .fold(f64::NEG_INFINITY, f64::max)
         .max(min_t + 1.0);
     let span = (max_t - min_t).max(1.0);
+    if !min_t.is_finite() || !max_t.is_finite() || !span.is_finite() {
+        return None;
+    }
 
     let (label_w, chart_w, pad_r, pad_t, row_h) = (176.0_f64, 520.0_f64, 28.0_f64, 48.0_f64, 30.0);
     let total_w = label_w + chart_w + pad_r;
     let total_h = pad_t + usize_to_f64(tasks.len()) * row_h + 36.0;
     let (dw, dh, vbw, vbh) = scaled_svg_dims(total_w, total_h, 1280.0, 1200.0);
     let colors = pal.series_colors();
-    let x_of = |v: f64| label_w + ((v - min_t) / span).clamp(0.0, 1.0) * chart_w;
+    let x_of = |v: f64| {
+        let ratio = (v - min_t) / span;
+        let safe_ratio = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        label_w + safe_ratio * chart_w
+    };
 
     let mut svg = String::with_capacity(2048);
     let _ = write!(
@@ -199,13 +234,7 @@ pub fn render_gantt_svg(lines: &[&str], pal: SvgPalette) -> Option<String> {
     for tick in 0..=4 {
         let frac = usize_to_f64(tick) / 4.0;
         let x = label_w + frac * chart_w;
-        let val = min_t + span * frac;
-        let tick_lbl = if uses_dates {
-            #[allow(clippy::cast_possible_truncation)]
-            format_iso_day(val.round() as i64)
-        } else {
-            format!("D{:.0}", val - min_t)
-        };
+        let tick_lbl = format_gantt_tick(min_t + span * frac, min_t, uses_dates);
         let _ = write!(
             svg,
             r#"<line x1="{x:.1}" y1="{pad_t:.1}" x2="{x:.1}" y2="{:.1}" stroke="{}" stroke-width="1" stroke-dasharray="3 3"/><text x="{x:.1}" y="{:.1}" text-anchor="middle" font-size="10.5" fill="{}">{}</text>"#,

@@ -6,10 +6,14 @@ use crate::render_svg::{SvgPalette, scaled_svg_dims, truncate_label, usize_to_f6
 const MAX_PIE_SLICES: usize = 24;
 const MAX_XY_POINTS: usize = 48;
 const MAX_XY_SERIES: usize = 8;
+const MAX_CHART_VALUE: f64 = 1e15;
 
 fn format_num(v: f64) -> String {
     if !v.is_finite() {
         return "0".to_owned();
+    }
+    if v.abs() >= 1e9 {
+        return format!("{v:.2e}");
     }
     if (v - v.round()).abs() < 1e-6 {
         format!("{:.0}", v.round())
@@ -33,6 +37,7 @@ fn parse_pie(header: &str, lines: &[&str]) -> (Option<String>, Vec<(String, f64)
             && let Ok(val) = val_raw.trim().parse::<f64>()
             && val.is_finite()
             && val > 0.0
+            && val <= MAX_CHART_VALUE
             && slices.len() < MAX_PIE_SLICES
         {
             let lbl = truncate_label(lbl_raw.trim().trim_matches('"'), 28);
@@ -155,7 +160,11 @@ fn parse_num_series(raw: &str) -> Vec<f64> {
     parse_bracket_list(raw)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|s| s.parse::<f64>().ok().filter(|v| v.is_finite()))
+        .filter_map(|s| {
+            s.parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && v.abs() <= MAX_CHART_VALUE)
+        })
         .collect()
 }
 
@@ -163,7 +172,12 @@ fn parse_range_bounds(raw: &str) -> Option<(f64, f64)> {
     let (lhs, rhs) = raw.split_once("-->")?;
     let min_v = lhs.split_whitespace().last()?.parse::<f64>().ok()?;
     let max_v = rhs.split_whitespace().next()?.parse::<f64>().ok()?;
-    (min_v.is_finite() && max_v.is_finite() && max_v > min_v).then_some((min_v, max_v))
+    (min_v.is_finite()
+        && max_v.is_finite()
+        && min_v.abs() <= MAX_CHART_VALUE
+        && max_v.abs() <= MAX_CHART_VALUE
+        && max_v > min_v)
+        .then_some((min_v, max_v))
 }
 
 struct XyChartData {
@@ -288,6 +302,26 @@ fn emit_xy_axes(
     }
 }
 
+fn compute_xy_y_range(data: &XyChartData) -> Option<(f64, f64, f64)> {
+    let all_vals = data.bars.iter().chain(data.lines.iter()).flatten().copied();
+    let (y_min, mut y_max) = data.y_bounds.unwrap_or_else(|| {
+        let lo = all_vals.clone().fold(f64::INFINITY, f64::min).min(0.0);
+        let hi = all_vals.fold(f64::NEG_INFINITY, f64::max).max(1.0);
+        (lo, hi)
+    });
+    let initial_span = y_max - y_min;
+    if !y_min.is_finite() || !y_max.is_finite() || !initial_span.is_finite() {
+        return None;
+    }
+    if initial_span.abs() < 1e-6 {
+        y_max = y_min + 1.0;
+    } else if data.y_bounds.is_none() {
+        y_max += initial_span * 0.1;
+    }
+    let y_span = y_max - y_min;
+    (y_max.is_finite() && y_span.is_finite() && y_span > 0.0).then_some((y_min, y_max, y_span))
+}
+
 /// Parses and renders a Mermaid `xychart-beta` / `xychart` block to SVG.
 #[must_use]
 pub fn render_xychart_svg(lines: &[&str], pal: SvgPalette) -> Option<String> {
@@ -300,18 +334,7 @@ pub fn render_xychart_svg(lines: &[&str], pal: SvgPalette) -> Option<String> {
     if count == 0 || (data.bars.is_empty() && data.lines.is_empty()) {
         return None;
     }
-
-    let all_vals = data.bars.iter().chain(data.lines.iter()).flatten().copied();
-    let (y_min, mut y_max) = data.y_bounds.unwrap_or_else(|| {
-        let lo = all_vals.clone().fold(f64::INFINITY, f64::min).min(0.0);
-        let hi = all_vals.fold(f64::NEG_INFINITY, f64::max).max(1.0);
-        (lo, hi)
-    });
-    if (y_max - y_min).abs() < 1e-6 {
-        y_max = y_min + 1.0;
-    } else if data.y_bounds.is_none() {
-        y_max += (y_max - y_min) * 0.1;
-    }
+    let (y_min, y_max, y_span) = compute_xy_y_range(&data)?;
 
     let (pad_l, pad_r, pad_t, pad_b) = (62.0_f64, 26.0_f64, 44.0_f64, 46.0_f64);
     let plot_w = (usize_to_f64(count) * 56.0).clamp(320.0, 920.0);
@@ -320,7 +343,15 @@ pub fn render_xychart_svg(lines: &[&str], pal: SvgPalette) -> Option<String> {
     let total_h = pad_t + plot_h + pad_b;
     let (dw, dh, vbw, vbh) = scaled_svg_dims(total_w, total_h, 1200.0, 900.0);
     let colors = pal.series_colors();
-    let y_of = |v: f64| pad_t + plot_h - ((v - y_min) / (y_max - y_min)).clamp(0.0, 1.0) * plot_h;
+    let y_of = |v: f64| {
+        let ratio = (v - y_min) / y_span;
+        let safe_ratio = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        pad_t + plot_h - safe_ratio * plot_h
+    };
     let slot_w = plot_w / usize_to_f64(count);
 
     let mut svg = String::with_capacity(2048);

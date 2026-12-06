@@ -64,6 +64,7 @@ pub mod render_mermaid_struct_parse;
 pub mod render_mermaid_time;
 pub mod render_svg;
 pub mod render_svg_sanitize;
+pub mod render_svg_xml;
 pub mod scheduler;
 pub mod scheduler_cron;
 pub mod scheduler_rpc;

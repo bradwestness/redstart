@@ -4,7 +4,8 @@
 //! scripts, event handlers, external references, `<use>` graphs, `<foreignObject>`,
 //! animations, and DTD/entity declarations are rejected or stripped.
 
-use crate::render_svg::MAX_SVG_OUTPUT_BYTES;
+use crate::render_svg::{MAX_SVG_OUTPUT_BYTES, xml_escape};
+use crate::render_svg_xml::{decode_xml_entities, has_disallowed_xml_char, is_safe_attr_value};
 
 const MAX_SVG_TAGS: usize = 1_500;
 const MAX_SVG_ATTRS_PER_TAG: usize = 32;
@@ -104,7 +105,11 @@ const ALLOWED_ATTRS: &[&str] = &[
 #[must_use]
 pub fn sanitize_raw_svg(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_SVG_OUTPUT_BYTES || contains_banned_svg(trimmed) {
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_SVG_OUTPUT_BYTES
+        || has_disallowed_xml_char(trimmed)
+        || contains_banned_svg(trimmed)
+    {
         return None;
     }
 
@@ -147,7 +152,7 @@ pub fn sanitize_raw_svg(raw: &str) -> Option<String> {
                 }
                 continue;
             }
-            append_safe_svg_text(&mut out, text_chunk);
+            append_safe_svg_text(&mut out, text_chunk)?;
         }
     }
 
@@ -178,14 +183,10 @@ fn contains_banned_svg(trimmed: &str) -> bool {
     .any(|banned| lower.contains(banned))
 }
 
-fn append_safe_svg_text(out: &mut String, text_chunk: &str) {
-    for ch in text_chunk.chars() {
-        if (ch.is_control() && !matches!(ch, '\n' | '\t')) || matches!(ch, '\u{FFFE}' | '\u{FFFF}')
-        {
-            continue;
-        }
-        out.push(ch);
-    }
+fn append_safe_svg_text(out: &mut String, text_chunk: &str) -> Option<()> {
+    let decoded = decode_xml_entities(text_chunk, false)?;
+    out.push_str(&xml_escape(&decoded));
+    Some(())
 }
 
 fn process_svg_tag(
@@ -304,31 +305,9 @@ fn canonical_svg_attr(lower: &str) -> &str {
     }
 }
 
-fn is_safe_attr_value(attr_lower: &str, val: &str) -> bool {
-    if val.len() > 8_192 || val.contains('<') || val.contains('>') {
-        return false;
-    }
-    let low = val.to_ascii_lowercase();
-    if low.contains("javascript:") || low.contains("vbscript:") || low.contains("expression(") {
-        return false;
-    }
-    if low.contains("url(") {
-        // Only allow local fragment references like url(#grad1), never external URLs.
-        let mut rest = low.as_str();
-        while let Some(pos) = rest.find("url(") {
-            let after = rest[pos + 4..].trim_start();
-            let after = after.trim_start_matches(['"', '\'']);
-            if !after.starts_with('#') {
-                return false;
-            }
-            rest = after;
-        }
-    }
-    !(attr_lower == "xmlns" && val.trim() != "http://www.w3.org/2000/svg")
-}
-
 fn sanitize_attrs(src: &str, is_root_svg: bool) -> Option<String> {
     let mut out = String::new();
+    let mut seen: Vec<String> = Vec::new();
     let mut has_xmlns = false;
     let mut count = 0usize;
     let mut rest = src.trim();
@@ -357,32 +336,32 @@ fn sanitize_attrs(src: &str, is_root_svg: bool) -> Option<String> {
         rest = val_rest[end_q + 1..].trim_start();
 
         let lower = name.to_ascii_lowercase();
+        if seen.iter().any(|s| s == &lower) {
+            return None;
+        }
+        seen.push(lower.clone());
         if lower.starts_with("on") || !ALLOWED_ATTRS.contains(&lower.as_str()) {
             continue;
         }
-        if !is_safe_attr_value(&lower, val) {
+        let decoded = decode_xml_entities(val, true)?;
+        if !is_safe_attr_value(&lower, &decoded) {
             return None;
         }
         if lower == "xmlns" {
             has_xmlns = true;
         }
         let canon = canonical_svg_attr(&lower);
-        let safe_val = if lower == "orient" && val.eq_ignore_ascii_case("auto-start-reverse") {
+        let safe_val = if lower == "xmlns" {
+            "http://www.w3.org/2000/svg"
+        } else if lower == "orient" && decoded.trim().eq_ignore_ascii_case("auto-start-reverse") {
             "auto"
         } else {
-            val
+            decoded.as_str()
         };
         out.push(' ');
         out.push_str(canon);
         out.push_str("=\"");
-        for ch in safe_val.chars() {
-            match ch {
-                '"' => out.push_str("&quot;"),
-                c if (c.is_control() && !matches!(c, '\n' | '\t'))
-                    || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
-                c => out.push(c),
-            }
-        }
+        out.push_str(&xml_escape(safe_val));
         out.push('"');
     }
     if is_root_svg && !has_xmlns {
@@ -419,5 +398,19 @@ mod tests {
         .expect("stripped handler");
         assert!(!stripped.contains("onload"));
         assert!(stripped.contains(r#"width="10""#));
+    }
+
+    #[test]
+    fn repeated_ampersands_in_text_and_attrs_do_not_trigger_quadratic_scan() {
+        // 32 KiB run of '&' in text expands to ~160 KiB of `&amp;` (under 256 KiB output cap)
+        // and must complete in linear time.
+        let amps = "&".repeat(32_730);
+        let text_svg = format!("<svg><text>{amps}</text></svg>");
+        let clean = sanitize_raw_svg(&text_svg).expect("32 KiB text ampersands");
+        assert!(clean.contains("&amp;&amp;&amp;"));
+
+        // Oversized attribute value filled with '&' must be rejected cleanly in linear time.
+        let attr_svg = format!(r#"<svg aria-label="{amps}"></svg>"#);
+        assert!(sanitize_raw_svg(&attr_svg).is_none());
     }
 }

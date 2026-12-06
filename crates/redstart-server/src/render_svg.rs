@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -33,6 +34,7 @@ const MAX_SVG_CACHE_ENTRIES: usize = 256;
 const MAX_SVG_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_KIND_BYTES: usize = 32;
 const MAX_THEME_BYTES: usize = 16;
+const RENDER_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 
 static RENDER_SEMAPHORE: Semaphore = Semaphore::const_new(4);
 
@@ -363,6 +365,37 @@ pub(crate) fn routes() -> Router<RouterState> {
         .route("/acp/api/render/svg", post(render_svg_handler).layer(limit))
 }
 
+/// Acquires a permit from `sem` within `timeout`, re-checks `fast_hit`, and moves the permit
+/// into `spawn_blocking` so client disconnects cannot release the worker slot prematurely.
+///
+/// # Errors
+/// Returns `StatusCode::SERVICE_UNAVAILABLE` if acquiring a permit times out or the semaphore
+/// is closed.
+#[doc(hidden)]
+pub async fn acquire_and_run_blocking<F>(
+    sem: &'static Semaphore,
+    timeout: Duration,
+    fast_hit: impl FnOnce() -> Option<Arc<str>>,
+    work: F,
+) -> Result<Option<Arc<str>>, StatusCode>
+where
+    F: FnOnce() -> Option<Arc<str>> + Send + 'static,
+{
+    let Ok(Ok(permit)) = tokio::time::timeout(timeout, sem.acquire()).await else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    if let Some(hit) = fast_hit() {
+        return Ok(Some(hit));
+    }
+    Ok(tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .ok()
+    .flatten())
+}
+
 /// Authenticated Axum handler for `POST /api/render/svg` (and `/acp/api/render/svg`).
 pub(crate) async fn render_svg_handler(
     State(state): State<RouterState>,
@@ -405,17 +438,19 @@ pub(crate) async fn render_svg_handler(
     let svg = if let Some(hit) = cached {
         Some(hit)
     } else {
-        let Ok(_permit) = RENDER_SEMAPHORE.acquire().await else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        };
         let kind = req.kind;
         let source = req.source;
-        tokio::task::spawn_blocking(move || {
-            render_svg_cached_with_width(&kind, &source, dark, norm_w)
-        })
+        match acquire_and_run_blocking(
+            &RENDER_SEMAPHORE,
+            RENDER_QUEUE_TIMEOUT,
+            || SVG_CACHE.lock().ok().and_then(|g| g.get(&key)),
+            move || render_svg_cached_with_width(&kind, &source, dark, norm_w),
+        )
         .await
-        .ok()
-        .flatten()
+        {
+            Ok(rendered) => rendered,
+            Err(status) => return status.into_response(),
+        }
     };
     let Some(svg) = svg else {
         return (
@@ -448,35 +483,4 @@ pub(crate) async fn render_svg_handler(
         HeaderValue::from_static("private, max-age=300"),
     );
     resp
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_unsupported_mermaid_and_escapes_xss_and_xml_nonchars() {
-        assert!(render_svg_cached("mermaid", "unknownChart\n  title Demo", true).is_none());
-        let xss = render_svg_cached(
-            "mermaid",
-            "flowchart TD\n  A[\"<script>alert(1)</script>\u{FFFE}\u{FFFF}\"] --> B[Safe]",
-            true,
-        )
-        .expect("escaped flowchart");
-        assert!(!xss.contains("<script>"));
-        assert!(xss.contains("&lt;script&gt;"));
-        assert!(!xss.contains('\u{FFFE}'));
-        assert!(!xss.contains('\u{FFFF}'));
-    }
-
-    #[test]
-    fn handles_deep_delimiter_chain_and_large_math_without_amplification() {
-        let big_chain = "\\big".repeat(8_192);
-        let _ = render_svg_cached("math", &big_chain, true);
-
-        let repeated_lt = "<".repeat(MAX_RENDER_SOURCE_BYTES);
-        if let Some(svg) = render_svg_cached("math", &repeated_lt, true) {
-            assert!(svg.len() <= MAX_SVG_OUTPUT_BYTES);
-        }
-    }
 }
