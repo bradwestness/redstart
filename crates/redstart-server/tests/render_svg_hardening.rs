@@ -172,6 +172,29 @@ fn sanitize_raw_svg_emits_well_formed_xml_and_androidsvg_compat() {
     assert!(norm.contains(r#"xmlns="http://www.w3.org/2000/svg""#));
     assert!(!norm.contains("auto-start-reverse"));
     assert!(norm.contains(r#"orient="auto""#));
+
+    // SEC-01 / SEC-R2-01 / SEC-R2-02: Chained, inherited, nested, or amplified resource defs
+    // are rejected by the sanitizer.
+    for dag in [
+        r#"<svg viewBox="0 0 10 10"><defs><marker id="m1"><path d="M0 0 L1 1" marker-end="url(#m2)"/></marker></defs></svg>"#,
+        r#"<svg viewBox="0 0 10 10"><defs><mask id="k1"><rect width="10" height="10" mask="url(#k2)"/></mask></defs></svg>"#,
+        r#"<svg viewBox="0 0 10 10"><defs><clipPath id="c1" clip-path="url(#c2)"><rect width="10" height="10"/></clipPath></defs></svg>"#,
+        r#"<svg viewBox="0 0 10 10"><defs><marker id="m1"><marker id="m2"><path d="M0 0 L1 1"/></marker></marker></defs></svg>"#,
+        r#"<svg viewBox="0 0 10 10"><g marker-end="url(#m2)"><marker id="m1"><path d="M0 0 L1 1"/></marker></g></svg>"#,
+        r#"<svg viewBox="0 0 10 10" marker-start="url(#m1)"><defs><marker id="m1"><path d="M0 0 L1 1"/></marker></defs></svg>"#,
+        r#"<svg viewBox="0 0 10 10"><path d="M0 0 L1 1" marker-end="url(#m2)"><marker id="m1"><path d="M0 0 L1 1"/></marker></path></svg>"#,
+        r#"<svg viewBox="0 0 10 10"><defs><marker id="m1"><path d="M0 0 L1 1"/></marker></defs><path d="M0 0 L5 5 L10 10" marker-mid="url(#m1)"/></svg>"#,
+        r#"<svg viewBox="0 0 10 10"><defs><marker id="m1"><text>boom</text></marker></defs></svg>"#,
+        // SEC-R4-02: Extreme/compounded font-size and dangerous stroked <text> rejected.
+        r##"<svg viewBox="0 0 100 100"><text x="0" y="50" font-size="1e7" stroke="#000" stroke-width="1e6">O</text></svg>"##,
+        r##"<svg viewBox="0 0 100 100"><g font-size="1000%" stroke="#000"><g font-size="1000%"><text>O</text></g></g></svg>"##,
+        r##"<svg viewBox="0 0 100 100"><text x="1e7" y="50"><tspan stroke="#000">O</tspan></text></svg>"##,
+    ] {
+        assert!(
+            sanitize_raw_svg(dag).is_none(),
+            "nested/chained/inherited resource def must be rejected: {dag}"
+        );
+    }
 }
 
 #[test]

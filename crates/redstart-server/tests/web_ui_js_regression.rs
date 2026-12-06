@@ -1996,3 +1996,264 @@ fn js_server_handshake_version_and_capability_detection() {
     run_node_test(SERVER_HANDSHAKE_LOCKOUT_JS);
     run_node_test(HANDSHAKE_HARDENING_ROUND1_JS);
 }
+
+const SVG_EXPORT_POPOVER_JS: &str = r#"
+(async () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const bodyChildren = [];
+  const downloads = [];
+  const fetchCalls = [];
+  let revokedUrls = 0;
+
+  function makeNode(tag) {
+    const attrs = {};
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      innerHTML: '',
+      style: {},
+      dataset: {},
+      offsetWidth: 214,
+      offsetHeight: 228,
+      isConnected: true,
+      disabled: false,
+      focused: false,
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      focus() { node.focused = true; },
+      contains(other) { return other === node; },
+      remove() {
+        const idx = bodyChildren.indexOf(node);
+        if (idx >= 0) bodyChildren.splice(idx, 1);
+      },
+      click() {
+        downloads.push({ href: node.href, download: node.download });
+      },
+      getBoundingClientRect() { return { left: 200, right: 320, top: 100, bottom: 128 }; },
+    };
+    return node;
+  }
+
+  const dlBtn = makeNode('button');
+  const card = {
+    dataset: { svgKind: 'mermaid', svgSource: encodeURIComponent('flowchart LR\nA-->B') },
+    classList: { contains: (c) => c === 'rs-svg-card' },
+  };
+
+  const ctx = vm.createContext({
+    basePrefix: '/acp',
+    authHeaders: () => ({ Authorization: 'Bearer tok-1' }),
+    lucideSvg: (name) => `<svg data-ic="${name}"></svg>`,
+    escapeHtml: (s) => String(s),
+    Blob,
+    URL: {
+      createObjectURL: () => 'blob:mock-1',
+      revokeObjectURL: () => { revokedUrls += 1; },
+    },
+    setTimeout: (fn) => { fn(); return 1; },
+    window: {
+      innerWidth: 1024,
+      innerHeight: 768,
+      addEventListener(k, fn) { winListeners.set(k, fn); },
+      removeEventListener(k, fn) { if (winListeners.get(k) === fn) winListeners.delete(k); },
+    },
+    document: {
+      documentElement: { getAttribute: () => 'dark' },
+      body: {
+        appendChild(el) { bodyChildren.push(el); return el; },
+      },
+      createElement: makeNode,
+      getElementById: () => null,
+      addEventListener(k, fn) { docListeners.set(k, fn); },
+      removeEventListener(k, fn) { if (docListeners.get(k) === fn) docListeners.delete(k); },
+    },
+    fetch: async (url, init) => {
+      const body = JSON.parse(init.body);
+      fetchCalls.push({ url, auth: init.headers.Authorization, body });
+      const mimeMap = { webp: 'image/webp', png: 'image/png', jpg: 'image/jpeg', svg: 'image/svg+xml; charset=utf-8' };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => k.toLowerCase() === 'content-type' ? mimeMap[body.format] : null },
+        blob: async () => new Blob(['fake-image-bytes'], { type: mimeMap[body.format] }),
+      };
+    },
+  });
+  loadMods(ctx, ['svg_cards.js']);
+
+  // 1. Rendered card markup exposes Export diagram menu button (no legacy Shift+click hint).
+  const html = vm.runInContext(`renderSvgCardHtml('mermaid', 'flowchart LR\\nA-->B', true)`, ctx);
+  assert.ok(html.includes('aria-haspopup="menu"'));
+  assert.ok(!html.includes('Shift+click'));
+
+  // 2. Open anchored popover, toggle solid backdrop (stays open), then export WebP.
+  ctx.card = card;
+  ctx.dlBtn = dlBtn;
+  vm.runInContext(`openSvgExportMenu(card, dlBtn)`, ctx);
+  assert.strictEqual(bodyChildren.length, 1);
+  assert.strictEqual(dlBtn.getAttribute('aria-expanded'), 'true');
+  const menu = bodyChildren[0];
+  assert.ok(menu.innerHTML.includes('data-export-format="webp"'));
+  assert.ok(menu.innerHTML.includes('data-export-format="png"'));
+  assert.ok(menu.innerHTML.includes('data-export-format="jpg"'));
+  assert.ok(menu.innerHTML.includes('data-export-format="svg"'));
+  assert.ok(menu.innerHTML.includes('aria-checked="false"'));
+
+  // Toggle solid theme backdrop without closing the menu.
+  await menu.onclick({
+    target: { closest: (sel) => sel === '.rs-svg-export-bg' ? {} : null },
+  });
+  assert.strictEqual(bodyChildren.length, 1, 'toggling backdrop must keep menu open');
+  assert.ok(menu.innerHTML.includes('aria-checked="true"'));
+
+  // Click WebP -> dispatches POST /acp/api/render/svg with format=webp & background=theme.
+  await menu.onclick({
+    target: { closest: (sel) => sel === '.rs-svg-export-item' ? { dataset: { exportFormat: 'webp' } } : null },
+  });
+  assert.strictEqual(bodyChildren.length, 0, 'selecting format must close menu');
+  assert.strictEqual(dlBtn.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(docListeners.size, 0, 'closing menu must clean up document listeners');
+  assert.strictEqual(winListeners.size, 0, 'closing menu must clean up window listeners');
+  assert.strictEqual(fetchCalls.length, 1);
+  assert.strictEqual(fetchCalls[0].url, '/acp/api/render/svg');
+  assert.strictEqual(fetchCalls[0].auth, 'Bearer tok-1');
+  assert.strictEqual(fetchCalls[0].body.format, 'webp');
+  assert.strictEqual(fetchCalls[0].body.background, 'theme');
+  assert.strictEqual(fetchCalls[0].body.scale, 2);
+  assert.strictEqual(fetchCalls[0].body.padding, 16);
+  assert.strictEqual(downloads.length, 1);
+  assert.ok(downloads[0].download.endsWith('.webp'));
+  assert.strictEqual(revokedUrls, 1);
+
+  // 3. Re-open and press Escape -> closes menu and restores focus to trigger button.
+  dlBtn.focused = false;
+  vm.runInContext(`openSvgExportMenu(card, dlBtn)`, ctx);
+  assert.strictEqual(bodyChildren.length, 1);
+  docListeners.get('keydown')({ key: 'Escape', preventDefault() {} });
+  assert.strictEqual(bodyChildren.length, 0);
+  assert.strictEqual(dlBtn.focused, true);
+  assert.strictEqual(docListeners.size, 0);
+
+  // 4. F-03 + XPLAT-02: Mount inside open modal <dialog>, keyboard navigation, focus restore,
+  // internal scroll tolerance, and cleanup on dialog close / card hide.
+  const dialogChildren = [];
+  const dialogListeners = new Map();
+  const modalDialog = {
+    tagName: 'DIALOG',
+    appendChild(el) { dialogChildren.push(el); return el; },
+    addEventListener(k, fn) { dialogListeners.set(k, fn); },
+    removeEventListener(k, fn) { if (dialogListeners.get(k) === fn) dialogListeners.delete(k); },
+  };
+  let activeEl = null;
+  Object.defineProperty(ctx.document, 'activeElement', { get: () => activeEl, configurable: true });
+  ctx.document.querySelectorAll = () => [];
+
+  const origCreate = ctx.document.createElement;
+  ctx.document.createElement = (tag) => {
+    const el = origCreate(tag);
+    el._items = [];
+    el.remove = () => {
+      const bi = bodyChildren.indexOf(el);
+      if (bi >= 0) bodyChildren.splice(bi, 1);
+      const di = dialogChildren.indexOf(el);
+      if (di >= 0) dialogChildren.splice(di, 1);
+    };
+    const makeItem = (name) => {
+      const it = {
+        name,
+        focused: false,
+        focus() { it.focused = true; activeEl = it; },
+      };
+      return it;
+    };
+    const rebuildItems = () => {
+      el._items = [makeItem('webp'), makeItem('png'), makeItem('jpg'), makeItem('svg'), makeItem('bg')];
+    };
+    let htmlBuf = '';
+    Object.defineProperty(el, 'innerHTML', {
+      get: () => htmlBuf,
+      set: (v) => { htmlBuf = v; rebuildItems(); },
+      configurable: true,
+    });
+    el.querySelectorAll = () => el._items;
+    el.querySelector = (sel) => sel === '.rs-svg-export-bg' ? el._items[4] : el._items[0];
+    el.contains = (other) => other === el || el._items.includes(other);
+    return el;
+  };
+
+  const dlgBtn = makeNode('button');
+  dlgBtn.focus = () => { dlgBtn.focused = true; activeEl = dlgBtn; };
+  dlgBtn.closest = (sel) => sel === 'dialog[open]' ? modalDialog : null;
+  const dlgCard = {
+    isConnected: true,
+    dataset: { svgKind: 'mermaid', svgSource: encodeURIComponent('flowchart LR\nA-->B'), svgReady: '1' },
+    classList: { contains: (c) => c === 'rs-svg-card' },
+    querySelector: () => null,
+  };
+  ctx.dlgCard = dlgCard;
+  ctx.dlgBtn = dlgBtn;
+
+  vm.runInContext(`openSvgExportMenu(dlgCard, dlgBtn)`, ctx);
+  assert.strictEqual(bodyChildren.length, 0, 'menu inside modal dialog must not mount on document.body');
+  assert.strictEqual(dialogChildren.length, 1, 'menu must mount inside open dialog');
+  assert.strictEqual(dialogListeners.has('close'), true, 'must attach close listener to dialog');
+  const dlgMenu = dialogChildren[0];
+  assert.strictEqual(activeEl, dlgMenu._items[0], 'opening menu must focus first menu item');
+
+  // ArrowDown / ArrowUp / Home / End navigate menu items.
+  let prevented = 0;
+  const keyEv = (key) => ({ key, preventDefault() { prevented += 1; } });
+  docListeners.get('keydown')(keyEv('ArrowDown'));
+  assert.strictEqual(activeEl, dlgMenu._items[1]);
+  docListeners.get('keydown')(keyEv('End'));
+  assert.strictEqual(activeEl, dlgMenu._items[4]);
+  docListeners.get('keydown')(keyEv('Home'));
+  assert.strictEqual(activeEl, dlgMenu._items[0]);
+  docListeners.get('keydown')(keyEv('ArrowUp'));
+  assert.strictEqual(activeEl, dlgMenu._items[4]);
+  assert.strictEqual(prevented, 4);
+
+  // Scrolling inside the menu must NOT close it.
+  docListeners.get('scroll')({ type: 'scroll', target: dlgMenu._items[0] });
+  assert.strictEqual(dialogChildren.length, 1, 'internal menu scroll must not close popover');
+
+  // Toggling solid backdrop must re-focus the recreated checkbox item.
+  await dlgMenu.onclick({
+    target: { closest: (sel) => sel === '.rs-svg-export-bg' ? {} : null },
+  });
+  assert.strictEqual(activeEl, dlgMenu._items[4], 'toggling backdrop must restore focus to toggle button');
+
+  // Dialog close event cleans up menu and listeners.
+  dialogListeners.get('close')();
+  assert.strictEqual(dialogChildren.length, 0);
+  assert.strictEqual(dialogListeners.size, 0);
+  assert.strictEqual(docListeners.size, 0);
+
+  // Opening and hiding card via applySvgCardView closes menu cleanly.
+  vm.runInContext(`openSvgExportMenu(dlgCard, dlgBtn)`, ctx);
+  assert.strictEqual(dialogChildren.length, 1);
+  dlgCard.dataset.svgReady = '0';
+  vm.runInContext(`applySvgCardView(dlgCard)`, ctx);
+  assert.strictEqual(dialogChildren.length, 0, 'hiding card must close open export menu');
+  assert.strictEqual(docListeners.size, 0);
+
+  // Tab closes menu cleanly, and keyboard selection restores focus to trigger after export.
+  dlgCard.dataset.svgReady = '1';
+  vm.runInContext(`openSvgExportMenu(dlgCard, dlgBtn)`, ctx);
+  docListeners.get('keydown')({ key: 'Tab', preventDefault() {} });
+  assert.strictEqual(dialogChildren.length, 0, 'Tab must close menu');
+  vm.runInContext(`openSvgExportMenu(dlgCard, dlgBtn)`, ctx);
+  dlgBtn.focused = false;
+  await dialogChildren[0].onclick({
+    detail: 0,
+    target: { closest: (sel) => sel === '.rs-svg-export-item' ? { dataset: { exportFormat: 'png' } } : null },
+  });
+  assert.strictEqual(dlgBtn.focused, true, 'keyboard selection must restore focus to trigger button');
+})().catch((e) => { console.error(e); process.exit(1); });
+"#;
+
+#[test]
+fn js_svg_card_export_popover_and_multi_format_download() {
+    run_node_test(SVG_EXPORT_POPOVER_JS);
+}

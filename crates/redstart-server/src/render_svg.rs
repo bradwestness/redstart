@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::Deserialize;
@@ -20,6 +20,7 @@ use crate::render_mermaid_quadrant::render_quadrant_svg;
 use crate::render_mermaid_seq::render_sequence_svg;
 use crate::render_mermaid_struct::{render_class_diagram_svg, render_er_diagram_svg};
 use crate::render_mermaid_time::{render_gantt_svg, render_journey_svg, render_timeline_svg};
+use crate::render_svg_export::{ExportOptions, acquire_and_run_blocking_typed, serve_exported_svg};
 use crate::render_svg_sanitize::sanitize_raw_svg;
 use crate::server::{RouterState, is_authorized};
 
@@ -177,6 +178,14 @@ pub struct RenderSvgRequest {
     pub theme: Option<String>,
     #[serde(default)]
     pub max_width: Option<u32>,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub scale: Option<f32>,
+    #[serde(default)]
+    pub padding: Option<u32>,
 }
 
 type CacheKey = [u8; 32];
@@ -381,19 +390,7 @@ pub async fn acquire_and_run_blocking<F>(
 where
     F: FnOnce() -> Option<Arc<str>> + Send + 'static,
 {
-    let Ok(Ok(permit)) = tokio::time::timeout(timeout, sem.acquire()).await else {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    if let Some(hit) = fast_hit() {
-        return Ok(Some(hit));
-    }
-    Ok(tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        work()
-    })
-    .await
-    .ok()
-    .flatten())
+    acquire_and_run_blocking_typed(sem, timeout, fast_hit, work).await
 }
 
 /// Authenticated Axum handler for `POST /api/render/svg` (and `/acp/api/render/svg`).
@@ -427,6 +424,17 @@ pub(crate) async fn render_svg_handler(
         .theme
         .as_deref()
         .is_some_and(|t| t.eq_ignore_ascii_case("light"));
+    let as_attachment = req.format.as_deref().is_some_and(|f| !f.trim().is_empty());
+    let export_opts = match ExportOptions::from_request(
+        req.format.as_deref(),
+        req.background.as_deref(),
+        req.scale,
+        req.padding,
+        dark,
+    ) {
+        Ok(opts) => opts,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
     let norm_kind = req.kind.trim().to_ascii_lowercase();
     let norm_w = if norm_kind == "mermaid" {
         bucket_max_width(req.max_width)
@@ -459,28 +467,13 @@ pub(crate) async fn render_svg_handler(
         )
             .into_response();
     };
-    let mut resp = (StatusCode::OK, svg.as_ref().to_owned()).into_response();
-    let resp_headers = resp.headers_mut();
-    resp_headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("image/svg+xml; charset=utf-8"),
-    );
-    resp_headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    resp_headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    resp_headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    resp_headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; sandbox"),
-    );
-    resp_headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=300"),
-    );
-    resp
+    serve_exported_svg(
+        &RENDER_SEMAPHORE,
+        RENDER_QUEUE_TIMEOUT,
+        svg,
+        export_opts,
+        &norm_kind,
+        as_attachment,
+    )
+    .await
 }

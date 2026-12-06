@@ -574,9 +574,19 @@ fun RedstartApp(
     val hostSvgProvider = remember(state.url, state.token) {
         val url = state.url
         val tok = state.token
-        HostSvgProvider(hostKey = url.trim()) { kind, source, isDark, maxWidthDp ->
-            HostSvgClient.fetchRenderedSvg(url, tok, kind, source, isDark, maxWidthDp)
-        }
+        HostSvgProvider(
+            hostKey = url.trim(),
+            export = { kind, source, isDark, maxWidthDp, format, backdrop ->
+                HostSvgExportClient.exportDiagram(
+                    url,
+                    tok,
+                    DiagramExportRequest(kind, source, isDark, maxWidthDp, format, backdrop),
+                )
+            },
+            fetch = { kind, source, isDark, maxWidthDp ->
+                HostSvgClient.fetchRenderedSvg(url, tok, kind, source, isDark, maxWidthDp)
+            },
+        )
     }
 
     val handleWorkspaceFileHref: (String) -> Unit = remember(vm) {
