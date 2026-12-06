@@ -666,6 +666,14 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code><
           t.classList.toggle("active", active);
           t.setAttribute("aria-selected", active ? "true" : "false");
         });
+        var activeTab = tabs[activeIdx];
+        var tabBar = activeTab ? activeTab.parentElement : null;
+        if (activeTab && tabBar && tabBar.scrollWidth > tabBar.clientWidth) {
+          var tabRect = activeTab.getBoundingClientRect();
+          var barRect = tabBar.getBoundingClientRect();
+          var targetLeft = tabBar.scrollLeft + (tabRect.left - barRect.left) - (tabBar.clientWidth - tabRect.width) / 2;
+          tabBar.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+        }
         ticks.forEach(function (tk, i) {
           tk.classList.toggle("active", i === activeIdx);
         });
