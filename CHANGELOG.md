@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Fixed
 - **Account Quota Remaining Bars Direction & Colors (Web UI & Android):**
   - Flipped Account Quota bucket progress bars across [agent_quota_routes.rs](crates/redstart-server/src/agent_quota_routes.rs) and [AgentQuotaSection.kt](android/app/src/main/java/cc/westness/redstart/AgentQuotaSection.kt) to fill proportionally to **remaining quota** (starting full green at `100% left` and counting down right-to-left as quota is consumed, shifting to amber/orange/red when remaining quota drops below 30% / 15% / 5%)—opposite the left-to-right context usage bar.
@@ -466,5 +468,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/bradwestness/redstart/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/bradwestness/redstart/releases/tag/v0.1.0
