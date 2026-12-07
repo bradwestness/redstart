@@ -12,7 +12,6 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import cc.westness.redstart.ui.theme.RedstartTheme
-import kotlin.math.abs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -31,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowSpeechRecognizer
+import java.util.concurrent.TimeUnit
 import uniffi.redstart_core.ElicitationFieldInfo
 import uniffi.redstart_core.ElicitationOptionInfo
 import uniffi.redstart_core.PermissionOption
@@ -94,15 +94,17 @@ class DrivingModeV2Test {
     }
 
     @Test
-    fun earconSynthesizerProducesBoundedClickFreeWaveformsForAllCues() {
+    fun earconCatalogMapsEveryCueToBundledOggAssetWithBoundedGainAndGrace() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val seenResIds = mutableSetOf<Int>()
         for (earcon in DrivingEarcon.entries) {
-            val pcm = DrivingEarconSynthesizer.synthesize(earcon)
-            assertTrue("Expected non-empty waveform for $earcon", pcm.size > 400)
-            assertEquals("Earcon $earcon must start cleanly at zero", 0, pcm.first().toInt())
-            assertEquals("Earcon $earcon must end cleanly at zero", 0, pcm.last().toInt())
-            val peak = pcm.maxOf { abs(it.toInt()) }
-            assertTrue("Earcon $earcon peak ($peak) must be audible", peak > 2_000)
-            assertTrue("Earcon $earcon peak ($peak) must stay subtle and unclipped", peak < 14_000)
+            val spec = DrivingEarconCatalog.specFor(earcon)
+            assertTrue("Expected unique raw resource for $earcon", seenResIds.add(spec.rawResId))
+            assertTrue("Expected audible bounded volume for $earcon, got ${spec.volume}", spec.volume in 0.3f..1.0f)
+            assertTrue("Expected barge-in grace >= 500ms for $earcon", spec.bargeInGraceMs >= 500L)
+            val bytes = app.resources.openRawResource(spec.rawResId).use { it.readBytes() }
+            assertTrue("Expected non-empty Ogg asset for $earcon", bytes.size > 2_000)
+            assertEquals("Expected OggS header for $earcon", "OggS", String(bytes, 0, 4, Charsets.US_ASCII))
         }
     }
 
@@ -111,51 +113,48 @@ class DrivingModeV2Test {
         val detector = DrivingBargeInDetector(BargeInConfig.HARDWARE_AEC)
         detector.reset(nowMs = 1_000L)
 
-        // Loud TTS onset during 450ms grace window must never trigger.
-        for (t in 1_000L..1_420L step 20L) {
+        // Loud TTS onset during 800ms grace window must never trigger.
+        for (t in 1_000L..1_780L step 20L) {
             assertFalse("Grace window must suppress barge-in at $t", detector.onRmsFrame(0.60f, t))
         }
 
         // Steady moderate cabin/road noise adapts floor without triggering.
-        for (t in 1_500L..2_100L step 20L) {
-            assertFalse(detector.onRmsFrame(0.05f, t))
+        for (t in 1_820L..2_420L step 20L) {
+            assertFalse(detector.onRmsFrame(0.06f, t))
         }
 
-        // Short transient bump (120ms < 240ms sustainedSpeechMs) must NOT trigger.
-        for (t in 2_120L..2_240L step 20L) {
-            assertFalse(detector.onRmsFrame(0.32f, t))
+        // Short transient bump / cough (300ms < 520ms sustainedSpeechMs) must NOT trigger.
+        for (t in 2_440L..2_720L step 20L) {
+            assertFalse(detector.onRmsFrame(0.45f, t))
         }
-        assertFalse(detector.onRmsFrame(0.02f, 2_260L))
-        assertFalse(detector.onRmsFrame(0.02f, 2_320L))
+        assertFalse(detector.onRmsFrame(0.02f, 2_740L))
+        assertFalse(detector.onRmsFrame(0.02f, 2_820L))
 
         // Invalid NaN/Inf/negative inputs are ignored safely.
-        assertFalse(detector.onRmsFrame(Float.NaN, 2_340L))
-        assertFalse(detector.onRmsFrame(Float.POSITIVE_INFINITY, 2_360L))
-        assertFalse(detector.onRmsFrame(-0.5f, 2_380L))
+        assertFalse(detector.onRmsFrame(Float.NaN, 2_840L))
+        assertFalse(detector.onRmsFrame(Float.POSITIVE_INFINITY, 2_860L))
+        assertFalse(detector.onRmsFrame(-0.5f, 2_880L))
 
-        // Sustained human speech (>= 240ms) with one brief 20ms consonant dip triggers cleanly once.
+        // Sustained human speech (>= 520ms active frames) with one brief 40ms consonant dip triggers cleanly once.
         var firedAt = -1L
-        val speechFrames = listOf(
-            2_500L to 0.35f,
-            2_520L to 0.38f,
-            2_540L to 0.34f,
-            2_560L to 0.04f, // brief consonant dip within 45ms tolerance
-            2_580L to 0.36f,
-            2_600L to 0.40f,
-            2_640L to 0.37f,
-            2_700L to 0.39f,
-            2_740L to 0.41f,
-        )
+        val speechFrames = buildList {
+            for (step in 0 until 32) {
+                val t = 3_000L + step * 20L
+                val rms = if (step == 6 || step == 7) 0.04f else 0.55f // 40ms consonant dip within 60ms tolerance
+                add(t to rms)
+            }
+        }
         for ((t, rms) in speechFrames) {
             if (detector.onRmsFrame(rms, t)) {
                 firedAt = t
                 break
             }
         }
-        assertEquals(2_740L, firedAt)
+        // 26 active 20ms frames (520ms) + 2 dipped frames (steps 6 & 7) -> fires on step 27 (3000 + 27*20 = 3540ms).
+        assertEquals(3_540L, firedAt)
 
         // Detector must not fire a second time until explicitly reset.
-        assertFalse(detector.onRmsFrame(0.50f, 2_760L))
+        assertFalse(detector.onRmsFrame(0.60f, 3_560L))
 
         // RMS calculation helper bounds and accuracy check.
         assertEquals(0f, DrivingBargeInDetector.computeNormalizedRms(ShortArray(0), 0), 0.0001f)
@@ -324,13 +323,16 @@ class DrivingModeV2Test {
             assertTrue("SpeechRecognizer must open immediately on barge-in", state.value.isListening)
             assertTrue("INTERRUPTED earcon must play on barge-in", DrivingEarcon.INTERRUPTED in earcons.played)
 
-            // Deliver the driver's interrupting prompt -> SENT earcon plays and prompt is dispatched.
+            // Deliver the driver's interrupting prompt -> holds pause grace so pauses don't cut off, then dispatches cleanly.
             val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
             shadowRec.triggerOnResults(
                 Bundle().apply {
                     putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("actually check the git log"))
                 },
             )
+            assertTrue("Should hold utterance during Driving Mode pause grace", sentPrompts.isEmpty())
+            assertTrue("Mic should stay open during Driving Mode pause grace", state.value.isListening)
+            ShadowLooper.idleMainLooper(DRIVING_UTTERANCE_PAUSE_GRACE_MS + 100L, TimeUnit.MILLISECONDS)
             assertEquals(listOf("actually check the git log"), sentPrompts)
             assertTrue("SENT earcon must play when voice prompt dispatches", DrivingEarcon.SENT in earcons.played)
         } finally {

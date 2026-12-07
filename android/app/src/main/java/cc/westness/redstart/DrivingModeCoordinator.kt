@@ -3,6 +3,7 @@ package cc.westness.redstart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
+import uniffi.redstart_core.PermissionOption
 
 internal data class PromptExecutionOutcome(
     val error: Throwable?,
@@ -71,6 +72,16 @@ internal fun resolveDrivingPhase(
     else -> DrivingPhase.READY
 }
 
+internal fun resolveDrivingPhase(state: RedstartUiState): DrivingPhase = resolveDrivingPhase(
+    isConnected = state.isConnected,
+    hasSession = state.sessionId != null,
+    isListening = state.isListening || state.isRecordingAudioClip,
+    isSpeaking = state.isSpeaking,
+    isGenerating = state.isGenerating,
+    hasPendingInput = hasUnresolvedInteractiveItem(state.items),
+    isPaused = state.drivingModePaused,
+)
+
 internal fun resolveDrivingTapAction(
     phase: DrivingPhase,
     allowCancelTurn: Boolean,
@@ -84,6 +95,20 @@ internal fun resolveDrivingTapAction(
     DrivingPhase.READY,
     -> DrivingTapAction.START_LISTENING
 }
+
+internal fun drivingUtterancePauseGraceMs(state: RedstartUiState): Long =
+    if (state.isDrivingMode && !hasUnresolvedInteractiveItem(state.items)) DRIVING_UTTERANCE_PAUSE_GRACE_MS else 0L
+
+internal fun isDrivingSessionReady(cur: RedstartUiState, isAppInForeground: Boolean): Boolean =
+    cur.isDrivingMode &&
+        !cur.drivingModePaused &&
+        isAppInForeground &&
+        cur.isConnected &&
+        cur.sessionId != null &&
+        !cur.isHardIncompatibleHost()
+
+internal fun isMicFreeForBargeIn(cur: RedstartUiState, isSpeechCancelPending: Boolean): Boolean =
+    !cur.isListening && !cur.isRecordingAudioClip && !isSpeechCancelPending
 
 internal fun canAutoRelistenAfterSpeech(
     state: RedstartUiState,
@@ -109,6 +134,22 @@ internal data class DrivingModeCallbacks(
     val onStopSpeaking: () -> Unit,
     val onCancelTurn: () -> Unit,
     val onInterruptSpeakingAndListen: (() -> Unit)? = null,
+)
+
+internal data class DrivingModeV2Callbacks(
+    val isAppInForeground: () -> Boolean,
+    val hasRecordAudioPermission: () -> Boolean,
+    val hasActiveSpeech: () -> Boolean,
+    val isSpeechCancelPending: () -> Boolean = { false },
+    val onStartListening: () -> Unit,
+    val onCancelListening: () -> Unit,
+    val onStopSpeaking: () -> Unit,
+    val onStopElicitationSpeech: () -> Unit = onStopSpeaking,
+    val onSpeakElicitation: (String) -> Unit,
+    val onCancelTurn: () -> Unit,
+    val onResolvePermission: (ULong, PermissionOption?, Map<String, String>) -> Unit,
+    val onResolveElicitation: (String, String, String?) -> Unit,
+    val onScheduleRelistenForElicitation: () -> Unit,
 )
 
 /**

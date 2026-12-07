@@ -42,7 +42,7 @@ internal class VoiceSessionCoordinator(
     private val voice: VoiceController,
     private val audioRecorder: AudioClipRecorder,
     private val callbacks: VoiceSessionCallbacks,
-    earcons: DrivingEarconSink = DrivingEarconPlayer(),
+    earcons: DrivingEarconSink = DrivingEarconPlayer(application),
     bargeInMonitor: DrivingBargeInController = DrivingBargeInMonitor(application),
 ) {
     private var pttAudioContext: PttSessionContext? = null
@@ -250,7 +250,7 @@ internal class VoiceSessionCoordinator(
                     !voice.hasActiveSpeech() &&
                     canAutoRelistenAfterSpeech(state.value, isAppResumedInForeground(), allowNow)
                 ) {
-                    startPushToTalk(allowRawAudio = false, continuousUntilStopped = false, keepListeningOnSilence = state.value.isDrivingMode)
+                    startPushToTalk(allowRawAudio = false, continuousUntilStopped = false, keepListeningOnSilence = state.value.isDrivingMode, utterancePauseGraceMs = drivingUtterancePauseGraceMs(state.value))
                 }
             }
             autoRelistenJob = launched
@@ -333,6 +333,7 @@ internal class VoiceSessionCoordinator(
         continuousUntilStopped: Boolean = true,
         onSent: () -> Unit = {},
         keepListeningOnSilence: Boolean = false,
+        utterancePauseGraceMs: Long = 0L,
     ) {
         cancelAutoRelisten()
         val s = state.value
@@ -357,6 +358,7 @@ internal class VoiceSessionCoordinator(
                 keepListeningOnSilence = keepListeningOnSilence,
                 canRestart = ::isAppResumedInForeground,
                 onAborted = { reconcileListeningStopped(expectedListenGen = myListenGen) },
+                utterancePauseGraceMs = utterancePauseGraceMs,
             )
         }
     }
@@ -485,7 +487,7 @@ internal class VoiceSessionCoordinator(
     private fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(application, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun startDrivingListening() = startPushToTalk(allowRawAudio = false, continuousUntilStopped = false, keepListeningOnSilence = true)
+    private fun startDrivingListening() = startPushToTalk(allowRawAudio = false, continuousUntilStopped = false, keepListeningOnSilence = true, utterancePauseGraceMs = drivingUtterancePauseGraceMs(state.value))
 
     private fun handleMissingRecordAudioPermission() {
         if (state.value.isDrivingMode) exitDrivingMode()
