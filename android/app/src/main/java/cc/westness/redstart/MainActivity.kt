@@ -1716,6 +1716,7 @@ fun RedstartApp(
                             ServerSelfUpdateCard(
                                 handshake = state.serverHandshake,
                                 isUpdatingServer = state.isUpdatingServer,
+                                serverUpdateAvailable = state.serverUpdateAvailable,
                                 serverUpdateNotice = state.serverUpdateNotice,
                                 onCheckForUpdate = vm.serverSelfUpdate::checkForUpdate,
                                 onTriggerSelfUpdate = vm.serverSelfUpdate::triggerUpdate,

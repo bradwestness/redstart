@@ -316,7 +316,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
                             (lucide(ICON_REFRESH, 14))
                             span { "Check for update" }
                         }
-                        button type="button" class="rs-sm-btn" id="rs-server-update-apply-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" {
+                        button type="button" class="rs-sm-btn" id="rs-server-update-apply-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" hidden {
                             (lucide(ICON_DOWNLOAD, 14))
                             span { "Update server" }
                         }

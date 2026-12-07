@@ -1879,7 +1879,7 @@ process.on('exit', (code) => { if (code === 0 && !__done) { console.error('Test 
     syncComposerActionButton: () => {},
     renderPromptQueue: () => {},
   });
-  const evalIn = loadMods(ctx, ['state.js', 'ws_messages.js', 'ws.js']);
+  const evalIn = loadMods(ctx, ['state.js', 'ws_messages.js', 'server_update.js', 'ws.js']);
   const state = evalIn('state');
   ctx.state = state;
   ctx.apiGet = async (url) => {
@@ -1926,30 +1926,173 @@ process.on('exit', (code) => { if (code === 0 && !__done) { console.error('Test 
   getEl('rs-continue-btn').onclick();
   assert.strictEqual(reloadCount, 1, 'continue button must reload page during hard incompatibility');
   assert.strictEqual(bootCalls, 0, 'continue button must not call boot() during hard incompatibility');
-  // 4. Self-update About box visibility tracks `self_update` capability strictly.
+  // 4. Self-update About box visibility tracks `self_update` capability strictly,
+  // and the apply button stays hidden until a check confirms an eligible installable update.
   ctx.applyServerHandshakeFromInit({
     _meta: { redstart: { serverVersion: '0.2.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake'] } },
   });
   assert.strictEqual(getEl('rs-server-update-box').hidden, true, 'self-update box must stay hidden without self_update capability');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'apply button must stay hidden without self_update capability');
   ctx.applyServerHandshakeFromInit({
     _meta: { redstart: { serverVersion: '0.2.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake', 'self_update'] } },
   });
   assert.strictEqual(getEl('rs-server-update-box').hidden, false, 'self-update box must be shown when self_update capability is advertised');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'apply button must stay hidden before an update check confirms an installable release');
 
-  // 5. CONC-3 / REL-02 / XPLAT-01: checkForServerUpdate respects asset_available=false and
-  // triggerServerSelfUpdate polls /healthz until the server finishes restarting instead of reloading blindly.
+  // 5. CONC-3 / REL-02 / XPLAT-01: checkForServerUpdate respects asset_available=false,
+  // eligible=false, up-to-date, and installable states; triggerServerSelfUpdate polls /healthz.
   const scheduled = [];
   const origSetTimeout = ctx.setTimeout;
   ctx.setTimeout = (fn, ms) => { scheduled.push({ fn, ms }); return scheduled.length; };
   ctx.authHeaders = () => ({});
   ctx.fetch = async (url) => {
     if (url === '/api/server/update/check') {
-      return { ok: true, status: 200, json: async () => ({ eligible: true, current_version: '0.1.0', latest_version: '0.2.0', update_available: true, asset_available: false }) };
+      return { ok: true, status: 200, json: async () => ({ eligible: true, current_version: '0.2.0', latest_version: '0.3.0', update_available: true, asset_available: false }) };
     }
     throw new Error('unexpected fetch ' + url);
   };
   await ctx.checkForServerUpdate();
   assert.ok(getEl('rs-server-update-status').textContent.includes('no prebuilt binary'), 'must not advertise unavailable asset as installable');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'apply button must stay hidden when asset_available=false');
+
+  ctx.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({ eligible: true, current_version: '0.2.0', latest_version: '0.2.0', update_available: false, asset_available: true }),
+  });
+  await ctx.checkForServerUpdate();
+  assert.ok(getEl('rs-server-update-status').textContent.includes('Server is up to date'), 'up-to-date message must render');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'apply button must stay hidden when server is up to date');
+
+  ctx.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({ eligible: false, current_version: '0.2.0', latest_version: '0.3.0', update_available: true, asset_available: true, reason: 'Managed by Homebrew.' }),
+  });
+  await ctx.checkForServerUpdate();
+  assert.ok(getEl('rs-server-update-status').textContent.includes('Managed by Homebrew'), 'ineligible reason must render');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'apply button must stay hidden when host is ineligible');
+
+  ctx.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({ eligible: true, current_version: '0.2.0', latest_version: '0.3.0', update_available: true, asset_available: true }),
+  });
+  await ctx.checkForServerUpdate();
+  assert.ok(getEl('rs-server-update-status').textContent.includes('Update available: v0.3.0'), 'installable update message must render');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, false, 'apply button must become visible when an eligible installable update is available');
+
+  // Re-checking when server is now up to date must hide the apply button again.
+  ctx.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({ eligible: true, current_version: '0.2.0', latest_version: '0.2.0', update_available: false, asset_available: true }),
+  });
+  await ctx.checkForServerUpdate();
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'apply button must hide again once server is up to date');
+
+  // CONC-02 Path A1: in-flight checkForServerUpdate races with handshake upgrade (0.2.0 -> 0.3.0).
+  let resolveStaleCheck;
+  ctx.fetch = () => new Promise((r) => { resolveStaleCheck = r; });
+  const staleCheckP = ctx.checkForServerUpdate();
+  assert.strictEqual(state.serverUpdateBusy, true);
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.3.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake', 'self_update'] } },
+  });
+  resolveStaleCheck({
+    ok: true, status: 200,
+    json: async () => ({ eligible: true, current_version: '0.2.0', latest_version: '0.3.0', update_available: true, asset_available: true }),
+  });
+  await staleCheckP;
+  assert.strictEqual(state.serverUpdateBusy, false);
+  assert.strictEqual(state.serverUpdateAvailable, false, 'stale v0.2.0 check must not mark v0.3.0 as having an update');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'apply button must stay hidden after stale check resolves on v0.3.0');
+  assert.strictEqual(getEl('rs-server-update-status').textContent, 'In-place updates are enabled on this host.');
+
+  // CONC-02 Path A2: in-flight checkForServerUpdate races with self_update capability removal.
+  let resolveDisabledCheck;
+  ctx.fetch = () => new Promise((r) => { resolveDisabledCheck = r; });
+  const disabledCheckP = ctx.checkForServerUpdate();
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.3.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake'] } },
+  });
+  assert.strictEqual(getEl('rs-server-update-box').hidden, true);
+  resolveDisabledCheck({
+    ok: true, status: 200,
+    json: async () => ({ eligible: true, current_version: '0.3.0', latest_version: '0.4.0', update_available: true, asset_available: true }),
+  });
+  await disabledCheckP;
+  assert.strictEqual(state.serverUpdateAvailable, false, 'stale check must not poison serverUpdateAvailable when self_update was removed');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true);
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.3.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake', 'self_update'] } },
+  });
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 're-enabling self_update must keep apply button hidden until re-checked');
+
+  // CONC-02 Path B: in-flight triggerServerSelfUpdate POST fails (502 and network error) after WS reconnect upgrades to 0.4.0.
+  ctx.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({ eligible: true, current_version: '0.3.0', latest_version: '0.4.0', update_available: true, asset_available: true }),
+  });
+  await ctx.checkForServerUpdate();
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, false);
+  let resolveFailedPost;
+  ctx.fetch = () => new Promise((r) => { resolveFailedPost = r; });
+  const failedPostP = ctx.triggerServerSelfUpdate();
+  assert.strictEqual(state.serverUpdateBusy, true);
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.4.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake', 'self_update'] } },
+  });
+  assert.strictEqual(state.serverUpdateAvailable, false, 'handshake version change must clear serverUpdateAvailable even while busy');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'apply button must hide immediately when handshake upgrades mid-POST');
+  resolveFailedPost({ ok: false, status: 502, json: async () => ({ error: 'Bad Gateway' }) });
+  await failedPostP;
+  assert.strictEqual(state.serverUpdateBusy, false);
+  assert.strictEqual(state.serverUpdateAvailable, false);
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true);
+  assert.strictEqual(getEl('rs-server-update-status').textContent, 'In-place updates are enabled on this host.');
+
+  // Same-version transient POST error keeps apply button visible so user can retry; network error after upgrade hides it.
+  ctx.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({ eligible: true, current_version: '0.4.0', latest_version: '0.5.0', update_available: true, asset_available: true }),
+  });
+  await ctx.checkForServerUpdate();
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, false);
+  ctx.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: 'Transient error' }) });
+  await ctx.triggerServerSelfUpdate();
+  assert.strictEqual(state.serverUpdateAvailable, true, 'same-version transient POST error should keep apply button available for retry');
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, false);
+  assert.strictEqual(getEl('rs-server-update-status').textContent, 'Transient error');
+
+  let rejectNetPost;
+  ctx.fetch = () => new Promise((_, rej) => { rejectNetPost = rej; });
+  const netPostP = ctx.triggerServerSelfUpdate();
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.5.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake', 'self_update'] } },
+  });
+  rejectNetPost(new Error('Failed to fetch'));
+  await netPostP;
+  assert.strictEqual(state.serverUpdateAvailable, false);
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true);
+  assert.strictEqual(getEl('rs-server-update-status').textContent, 'In-place updates are enabled on this host.');
+
+  // Restore v0.2.0 handshake for subsequent checks.
+  ctx.applyServerHandshakeFromInit({
+    _meta: { redstart: { serverVersion: '0.2.0', apiVersion: 1, minClientApiVersion: 1, capabilities: ['version_handshake', 'self_update'] } },
+  });
+
+  // Re-establish an available update and confirm non-restarting POST hides apply button.
+  ctx.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({ eligible: true, current_version: '0.2.0', latest_version: '0.3.0', update_available: true, asset_available: true }),
+  });
+  await ctx.checkForServerUpdate();
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, false);
+  ctx.fetch = async (url) => {
+    if (url === '/api/server/update') {
+      return { ok: true, status: 200, json: async () => ({ updated: false, restarting: false, message: 'Server is already up to date.' }) };
+    }
+    throw new Error('unexpected fetch ' + url);
+  };
+  await ctx.triggerServerSelfUpdate();
+  assert.strictEqual(getEl('rs-server-update-apply-btn').hidden, true, 'non-restarting update response must hide apply button');
 
   let healthAttempt = 0;
   ctx.fetch = async (url) => {
@@ -1992,6 +2135,10 @@ fn js_server_handshake_version_and_capability_detection() {
     assert!(html.contains(r#"id="rs-compat-banner""#));
     assert!(html.contains(r#"id="rs-server-update-box""#));
     assert!(html.contains(r#"id="rs-server-update-apply-btn""#));
+    assert!(
+        html.contains(r#"id="rs-server-update-apply-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" hidden"#),
+        "apply button must be hidden in initial HTML until an update check confirms an installable update"
+    );
     run_node_test(SERVER_HANDSHAKE_JS);
     run_node_test(SERVER_HANDSHAKE_LOCKOUT_JS);
     run_node_test(HANDSHAKE_HARDENING_ROUND1_JS);

@@ -556,4 +556,258 @@ class ServerCompatibilityTest {
         composeRule.onNodeWithText("Switch host").assertIsDisplayed().performClick()
         assertEquals(1, switchClicks)
     }
+
+    @Test
+    fun selfUpdateCardHidesUpdateButtonUntilEligibleInstallableUpdateConfirmed() {
+        val hs = sampleHandshake(
+            compatibility = ServerCompatibilityKind.COMPATIBLE,
+            supportsSelfUpdate = true,
+        )
+        val available = mutableStateOf(false)
+        val notice = mutableStateOf<String?>("Host is up to date (v0.2.0).")
+        var checkClicks = 0
+        var updateClicks = 0
+        composeRule.setContent {
+            RedstartTheme {
+                ServerSelfUpdateCard(
+                    handshake = hs,
+                    isUpdatingServer = false,
+                    serverUpdateAvailable = available.value,
+                    serverUpdateNotice = notice.value,
+                    onCheckForUpdate = { checkClicks++ },
+                    onTriggerSelfUpdate = { updateClicks++ },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Check for update").assertIsDisplayed().performClick()
+        assertEquals(1, checkClicks)
+        composeRule.onNodeWithText(" Update server").assertDoesNotExist()
+
+        available.value = true
+        notice.value = "Update available: v0.3.0 (running v0.2.0)."
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(" Update server").assertIsDisplayed().performClick()
+        assertEquals(1, updateClicks)
+    }
+
+    @Test
+    fun coordinatorSetsServerUpdateAvailableOnlyForEligibleInstallableReleases() = runBlocking {
+        val testScope = kotlinx.coroutines.CoroutineScope(Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    url = "wss://host-a.ts.net:8444/acp/agy",
+                    serverHandshake = sampleHandshake(
+                        ServerCompatibilityKind.COMPATIBLE,
+                        serverVersion = "0.2.0",
+                        supportsSelfUpdate = true,
+                    ),
+                ),
+            )
+            var nextCheck: ServerUpdateCheckOutcome = ServerUpdateCheckOutcome.Checked(
+                ServerUpdateCheckUi(
+                    eligible = true,
+                    currentVersion = "0.2.0",
+                    latestVersion = "0.2.0",
+                    latestTag = "v0.2.0",
+                    updateAvailable = false,
+                    assetAvailable = true,
+                    reason = null,
+                ),
+            )
+            val coordinator = ServerSelfUpdateCoordinator(
+                scope = testScope,
+                stateProvider = { state.value },
+                updateState = { fn -> state.update(fn) },
+                transport = object : ServerSelfUpdateTransport {
+                    override fun checkForUpdate(wsUrl: String, token: String?) = nextCheck
+                    override fun triggerSelfUpdate(wsUrl: String, token: String?) = ServerUpdateOutcome.Applied(
+                        ServerUpdateApplyUi(false, false, "0.2.0", "0.2.0", "v0.2.0", "Server is already up to date."),
+                    )
+
+                    override fun probeHealth(wsUrl: String, token: String?) = ServerHealthProbe.Reachable("0.2.0")
+                },
+                ioDispatcher = Dispatchers.IO,
+                onReconnectAfterRestart = {},
+            )
+
+            suspend fun awaitIdle() {
+                var waited = 0
+                while (state.value.isUpdatingServer && waited < 200) {
+                    kotlinx.coroutines.delay(10L)
+                    waited++
+                }
+                assertFalse(state.value.isUpdatingServer)
+            }
+
+            // 1. Up to date -> serverUpdateAvailable stays false.
+            coordinator.checkForUpdate()
+            awaitIdle()
+            assertFalse(state.value.serverUpdateAvailable)
+            assertTrue(state.value.serverUpdateNotice.orEmpty().contains("up to date"))
+
+            // 2. Ineligible even with updateAvailable=true -> serverUpdateAvailable stays false.
+            nextCheck = ServerUpdateCheckOutcome.Checked(
+                ServerUpdateCheckUi(
+                    eligible = false,
+                    currentVersion = "0.2.0",
+                    latestVersion = "0.3.0",
+                    latestTag = "v0.3.0",
+                    updateAvailable = true,
+                    assetAvailable = true,
+                    reason = "Managed by Homebrew.",
+                ),
+            )
+            coordinator.checkForUpdate()
+            awaitIdle()
+            assertFalse(state.value.serverUpdateAvailable)
+            assertTrue(state.value.serverUpdateNotice.orEmpty().contains("Managed by Homebrew"))
+
+            // 3. Eligible + installable -> serverUpdateAvailable becomes true.
+            nextCheck = ServerUpdateCheckOutcome.Checked(
+                ServerUpdateCheckUi(
+                    eligible = true,
+                    currentVersion = "0.2.0",
+                    latestVersion = "0.3.0",
+                    latestTag = "v0.3.0",
+                    updateAvailable = true,
+                    assetAvailable = true,
+                    reason = null,
+                ),
+            )
+            coordinator.checkForUpdate()
+            awaitIdle()
+            assertTrue(state.value.serverUpdateAvailable)
+
+            // 4. Non-restarting update response clears serverUpdateAvailable back to false.
+            coordinator.triggerUpdate()
+            awaitIdle()
+            assertFalse(state.value.serverUpdateAvailable)
+        } finally {
+            testScope.cancel()
+        }
+    }
+
+    @Test
+    fun handshakeChangesDuringInFlightCheckOrFailedUpdateClearUpdateAvailable() = runBlocking {
+        val v020 = sampleHandshake(ServerCompatibilityKind.COMPATIBLE, serverVersion = "0.2.0", supportsSelfUpdate = true)
+        val v030 = sampleHandshake(ServerCompatibilityKind.COMPATIBLE, serverVersion = "0.3.0", supportsSelfUpdate = true)
+        val v030NoSelfUpdate = sampleHandshake(
+            ServerCompatibilityKind.COMPATIBLE,
+            serverVersion = "0.3.0",
+            supportsSelfUpdate = false,
+        )
+
+        // 1. Reducer preserves serverUpdateAvailable only while updating the same version with self_update intact.
+        val updatingV020 = RedstartUiState(
+            serverHandshake = v020,
+            isUpdatingServer = true,
+            serverUpdateAvailable = true,
+            serverUpdateNotice = "Downloading…",
+        )
+        assertTrue(SessionLifecycleReducers.applyServerHandshake(updatingV020, v020).serverUpdateAvailable)
+        assertFalse(SessionLifecycleReducers.applyServerHandshake(updatingV020, v030).serverUpdateAvailable)
+        assertFalse(SessionLifecycleReducers.applyServerHandshake(updatingV020, v030NoSelfUpdate).serverUpdateAvailable)
+
+        val testScope = kotlinx.coroutines.CoroutineScope(Dispatchers.Default)
+        try {
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    url = "wss://host-a.ts.net:8444/acp/agy",
+                    serverHandshake = v020,
+                    serverUpdateAvailable = true,
+                ),
+            )
+            var checkEntered = CountDownLatch(1)
+            var allowCheckFinish = CountDownLatch(1)
+            val postEntered = CountDownLatch(1)
+            val allowPostFinish = CountDownLatch(1)
+            var nextCheckOutcome: ServerUpdateCheckOutcome = ServerUpdateCheckOutcome.Checked(
+                ServerUpdateCheckUi(
+                    eligible = true,
+                    currentVersion = "0.2.0",
+                    latestVersion = "0.3.0",
+                    latestTag = "v0.3.0",
+                    updateAvailable = true,
+                    assetAvailable = true,
+                    reason = null,
+                ),
+            )
+            val coordinator = ServerSelfUpdateCoordinator(
+                scope = testScope,
+                stateProvider = { state.value },
+                updateState = { fn -> state.update(fn) },
+                transport = object : ServerSelfUpdateTransport {
+                    override fun checkForUpdate(wsUrl: String, token: String?): ServerUpdateCheckOutcome {
+                        checkEntered.countDown()
+                        allowCheckFinish.await(2, TimeUnit.SECONDS)
+                        return nextCheckOutcome
+                    }
+
+                    override fun triggerSelfUpdate(wsUrl: String, token: String?): ServerUpdateOutcome {
+                        postEntered.countDown()
+                        allowPostFinish.await(2, TimeUnit.SECONDS)
+                        return ServerUpdateOutcome.Failed("Server update failed (HTTP 502).")
+                    }
+
+                    override fun probeHealth(wsUrl: String, token: String?) = ServerHealthProbe.Reachable("0.3.0")
+                },
+                ioDispatcher = Dispatchers.IO,
+                onReconnectAfterRestart = {},
+            )
+
+            suspend fun awaitIdle() {
+                var waited = 0
+                while (state.value.isUpdatingServer && waited < 200) {
+                    kotlinx.coroutines.delay(10L)
+                    waited++
+                }
+                assertFalse(state.value.isUpdatingServer)
+            }
+
+            // 2. CONC-01 Path A: failed POST after reconnect handshake upgrades host to v0.3.0 must hide Update button.
+            coordinator.triggerUpdate()
+            assertTrue(postEntered.await(2, TimeUnit.SECONDS))
+            state.update { SessionLifecycleReducers.applyServerHandshake(it, v030) }
+            assertFalse(state.value.serverUpdateAvailable)
+            allowPostFinish.countDown()
+            awaitIdle()
+            assertFalse(state.value.serverUpdateAvailable)
+            assertNull(state.value.serverUpdateNotice)
+
+            // 3. CONC-01 Path B1: in-flight check started on v0.2.0 resolving after host upgrades to v0.3.0.
+            state.update { it.copy(serverHandshake = v020, serverUpdateAvailable = false, serverUpdateNotice = null) }
+            coordinator.checkForUpdate()
+            assertTrue(checkEntered.await(2, TimeUnit.SECONDS))
+            state.update { SessionLifecycleReducers.applyServerHandshake(it, v030) }
+            allowCheckFinish.countDown()
+            awaitIdle()
+            assertFalse(state.value.serverUpdateAvailable)
+            assertNull(state.value.serverUpdateNotice)
+
+            // 4. CONC-01 Path B2: in-flight check resolving after host drops self_update capability.
+            checkEntered = CountDownLatch(1)
+            allowCheckFinish = CountDownLatch(1)
+            nextCheckOutcome = ServerUpdateCheckOutcome.Checked(
+                ServerUpdateCheckUi(
+                    eligible = true,
+                    currentVersion = "0.3.0",
+                    latestVersion = "0.4.0",
+                    latestTag = "v0.4.0",
+                    updateAvailable = true,
+                    assetAvailable = true,
+                    reason = null,
+                ),
+            )
+            coordinator.checkForUpdate()
+            assertTrue(checkEntered.await(2, TimeUnit.SECONDS))
+            state.update { SessionLifecycleReducers.applyServerHandshake(it, v030NoSelfUpdate) }
+            allowCheckFinish.countDown()
+            awaitIdle()
+            assertFalse(state.value.serverUpdateAvailable)
+            assertNull(state.value.serverUpdateNotice)
+        } finally {
+            testScope.cancel()
+        }
+    }
 }
