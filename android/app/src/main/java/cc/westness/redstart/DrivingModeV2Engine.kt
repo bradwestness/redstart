@@ -4,26 +4,9 @@ import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
-import uniffi.redstart_core.PermissionOption
 
 private const val BARGE_IN_EARCON_SUPPRESS_MS = 350L
 private const val SCREEN_ONLY_PULL_OVER_PROMPT = "Handle this on screen when it's safe to pull over."
-
-internal data class DrivingModeV2Callbacks(
-    val isAppInForeground: () -> Boolean,
-    val hasRecordAudioPermission: () -> Boolean,
-    val hasActiveSpeech: () -> Boolean,
-    val isSpeechCancelPending: () -> Boolean = { false },
-    val onStartListening: () -> Unit,
-    val onCancelListening: () -> Unit,
-    val onStopSpeaking: () -> Unit,
-    val onStopElicitationSpeech: () -> Unit = onStopSpeaking,
-    val onSpeakElicitation: (String) -> Unit,
-    val onCancelTurn: () -> Unit,
-    val onResolvePermission: (ULong, PermissionOption?, Map<String, String>) -> Unit,
-    val onResolveElicitation: (String, String, String?) -> Unit,
-    val onScheduleRelistenForElicitation: () -> Unit,
-)
 
 /**
  * Orchestrates Driving Mode v2 capabilities:
@@ -37,32 +20,42 @@ internal class DrivingModeV2Engine(
     private val bargeIn: DrivingBargeInController,
     private val callbacks: DrivingModeV2Callbacks,
 ) {
-    // Lock ordering invariant: announceLock -> bargeInLock -> tracker's internal lock.
+    // Lock ordering invariant: announceLock -> bargeInLock -> earcons/tracker internal locks.
     private val announceLock = Any()
     private val bargeInLock = Any()
     private val tracker = DrivingInteractiveStateTracker()
     private var wasSpeaking: Boolean = false
+    private var released: Boolean = false
+    private val phaseEarcons = DrivingPhaseEarconTracker()
+    private val earconGrace = DrivingEarconGraceTracker()
     @Volatile private var lastBargeInAtMs: Long = 0L
     private val handoffDepth = AtomicInteger(0)
     private val announcingPromptDepth = AtomicInteger(0)
 
+    init { earcons.setOnBeforePlay(::onEarconPlaybackStarting) }
+
     fun onEnterDrivingMode() {
         val cur = state.value
-        tracker.resetForSession(cur.sessionId)
-        if (hasUnresolvedInteractiveItem(cur.items)) {
-            onInteractiveItemsChanged(cur.items, cur.sessionId)
-        } else {
-            syncBargeInState()
+        synchronized(bargeInLock) {
+            phaseEarcons.reset()
+            earconGrace.reset()
         }
+        tracker.resetForSession(cur.sessionId)
+        if (hasUnresolvedInteractiveItem(cur.items)) onInteractiveItemsChanged(cur.items, cur.sessionId) else syncBargeInState()
     }
 
-    fun onExitDrivingMode() {
-        stopBargeInLocked()
-        tracker.resetForSession(null)
-    }
+    fun onExitDrivingMode() = resetEngineState()
 
-    fun onSessionContextReset() {
-        stopBargeInLocked()
+    fun onSessionContextReset() = resetEngineState()
+
+    private fun resetEngineState() {
+        synchronized(bargeInLock) {
+            wasSpeaking = false
+            earcons.setThinkingPulseActive(false)
+            bargeIn.stop()
+            phaseEarcons.reset()
+            earconGrace.reset()
+        }
         tracker.resetForSession(null)
     }
 
@@ -72,6 +65,7 @@ internal class DrivingModeV2Engine(
         if (paused) {
             stopBargeInLocked()
             tracker.markPaused()
+            syncBargeInState()
             return
         }
         val cur = state.value
@@ -89,15 +83,11 @@ internal class DrivingModeV2Engine(
     fun onAppLifecycleChanged(paused: Boolean) {
         if (paused) {
             stopBargeInLocked()
-            if (tracker.clearAnnouncementForLifecyclePause()) {
-                callbacks.onStopElicitationSpeech()
-            }
+            if (tracker.clearAnnouncementForLifecyclePause()) callbacks.onStopElicitationSpeech()
             return
         }
         val cur = state.value
-        if (cur.isDrivingMode) {
-            onInteractiveItemsChanged(cur.items, cur.sessionId)
-        }
+        if (cur.isDrivingMode) onInteractiveItemsChanged(cur.items, cur.sessionId)
     }
 
     /**
@@ -126,15 +116,11 @@ internal class DrivingModeV2Engine(
         tracker.onPrepareForListening(cur, callbacks.isAppInForeground())
         val now = SystemClock.uptimeMillis()
         val recentBargeIn = lastBargeInAtMs > 0L && (now - lastBargeInAtMs) < BARGE_IN_EARCON_SUPPRESS_MS
-        if (cur.isDrivingMode && !recentBargeIn) {
-            earcons.play(DrivingEarcon.LISTENING)
-        }
+        if (cur.isDrivingMode && !recentBargeIn) playEarcon(DrivingEarcon.LISTENING)
     }
 
     fun onSpeechPlaybackStarted() {
-        synchronized(bargeInLock) {
-            if (bargeIn.isMonitoring) bargeIn.rearmOnsetGrace()
-        }
+        synchronized(bargeInLock) { if (bargeIn.isMonitoring) bargeIn.rearmOnsetGrace() }
     }
 
     fun announceUnannouncedInteractiveIfNeeded(): Boolean {
@@ -155,11 +141,16 @@ internal class DrivingModeV2Engine(
     }
 
     fun onPromptDispatched() {
-        if (state.value.isDrivingMode) earcons.play(DrivingEarcon.SENT)
+        if (state.value.isDrivingMode) playEarcon(DrivingEarcon.SENT)
     }
 
     fun onTurnStarted() {
-        if (state.value.isDrivingMode) earcons.play(DrivingEarcon.THINKING)
+        if (state.value.isDrivingMode && callbacks.isAppInForeground()) {
+            synchronized(bargeInLock) {
+                val now = SystemClock.uptimeMillis()
+                phaseEarcons.onTurnStarted(now)?.let { playEarconLocked(it, now) }
+            }
+        }
         syncBargeInState()
     }
 
@@ -172,10 +163,8 @@ internal class DrivingModeV2Engine(
     fun shouldAutoRelistenForVoiceElicitation(items: List<TimelineItem>): Boolean =
         tracker.shouldAutoRelisten(state.value, items)
 
-    fun isScreenOnlyItemBlocking(
-        items: List<TimelineItem>,
-        sessionId: String? = state.value.sessionId,
-    ): Boolean = tracker.isScreenOnlyBlocking(items, sessionId)
+    fun isScreenOnlyItemBlocking(items: List<TimelineItem>, sessionId: String? = state.value.sessionId): Boolean =
+        tracker.isScreenOnlyBlocking(items, sessionId)
 
     fun blockIfScreenOnly(
         items: List<TimelineItem>,
@@ -188,7 +177,7 @@ internal class DrivingModeV2Engine(
                 if (state.value.isDrivingMode && callbacks.isAppInForeground() &&
                     tracker.isScreenOnlyBlocking(state.value.items, state.value.sessionId)
                 ) {
-                    earcons.play(DrivingEarcon.SCREEN_ONLY)
+                    playEarcon(DrivingEarcon.SCREEN_ONLY)
                     callbacks.onSpeakElicitation(SCREEN_ONLY_PULL_OVER_PROMPT)
                 }
             }
@@ -253,19 +242,27 @@ internal class DrivingModeV2Engine(
             callbacks.onScheduleRelistenForElicitation()
         }
         synchronized(bargeInLock) {
+            if (released) return
             val cur = state.value
+            val now = SystemClock.uptimeMillis()
             val shouldMonitor = shouldMonitorBargeIn(cur, handoffActive, announcingPrompt)
             val speakingNow = cur.isSpeaking
             val speakingStarted = speakingNow && !wasSpeaking
             wasSpeaking = speakingNow
+            val (phase, cue) = phaseEarcons.onStateSynced(cur, callbacks.isAppInForeground(), now)
+            val shouldPulseThinking = phase == DrivingPhase.THINKING && shouldMonitor && cur.isGenerating
+            if (cue != null) playEarconLocked(cue, now)
             if (shouldMonitor) {
                 if (!bargeIn.isMonitoring) {
-                    bargeIn.start(::handleBargeInDetected)
+                    bargeIn.startWithOnsetGrace(earconGrace.remainingGraceMs(now), ::handleBargeInDetected)
                 } else if (speakingStarted) {
                     bargeIn.rearmOnsetGrace()
                 }
             } else if (bargeIn.isMonitoring) {
                 bargeIn.stop()
+            }
+            earcons.setThinkingPulseActive(shouldPulseThinking) {
+                onEarconPlaybackStarting(DrivingEarcon.THINKING_PULSE)
             }
         }
     }
@@ -276,16 +273,20 @@ internal class DrivingModeV2Engine(
         announcingPrompt: Boolean,
     ): Boolean = !handoffActive &&
         !announcingPrompt &&
-        isDrivingSessionReady(cur) &&
+        isDrivingSessionReady(cur, callbacks.isAppInForeground()) &&
         callbacks.hasRecordAudioPermission() &&
-        isMicFreeForBargeIn(cur) &&
+        isMicFreeForBargeIn(cur, callbacks.isSpeechCancelPending()) &&
         (cur.isSpeaking || cur.isGenerating) &&
         !tracker.isAwaitingVoiceAnswerSilently(cur) &&
         !tracker.isScreenOnlyBlocking(cur.items, cur.sessionId)
 
     fun handleBargeInDetected() {
         val cur = state.value
-        if (!isDrivingSessionReady(cur) || !isMicFreeForBargeIn(cur)) return
+        if (!isDrivingSessionReady(cur, callbacks.isAppInForeground()) ||
+            !isMicFreeForBargeIn(cur, callbacks.isSpeechCancelPending())
+        ) {
+            return
+        }
         if (tracker.isScreenOnlyBlocking(cur.items, cur.sessionId)) return
         lastBargeInAtMs = SystemClock.uptimeMillis()
         val interruptingElicitation = tracker.markBargeInIfInterruptingElicitation(cur)
@@ -294,7 +295,7 @@ internal class DrivingModeV2Engine(
             if (!interruptingElicitation && cur.isGenerating) {
                 callbacks.onCancelTurn()
             }
-            earcons.play(DrivingEarcon.INTERRUPTED)
+            playEarcon(DrivingEarcon.INTERRUPTED)
             state.update { if (it.isDrivingMode && it.drivingModePaused) it.copy(drivingModePaused = false) else it }
             callbacks.onStartListening()
         }
@@ -302,7 +303,11 @@ internal class DrivingModeV2Engine(
 
     fun release() {
         synchronized(bargeInLock) {
+            released = true
             wasSpeaking = false
+            earconGrace.reset()
+            earcons.setThinkingPulseActive(false)
+            earcons.setOnBeforePlay(null)
             bargeIn.release()
         }
         earcons.release()
@@ -310,40 +315,14 @@ internal class DrivingModeV2Engine(
     }
 
     private fun announceInteractivePlan(plan: DrivingInteractivePlan, planGen: Long) {
-        val relistenIfSilent = plan !is DrivingInteractivePlan.ScreenOnly
-        val emitted = synchronized(announceLock) {
-            if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) {
-                return@synchronized false
-            }
-            announcingPromptDepth.incrementAndGet()
-            try {
-                stopBargeInLocked()
-                callbacks.onCancelListening()
-                if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) {
-                    return@synchronized false
-                }
-                val earcon = if (plan is DrivingInteractivePlan.ScreenOnly) {
-                    DrivingEarcon.SCREEN_ONLY
-                } else {
-                    DrivingEarcon.NEEDS_INPUT
-                }
-                earcons.play(earcon)
-                callbacks.onSpeakElicitation(DrivingVoiceElicitation.formatSpokenPrompt(plan))
-                if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) {
-                    callbacks.onStopElicitationSpeech()
-                    return@synchronized false
-                }
-                true
-            } finally {
-                announcingPromptDepth.decrementAndGet()
-            }
-        }
-        if (emitted) {
-            finishElicitationSpeechStart(planGen, relistenIfSilent)
-        } else {
-            tracker.clearPlanIfGen(planGen)
-            syncBargeInState()
-        }
+        val isScreenOnly = plan is DrivingInteractivePlan.ScreenOnly
+        speakElicitationAndSync(
+            planGen = planGen,
+            text = DrivingVoiceElicitation.formatSpokenPrompt(plan),
+            relistenIfSilent = !isScreenOnly,
+            earcon = if (isScreenOnly) DrivingEarcon.SCREEN_ONLY else DrivingEarcon.NEEDS_INPUT,
+            cancelExistingAudio = true,
+        )
     }
 
     private fun applyParsedVoiceAnswer(
@@ -353,23 +332,11 @@ internal class DrivingModeV2Engine(
     ): Boolean {
         val cur = state.value
         when (parsed) {
-            is DrivingVoiceAnswer.ResolvePermission -> {
-                if (!tracker.markPlanResolved(plan.itemKey, planGen, cur)) {
-                    onInteractiveItemsChanged(state.value.items, state.value.sessionId)
-                    return true
-                }
-                earcons.play(DrivingEarcon.CONFIRMED)
+            is DrivingVoiceAnswer.ResolvePermission -> resolveConfirmedPlan(plan.itemKey, planGen, cur) {
                 callbacks.onResolvePermission(parsed.requestId, parsed.option, parsed.answers)
-                onInteractiveItemsChanged(state.value.items, state.value.sessionId)
             }
-            is DrivingVoiceAnswer.ResolveElicitation -> {
-                if (!tracker.markPlanResolved(plan.itemKey, planGen, cur)) {
-                    onInteractiveItemsChanged(state.value.items, state.value.sessionId)
-                    return true
-                }
-                earcons.play(DrivingEarcon.CONFIRMED)
+            is DrivingVoiceAnswer.ResolveElicitation -> resolveConfirmedPlan(plan.itemKey, planGen, cur) {
                 callbacks.onResolveElicitation(parsed.requestIdJson, parsed.action, parsed.contentJson)
-                onInteractiveItemsChanged(state.value.items, state.value.sessionId)
             }
             DrivingVoiceAnswer.RepeatPrompt -> {
                 val repeatGen = tracker.markRepeatPrompt(plan.itemKey, planGen, cur)
@@ -384,6 +351,33 @@ internal class DrivingModeV2Engine(
         return true
     }
 
+    private fun resolveConfirmedPlan(
+        itemKey: String,
+        planGen: Long,
+        cur: RedstartUiState,
+        dispatchResolution: () -> Unit,
+    ) {
+        if (tracker.markPlanResolved(itemKey, planGen, cur)) {
+            playEarcon(DrivingEarcon.CONFIRMED)
+            dispatchResolution()
+        }
+        onInteractiveItemsChanged(state.value.items, state.value.sessionId)
+    }
+
+    private fun announceDemotedScreenOnly(planGen: Long) {
+        synchronized(announceLock) {
+            if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) return
+            stopBargeInLocked()
+            if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) return
+            playEarcon(DrivingEarcon.SCREEN_ONLY)
+            callbacks.onSpeakElicitation(SCREEN_ONLY_PULL_OVER_PROMPT)
+            if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) {
+                callbacks.onStopElicitationSpeech()
+            }
+        }
+        syncBargeInState()
+    }
+
     private fun handleUnrecognizedVoiceAnswer(plan: DrivingInteractivePlan, planGen: Long) {
         val outcome = tracker.recordUnrecognizedAnswer(plan.itemKey, planGen, state.value)
         if (outcome == null) {
@@ -391,48 +385,54 @@ internal class DrivingModeV2Engine(
             return
         }
         if (outcome.demotedToScreenOnly) {
-            synchronized(announceLock) {
-                if (!tracker.isPlanCurrentForAnnouncement(state.value, outcome.planGen, callbacks.isAppInForeground())) {
-                    return@synchronized
-                }
-                stopBargeInLocked()
-                if (!tracker.isPlanCurrentForAnnouncement(state.value, outcome.planGen, callbacks.isAppInForeground())) {
-                    return@synchronized
-                }
-                earcons.play(DrivingEarcon.SCREEN_ONLY)
-                callbacks.onSpeakElicitation(SCREEN_ONLY_PULL_OVER_PROMPT)
-                if (!tracker.isPlanCurrentForAnnouncement(state.value, outcome.planGen, callbacks.isAppInForeground())) {
-                    callbacks.onStopElicitationSpeech()
-                }
-            }
-            syncBargeInState()
+            announceDemotedScreenOnly(outcome.planGen)
             return
         }
         speakElicitationAndSync(outcome.planGen, DrivingVoiceElicitation.formatRetryHint(plan), relistenIfSilent = true)
     }
 
-    private fun speakElicitationAndSync(planGen: Long, text: String, relistenIfSilent: Boolean) {
+    private fun speakElicitationAndSync(
+        planGen: Long,
+        text: String,
+        relistenIfSilent: Boolean,
+        earcon: DrivingEarcon? = null,
+        cancelExistingAudio: Boolean = false,
+    ) {
         val emitted = synchronized(announceLock) {
-            if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) {
-                return@synchronized false
-            }
-            announcingPromptDepth.incrementAndGet()
-            try {
-                callbacks.onSpeakElicitation(text)
-                if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) {
-                    callbacks.onStopElicitationSpeech()
-                    return@synchronized false
-                }
-                true
-            } finally {
-                announcingPromptDepth.decrementAndGet()
-            }
+            emitElicitationSpeechLocked(planGen, text, earcon, cancelExistingAudio)
         }
         if (emitted) {
             finishElicitationSpeechStart(planGen, relistenIfSilent)
         } else {
             tracker.clearPlanIfGen(planGen)
             syncBargeInState()
+        }
+    }
+
+    private fun emitElicitationSpeechLocked(
+        planGen: Long,
+        text: String,
+        earcon: DrivingEarcon?,
+        cancelExistingAudio: Boolean,
+    ): Boolean {
+        if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) return false
+        announcingPromptDepth.incrementAndGet()
+        return try {
+            if (cancelExistingAudio) {
+                stopBargeInLocked()
+                callbacks.onCancelListening()
+                if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) return false
+            }
+            earcon?.let(::playEarcon)
+            callbacks.onSpeakElicitation(text)
+            if (!tracker.isPlanCurrentForAnnouncement(state.value, planGen, callbacks.isAppInForeground())) {
+                callbacks.onStopElicitationSpeech()
+                false
+            } else {
+                true
+            }
+        } finally {
+            announcingPromptDepth.decrementAndGet()
         }
     }
 
@@ -459,21 +459,30 @@ internal class DrivingModeV2Engine(
         }
     }
 
-    private fun stopBargeInLocked() {
+    private fun playEarcon(earcon: DrivingEarcon) {
+        synchronized(bargeInLock) { playEarconLocked(earcon, SystemClock.uptimeMillis()) }
+    }
+
+    private fun playEarconLocked(earcon: DrivingEarcon, nowMs: Long) {
+        if (released) return
+        val graceMs = earconGrace.recordScheduled(earcon, nowMs)
+        if (bargeIn.isMonitoring) bargeIn.rearmOnsetGrace(graceMs)
+        earcons.play(earcon)
+    }
+
+    private fun onEarconPlaybackStarting(earcon: DrivingEarcon) {
         synchronized(bargeInLock) {
-            wasSpeaking = false
-            bargeIn.stop()
+            if (released) return
+            val graceMs = earconGrace.recordPlaybackStarting(earcon, SystemClock.uptimeMillis())
+            if (bargeIn.isMonitoring) bargeIn.rearmOnsetGrace(graceMs)
         }
     }
 
-    private fun isDrivingSessionReady(cur: RedstartUiState): Boolean =
-        cur.isDrivingMode &&
-            !cur.drivingModePaused &&
-            callbacks.isAppInForeground() &&
-            cur.isConnected &&
-            cur.sessionId != null &&
-            !cur.isHardIncompatibleHost()
-
-    private fun isMicFreeForBargeIn(cur: RedstartUiState): Boolean =
-        !cur.isListening && !cur.isRecordingAudioClip && !callbacks.isSpeechCancelPending()
+    private fun stopBargeInLocked() {
+        synchronized(bargeInLock) {
+            wasSpeaking = false
+            earcons.setThinkingPulseActive(false)
+            bargeIn.stop()
+        }
+    }
 }

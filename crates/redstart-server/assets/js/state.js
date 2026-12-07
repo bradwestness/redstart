@@ -60,6 +60,7 @@ const state = {
   authCaps: null,
   serverHandshake: null,
   compatBannerDismissedKey: null,
+  serverUpdateBusy: false, serverUpdateAvailable: false,
   queueFetchSeq: new Map(),
   refreshSessionsSeq: 0,
   activeTurnsTimer: null,

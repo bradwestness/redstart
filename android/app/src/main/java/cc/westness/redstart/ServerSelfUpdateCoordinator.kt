@@ -243,15 +243,38 @@ internal class ServerSelfUpdateCoordinator(
         if (cur.isUpdatingServer || cur.url.isBlank()) return
         val targetUrl = cur.url
         val targetOrigin = ServerUrlResolver.normalizedOrigin(targetUrl)
+        val startVersion = cur.serverHandshake?.serverVersion?.takeIf { it.isNotBlank() }
+        val startHadHandshake = cur.serverHandshake != null
         val token = cur.token
         val myGen = opGen.incrementAndGet()
         activeJob?.cancel()
-        updateState { it.copy(isUpdatingServer = true, serverUpdateNotice = "Checking for server updates…") }
+        updateState {
+            it.copy(
+                isUpdatingServer = true,
+                serverUpdateAvailable = false,
+                serverUpdateNotice = "Checking for server updates…",
+            )
+        }
         activeJob = scope.launch {
             val outcome = withContext(ioDispatcher) { transport.checkForUpdate(targetUrl, token) }
+            val available = isInstallableUpdate(outcome)
             val notice = formatCheckOutcome(outcome)
+            val outcomeCurrentVersion = (outcome as? ServerUpdateCheckOutcome.Checked)
+                ?.result?.currentVersion?.takeIf { it.isNotBlank() }
             updateIfCurrent(myGen, targetOrigin, targetUrl) { st ->
-                st.copy(isUpdatingServer = false, serverUpdateNotice = notice)
+                if (isHandshakeStale(st, startHadHandshake, startVersion, outcomeCurrentVersion)) {
+                    st.copy(
+                        isUpdatingServer = false,
+                        serverUpdateAvailable = false,
+                        serverUpdateNotice = null,
+                    )
+                } else {
+                    st.copy(
+                        isUpdatingServer = false,
+                        serverUpdateAvailable = available,
+                        serverUpdateNotice = notice,
+                    )
+                }
             }
         }
     }
@@ -260,11 +283,17 @@ internal class ServerSelfUpdateCoordinator(
         val cur = stateProvider()
         if (cur.isUpdatingServer || cur.url.isBlank()) return
         if (cur.serverHandshake?.isSelfUpdateSupported() != true) {
-            updateState { it.copy(serverUpdateNotice = "Self-update is not enabled on this host.") }
+            updateState {
+                it.copy(
+                    serverUpdateAvailable = false,
+                    serverUpdateNotice = "Self-update is not enabled on this host.",
+                )
+            }
             return
         }
         val targetUrl = cur.url
         val targetOrigin = ServerUrlResolver.normalizedOrigin(targetUrl)
+        val startVersion = cur.serverHandshake.serverVersion?.takeIf { it.isNotBlank() }
         val token = cur.token
         val myGen = opGen.incrementAndGet()
         activeJob?.cancel()
@@ -276,7 +305,7 @@ internal class ServerSelfUpdateCoordinator(
         }
         activeJob = scope.launch {
             val outcome = withContext(ioDispatcher) { transport.triggerSelfUpdate(targetUrl, token) }
-            handleOutcome(myGen, targetOrigin, targetUrl, token, outcome)
+            handleOutcome(myGen, targetOrigin, targetUrl, token, startVersion, outcome)
         }
     }
 
@@ -285,6 +314,7 @@ internal class ServerSelfUpdateCoordinator(
         targetOrigin: NormalizedOrigin?,
         targetUrl: String,
         token: String?,
+        startVersion: String?,
         outcome: ServerUpdateOutcome,
     ) {
         when (outcome) {
@@ -292,7 +322,11 @@ internal class ServerSelfUpdateCoordinator(
                 val res = outcome.result
                 if (!res.restarting) {
                     updateIfCurrent(myGen, targetOrigin, targetUrl) { st ->
-                        st.copy(isUpdatingServer = false, serverUpdateNotice = res.message)
+                        st.copy(
+                            isUpdatingServer = false,
+                            serverUpdateAvailable = false,
+                            serverUpdateNotice = res.message,
+                        )
                     }
                     return
                 }
@@ -308,6 +342,7 @@ internal class ServerSelfUpdateCoordinator(
                     updateIfCurrent(myGen, targetOrigin, targetUrl) { st ->
                         st.copy(
                             isUpdatingServer = false,
+                            serverUpdateAvailable = false,
                             serverUpdateNotice = "Updated to v${res.toVersion} — reconnecting…",
                         )
                     }
@@ -319,6 +354,7 @@ internal class ServerSelfUpdateCoordinator(
                     updateIfCurrent(myGen, targetOrigin, targetUrl) { st ->
                         st.copy(
                             isUpdatingServer = false,
+                            serverUpdateAvailable = false,
                             serverUpdateNotice = "Server restart is taking longer than expected — tap Retry once online.",
                         )
                     }
@@ -326,7 +362,12 @@ internal class ServerSelfUpdateCoordinator(
             }
             is ServerUpdateOutcome.Failed -> {
                 updateIfCurrent(myGen, targetOrigin, targetUrl) { st ->
-                    st.copy(isUpdatingServer = false, serverUpdateNotice = outcome.error)
+                    val stale = isHandshakeStale(st, startHadHandshake = true, startVersion = startVersion)
+                    st.copy(
+                        isUpdatingServer = false,
+                        serverUpdateAvailable = if (stale) false else st.serverUpdateAvailable,
+                        serverUpdateNotice = if (stale) null else outcome.error,
+                    )
                 }
             }
         }
@@ -371,6 +412,22 @@ internal class ServerSelfUpdateCoordinator(
         }
     }
 
+    private fun isHandshakeStale(
+        state: RedstartUiState,
+        startHadHandshake: Boolean,
+        startVersion: String?,
+        outcomeCurrentVersion: String? = null,
+    ): Boolean {
+        val hs = state.serverHandshake
+        if (hs?.isSelfUpdateSupported() != true) return true
+        val currentVersion = hs.serverVersion?.takeIf { it.isNotBlank() }
+        if (startHadHandshake && currentVersion != startVersion) return true
+        if (currentVersion != null && outcomeCurrentVersion != null && currentVersion != outcomeCurrentVersion) {
+            return true
+        }
+        return false
+    }
+
     private fun matchesTargetHost(
         currentUrl: String,
         targetOrigin: NormalizedOrigin?,
@@ -387,12 +444,19 @@ internal class ServerSelfUpdateCoordinator(
         is ServerUpdateCheckOutcome.Checked -> {
             val result = outcome.result
             when {
-                result.updateAvailable && result.assetAvailable && result.latestVersion != null ->
+                !result.eligible -> {
+                    val reason = result.reason ?: "Self-update is not enabled on this host."
+                    if (result.updateAvailable && !result.latestVersion.isNullOrBlank()) {
+                        "Update available: v${result.latestVersion} (running v${result.currentVersion}). $reason"
+                    } else {
+                        reason
+                    }
+                }
+                result.updateAvailable && result.assetAvailable && !result.latestVersion.isNullOrBlank() ->
                     "Update available: v${result.latestVersion} (running v${result.currentVersion})."
-                !result.eligible && result.reason != null -> result.reason
-                result.latestVersion != null && !result.assetAvailable ->
+                !result.latestVersion.isNullOrBlank() && !result.assetAvailable ->
                     "Release v${result.latestVersion} has no prebuilt binary for this host."
-                result.latestVersion != null -> "Host is up to date (v${result.currentVersion})."
+                !result.latestVersion.isNullOrBlank() -> "Host is up to date (v${result.currentVersion})."
                 else -> "No tagged server release found yet."
             }
         }
@@ -402,5 +466,12 @@ internal class ServerSelfUpdateCoordinator(
         private const val DEFAULT_INITIAL_RESTART_DELAY_MS = 1_500L
         private const val DEFAULT_RESTART_POLL_INTERVAL_MS = 750L
         private const val DEFAULT_MAX_RESTART_POLL_ATTEMPTS = 38
+
+        internal fun isInstallableUpdate(outcome: ServerUpdateCheckOutcome): Boolean =
+            outcome is ServerUpdateCheckOutcome.Checked &&
+                outcome.result.eligible &&
+                outcome.result.updateAvailable &&
+                outcome.result.assetAvailable &&
+                !outcome.result.latestVersion.isNullOrBlank()
     }
 }

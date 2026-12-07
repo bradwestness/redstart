@@ -22,30 +22,70 @@ private const val BARGE_IN_SAMPLE_RATE_HZ = 16_000
 private const val BARGE_IN_FRAME_MS = 20
 private const val BARGE_IN_FRAME_SAMPLES = (BARGE_IN_SAMPLE_RATE_HZ * BARGE_IN_FRAME_MS) / 1000
 private const val BARGE_IN_STOP_JOIN_MS = 250L
+private const val BARGE_IN_MAX_FRAME_STEP_MS = 60L
+// ~300 Hz 1st-order high-pass filter at 16 kHz to attenuate engine drone, tire roar, HVAC, and pothole thuds.
+private const val BARGE_IN_HIGH_PASS_ALPHA = 0.8946f
 private const val MAX_CONSECUTIVE_ZERO_READS = 20
 private const val REARM_NONE = -1L
-private const val REARM_DEFAULT = 0L
 
 internal data class BargeInConfig(
-    val onsetGraceMs: Long = 450L,
-    val sustainedSpeechMs: Long = 240L,
-    val maxDipToleranceMs: Long = 45L,
-    val minAbsoluteRms: Float = 0.095f,
-    val snrMultiplier: Float = 2.6f,
-    val initialNoiseFloorRms: Float = 0.032f,
-    val maxNoiseFloorRms: Float = 0.20f,
-    val noiseFloorAlpha: Float = 0.08f,
+    val onsetGraceMs: Long = 800L,
+    val sustainedSpeechMs: Long = 520L,
+    val maxDipToleranceMs: Long = 60L,
+    val minAbsoluteRms: Float = 0.16f,
+    val snrMultiplier: Float = 3.2f,
+    val initialNoiseFloorRms: Float = 0.045f,
+    val maxNoiseFloorRms: Float = 0.15f,
+    val noiseFloorRiseAlpha: Float = 0.10f,
+    val noiseFloorDecayAlpha: Float = 0.04f,
 ) {
     companion object {
         val HARDWARE_AEC = BargeInConfig()
         val SOFTWARE_FALLBACK = BargeInConfig(
-            onsetGraceMs = 550L,
-            sustainedSpeechMs = 300L,
-            maxDipToleranceMs = 40L,
-            minAbsoluteRms = 0.16f,
-            snrMultiplier = 3.2f,
-            initialNoiseFloorRms = 0.045f,
+            onsetGraceMs = 950L,
+            sustainedSpeechMs = 600L,
+            maxDipToleranceMs = 55L,
+            minAbsoluteRms = 0.22f,
+            snrMultiplier = 3.6f,
+            initialNoiseFloorRms = 0.055f,
+            maxNoiseFloorRms = 0.18f,
         )
+    }
+}
+
+/**
+ * Stateful 1st-order high-pass filter (~300 Hz @ 16 kHz) that removes DC mic bias and low-frequency
+ * road/engine/HVAC rumble while preserving human vocal formants for car-cabin barge-in detection.
+ */
+internal class SpeechBandHighPassFilter(
+    private val alpha: Float = BARGE_IN_HIGH_PASS_ALPHA,
+) {
+    private var prevInput: Double = 0.0
+    private var prevOutput: Double = 0.0
+
+    fun reset() {
+        prevInput = 0.0
+        prevOutput = 0.0
+    }
+
+    fun computeNormalizedRms(samples: ShortArray, count: Int): Float {
+        val safeCount = count.coerceIn(0, samples.size)
+        if (safeCount <= 0) return 0f
+        var sumSq = 0.0
+        var xPrev = prevInput
+        var yPrev = prevOutput
+        val a = alpha.toDouble()
+        for (i in 0 until safeCount) {
+            val x = samples[i].toDouble() / Short.MAX_VALUE.toDouble()
+            val y = a * (yPrev + x - xPrev)
+            xPrev = x
+            yPrev = y
+            sumSq += y * y
+        }
+        prevInput = xPrev
+        prevOutput = yPrev
+        val rms = sqrt(sumSq / safeCount.toDouble()).toFloat()
+        return if (rms.isFinite()) rms.coerceIn(0f, 1f) else 0f
     }
 }
 
@@ -59,23 +99,28 @@ internal class DrivingBargeInDetector(
     private var armedAtMs: Long = -1L
     private var activeGraceMs: Long = config.onsetGraceMs
     private var noiseFloorRms: Float = config.initialNoiseFloorRms
-    private var speechStartMs: Long = -1L
+    private var prevFrameMs: Long = -1L
+    private var accumulatedSpeechMs: Long = 0L
     private var lastSpeechFrameMs: Long = -1L
     private var triggered: Boolean = false
 
-    fun reset(nowMs: Long = 0L) {
+    fun reset(nowMs: Long = 0L, initialGraceMs: Long? = null) {
         armedAtMs = nowMs
-        activeGraceMs = config.onsetGraceMs
+        activeGraceMs = maxOf(config.onsetGraceMs, initialGraceMs ?: 0L)
         noiseFloorRms = config.initialNoiseFloorRms
-        speechStartMs = -1L
+        prevFrameMs = -1L
+        accumulatedSpeechMs = 0L
         lastSpeechFrameMs = -1L
         triggered = false
     }
 
     fun rearmOnsetGrace(nowMs: Long, graceMs: Long = config.onsetGraceMs) {
+        val requestedDeadline = nowMs + graceMs.coerceAtLeast(0L)
+        val existingDeadline = if (armedAtMs >= 0L) armedAtMs + activeGraceMs else nowMs
+        val effectiveDeadline = maxOf(existingDeadline, requestedDeadline)
         armedAtMs = nowMs
-        activeGraceMs = graceMs.coerceAtLeast(0L)
-        speechStartMs = -1L
+        activeGraceMs = (effectiveDeadline - nowMs).coerceAtLeast(0L)
+        accumulatedSpeechMs = 0L
         lastSpeechFrameMs = -1L
         noiseFloorRms = maxOf(noiseFloorRms, config.initialNoiseFloorRms)
     }
@@ -93,6 +138,7 @@ internal class DrivingBargeInDetector(
         val clamped = rms.coerceIn(0f, 1f)
         if (armedAtMs < 0L) armedAtMs = nowMs
 
+        val frameStepMs = advanceFrameClock(nowMs)
         if (nowMs - armedAtMs < activeGraceMs) {
             updateNoiseFloor(clamped)
             return false
@@ -100,27 +146,48 @@ internal class DrivingBargeInDetector(
 
         val threshold = maxOf(config.minAbsoluteRms, noiseFloorRms * config.snrMultiplier)
         if (clamped >= threshold) {
-            if (speechStartMs < 0L) {
-                speechStartMs = nowMs
-            }
-            lastSpeechFrameMs = nowMs
-            if (nowMs - speechStartMs >= config.sustainedSpeechMs) {
-                triggered = true
-                return true
-            }
-            return false
+            return recordSpeechFrame(nowMs, frameStepMs)
         }
 
         updateNoiseFloor(clamped)
-        if (speechStartMs >= 0L && nowMs - lastSpeechFrameMs > config.maxDipToleranceMs) {
-            speechStartMs = -1L
+        if (lastSpeechFrameMs >= 0L && nowMs - lastSpeechFrameMs > config.maxDipToleranceMs) {
+            accumulatedSpeechMs = 0L
             lastSpeechFrameMs = -1L
         }
         return false
     }
 
+    private fun advanceFrameClock(nowMs: Long): Long {
+        val step = when {
+            prevFrameMs < 0L -> BARGE_IN_FRAME_MS.toLong()
+            nowMs <= prevFrameMs -> 0L
+            else -> (nowMs - prevFrameMs).coerceAtMost(BARGE_IN_MAX_FRAME_STEP_MS)
+        }
+        if (nowMs >= prevFrameMs) prevFrameMs = nowMs
+        return step
+    }
+
+    private fun recordSpeechFrame(nowMs: Long, frameStepMs: Long): Boolean {
+        if (lastSpeechFrameMs >= 0L && nowMs - lastSpeechFrameMs > config.maxDipToleranceMs) {
+            accumulatedSpeechMs = 0L
+        }
+        val contributionMs = if (lastSpeechFrameMs < 0L || accumulatedSpeechMs == 0L) {
+            BARGE_IN_FRAME_MS.toLong()
+        } else {
+            frameStepMs
+        }
+        accumulatedSpeechMs += contributionMs
+        lastSpeechFrameMs = nowMs
+        if (accumulatedSpeechMs >= config.sustainedSpeechMs) {
+            triggered = true
+            return true
+        }
+        return false
+    }
+
     private fun updateNoiseFloor(rms: Float) {
-        val updated = noiseFloorRms + config.noiseFloorAlpha * (rms - noiseFloorRms)
+        val alpha = if (rms >= noiseFloorRms) config.noiseFloorRiseAlpha else config.noiseFloorDecayAlpha
+        val updated = noiseFloorRms + alpha * (rms - noiseFloorRms)
         noiseFloorRms = updated.coerceIn(0.005f, config.maxNoiseFloorRms)
     }
 
@@ -142,6 +209,7 @@ internal class DrivingBargeInDetector(
 internal interface DrivingBargeInController {
     val isMonitoring: Boolean
     fun start(onBargeInDetected: () -> Unit)
+    fun startWithOnsetGrace(initialGraceMs: Long?, onBargeInDetected: () -> Unit) = start(onBargeInDetected)
     fun rearmOnsetGrace(graceMs: Long? = null) {}
     fun stop()
     fun release()
@@ -162,6 +230,7 @@ internal class DrivingBargeInMonitor(
     private val active = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
     private val sessionGen = AtomicLong(0L)
+    private val pendingRearmDefault = AtomicBoolean(false)
     private val pendingRearmGraceMs = AtomicLong(REARM_NONE)
     private var workerThread: Thread? = null
     private var activeRecord: AudioRecord? = null
@@ -169,7 +238,9 @@ internal class DrivingBargeInMonitor(
     override val isMonitoring: Boolean
         get() = active.get()
 
-    override fun start(onBargeInDetected: () -> Unit) {
+    override fun start(onBargeInDetected: () -> Unit) = startWithOnsetGrace(null, onBargeInDetected)
+
+    override fun startWithOnsetGrace(initialGraceMs: Long?, onBargeInDetected: () -> Unit) {
         if (released.get() || active.get()) return
         if (!hasRecordAudioPermission()) return
         val priorThread = synchronized(lock) { workerThread }
@@ -179,11 +250,13 @@ internal class DrivingBargeInMonitor(
         synchronized(lock) {
             if (released.get() || active.get()) return
             if (workerThread?.isAlive == true) return
+            pendingRearmDefault.set(false)
             pendingRearmGraceMs.set(REARM_NONE)
             val gen = sessionGen.incrementAndGet()
             active.set(true)
+            val safeInitialGrace = initialGraceMs?.coerceAtLeast(1L)
             val thread = Thread(
-                { runCaptureLoop(gen, onBargeInDetected) },
+                { runCaptureLoop(gen, safeInitialGrace, onBargeInDetected) },
                 "redstart-driving-bargein-$gen",
             ).apply {
                 isDaemon = true
@@ -195,7 +268,14 @@ internal class DrivingBargeInMonitor(
 
     override fun rearmOnsetGrace(graceMs: Long?) {
         if (!active.get()) return
-        pendingRearmGraceMs.set(graceMs?.coerceAtLeast(1L) ?: REARM_DEFAULT)
+        if (graceMs == null) {
+            pendingRearmDefault.set(true)
+        } else {
+            val safeGrace = graceMs.coerceAtLeast(1L)
+            pendingRearmGraceMs.accumulateAndGet(safeGrace) { current, incoming ->
+                if (current == REARM_NONE) incoming else maxOf(current, incoming)
+            }
+        }
     }
 
     override fun stop() {
@@ -204,6 +284,7 @@ internal class DrivingBargeInMonitor(
         synchronized(lock) {
             sessionGen.incrementAndGet()
             active.set(false)
+            pendingRearmDefault.set(false)
             pendingRearmGraceMs.set(REARM_NONE)
             threadToJoin = workerThread
             recordToStop = activeRecord
@@ -269,10 +350,12 @@ internal class DrivingBargeInMonitor(
         record: AudioRecord,
         detector: DrivingBargeInDetector,
         gen: Long,
+        initialGraceMs: Long?,
     ): Boolean {
         if (!isSessionActive(gen)) return false
         record.startRecording()
-        detector.reset(SystemClock.uptimeMillis())
+        detector.reset(SystemClock.uptimeMillis(), initialGraceMs)
+        val speechFilter = SpeechBandHighPassFilter()
         val frame = ShortArray(BARGE_IN_FRAME_SAMPLES)
         var zeroReads = 0
         while (isSessionActive(gen) && !Thread.currentThread().isInterrupted) {
@@ -285,18 +368,23 @@ internal class DrivingBargeInMonitor(
             }
             zeroReads = 0
             val now = SystemClock.uptimeMillis()
-            val pendingGrace = pendingRearmGraceMs.getAndSet(REARM_NONE)
-            if (pendingGrace != REARM_NONE) {
-                val grace = if (pendingGrace > 0L) pendingGrace else detector.defaultOnsetGraceMs()
+            val useDefault = pendingRearmDefault.getAndSet(false)
+            val explicitGrace = pendingRearmGraceMs.getAndSet(REARM_NONE)
+            if (useDefault || explicitGrace != REARM_NONE) {
+                val grace = when {
+                    useDefault && explicitGrace != REARM_NONE -> maxOf(detector.defaultOnsetGraceMs(), explicitGrace)
+                    explicitGrace != REARM_NONE -> explicitGrace
+                    else -> detector.defaultOnsetGraceMs()
+                }
                 detector.rearmOnsetGrace(now, grace)
             }
-            val rms = DrivingBargeInDetector.computeNormalizedRms(frame, read)
+            val rms = speechFilter.computeNormalizedRms(frame, read)
             if (detector.onRmsFrame(rms, now)) return true
         }
         return false
     }
 
-    private fun runCaptureLoop(gen: Long, onBargeInDetected: () -> Unit) {
+    private fun runCaptureLoop(gen: Long, initialGraceMs: Long?, onBargeInDetected: () -> Unit) {
         var record: AudioRecord? = null
         var aec: AcousticEchoCanceler? = null
         var ns: NoiseSuppressor? = null
@@ -310,7 +398,7 @@ internal class DrivingBargeInMonitor(
                     val detector = DrivingBargeInDetector(
                         if (aec != null) BargeInConfig.HARDWARE_AEC else BargeInConfig.SOFTWARE_FALLBACK,
                     )
-                    triggered = streamFramesUntilBargeIn(record, detector, gen)
+                    triggered = streamFramesUntilBargeIn(record, detector, gen, initialGraceMs)
                 }
             }
         } catch (_: Throwable) {

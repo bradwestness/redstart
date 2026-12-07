@@ -1,7 +1,10 @@
 package cc.westness.redstart
 
+import android.content.Intent
 import android.os.SystemClock
+import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import java.util.Locale
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.Modifier
@@ -25,6 +28,36 @@ internal const val PTT_SWIPE_UP_THRESHOLD_DP = 56f
 internal const val MAX_CONSECUTIVE_EMPTY_RESTARTS = 12
 internal const val ALWAYS_LISTEN_HEALTHY_DURATION_MS = 1_500L
 internal const val MAX_CONSECUTIVE_RAPID_FAILURES = 5
+internal const val DRIVING_SPEECH_MINIMUM_LENGTH_MS = 20_000L
+internal const val DRIVING_SPEECH_POSSIBLY_COMPLETE_SILENCE_MS = 2_500L
+internal const val DRIVING_SPEECH_COMPLETE_SILENCE_MS = 3_200L
+internal const val DRIVING_UTTERANCE_PAUSE_GRACE_MS = 2_800L
+internal const val DRIVING_UTTERANCE_MIN_POST_SEGMENT_GRACE_MS = 800L
+internal const val DRIVING_UTTERANCE_DEFAULT_POST_SEGMENT_GRACE_MS = 2_000L
+internal const val DRIVING_UTTERANCE_SPEECH_BEGIN_EXTEND_MS = 1_400L
+internal const val DRIVING_MID_UTTERANCE_RESTART_DELAY_MS = 80L
+
+internal fun buildSpeechRecognitionIntent(
+    keepListeningOnSilence: Boolean,
+    hasUtterancePauseGrace: Boolean,
+): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+    if (keepListeningOnSilence) {
+        val minLengthMs = if (hasUtterancePauseGrace) DRIVING_SPEECH_MINIMUM_LENGTH_MS else 15_000L
+        val completeSilenceMs = if (hasUtterancePauseGrace) DRIVING_SPEECH_COMPLETE_SILENCE_MS else 2_200L
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, minLengthMs)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, completeSilenceMs)
+        if (hasUtterancePauseGrace) {
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                DRIVING_SPEECH_POSSIBLY_COMPLETE_SILENCE_MS,
+            )
+        }
+    }
+}
 
 internal enum class PttReleaseAction {
     STOP_AND_SEND,
@@ -87,27 +120,48 @@ internal class ContinuousSpeechAccumulator {
         private set
     var stopRequested: Boolean = false
         private set
+    private var utterancePauseGraceMs: Long = 0L
     private var accumulated: String = ""
     private var lastPartial: String = ""
     private var consecutiveEmptyRestarts: Int = 0
     private var consecutiveRapidFailures: Int = 0
+    private var lastSpeechActivityAtMs: Long = -1L
+    private var commitPending: Boolean = false
+    private var speechBeginDeferredForCommit: Boolean = false
 
-    fun reset(continuous: Boolean, keepListeningOnSilence: Boolean = false) {
+    fun reset(
+        continuous: Boolean,
+        keepListeningOnSilence: Boolean = false,
+        utterancePauseGraceMs: Long = 0L,
+    ) {
         continuousUntilStopped = continuous
         this.keepListeningOnSilence = keepListeningOnSilence
+        this.utterancePauseGraceMs = if (keepListeningOnSilence && !continuous) {
+            utterancePauseGraceMs.coerceAtLeast(0L)
+        } else {
+            0L
+        }
         stopRequested = false
         accumulated = ""
         lastPartial = ""
         consecutiveEmptyRestarts = 0
         consecutiveRapidFailures = 0
+        lastSpeechActivityAtMs = -1L
+        commitPending = false
+        speechBeginDeferredForCommit = false
     }
 
     fun requestStop() {
         stopRequested = true
     }
 
+    fun hasUtterancePauseGrace(): Boolean = utterancePauseGraceMs > 0L
+
+    fun isAwaitingPauseGraceCommit(): Boolean = commitPending && accumulated.isNotEmpty() && lastPartial.isEmpty()
+
     fun silenceRestartDelayMs(): Long {
         if (!keepListeningOnSilence || continuousUntilStopped) return 120L
+        if (accumulated.isNotEmpty() && consecutiveRapidFailures == 0) return DRIVING_MID_UTTERANCE_RESTART_DELAY_MS
         return when (consecutiveRapidFailures) {
             0 -> 350L
             1 -> 700L
@@ -116,14 +170,35 @@ internal class ContinuousSpeechAccumulator {
         }
     }
 
-    fun updatePartial(partial: String): String {
+    fun updatePartial(partial: String, nowMs: Long = -1L): String {
         val clean = partial.trim()
         if (clean.isNotEmpty()) {
+            val changed = clean != lastPartial
             lastPartial = clean
             consecutiveEmptyRestarts = 0
             consecutiveRapidFailures = 0
+            commitPending = false
+            speechBeginDeferredForCommit = false
+            if (changed && nowMs >= 0L) lastSpeechActivityAtMs = nowMs
         }
         return combinedText()
+    }
+
+    fun shouldExtendCommitOnSpeechBegin(): Boolean {
+        if (!commitPending || speechBeginDeferredForCommit || stopRequested) return false
+        speechBeginDeferredForCommit = true
+        return true
+    }
+
+    fun computeCommitDelayMs(nowMs: Long): Long {
+        if (utterancePauseGraceMs <= 0L) return 0L
+        if (lastSpeechActivityAtMs < 0L || nowMs < lastSpeechActivityAtMs) {
+            return minOf(utterancePauseGraceMs, DRIVING_UTTERANCE_DEFAULT_POST_SEGMENT_GRACE_MS)
+        }
+        val alreadySilentMs = (nowMs - lastSpeechActivityAtMs).coerceAtLeast(0L)
+        val remainingMs = utterancePauseGraceMs - alreadySilentMs
+        val minGrace = minOf(utterancePauseGraceMs, DRIVING_UTTERANCE_MIN_POST_SEGMENT_GRACE_MS)
+        return remainingMs.coerceIn(minGrace, utterancePauseGraceMs)
     }
 
     fun combinedText(): String = listOf(accumulated, lastPartial)
@@ -133,8 +208,9 @@ internal class ContinuousSpeechAccumulator {
 
     /**
      * Records a completed recognizer segment. Returns `null` when listening should silently
-     * continue (accumulating across pauses in PTT mode, or waiting for speech in always-listening
-     * Driving Mode), or the final combined transcript when listening should finish and submit.
+     * continue (accumulating across pauses in PTT mode, waiting for speech in always-listening
+     * Driving Mode, or holding a post-segment pause grace window to stitch natural pauses),
+     * or the final combined transcript when listening should finish and submit.
      */
     fun onSegmentResult(segment: String, rapidFailure: Boolean = false): String? {
         val clean = segment.trim().ifEmpty { lastPartial.trim() }
@@ -148,10 +224,26 @@ internal class ContinuousSpeechAccumulator {
         lastPartial = ""
         val keepGoingContinuous = continuousUntilStopped && !stopRequested &&
             consecutiveEmptyRestarts <= MAX_CONSECUTIVE_EMPTY_RESTARTS
-        val keepGoingAlwaysListen = keepListeningOnSilence && !continuousUntilStopped &&
+        val keepGoingAlwaysListenEmpty = keepListeningOnSilence && !continuousUntilStopped &&
             !stopRequested && accumulated.isEmpty() &&
             recordAlwaysListenOutcome(rapidFailure)
-        return if (keepGoingContinuous || keepGoingAlwaysListen) null else accumulated
+        val keepGoingPauseGrace = shouldKeepGoingForPauseGrace(segmentHadSpeech = clean.isNotEmpty(), rapidFailure = rapidFailure)
+        return if (keepGoingContinuous || keepGoingAlwaysListenEmpty || keepGoingPauseGrace) null else accumulated
+    }
+
+    private fun shouldKeepGoingForPauseGrace(segmentHadSpeech: Boolean, rapidFailure: Boolean): Boolean {
+        if (!keepListeningOnSilence || continuousUntilStopped || stopRequested || utterancePauseGraceMs <= 0L) {
+            return false
+        }
+        if (accumulated.isEmpty()) return false
+        if (segmentHadSpeech) {
+            commitPending = true
+            speechBeginDeferredForCommit = false
+            return true
+        }
+        // Empty segment while awaiting commit: tolerate rapid recognizer glitches until the commit timer fires,
+        // but finish cleanly after a full healthy silence timeout with no new speech.
+        return commitPending && rapidFailure && recordAlwaysListenOutcome(rapidFailure = true)
     }
 
     /**
@@ -164,7 +256,10 @@ internal class ContinuousSpeechAccumulator {
     fun recordSilenceAndShouldRestart(rapidFailure: Boolean = false): Boolean {
         if (stopRequested) return false
         if (keepListeningOnSilence && !continuousUntilStopped) {
-            if (combinedText().isNotEmpty()) return false
+            if (lastPartial.isNotEmpty()) return false
+            if (accumulated.isNotEmpty()) {
+                return commitPending && rapidFailure && recordAlwaysListenOutcome(rapidFailure = true)
+            }
             return recordAlwaysListenOutcome(rapidFailure)
         }
         if (!continuousUntilStopped) return false
@@ -184,11 +279,15 @@ internal class ContinuousSpeechAccumulator {
     fun clear() {
         continuousUntilStopped = false
         keepListeningOnSilence = false
+        utterancePauseGraceMs = 0L
         stopRequested = false
         accumulated = ""
         lastPartial = ""
         consecutiveEmptyRestarts = 0
         consecutiveRapidFailures = 0
+        lastSpeechActivityAtMs = -1L
+        commitPending = false
+        speechBeginDeferredForCommit = false
     }
 }
 
