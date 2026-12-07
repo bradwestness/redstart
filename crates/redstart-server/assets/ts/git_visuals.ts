@@ -9,6 +9,69 @@ export interface SplitPath {
   name: string;
 }
 
+export interface TreeFile {
+  name: string;
+  path: string;
+}
+
+export interface TreeNode {
+  name: string;
+  path: string;
+  dirs: TreeNode[];
+  files: TreeFile[];
+  fileCount: number;
+}
+
+interface MutableDir {
+  name: string;
+  path: string;
+  dirs: Map<string, MutableDir>;
+  files: TreeFile[];
+}
+
+const byTreeName = (a: { name: string }, b: { name: string }): number =>
+  a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+
+export function buildFileTree(paths: readonly string[]): TreeNode {
+  const root: MutableDir = { name: '', path: '', dirs: new Map(), files: [] };
+  for (const rawPath of paths) {
+    const norm = String(rawPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const parts = norm.split('/').filter(Boolean);
+    const leaf = parts[parts.length - 1];
+    if (!norm || !leaf) continue;
+    let node = root;
+    for (const seg of parts.slice(0, -1)) {
+      let child = node.dirs.get(seg);
+      if (!child) {
+        const path = node.path ? `${node.path}/${seg}` : seg;
+        child = { name: seg, path, dirs: new Map(), files: [] };
+        node.dirs.set(seg, child);
+      }
+      node = child;
+    }
+    node.files.push({ name: leaf, path: norm });
+  }
+  const finalize = (d: MutableDir, isRoot: boolean): TreeNode => {
+    const dirs = [...d.dirs.values()].sort(byTreeName).map((c) => finalize(c, false));
+    const files = d.files.slice().sort(byTreeName);
+    const fileCount = files.length + dirs.reduce((acc, c) => acc + c.fileCount, 0);
+    const only = dirs[0];
+    if (!isRoot && !files.length && dirs.length === 1 && only) {
+      return { ...only, name: `${d.name}/${only.name}` };
+    }
+    return { name: d.name, path: d.path, dirs, files, fileCount };
+  };
+  return finalize(root, true);
+}
+
+export function collectDirPaths(node: TreeNode, out: string[] = []): string[] {
+  for (const d of node.dirs) {
+    out.push(d.path);
+    collectDirPaths(d, out);
+  }
+  return out;
+}
+
 export interface InferredDiffSummary {
   added: number;
   removed: number;

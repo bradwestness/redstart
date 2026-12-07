@@ -40,3 +40,17 @@ data class CommitDetailUi(
     val body: String,
     val files: List<CommitFileStatUi>,
 )
+
+data class GitAllChangesUi(
+    val mode: String,
+    val baseRef: String?,
+    val headRef: String?,
+    val files: List<CommitFileStatUi>,
+)
+
+internal data class DiffNavUi(
+    val index: Int,
+    val total: Int,
+    val prevPath: String?,
+    val nextPath: String?,
+)

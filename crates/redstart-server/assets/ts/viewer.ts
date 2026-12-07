@@ -3,6 +3,16 @@ import { $, escapeHtml, getErrorMessage, lucideSvg } from '@rs/dom';
 import { apiGet, loadAuthImageInto, revokeAuthImageBlob } from '@rs/api';
 import { appHooks, state } from '@rs/state';
 import {
+  clearActiveDiffNav,
+  loadAndRenderAllChangesReview,
+  registerSingleDiffNav,
+  renderSingleDiffNavHtml,
+  resolveDiffNavContext,
+  wireCopyPathButton,
+  wireSingleDiffNavButtons,
+  wireStackedDiffInteractions,
+} from '@rs/diff_review';
+import {
   type CommitFileStat,
   type GitCommitDetailResponse,
   renderCommitDetailHtml,
@@ -73,6 +83,7 @@ export function revokeViewerBlobUrls(container: HTMLElement | null | undefined):
 
 export function cleanupViewerBody(): void {
   viewerLoadSeq += 1;
+  clearActiveDiffNav();
   const body = $('rs-viewer-body');
   if (body) {
     revokeViewerBlobUrls(body);
@@ -83,6 +94,7 @@ export function cleanupViewerBody(): void {
 }
 
 export function openViewerDialog(options: ViewerDialogOptions): HTMLElement | null {
+  clearActiveDiffNav();
   const { title, subtitle = '', actionsHtml = '', bodyHtml = '' } = options;
   const dlg = $<HTMLDialogElement>('rs-viewer-dialog');
   const titleEl = $('rs-viewer-title');
@@ -141,7 +153,19 @@ export function renderViewerLoadingShimmer(label = 'Loading file'): string {
   }">${rows}</div>`;
 }
 
+export function previewAllChanges(mode: 'working' | 'branch' = 'working'): Promise<void> {
+  return loadAndRenderAllChangesReview(
+    mode,
+    openViewerDialog,
+    renderViewerLoadingShimmer,
+    () => ++viewerLoadSeq,
+    (seq) => seq === viewerLoadSeq,
+    openFileHistoryFromViewer,
+  );
+}
+
 export async function previewCommit(hash: string): Promise<void> {
+  clearActiveDiffNav();
   const seq = ++viewerLoadSeq;
   const reqCwd = state.cwd;
   const reqHistoryPath = state.historyPath;
@@ -160,11 +184,11 @@ export async function previewCommit(hash: string): Promise<void> {
       }${pathParam}`,
     );
   } catch (err) {
-    if (seq !== viewerLoadSeq) return;
+    if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
     showViewerError(`Commit ${shortFallback}`, 'commit', err);
     return;
   }
-  if (seq !== viewerLoadSeq) return;
+  if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
 
   const shortHash = data.short_hash || (data.hash || hash).slice(0, 7);
   const fullHash = data.hash || hash;
@@ -189,26 +213,11 @@ export async function previewCommit(hash: string): Promise<void> {
       if (btn.dataset.hash) void previewCommit(btn.dataset.hash);
     };
   });
-  body.querySelectorAll<HTMLButtonElement>('.rs-file-pill').forEach((btn) => {
-    btn.onclick = () => {
-      const idx = btn.dataset.fileIdx;
-      const target = idx ? body.querySelector<HTMLDetailsElement>(`#rs-diff-file-${idx}`) : null;
-      if (target) {
-        target.open = true;
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    };
-  });
-  body.querySelectorAll<HTMLButtonElement>('.rs-diff-file-hist').forEach((btn) => {
-    btn.onclick = (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (btn.dataset.path) openFileHistoryFromViewer(btn.dataset.path);
-    };
-  });
+  wireStackedDiffInteractions(body, openFileHistoryFromViewer);
 }
 
 export async function previewDiff(path: string): Promise<void> {
+  clearActiveDiffNav();
   const seq = ++viewerLoadSeq;
   const reqCwd = state.cwd;
   openViewerDialog({
@@ -222,19 +231,25 @@ export async function previewDiff(path: string): Promise<void> {
       `/workspace/diff?cwd=${encodeURIComponent(reqCwd)}&path=${encodeURIComponent(path)}`,
     );
   } catch (err) {
-    if (seq !== viewerLoadSeq) return;
+    if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
     showViewerError(path, 'diff', err);
     return;
   }
-  if (seq !== viewerLoadSeq) return;
+  if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
 
   const normPath = path.replace(/\\/g, '/');
+  const orderedPaths = Array.from(
+    new Set((state.gitStatus?.files || []).map((f) => f.path).filter(Boolean)),
+  );
+  const navCtx = resolveDiffNavContext(path, orderedPaths);
   const matchingEntries = state.gitStatus?.files?.filter(
     (f) => f.path.replace(/\\/g, '/') === normPath,
   ) ?? [];
   const isDeleted = matchingEntries.length > 0 &&
     matchingEntries.every((f) => classifyGitStatus(f.status) === 'del');
   const actions: string[] = [];
+  if (navCtx) actions.push(renderSingleDiffNavHtml(navCtx));
+  actions.push(viewerIconBtn('rs-viewer-copy-path', 'copy', 'Copy path'));
   if (!isDeleted) actions.push(viewerIconBtn('rs-viewer-open-file', 'fileCode', 'View full file'));
   actions.push(
     viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history'),
@@ -251,6 +266,11 @@ export async function previewDiff(path: string): Promise<void> {
     actionsHtml: actions.join(''),
     bodyHtml: renderWorkingTreeDiffHtml(data.diff, data.highlight ?? null, Boolean(data.truncated)),
   });
+  registerSingleDiffNav(reqCwd, path, orderedPaths, (nextPath) => {
+    void previewDiff(nextPath);
+  });
+  wireSingleDiffNavButtons(navCtx, (nextPath) => void previewDiff(nextPath));
+  wireCopyPathButton($<HTMLButtonElement>('rs-viewer-copy-path'), path);
   const openBtn = $('rs-viewer-open-file');
   if (openBtn) openBtn.onclick = () => void previewWorkspaceFile(path);
   const histBtn = $('rs-viewer-hist-btn');
@@ -270,6 +290,7 @@ export function attachWorkspaceFileToPrompt(path: string): void {
 }
 
 function wireCommonFileViewerActions(path: string, reqCwd: string): void {
+  wireCopyPathButton($<HTMLButtonElement>('rs-viewer-copy-path'), path);
   const diffEl = $('rs-viewer-diff-btn');
   if (diffEl) diffEl.onclick = () => void previewDiff(path);
   const histEl = $('rs-viewer-hist-btn');
@@ -283,6 +304,7 @@ function wireCommonFileViewerActions(path: string, reqCwd: string): void {
 }
 
 export async function previewWorkspaceFile(path: string): Promise<void> {
+  clearActiveDiffNav();
   const seq = ++viewerLoadSeq;
   const reqCwd = state.cwd;
   openViewerDialog({
@@ -296,11 +318,11 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
       `/workspace/file?cwd=${encodeURIComponent(reqCwd)}&path=${encodeURIComponent(path)}`,
     );
   } catch (err) {
-    if (seq !== viewerLoadSeq) return;
+    if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
     showViewerError(path, 'file', err);
     return;
   }
-  if (seq !== viewerLoadSeq) return;
+  if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
 
   const sizeLabel = formatFileSize(data.size_bytes);
   const metaSub = data.is_binary
@@ -310,6 +332,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
   const hasGitDiff = Boolean(
     state.gitStatus?.files?.some((f) => f.path.replace(/\\/g, '/') === normPath),
   );
+  const copyPathBtn = viewerIconBtn('rs-viewer-copy-path', 'copy', 'Copy path');
   const diffBtn = hasGitDiff
     ? viewerIconBtn('rs-viewer-diff-btn', 'fileDiff', 'View working-tree diff')
     : '';
@@ -321,7 +344,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
     'Ask agent about this file',
     'rs-icon-btn-accent',
   );
-  const commonActions = `${diffBtn}${dlBtn}${histBtn}${askBtn}`;
+  const commonActions = `${copyPathBtn}${diffBtn}${dlBtn}${histBtn}${askBtn}`;
 
   if (data.is_binary && data.mime_type.startsWith('image/')) {
     const rawPath = `/workspace/raw?cwd=${encodeURIComponent(reqCwd)}&path=${
@@ -357,7 +380,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
   } else if (/\.(md|markdown|mdx)$/i.test(path)) {
     let rendered = true;
     const drawMd = (): void => {
-      if (seq !== viewerLoadSeq) return;
+      if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
       const mdModeBtn = rendered
         ? viewerIconBtn('rs-md-mode-btn', 'code', 'View source')
         : viewerIconBtn(
@@ -369,7 +392,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
       openViewerDialog({
         title: path,
         subtitle: metaSub,
-        actionsHtml: `${diffBtn}${dlBtn}${histBtn}${mdModeBtn}${askBtn}`,
+        actionsHtml: `${copyPathBtn}${diffBtn}${dlBtn}${histBtn}${mdModeBtn}${askBtn}`,
         bodyHtml: rendered
           ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>`
           : renderCodeCard('markdown', data.content || '', true, data.highlight ?? null, false),

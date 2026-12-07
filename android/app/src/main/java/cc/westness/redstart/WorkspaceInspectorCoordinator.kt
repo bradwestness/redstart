@@ -342,6 +342,13 @@ internal class WorkspaceInspectorCoordinator(
         WorkspaceClient.fetchCommitDiff(s.url, s.token, s.cwd, hash, s.gitHistoryPath)
     }
 
+    fun openAllChangesDiff(mode: String = "working") {
+        val label = if (mode == "branch") "Branch compare" else "All changes"
+        loadPreview(label, "diff") { s ->
+            GitReviewClient.fetchAllChangesDiff(s.url, s.token, s.cwd, mode)
+        }
+    }
+
     fun openGitDiff(path: String) = loadPreview(path, "diff") { s ->
         WorkspaceClient.fetchGitDiff(s.url, s.token, s.cwd, path)
     }

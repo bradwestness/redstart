@@ -147,6 +147,10 @@ fn render_git_file_row(f: &GitFileChange) -> Markup {
             data-preview-diff=(f.path)
             data-git-status=(f.status)
             data-git-staged=(if f.staged { "1" } else { "0" })
+            data-git-index-status=[f.index_status.as_deref()]
+            data-git-worktree-status=[f.worktree_status.as_deref()]
+            data-git-added=(f.added)
+            data-git-removed=(f.removed)
             data-git-binary=(if f.binary { "1" } else { "0" })
             data-git-old-path=[f.old_path.as_deref()] {
             span class=(format!("rs-git-icon {}", kind.css_class()))
@@ -220,6 +224,20 @@ pub fn render_git_changes_panel(g: &GitStatusResponse) -> Markup {
                     span class="rs-git-delta mod" title="Commits behind" {
                         (lucide(ICON_ARROW_DOWN, 12))
                         (g.behind)
+                    }
+                }
+                span class="rs-git-header-actions" {
+                    @if !g.files.is_empty() {
+                        button type="button" class="outline secondary rs-mini-btn"
+                            data-preview-all-diff="working"
+                            title="View all working-tree changes stacked" {
+                            "All diff"
+                        }
+                    }
+                    button type="button" class="outline secondary rs-mini-btn"
+                        data-preview-all-diff="branch"
+                        title="Compare current branch against base (base...HEAD)" {
+                        "Branch"
                     }
                 }
             }

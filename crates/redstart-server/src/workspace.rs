@@ -286,7 +286,7 @@ pub(crate) fn is_likely_binary(path: &str, bytes: &[u8]) -> bool {
     sample.contains(&0)
 }
 
-fn synthesize_untracked_diff(rel_path: &str, bytes: &[u8]) -> String {
+pub(crate) fn synthesize_untracked_diff(rel_path: &str, bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let hdr = format!("diff --git a/{rel_path} b/{rel_path}\nnew file mode 100644\n");
     if is_likely_binary(rel_path, bytes) {

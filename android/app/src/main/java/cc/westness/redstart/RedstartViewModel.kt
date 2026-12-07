@@ -1486,6 +1486,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun openGitHistory(path: String? = null) = workspaceInspector.openGitHistory(path)
     suspend fun browseDirectories(path: String): DirectoryListUi? = workspaceInspector.browseDirectories(path)
     fun openCommitDiff(hash: String) = workspaceInspector.openCommitDiff(hash)
+    fun openAllChangesDiff(mode: String = "working") = workspaceInspector.openAllChangesDiff(mode)
     fun openGitDiff(path: String) = workspaceInspector.openGitDiff(path)
     fun openWorkspaceFile(path: String) = workspaceInspector.openWorkspaceFile(path)
     fun closeFilePreview() = workspaceInspector.closeFilePreview()

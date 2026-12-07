@@ -14,7 +14,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Visibility
@@ -26,23 +30,34 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun ActiveFilePreviewHost(
     preview: FilePreviewUi,
     gitStatus: GitStatusUi?,
+    cwd: String = "",
     onBack: () -> Unit,
     onOpenFile: (String) -> Unit,
     onOpenDiff: (String) -> Unit,
+    onOpenAllChanges: (String) -> Unit = {},
     onOpenHistory: (String) -> Unit,
     onOpenCommit: (String) -> Unit,
     onDownloadFile: (String) -> Unit,
@@ -50,23 +65,33 @@ internal fun ActiveFilePreviewHost(
 ) {
     val hasGitChange = hasGitChangesForPath(gitStatus, preview.path)
     val isDeletedFile = isPathDeletedInGitStatus(gitStatus, preview.path)
-    val isFilePreview = preview.commitDetail == null
+    val isSingleFilePreview = preview.commitDetail == null && preview.allChanges == null
+    val diffNav = if (preview.isDiff && isSingleFilePreview && gitStatus != null) {
+        resolveDiffNav(preview.path, gitStatus.files)
+    } else {
+        null
+    }
     FilePreviewPane(
         preview = preview,
+        cwd = cwd,
+        diffNav = diffNav,
         onBack = onBack,
-        onOpenFullFile = if (preview.isDiff && isFilePreview && !isDeletedFile) {
+        onOpenFullFile = if (preview.isDiff && isSingleFilePreview && !isDeletedFile) {
             { onOpenFile(preview.path) }
         } else {
             null
         },
-        onOpenDiff = if (!preview.isDiff && hasGitChange) {
+        onOpenDiff = if (!preview.isDiff && isSingleFilePreview && hasGitChange) {
             { onOpenDiff(preview.path) }
         } else {
             null
         },
-        onOpenHistory = if (isFilePreview) { { onOpenHistory(preview.path) } } else null,
+        onNavigateDiff = onOpenDiff,
+        onOpenAllChanges = onOpenAllChanges,
+        onOpenHistory = if (isSingleFilePreview) { { onOpenHistory(preview.path) } } else null,
+        onOpenFileHistory = onOpenHistory,
         onOpenCommit = onOpenCommit,
-        onDownload = if (isFilePreview && !isDeletedFile) { { onDownloadFile(preview.path) } } else null,
+        onDownload = if (isSingleFilePreview && !isDeletedFile) { { onDownloadFile(preview.path) } } else null,
         onAttach = { onAttachFile(preview.path) },
     )
 }
@@ -75,6 +100,9 @@ internal fun ActiveFilePreviewHost(
 internal fun FilePreviewHeaderBar(
     title: String,
     showAsk: Boolean,
+    copyablePath: String? = null,
+    diffNav: DiffNavUi? = null,
+    onNavigateDiff: ((String) -> Unit)? = null,
     markdownRendered: Boolean? = null,
     onToggleMarkdownMode: (() -> Unit)? = null,
     onBack: () -> Unit,
@@ -84,7 +112,7 @@ internal fun FilePreviewHeaderBar(
     onOpenHistory: (() -> Unit)?,
     onAttach: () -> Unit,
 ) {
-    val hasSecondaryActions = listOfNotNull(
+    val hasSecondaryActions = diffNav != null || !copyablePath.isNullOrBlank() || listOfNotNull(
         onOpenFullFile,
         onOpenDiff,
         onDownload,
@@ -137,6 +165,9 @@ internal fun FilePreviewHeaderBar(
         }
         if (hasSecondaryActions) {
             FilePreviewSecondaryActionsRow(
+                copyablePath = copyablePath,
+                diffNav = diffNav,
+                onNavigateDiff = onNavigateDiff,
                 markdownRendered = markdownRendered,
                 onToggleMarkdownMode = onToggleMarkdownMode,
                 onOpenFullFile = onOpenFullFile,
@@ -150,6 +181,9 @@ internal fun FilePreviewHeaderBar(
 
 @Composable
 private fun FilePreviewSecondaryActionsRow(
+    copyablePath: String?,
+    diffNav: DiffNavUi?,
+    onNavigateDiff: ((String) -> Unit)?,
     markdownRendered: Boolean?,
     onToggleMarkdownMode: (() -> Unit)?,
     onOpenFullFile: (() -> Unit)?,
@@ -165,6 +199,12 @@ private fun FilePreviewSecondaryActionsRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (diffNav != null && onNavigateDiff != null) {
+            DiffNavStepperPill(diffNav = diffNav, onNavigate = onNavigateDiff)
+        }
+        if (!copyablePath.isNullOrBlank()) {
+            CopyPathActionPill(copyablePath = copyablePath)
+        }
         onOpenFullFile?.let { action ->
             PreviewHeaderActionPill(
                 icon = Icons.Default.Code,
@@ -198,19 +238,53 @@ private fun FilePreviewSecondaryActionsRow(
             )
         }
         if (markdownRendered != null && onToggleMarkdownMode != null) {
-            PreviewHeaderActionPill(
-                icon = if (markdownRendered) Icons.Default.Code else Icons.Default.Visibility,
-                label = if (markdownRendered) "Source" else "Preview",
-                contentDescription = if (markdownRendered) "View source" else "View rendered Markdown",
-                tint = if (markdownRendered) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
-                onClick = onToggleMarkdownMode,
+            MarkdownModeActionPill(
+                markdownRendered = markdownRendered,
+                onToggleMarkdownMode = onToggleMarkdownMode,
             )
         }
     }
+}
+
+@Composable
+private fun CopyPathActionPill(copyablePath: String) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var copiedPath by remember(copyablePath) { mutableStateOf(false) }
+    LaunchedEffect(copiedPath) {
+        if (copiedPath) {
+            delay(1100)
+            copiedPath = false
+        }
+    }
+    PreviewHeaderActionPill(
+        icon = if (copiedPath) Icons.Default.Check else Icons.Default.ContentCopy,
+        label = if (copiedPath) "Copied" else "Copy path",
+        contentDescription = "Copy file path",
+        tint = if (copiedPath) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
+        onClick = {
+            clipboard.setText(AnnotatedString(copyablePath))
+            copiedPath = true
+        },
+    )
+}
+
+@Composable
+private fun MarkdownModeActionPill(
+    markdownRendered: Boolean,
+    onToggleMarkdownMode: () -> Unit,
+) {
+    PreviewHeaderActionPill(
+        icon = if (markdownRendered) Icons.Default.Code else Icons.Default.Visibility,
+        label = if (markdownRendered) "Source" else "Preview",
+        contentDescription = if (markdownRendered) "View source" else "View rendered Markdown",
+        tint = if (markdownRendered) {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        } else {
+            MaterialTheme.colorScheme.primary
+        },
+        onClick = onToggleMarkdownMode,
+    )
 }
 
 @Composable
@@ -248,6 +322,52 @@ private fun PreviewHeaderActionPill(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+private fun DiffNavStepperPill(
+    diffNav: DiffNavUi,
+    onNavigate: (String) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp),
+        ) {
+            IconButton(
+                onClick = { diffNav.prevPath?.let(onNavigate) },
+                enabled = diffNav.prevPath != null,
+                modifier = Modifier.size(24.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ChevronLeft,
+                    contentDescription = "Previous changed file",
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Text(
+                text = "${diffNav.index + 1}/${diffNav.total}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            IconButton(
+                onClick = { diffNav.nextPath?.let(onNavigate) },
+                enabled = diffNav.nextPath != null,
+                modifier = Modifier.size(24.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Next changed file",
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }

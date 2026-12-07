@@ -9,7 +9,7 @@
 606 android/app/src/main/java/cc/westness/redstart/SyntaxHighlighter.kt
 508 android/app/src/main/java/cc/westness/redstart/ToolMediaPreview.kt
 910 android/app/src/main/java/cc/westness/redstart/WorkspaceClient.kt
-1155 android/app/src/main/java/cc/westness/redstart/WorkspaceInspectorSheet.kt
+985 android/app/src/main/java/cc/westness/redstart/WorkspaceInspectorSheet.kt
 1211 crates/redstart-core/src/lib.rs
 1937 crates/redstart-protocol/src/lib.rs
 1058 crates/redstart-server/src/agent.rs

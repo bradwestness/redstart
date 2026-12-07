@@ -14,6 +14,8 @@
     "@rs/interactive_state": "./assets/ts/interactive_state.ts",
     "@rs/diff_parse": "./assets/ts/diff_parse.ts",
     "@rs/git_visuals": "./assets/ts/git_visuals.ts",
+    "@rs/changes_panel": "./assets/ts/changes_panel.ts",
+    "@rs/diff_review": "./assets/ts/diff_review.ts",
     "@rs/highlight_cache": "./assets/ts/highlight_cache.ts",
     "@rs/highlight": "./assets/ts/highlight.ts",
     "@rs/svg_export": "./assets/ts/svg_export.ts",

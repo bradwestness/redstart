@@ -4,13 +4,7 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **GitHub-Style Git & File Changes UX Overhaul (Phases 2–3)** — Continue upgrading file-change browsing, commit inspection, and diff review across the Rust host, Web UI, and Android using 100% remote-agnostic local `git` (building on Phase 1's enriched git payloads, leading-path truncation, and semantic file/folder icons):
-  - **Phase 2 — PR-style browsing & Android commit parity**:
-    - Add a **Tree / Flat view toggle** (reusing single-child folder compaction), filter input, and collapsible **Staged / Unstaged** grouping in the **Changes** tab.
-    - Add **Prev / Next file** cycling (`j`/`k` or `[`/`]` on Web, step controls on Android), one-click **Copy path**, per-file **Viewed** collapse toggle, and a **"View all changes"** stacked multi-file diff view with sticky file headers—supporting both working-tree changes and local **Branch Compare** (`git diff <base>...HEAD`) with zero forge dependency.
-    - Bring Android **Commit Detail** to full parity with Web UI: clickable file-jump pills, collapsible per-file diff cards, and dual `old | new` line-number gutters.
-  - **Phase 3 — Deep diff upgrades**:
-    - Host-computed **intraline (word/character-level) diff highlights** shared by Web UI and Android alongside semantic syntax highlighting, desktop Web **Unified / Split** diff toggle, and clickable **expandable hunk context** on `@@` separators.
+- **GitHub-Style Git & File Changes UX Overhaul (Phase 3 — Deep Diff Upgrades)** — Build on Phases 1–2's remote-agnostic git backend, Tree/Flat + Staged/Unstaged Changes panel, and stacked Working Tree / local Branch Compare review with host-computed **intraline (word/character-level) diff highlights** shared by Web UI and Android alongside semantic syntax highlighting, desktop Web **Unified / Split** diff toggle, and clickable **expandable hunk context** on `@@` separators.
 - **Tap-to-Comment Inline Diff Review & Changes Pill** — Build on the GitHub-style multi-file diff viewer and host-side semantic highlighting with a compact changes pill (`+N -M · K files`, switchable between current-turn edits and all uncommitted changes) above the composer across Web UI and Android. Let users tap any diff line or hunk to queue line-anchored review comments across multiple files and tap **Send review** to dispatch exact `file:line` snippets back to the agent as one structured follow-up prompt.
 - **First-Class Git Worktree Sessions** — Add one-tap `+ New Worktree` session creation across Web UI and Android that spins up an isolated `git worktree` on a fresh semantically named branch off `main` in its own directory, tags worktree sessions in the session drawer, and offers safe one-tap worktree cleanup after merge so parallel agents never collide on the same working tree.
 
