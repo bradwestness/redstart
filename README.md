@@ -35,7 +35,10 @@ Swipe up from the mic button for a zero-tap hands-free voice cockpit with acoust
 
 > **Join the Android Closed Beta (Google Play):**
 > 1. Join the open tester group: **[redstart-testers@googlegroups.com](https://groups.google.com/g/redstart-testers)**
-> 2. Opt in and install from Google Play: **[play.google.com/apps/testing/cc.westness.redstart](https://play.google.com/apps/testing/cc.westness.redstart)**
+> 2. Opt in on the web: **[play.google.com/apps/testing/cc.westness.redstart](https://play.google.com/apps/testing/cc.westness.redstart)**
+> 3. Install via the direct Play Store listing: **[play.google.com/store/apps/details?id=cc.westness.redstart](https://play.google.com/store/apps/details?id=cc.westness.redstart)** *(or grab the signed APK from **[GitHub Releases](https://github.com/bradwestness/redstart/releases/latest)**)*
+>
+> **Seeing a blank Play Store screen or "not found"?** Make sure the **Google Play Store app** is switched to the **same Google account** you used in your browser to join the group (check the profile avatar in the top-right of Play Store), then reopen the direct listing link above. Closed-testing apps do not appear in normal Play Store search.
 
 ## Why "Redstart"?
 
