@@ -13,8 +13,23 @@ import {
   parseDiffFileBoundary,
   parseDiffHunkCounts,
 } from '@rs/diff_parse';
+import {
+  type DiffExpandMeta,
+  type DiffLayoutMode,
+  getPreferredDiffLayout,
+  parseDiffTableModel,
+  renderCodeCellHtml,
+  renderDiffLayoutToggleHtml,
+  renderSplitDiffTableFromModel,
+  renderUnifiedDiffTableFromModel,
+} from '@rs/diff_split';
 import { renderSemanticLineHtml } from '@rs/highlight';
 import type { ParsedDiffFile, SemanticHighlight } from '@rs/types';
+
+export interface StructuredDiffTableOptions {
+  layout?: DiffLayoutMode;
+  expandMeta?: DiffExpandMeta | null;
+}
 
 export interface CommitFileStat {
   path: string;
@@ -178,14 +193,7 @@ export function renderDiffCellCode(
   origLineIdx: number | null | undefined,
   shiftUtf16 = 0,
 ): string {
-  const spans = highlight && Array.isArray(highlight.lines) && origLineIdx != null &&
-      origLineIdx >= 0
-    ? highlight.lines[origLineIdx]
-    : null;
-  if (spans) {
-    return renderSemanticLineHtml(text || ' ', spans, shiftUtf16);
-  }
-  return escapeHtml(text || ' ');
+  return renderCodeCellHtml(text, highlight, origLineIdx, shiftUtf16);
 }
 
 function renderPlainDiffLinesHtml(raw: string): string {
@@ -204,6 +212,7 @@ export function renderStructuredDiffTable(
   patchLines: readonly string[] | string | null | undefined,
   highlight: SemanticHighlight | null = null,
   lineIndices: readonly number[] | null = null,
+  options: StructuredDiffTableOptions | null = null,
 ): string {
   const lines = Array.isArray(patchLines) ? patchLines : String(patchLines || '').split('\n');
   const hasHunk = lines.some((l) => /^@{2,} /.test(l));
@@ -217,8 +226,11 @@ export function renderStructuredDiffTable(
           else if (line.startsWith('@@')) cls = 'hunk';
           const origIdx = lineIndices[idx];
           const spans = origIdx !== undefined ? highlight.lines[origIdx] : undefined;
+          const intra = origIdx !== undefined ? highlight.intraline?.[origIdx] : undefined;
           return `<span class="rs-diff-line ${cls}">${
-            spans ? renderSemanticLineHtml(line || ' ', spans, 0) : escapeHtml(line || ' ')
+            spans || (intra && intra.length)
+              ? renderSemanticLineHtml(line || ' ', spans, 0, intra)
+              : escapeHtml(line || ' ')
           }</span>`;
         })
         .join('');
@@ -231,66 +243,12 @@ export function renderStructuredDiffTable(
     }</pre>`;
   }
 
-  let oldLn = 0;
-  let newLn = 0;
-  const rows: string[] = [];
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx] ?? '';
-    const origIdx = Array.isArray(lineIndices) ? (lineIndices[idx] ?? null) : null;
-    if (isDiffHunkHeader(line)) {
-      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
-      if (m && m[1] !== undefined && m[2] !== undefined) {
-        oldLn = parseInt(m[1], 10);
-        newLn = parseInt(m[2], 10);
-        const ctx = (m[3] ?? '').trim();
-        const label = ctx ? `Lines ${oldLn} → ${newLn} · ${ctx}` : `Lines ${oldLn} → ${newLn}`;
-        rows.push(
-          `<tr class="rs-diff-tr hunk"><td class="rs-diff-ln">…</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${
-            escapeHtml(label)
-          }</td></tr>`,
-        );
-      } else {
-        rows.push(
-          `<tr class="rs-diff-tr hunk"><td class="rs-diff-ln">…</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${
-            escapeHtml(line)
-          }</td></tr>`,
-        );
-      }
-      continue;
-    }
-    if (line.startsWith('\\ No newline')) {
-      rows.push(
-        `<tr class="rs-diff-tr"><td class="rs-diff-ln"></td><td class="rs-diff-ln"></td><td class="rs-diff-sign"></td><td class="rs-diff-code rs-muted">${
-          escapeHtml(line)
-        }</td></tr>`,
-      );
-      continue;
-    }
-    if (line.startsWith('+')) {
-      rows.push(
-        `<tr class="rs-diff-tr add"><td class="rs-diff-ln"></td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign">+</td><td class="rs-diff-code">${
-          renderDiffCellCode(line.slice(1), highlight, origIdx, 1)
-        }</td></tr>`,
-      );
-    } else if (line.startsWith('-')) {
-      rows.push(
-        `<tr class="rs-diff-tr del"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">-</td><td class="rs-diff-code">${
-          renderDiffCellCode(line.slice(1), highlight, origIdx, 1)
-        }</td></tr>`,
-      );
-    } else {
-      const hasSp = line.startsWith(' ');
-      const content = hasSp ? line.slice(1) : line;
-      rows.push(
-        `<tr class="rs-diff-tr"><td class="rs-diff-ln">${oldLn++}</td><td class="rs-diff-ln">${newLn++}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${
-          renderDiffCellCode(content, highlight, origIdx, hasSp ? 1 : 0)
-        }</td></tr>`,
-      );
-    }
-  }
-  return `<div class="rs-diff-table-wrap"><table class="rs-diff-table"><tbody>${
-    rows.join('')
-  }</tbody></table></div>`;
+  const model = parseDiffTableModel(lines, highlight, lineIndices);
+  const layout = options?.layout ?? getPreferredDiffLayout();
+  const expandMeta = options?.expandMeta ?? null;
+  return layout === 'split'
+    ? renderSplitDiffTableFromModel(model, expandMeta)
+    : renderUnifiedDiffTableFromModel(model, expandMeta);
 }
 
 function renderRenameNoteHtml(oldPath: string, copied = false): string {
@@ -302,7 +260,9 @@ function renderRenameNoteHtml(oldPath: string, copied = false): string {
 export function renderCommitDetailHtml(
   data: GitCommitDetailResponse,
   fallbackHash: string,
+  layout?: DiffLayoutMode,
 ): string {
+  const activeLayout = layout ?? getPreferredDiffLayout();
   const shortHash = data.short_hash || (data.hash || fallbackHash).slice(0, 7);
   const when = data.timestamp ? new Date(data.timestamp * 1000).toLocaleString() : '';
   const statsList = Array.isArray(data.files) ? data.files : [];
@@ -375,6 +335,7 @@ export function renderCommitDetailHtml(
   } ${lucideSvg('copy', 12)}</button>
       ${parentsHtml}
       ${summaryStatsHtml}
+      ${renderDiffLayoutToggleHtml(activeLayout)}
       <span class="rs-muted rs-mono" id="rs-viewed-progress" style="margin-left:auto;font-size:0.74rem;"></span>
     </div>
     ${filesSummaryHtml}
@@ -408,6 +369,16 @@ export function renderCommitDetailHtml(
         const ePath = escapeHtml(f.path);
         const viewedKey = escapeHtml(`${commitScope}:${f.path}`);
         const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
+        const commitRef = data.hash || fallbackHash;
+        const isDeleted = statusCode === 'D' || badge === 'deleted';
+        const expandMeta: DiffExpandMeta = {
+          path: f.path,
+          gitRef: commitRef,
+          repoRelative: true,
+          side: 'new',
+          disabled: badge === 'binary' || statusCode === 'A' || badge === 'added' || isDeleted,
+          disableBottomExpand: Boolean(data.truncated) && idx === parsedFiles.length - 1,
+        };
         return `<details open class="rs-diff-file" id="rs-diff-file-${idx}">
           <summary class="rs-diff-file-hdr">
             <span class="rs-diff-file-hdr-left" title="${escapeHtml(tip)}">${
@@ -420,7 +391,12 @@ export function renderCommitDetailHtml(
               <label class="rs-viewed-toggle" title="Mark file as viewed"><input type="checkbox" class="rs-viewed-cb" data-viewed-key="${viewedKey}"><span>Viewed</span></label>
             </span>
           </summary>
-          ${renderStructuredDiffTable(f.lines, data.highlight ?? null, f.lineIndices)}
+          ${
+          renderStructuredDiffTable(f.lines, data.highlight ?? null, f.lineIndices, {
+            layout: activeLayout,
+            expandMeta,
+          })
+        }
         </details>`;
       })
       .join('')
@@ -436,11 +412,14 @@ export function renderWorkingTreeDiffHtml(
   rawDiff: string | null | undefined,
   highlight: SemanticHighlight | null = null,
   truncated = false,
+  layout?: DiffLayoutMode,
+  fallbackPath?: string | null,
 ): string {
+  const activeLayout = layout ?? getPreferredDiffLayout();
   const parsedFiles = parseUnifiedDiffFiles(rawDiff || '');
   const diffHtml = parsedFiles.length
     ? parsedFiles
-      .map((f) => {
+      .map((f, idx) => {
         const statusCode = f.badge === 'added'
           ? 'A'
           : f.badge === 'deleted'
@@ -453,7 +432,20 @@ export function renderWorkingTreeDiffHtml(
         const oldPath = f.oldPath && f.oldPath !== f.path ? f.oldPath : null;
         const oldNote = oldPath ? renderRenameNoteHtml(oldPath, f.badge === 'copied') : '';
         const countsHtml = renderDiffCountsHtml(f.added, f.removed, f.badge === 'binary');
-        const tableHtml = renderStructuredDiffTable(f.lines, highlight, f.lineIndices);
+        const isDeleted = statusCode === 'D';
+        const targetPath = (fallbackPath && fallbackPath.trim()) || f.path;
+        const expandMeta: DiffExpandMeta = {
+          path: targetPath,
+          gitRef: null,
+          side: 'new',
+          disabled: f.badge === 'binary' || statusCode === 'A' || isDeleted ||
+            targetPath === 'diff',
+          disableBottomExpand: Boolean(truncated) && idx === parsedFiles.length - 1,
+        };
+        const tableHtml = renderStructuredDiffTable(f.lines, highlight, f.lineIndices, {
+          layout: activeLayout,
+          expandMeta,
+        });
         const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
         return `<div class="rs-diff-file"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left" title="${
           escapeHtml(tip)

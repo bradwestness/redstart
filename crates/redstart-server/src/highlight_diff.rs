@@ -5,6 +5,7 @@ use crate::highlight::{
     tokenize_line_with_state, whole_line_span,
 };
 use crate::highlight_dialects::{DialectEnrichment, resolve_syntax};
+use crate::highlight_intraline::compute_unified_diff_intraline;
 
 /// Highlights a unified diff (single- or multi-file), preserving diff prefixes (`+`, `-`, `@@`)
 /// while lexing added/removed/context code lines in each file's own grammar.
@@ -67,9 +68,11 @@ pub fn highlight_unified_diff(path_hint: Option<&str>, diff_text: &str) -> Seman
         ));
     }
 
+    let intraline = compute_unified_diff_intraline(&raw_lines);
     SemanticHighlight {
         language: seen_file_lang.unwrap_or("Diff").to_owned(),
         lines,
+        intraline,
     }
 }
 
@@ -143,7 +146,7 @@ pub(crate) fn looks_like_unified_diff(
     has_minus && has_plus
 }
 
-fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
+pub(crate) fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
     let rest = line.strip_prefix("@@ -")?;
     let (old_spec, after_old) = rest.split_once(" +")?;
     let new_spec = after_old.split_whitespace().next()?;
@@ -160,7 +163,7 @@ fn parse_hunk_spec(spec: &str) -> Option<usize> {
     }
 }
 
-fn is_diff_file_boundary(line: &str) -> bool {
+pub(crate) fn is_diff_file_boundary(line: &str) -> bool {
     line.starts_with("diff --git ")
         || line.starts_with("diff --cc ")
         || line.starts_with("diff --combined ")
@@ -171,12 +174,12 @@ fn is_hunk_header_with_space(line: &str) -> bool {
     ats >= 2 && line.as_bytes().get(ats) == Some(&b' ')
 }
 
-fn is_hunk_header(line: &str) -> bool {
+pub(crate) fn is_hunk_header(line: &str) -> bool {
     let ats = line.bytes().take_while(|&b| b == b'@').count();
     ats >= 2 && line.as_bytes().get(ats).is_none_or(|&b| b == b' ')
 }
 
-fn is_file_header_transition(lines: &[&str], idx: usize) -> bool {
+pub(crate) fn is_file_header_transition(lines: &[&str], idx: usize) -> bool {
     lines.get(idx).is_some_and(|l| l.starts_with("--- "))
         && lines.get(idx + 1).is_some_and(|l| l.starts_with("+++ "))
         && lines

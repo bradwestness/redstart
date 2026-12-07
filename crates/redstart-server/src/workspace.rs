@@ -187,7 +187,8 @@ pub async fn git_file_diff(cwd: &Path, rel_path: &str) -> Result<GitDiffResponse
         let mut cmd = Command::new("git");
         cmd.arg("-C")
             .arg(cwd)
-            .args(["-c", "core.quotePath=false", "--literal-pathspecs", "diff"])
+            .args(["-c", "core.quotePath=false", "-c", "diff.relative=true"])
+            .args(["--literal-pathspecs", "diff"])
             .args(GIT_PATCH_DIFF_FLAGS)
             .args(extra);
         if let Ok((bytes, truncated)) = run_git_stdout_bounded(cmd, MAX_FILE_BYTES).await {

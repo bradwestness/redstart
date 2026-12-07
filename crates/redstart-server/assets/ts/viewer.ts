@@ -9,9 +9,16 @@ import {
   renderSingleDiffNavHtml,
   resolveDiffNavContext,
   wireCopyPathButton,
+  wireDiffLayoutToggle,
   wireSingleDiffNavButtons,
   wireStackedDiffInteractions,
 } from '@rs/diff_review';
+import { wireDiffExpandControls } from '@rs/diff_expand';
+import {
+  type DiffLayoutMode,
+  getPreferredDiffLayout,
+  renderDiffLayoutToggleHtml,
+} from '@rs/diff_split';
 import {
   type CommitFileStat,
   type GitCommitDetailResponse,
@@ -192,28 +199,34 @@ export async function previewCommit(hash: string): Promise<void> {
 
   const shortHash = data.short_hash || (data.hash || hash).slice(0, 7);
   const fullHash = data.hash || hash;
-  const body = openViewerDialog({
-    title: data.subject || `Commit ${shortHash}`,
-    subtitle: `${shortHash}${reqHistoryPath ? ` · filtered to ${reqHistoryPath}` : ''}`,
-    bodyHtml: renderCommitDetailHtml(data, hash),
-  });
-  if (!body) return;
+  const renderCommitView = (layout?: DiffLayoutMode): void => {
+    if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
+    const body = openViewerDialog({
+      title: data.subject || `Commit ${shortHash}`,
+      subtitle: `${shortHash}${reqHistoryPath ? ` · filtered to ${reqHistoryPath}` : ''}`,
+      bodyHtml: renderCommitDetailHtml(data, hash, layout),
+    });
+    if (!body) return;
 
-  const copyBtn = body.querySelector<HTMLButtonElement>('#rs-copy-commit-hash');
-  if (copyBtn) {
-    copyBtn.onclick = () => {
-      globalThis.navigator?.clipboard?.writeText(fullHash).catch(() => {});
-      const orig = copyBtn.innerHTML;
-      copyBtn.innerHTML = `${escapeHtml(shortHash)} ${lucideSvg('check', 12)}`;
-      setTimeout(() => (copyBtn.innerHTML = orig), 1200);
-    };
-  }
-  body.querySelectorAll<HTMLButtonElement>('.rs-parent-commit').forEach((btn) => {
-    btn.onclick = () => {
-      if (btn.dataset.hash) void previewCommit(btn.dataset.hash);
-    };
-  });
-  wireStackedDiffInteractions(body, openFileHistoryFromViewer);
+    const copyBtn = body.querySelector<HTMLButtonElement>('#rs-copy-commit-hash');
+    if (copyBtn) {
+      copyBtn.onclick = () => {
+        globalThis.navigator?.clipboard?.writeText(fullHash).catch(() => {});
+        const orig = copyBtn.innerHTML;
+        copyBtn.innerHTML = `${escapeHtml(shortHash)} ${lucideSvg('check', 12)}`;
+        setTimeout(() => (copyBtn.innerHTML = orig), 1200);
+      };
+    }
+    body.querySelectorAll<HTMLButtonElement>('.rs-parent-commit').forEach((btn) => {
+      btn.onclick = () => {
+        if (btn.dataset.hash) void previewCommit(btn.dataset.hash);
+      };
+    });
+    wireStackedDiffInteractions(body, openFileHistoryFromViewer);
+    wireDiffExpandControls(body, reqCwd);
+    wireDiffLayoutToggle(body, (nextLayout) => renderCommitView(nextLayout));
+  };
+  renderCommitView();
 }
 
 export async function previewDiff(path: string): Promise<void> {
@@ -247,36 +260,55 @@ export async function previewDiff(path: string): Promise<void> {
   ) ?? [];
   const isDeleted = matchingEntries.length > 0 &&
     matchingEntries.every((f) => classifyGitStatus(f.status) === 'del');
-  const actions: string[] = [];
-  if (navCtx) actions.push(renderSingleDiffNavHtml(navCtx));
-  actions.push(viewerIconBtn('rs-viewer-copy-path', 'copy', 'Copy path'));
-  if (!isDeleted) actions.push(viewerIconBtn('rs-viewer-open-file', 'fileCode', 'View full file'));
-  actions.push(
-    viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history'),
-    viewerIconBtn(
-      'rs-viewer-ask-btn',
-      'messageSquarePlus',
-      'Ask agent about this file',
-      'rs-icon-btn-accent',
-    ),
-  );
-  openViewerDialog({
-    title: path,
-    subtitle: 'Working tree diff',
-    actionsHtml: actions.join(''),
-    bodyHtml: renderWorkingTreeDiffHtml(data.diff, data.highlight ?? null, Boolean(data.truncated)),
-  });
-  registerSingleDiffNav(reqCwd, path, orderedPaths, (nextPath) => {
-    void previewDiff(nextPath);
-  });
-  wireSingleDiffNavButtons(navCtx, (nextPath) => void previewDiff(nextPath));
-  wireCopyPathButton($<HTMLButtonElement>('rs-viewer-copy-path'), path);
-  const openBtn = $('rs-viewer-open-file');
-  if (openBtn) openBtn.onclick = () => void previewWorkspaceFile(path);
-  const histBtn = $('rs-viewer-hist-btn');
-  if (histBtn) histBtn.onclick = () => openFileHistoryFromViewer(path);
-  const askBtn = $('rs-viewer-ask-btn');
-  if (askBtn) askBtn.onclick = () => attachWorkspaceFileToPrompt(path);
+  const renderSingleDiffView = (layout?: DiffLayoutMode): void => {
+    if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
+    const activeLayout = layout ?? getPreferredDiffLayout();
+    const actions: string[] = [];
+    if (navCtx) actions.push(renderSingleDiffNavHtml(navCtx));
+    actions.push(renderDiffLayoutToggleHtml(activeLayout));
+    actions.push(viewerIconBtn('rs-viewer-copy-path', 'copy', 'Copy path'));
+    if (!isDeleted) {
+      actions.push(viewerIconBtn('rs-viewer-open-file', 'fileCode', 'View full file'));
+    }
+    actions.push(
+      viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history'),
+      viewerIconBtn(
+        'rs-viewer-ask-btn',
+        'messageSquarePlus',
+        'Ask agent about this file',
+        'rs-icon-btn-accent',
+      ),
+    );
+    const body = openViewerDialog({
+      title: path,
+      subtitle: 'Working tree diff',
+      actionsHtml: actions.join(''),
+      bodyHtml: renderWorkingTreeDiffHtml(
+        data.diff,
+        data.highlight ?? null,
+        Boolean(data.truncated),
+        activeLayout,
+        path,
+      ),
+    });
+    registerSingleDiffNav(reqCwd, path, orderedPaths, (nextPath) => {
+      void previewDiff(nextPath);
+    });
+    wireSingleDiffNavButtons(navCtx, (nextPath) => void previewDiff(nextPath));
+    const actionsEl = $('rs-viewer-extra-actions');
+    if (actionsEl) {
+      wireDiffLayoutToggle(actionsEl, (nextLayout) => renderSingleDiffView(nextLayout));
+    }
+    if (body) wireDiffExpandControls(body, reqCwd);
+    wireCopyPathButton($<HTMLButtonElement>('rs-viewer-copy-path'), path);
+    const openBtn = $('rs-viewer-open-file');
+    if (openBtn) openBtn.onclick = () => void previewWorkspaceFile(path);
+    const histBtn = $('rs-viewer-hist-btn');
+    if (histBtn) histBtn.onclick = () => openFileHistoryFromViewer(path);
+    const askBtn = $('rs-viewer-ask-btn');
+    if (askBtn) askBtn.onclick = () => attachWorkspaceFileToPrompt(path);
+  };
+  renderSingleDiffView();
 }
 
 export function attachWorkspaceFileToPrompt(path: string): void {

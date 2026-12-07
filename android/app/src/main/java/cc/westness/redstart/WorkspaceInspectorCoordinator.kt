@@ -14,17 +14,6 @@ import uniffi.redstart_core.PromptResourceAttachment
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
-internal data class SaveScheduleRequest(
-    val id: String?,
-    val name: String,
-    val prompt: String,
-    val cronExpr: String,
-    val agentId: String?,
-    val cwd: String,
-    val reuseSession: Boolean,
-    val enabled: Boolean,
-)
-
 /**
  * Coordinates workspace/git inspector queries, file/diff previews, and server schedule CRUD
  * on behalf of [RedstartViewModel], owning background jobs and guarding every async callback
@@ -347,6 +336,24 @@ internal class WorkspaceInspectorCoordinator(
         loadPreview(label, "diff") { s ->
             GitReviewClient.fetchAllChangesDiff(s.url, s.token, s.cwd, mode)
         }
+    }
+
+    suspend fun loadDiffContext(
+        path: String,
+        gitRef: String?,
+        startLine: Int,
+        endLine: Int,
+        repoRelative: Boolean = false,
+    ): DiffContextSliceUi? {
+        val s = state.value
+        val expectedEpoch = currentEpoch()
+        val expectedHost = s.activeHostId
+        val expectedCwd = s.cwd
+        val res = withContext(Dispatchers.IO) {
+            GitReviewClient.fetchDiffContext(s.url, s.token, expectedCwd, path, gitRef, startLine, endLine, repoRelative)
+        }
+        val cur = state.value
+        return if (currentEpoch() == expectedEpoch && cur.activeHostId == expectedHost && cur.cwd == expectedCwd) res else null
     }
 
     fun openGitDiff(path: String) = loadPreview(path, "diff") { s ->

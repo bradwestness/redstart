@@ -30,119 +30,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-internal object SemanticTokenKind {
-    const val PLAIN = 0
-    const val KEYWORD = 1
-    const val TYPE = 2
-    const val STRING = 3
-    const val COMMENT = 4
-    const val NUMBER = 5
-    const val ANNOTATION = 6
-    const val PROPERTY = 7
-    const val FUNCTION = 8
-    const val OPERATOR = 9
-    const val DIFF_ADD = 10
-    const val DIFF_DEL = 11
-    const val DIFF_HUNK = 12
-    const val DIFF_META = 13
-}
-
-data class SemanticSpan(
-    val start: Int,
-    val length: Int,
-    val kind: Int,
-)
-
-data class SemanticHighlightUi(
-    val language: String,
-    val lines: List<List<SemanticSpan>>,
-)
-
-internal data class SyntaxPalette(
-    val defaultText: Color,
-    val keyword: Color,
-    val typeName: Color,
-    val string: Color,
-    val comment: Color,
-    val number: Color,
-    val annotation: Color,
-    val property: Color,
-    val function: Color,
-    val operator: Color,
-    val diffAdd: Color,
-    val diffDel: Color,
-    val diffHunk: Color,
-    val diffMeta: Color,
-) {
-    companion object {
-        val Dark = SyntaxPalette(
-            defaultText = Color(0xFFE2E8F0),
-            keyword = Color(0xFFFF7B72),
-            typeName = Color(0xFFFFA657),
-            string = Color(0xFFA5D6FF),
-            comment = Color(0xFF7D8590),
-            number = Color(0xFF79C0FF),
-            annotation = Color(0xFFD2A8FF),
-            property = Color(0xFF7EE787),
-            function = Color(0xFFD2A8FF),
-            operator = Color(0xFFFF7B72),
-            diffAdd = Color(0xFF86EFAC),
-            diffDel = Color(0xFFFCA5A5),
-            diffHunk = Color(0xFF93C5FD),
-            diffMeta = Color(0xFF94A3B8),
-        )
-
-        val Light = SyntaxPalette(
-            defaultText = Color(0xFF24292F),
-            keyword = Color(0xFFCF222E),
-            typeName = Color(0xFF953800),
-            string = Color(0xFF0A3069),
-            comment = Color(0xFF6E7781),
-            number = Color(0xFF0550AE),
-            annotation = Color(0xFF8250DF),
-            property = Color(0xFF116329),
-            function = Color(0xFF8250DF),
-            operator = Color(0xFFCF222E),
-            diffAdd = Color(0xFF1A7F37),
-            diffDel = Color(0xFFCF222E),
-            diffHunk = Color(0xFF0969DA),
-            diffMeta = Color(0xFF57606A),
-        )
-
-        fun forTheme(isDark: Boolean): SyntaxPalette = if (isDark) Dark else Light
-    }
-}
-
-private const val MAX_PARSED_LINES = 6_000
-private const val MAX_PARSED_SPANS_PER_LINE = 256
-
-internal fun parseSemanticHighlightJson(obj: JSONObject?): SemanticHighlightUi? {
-    val linesArr = obj?.optJSONArray("lines") ?: return null
-    val lineCount = linesArr.length().coerceAtMost(MAX_PARSED_LINES)
-    val lines = List(lineCount) { idx -> parseSemanticSpanRow(linesArr.optJSONArray(idx)) }
-    return SemanticHighlightUi(
-        language = obj.optString("language", ""),
-        lines = lines,
-    )
-}
-
-private fun parseSemanticSpanRow(rowArr: org.json.JSONArray?): List<SemanticSpan> {
-    if (rowArr == null || rowArr.length() == 0) return emptyList()
-    val spanCount = rowArr.length().coerceAtMost(MAX_PARSED_SPANS_PER_LINE)
-    val spans = ArrayList<SemanticSpan>(spanCount)
-    for (j in 0 until spanCount) {
-        val tuple = rowArr.optJSONArray(j) ?: continue
-        if (tuple.length() < 3) continue
-        val start = tuple.optInt(0, -1)
-        val len = tuple.optInt(1, 0)
-        val kind = tuple.optInt(2, SemanticTokenKind.PLAIN)
-        if (start >= 0 && len > 0 && kind != SemanticTokenKind.PLAIN) {
-            spans.add(SemanticSpan(start, len, kind))
-        }
-    }
-    return spans
-}
-
 internal fun spanStyleForSemanticToken(kind: Int, palette: SyntaxPalette): SpanStyle? = when (kind) {
     SemanticTokenKind.KEYWORD -> SpanStyle(color = palette.keyword, fontWeight = FontWeight.Medium)
     SemanticTokenKind.TYPE -> SpanStyle(color = palette.typeName)
@@ -160,23 +47,40 @@ internal fun spanStyleForSemanticToken(kind: Int, palette: SyntaxPalette): SpanS
     else -> null
 }
 
+private fun AnnotatedString.Builder.applyIntralineOverlay(
+    textLen: Int,
+    shiftUtf16: Int,
+    intraline: List<IntralineRange>?,
+    intralineBg: Color?,
+) {
+    if (intraline.isNullOrEmpty() || intralineBg == null) return
+    val bgStyle = SpanStyle(background = intralineBg)
+    for (range in intraline) {
+        val s = (range.start - shiftUtf16).coerceIn(0, textLen)
+        val e = (range.start - shiftUtf16 + range.length).coerceIn(s, textLen)
+        if (e > s) addStyle(bgStyle, s, e)
+    }
+}
+
 internal fun applySemanticHighlightLine(
     line: String,
     spans: List<SemanticSpan>?,
     isDark: Boolean,
     defaultColor: Color? = null,
     shiftUtf16: Int = 0,
+    intraline: List<IntralineRange>? = null,
+    intralineBg: Color? = null,
 ): AnnotatedString {
     val palette = SyntaxPalette.forTheme(isDark)
     val baseColor = defaultColor ?: palette.defaultText
     val baseStyle = SpanStyle(color = baseColor)
-    if (line.isEmpty() || spans.isNullOrEmpty()) {
+    if (line.isEmpty() || (spans.isNullOrEmpty() && intraline.isNullOrEmpty())) {
         return buildAnnotatedString { withStyle(baseStyle) { append(line) } }
     }
     val n = line.length
     return buildAnnotatedString {
         var cursor = 0
-        for (sp in spans) {
+        for (sp in spans.orEmpty()) {
             val adjStart = sp.start - shiftUtf16
             val adjEnd = adjStart + sp.length
             if (adjEnd <= 0 || adjStart >= n) continue
@@ -193,6 +97,7 @@ internal fun applySemanticHighlightLine(
         if (cursor < n) {
             withStyle(baseStyle) { append(line.substring(cursor)) }
         }
+        applyIntralineOverlay(n, shiftUtf16, intraline, intralineBg)
     }
 }
 
@@ -207,13 +112,21 @@ internal fun applySemanticHighlightBlock(
     if (highlight == null || highlight.lines.isEmpty()) {
         return buildAnnotatedString { withStyle(baseStyle) { append(code) } }
     }
+    val addIntraBg = if (isDark) Color(0x6B2EA043) else Color(0x613FB950)
+    val delIntraBg = if (isDark) Color(0x6BF85149) else Color(0x66FF8182)
     val rawLines = code.split('\n')
     return buildAnnotatedString {
         rawLines.forEachIndexed { idx, rawLine ->
             if (idx > 0) append('\n')
             val clean = rawLine.removeSuffix("\r")
             val spans = highlight.lines.getOrNull(idx)
-            append(applySemanticHighlightLine(clean, spans, isDark, defaultColor))
+            val intra = highlight.intraline.getOrNull(idx)
+            val intraBg = when {
+                clean.startsWith('+') -> addIntraBg
+                clean.startsWith('-') -> delIntraBg
+                else -> null
+            }
+            append(applySemanticHighlightLine(clean, spans, isDark, defaultColor, 0, intra, intraBg))
         }
     }
 }

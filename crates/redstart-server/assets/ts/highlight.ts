@@ -83,40 +83,115 @@ function isCodeCardElement(node: unknown): node is HighlightableCodeCardElement 
     Boolean(node.classList.contains('rs-code-card'));
 }
 
+function normalizeIntralineRanges(
+  ranges: readonly (readonly number[])[] | null | undefined,
+  shiftUtf16: number,
+  textLen: number,
+): Array<[number, number]> {
+  if (!Array.isArray(ranges) || !ranges.length || textLen <= 0) return [];
+  const norm: Array<[number, number]> = [];
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i];
+    if (!Array.isArray(r) || r.length < 2) continue;
+    const rawStart = Number(r[0]);
+    const rawLen = Number(r[1]);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawLen) || rawLen <= 0) continue;
+    const s = Math.max(0, Math.floor(rawStart - shiftUtf16));
+    const e = Math.min(textLen, Math.floor(rawStart - shiftUtf16 + rawLen));
+    if (e > s) norm.push([s, e]);
+  }
+  if (norm.length <= 1) return norm;
+  norm.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [norm[0]!];
+  for (let i = 1; i < norm.length; i++) {
+    const cur = norm[i]!;
+    const prev = merged[merged.length - 1]!;
+    if (cur[0] <= prev[1]) {
+      prev[1] = Math.max(prev[1], cur[1]);
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
 export function renderSemanticLineHtml(
   line: string,
   spans: readonly (readonly number[])[] | null | undefined,
   shiftUtf16 = 0,
+  intralineRanges: readonly (readonly number[])[] | null | undefined = null,
 ): string {
   const text = String(line || '');
-  if (!Array.isArray(spans) || !spans.length || !text.length) {
+  const n = text.length;
+  if (!n) return escapeHtml(text);
+  const intra = normalizeIntralineRanges(intralineRanges, shiftUtf16, n);
+  const hasSpans = Array.isArray(spans) && spans.length > 0;
+  if (!hasSpans && !intra.length) {
     return escapeHtml(text);
   }
-  const n = text.length;
-  let out = '';
-  let cursor = 0;
-  for (let i = 0; i < spans.length; i++) {
-    const sp = spans[i];
-    if (!Array.isArray(sp) || sp.length < 3) continue;
-    const rawStart = Number(sp[0]);
-    const rawLen = Number(sp[1]);
-    const kind = Number(sp[2]);
-    if (!Number.isFinite(rawStart) || !Number.isFinite(rawLen) || rawLen <= 0) continue;
-    const adjStart = rawStart - shiftUtf16;
-    const adjEnd = adjStart + rawLen;
-    if (adjEnd <= 0 || adjStart >= n) continue;
-    const s = Math.max(cursor, Math.max(0, Math.floor(adjStart)));
-    const e = Math.min(n, Math.floor(adjEnd));
-    if (e <= s) continue;
-    if (s > cursor) out += escapeHtml(text.slice(cursor, s));
-    const cls = Object.prototype.hasOwnProperty.call(SEMANTIC_TOKEN_CLASSES, kind)
-      ? (SEMANTIC_TOKEN_CLASSES[kind] ?? '')
-      : '';
-    const seg = escapeHtml(text.slice(s, e));
-    out += cls ? `<span class="${cls}">${seg}</span>` : seg;
-    cursor = e;
+
+  // Normalize syntax spans into non-overlapping sorted [start, end, cls] tuples.
+  const normSpans: Array<[number, number, string]> = [];
+  if (hasSpans && spans) {
+    let cursor = 0;
+    for (let i = 0; i < spans.length; i++) {
+      const sp = spans[i];
+      if (!Array.isArray(sp) || sp.length < 3) continue;
+      const rawStart = Number(sp[0]);
+      const rawLen = Number(sp[1]);
+      const kind = Number(sp[2]);
+      if (!Number.isFinite(rawStart) || !Number.isFinite(rawLen) || rawLen <= 0) continue;
+      const s = Math.max(cursor, Math.max(0, Math.floor(rawStart - shiftUtf16)));
+      const e = Math.min(n, Math.floor(rawStart - shiftUtf16 + rawLen));
+      if (e <= s) continue;
+      const cls = Object.prototype.hasOwnProperty.call(SEMANTIC_TOKEN_CLASSES, kind)
+        ? (SEMANTIC_TOKEN_CLASSES[kind] ?? '')
+        : '';
+      if (cls) normSpans.push([s, e, cls]);
+      cursor = e;
+    }
   }
-  if (cursor < n) out += escapeHtml(text.slice(cursor));
+
+  if (!intra.length) {
+    let out = '';
+    let pos = 0;
+    for (const [s, e, cls] of normSpans) {
+      if (s > pos) out += escapeHtml(text.slice(pos, s));
+      out += `<span class="${cls}">${escapeHtml(text.slice(s, e))}</span>`;
+      pos = e;
+    }
+    if (pos < n) out += escapeHtml(text.slice(pos));
+    return out;
+  }
+
+  // Sweep-line merging syntax spans and intraline ranges in O(S + I).
+  let out = '';
+  let pos = 0;
+  let si = 0;
+  let ii = 0;
+  while (pos < n) {
+    while (si < normSpans.length && normSpans[si]![1] <= pos) si++;
+    while (ii < intra.length && intra[ii]![1] <= pos) ii++;
+    const sp = si < normSpans.length ? normSpans[si]! : null;
+    const ir = ii < intra.length ? intra[ii]! : null;
+    const inSpan = sp !== null && sp[0] <= pos;
+    const inIntra = ir !== null && ir[0] <= pos;
+    let next = n;
+    if (sp) next = Math.min(next, inSpan ? sp[1] : sp[0]);
+    if (ir) next = Math.min(next, inIntra ? ir[1] : ir[0]);
+    if (next <= pos) next = pos + 1;
+    const seg = escapeHtml(text.slice(pos, next));
+    if (inSpan && inIntra) {
+      out += `<mark class="rs-diff-intra"><span class="${sp[2]}">${seg}</span></mark>`;
+    } else if (inIntra) {
+      out += `<mark class="rs-diff-intra">${seg}</mark>`;
+    } else if (inSpan) {
+      out += `<span class="${sp[2]}">${seg}</span>`;
+    } else {
+      out += seg;
+    }
+    pos = next;
+  }
   return out;
 }
 
@@ -129,14 +204,16 @@ export function renderSemanticBlockHtml(
     l,
   ) => (l.endsWith('\r') ? l.slice(0, -1) : l));
   const hlLines = highlight && Array.isArray(highlight.lines) ? highlight.lines : null;
+  const intraLines = highlight && Array.isArray(highlight.intraline) ? highlight.intraline : null;
   if (isDiff) {
     const roles = classifyDiffLineRoles(rawLines);
     return rawLines.map((line, idx) => {
       const role = roles[idx];
       const cls = role === 'add' || role === 'del' || role === 'hunk' ? role : '';
       const spans = hlLines && idx < hlLines.length ? (hlLines[idx] ?? null) : null;
-      const rendered = spans
-        ? renderSemanticLineHtml(line || ' ', spans, 0)
+      const intra = intraLines && idx < intraLines.length ? (intraLines[idx] ?? null) : null;
+      const rendered = spans || (intra && intra.length)
+        ? renderSemanticLineHtml(line || ' ', spans, 0, intra)
         : escapeHtml(line || ' ');
       return `<span class="rs-diff-line ${cls}">${rendered}</span>`;
     }).join('');

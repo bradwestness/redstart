@@ -517,7 +517,7 @@ internal fun summarizeDiff(code: String): DiffSummary {
     return DiffSummary(added = added, removed = removed)
 }
 
-private data class CodeCardColors(
+internal data class CodeCardColors(
     val cardBg: Color,
     val headerBg: Color,
     val borderColor: Color,
@@ -528,12 +528,14 @@ private data class CodeCardColors(
     val hunkFg: Color,
     val addedBg: Color,
     val removedBg: Color,
+    val addedIntraBg: Color,
+    val removedIntraBg: Color,
     val hunkBg: Color,
     val addedCodeDefault: Color,
     val removedCodeDefault: Color,
 )
 
-private fun codeCardColorsFor(isDark: Boolean): CodeCardColors = if (isDark) {
+internal fun codeCardColorsFor(isDark: Boolean): CodeCardColors = if (isDark) {
     CodeCardColors(
         cardBg = Color(0xFF0B1220),
         headerBg = Color(0xFF111B2E),
@@ -545,6 +547,8 @@ private fun codeCardColorsFor(isDark: Boolean): CodeCardColors = if (isDark) {
         hunkFg = Color(0xFF60A5FA),
         addedBg = Color(0x2622C55E),
         removedBg = Color(0x26EF4444),
+        addedIntraBg = Color(0x6B2EA043),
+        removedIntraBg = Color(0x6BF85149),
         hunkBg = Color(0x243B82F6),
         addedCodeDefault = Color(0xFFD1FAE5),
         removedCodeDefault = Color(0xFFFEE2E2),
@@ -561,6 +565,8 @@ private fun codeCardColorsFor(isDark: Boolean): CodeCardColors = if (isDark) {
         hunkFg = Color(0xFF0969DA),
         addedBg = Color(0xFFE6FFEC),
         removedBg = Color(0xFFFFEBE9),
+        addedIntraBg = Color(0x613FB950),
+        removedIntraBg = Color(0x66FF8182),
         hunkBg = Color(0xFFDDF4FF),
         addedCodeDefault = Color(0xFF24292F),
         removedCodeDefault = Color(0xFF24292F),
@@ -752,12 +758,13 @@ private fun CodeBlockHeaderRow(
     }
 }
 
-private fun buildHighlightedDiffLine(
+internal fun buildHighlightedDiffLine(
     line: String,
     role: DiffLineRole,
     spans: List<SemanticSpan>?,
     isDark: Boolean,
     colors: CodeCardColors,
+    intraline: List<IntralineRange>? = null,
 ): Pair<Color, AnnotatedString> {
     val bg = when (role) {
         DiffLineRole.ADD -> colors.addedBg
@@ -773,11 +780,19 @@ private fun buildHighlightedDiffLine(
             }
             DiffLineRole.ADD -> {
                 withStyle(SpanStyle(color = colors.addedFg, fontWeight = FontWeight.Bold)) { append("+") }
-                append(applySemanticHighlightLine(line.drop(1), spans, isDark, colors.addedCodeDefault, 1))
+                append(
+                    applySemanticHighlightLine(
+                        line.drop(1), spans, isDark, colors.addedCodeDefault, 1, intraline, colors.addedIntraBg,
+                    ),
+                )
             }
             DiffLineRole.DEL -> {
                 withStyle(SpanStyle(color = colors.removedFg, fontWeight = FontWeight.Bold)) { append("-") }
-                append(applySemanticHighlightLine(line.drop(1), spans, isDark, colors.removedCodeDefault, 1))
+                append(
+                    applySemanticHighlightLine(
+                        line.drop(1), spans, isDark, colors.removedCodeDefault, 1, intraline, colors.removedIntraBg,
+                    ),
+                )
             }
             DiffLineRole.CONTEXT -> append(applySemanticHighlightLine(line.ifEmpty { " " }, spans, isDark))
         }
@@ -803,9 +818,10 @@ private fun CodeBlockDiffBody(
     ) {
         visibleLines.forEachIndexed { lineIdx, line ->
             val lineSpans = highlight?.lines?.getOrNull(lineIdx)
+            val lineIntraline = highlight?.intraline?.getOrNull(lineIdx)
             val role = roles.getOrElse(lineIdx) { DiffLineRole.CONTEXT }
-            val (bg, annotatedLine) = remember(line, role, lineSpans, isDark) {
-                buildHighlightedDiffLine(line, role, lineSpans, isDark, colors)
+            val (bg, annotatedLine) = remember(line, role, lineSpans, lineIntraline, isDark) {
+                buildHighlightedDiffLine(line, role, lineSpans, isDark, colors, lineIntraline)
             }
             Text(
                 text = annotatedLine,

@@ -33,7 +33,6 @@ use crate::agent_prompt_retry::{
 };
 use crate::db::{ServerDb, UpsertScheduledTask};
 use crate::git_graph::{git_commit_diff, git_history_graph};
-use crate::git_review::git_all_changes_diff;
 use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, handle_mcp_request};
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::prompt_queue::{self, PromptQueueHandle};
@@ -175,6 +174,46 @@ pub fn build_router_with_db(state: AppState, db: ServerDb) -> Router {
     build_router_inner(init_router_state(state, Some(db), None))
 }
 
+fn workspace_routes(prefix: &str) -> Router<RouterState> {
+    Router::new()
+        .route(
+            &format!("{prefix}/workspace/git"),
+            get(workspace_git_handler),
+        )
+        .route(
+            &format!("{prefix}/workspace/history"),
+            get(workspace_history_handler),
+        )
+        .route(
+            &format!("{prefix}/workspace/commit"),
+            get(workspace_commit_handler),
+        )
+        .route(
+            &format!("{prefix}/workspace/diff"),
+            get(workspace_diff_handler),
+        )
+        .route(
+            &format!("{prefix}/workspace/files"),
+            get(workspace_files_handler),
+        )
+        .route(
+            &format!("{prefix}/workspace/dirs"),
+            get(workspace_dirs_handler),
+        )
+        .route(
+            &format!("{prefix}/workspace/file"),
+            get(workspace_file_handler),
+        )
+        .route(
+            &format!("{prefix}/workspace/raw"),
+            get(workspace_raw_handler).head(workspace_raw_handler),
+        )
+        .route(
+            &format!("{prefix}/workspace/download"),
+            get(workspace_download_handler),
+        )
+}
+
 fn build_router_inner(router_state: RouterState) -> Router {
     Router::new()
         .route("/", get(root_or_ws_handler))
@@ -205,19 +244,6 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .route("/acp/api/schedules/{id}", delete(delete_schedule_handler))
         .route("/acp/api/schedules/{id}/run", post(run_schedule_handler))
         .route("/acp/mcp", post(mcp_handler))
-        .route("/acp/workspace/git", get(workspace_git_handler))
-        .route("/acp/workspace/history", get(workspace_history_handler))
-        .route("/acp/workspace/commit", get(workspace_commit_handler))
-        .route("/acp/workspace/diff", get(workspace_diff_handler))
-        .route("/acp/workspace/diff-all", get(workspace_diff_all_handler))
-        .route("/acp/workspace/files", get(workspace_files_handler))
-        .route("/acp/workspace/dirs", get(workspace_dirs_handler))
-        .route("/acp/workspace/file", get(workspace_file_handler))
-        .route(
-            "/acp/workspace/raw",
-            get(workspace_raw_handler).head(workspace_raw_handler),
-        )
-        .route("/acp/workspace/download", get(workspace_download_handler))
         .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
         .route("/ui", get(web_ui_root_handler))
@@ -242,24 +268,13 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .route("/api/schedules/{id}", delete(delete_schedule_handler))
         .route("/api/schedules/{id}/run", post(run_schedule_handler))
         .route("/mcp", post(mcp_handler))
-        .route("/workspace/git", get(workspace_git_handler))
-        .route("/workspace/history", get(workspace_history_handler))
-        .route("/workspace/commit", get(workspace_commit_handler))
-        .route("/workspace/diff", get(workspace_diff_handler))
-        .route("/workspace/diff-all", get(workspace_diff_all_handler))
-        .route("/workspace/files", get(workspace_files_handler))
-        .route("/workspace/dirs", get(workspace_dirs_handler))
-        .route("/workspace/file", get(workspace_file_handler))
-        .route(
-            "/workspace/raw",
-            get(workspace_raw_handler).head(workspace_raw_handler),
-        )
-        .route("/workspace/download", get(workspace_download_handler))
         .route("/host/stats", get(host_stats_handler))
         .route("/pair", get(pair_html_handler))
         .route("/pair.svg", get(pair_svg_handler))
         .route("/favicon.ico", get(favicon_handler))
         .route("/{agent}", get(ws_named_handler))
+        .merge(workspace_routes("/acp"))
+        .merge(workspace_routes(""))
         .merge(web_routes::routes())
         .merge(crate::host_routes::routes())
         .merge(prompt_queue::routes())
@@ -267,6 +282,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::session_snapshot::routes())
         .merge(crate::render_svg::routes())
         .merge(crate::highlight_routes::routes())
+        .merge(crate::git_diff_context::routes())
         .merge(crate::self_update_routes::routes())
         .merge(crate::agent_quota_routes::routes())
         .merge(crate::attention_routes::routes())
@@ -792,23 +808,6 @@ async fn workspace_diff_handler(
         return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
     };
     match git_file_diff(&cwd, path).await {
-        Ok(resp) => Json(resp).into_response(),
-        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
-    }
-}
-
-async fn workspace_diff_all_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let cwd = resolve_query_cwd(&query);
-    let mode = query.get("mode").map(String::as_str);
-    let base = query.get("base").map(String::as_str);
-    match git_all_changes_diff(&cwd, mode, base).await {
         Ok(resp) => Json(resp).into_response(),
         Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
     }
