@@ -1,6 +1,12 @@
 /** Unified diff file splitting and structured HTML diff/commit rendering. */
 import { escapeHtml, lucideSvg } from '@rs/dom';
 import {
+  renderDiffCountsHtml,
+  renderDiffstatBlocksHtml,
+  renderGitFileIconHtml,
+  renderLeadingPathHtml,
+} from '@rs/git_visuals';
+import {
   classifyDiffLineRoles,
   isDiffFileHeaderTransition,
   isDiffHunkHeader,
@@ -15,6 +21,8 @@ export interface CommitFileStat {
   added: number;
   removed: number;
   binary?: boolean;
+  status?: string;
+  old_path?: string;
 }
 
 export interface GitCommitDetailResponse {
@@ -103,8 +111,28 @@ export function parseUnifiedDiffFiles(rawDiff: string | null | undefined): Parse
         current.badge = 'deleted';
         continue;
       }
-      if (line.startsWith('rename from ') || line.startsWith('rename to ')) {
+      if (line.startsWith('rename from ')) {
         current.badge = 'renamed';
+        const oldPath = line.slice('rename from '.length);
+        if (oldPath) current.oldPath = oldPath;
+        continue;
+      }
+      if (line.startsWith('rename to ')) {
+        current.badge = 'renamed';
+        const newPath = line.slice('rename to '.length);
+        if (newPath) current.path = newPath;
+        continue;
+      }
+      if (line.startsWith('copy from ')) {
+        current.badge = 'copied';
+        const oldPath = line.slice('copy from '.length);
+        if (oldPath) current.oldPath = oldPath;
+        continue;
+      }
+      if (line.startsWith('copy to ')) {
+        current.badge = 'copied';
+        const newPath = line.slice('copy to '.length);
+        if (newPath) current.path = newPath;
         continue;
       }
       if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) {
@@ -120,7 +148,8 @@ export function parseUnifiedDiffFiles(rawDiff: string | null | undefined): Parse
         line.startsWith('+++ ') ||
         line.startsWith('old mode ') ||
         line.startsWith('new mode ') ||
-        line.startsWith('similarity index ')
+        line.startsWith('similarity index ') ||
+        line.startsWith('dissimilarity index ')
       ) {
         continue;
       }
@@ -264,6 +293,12 @@ export function renderStructuredDiffTable(
   }</tbody></table></div>`;
 }
 
+function renderRenameNoteHtml(oldPath: string, copied = false): string {
+  const safeOld = escapeHtml(oldPath);
+  const verb = copied ? 'Copied' : 'Renamed';
+  return `<span class="rs-diff-rename-note" title="${verb} from ${safeOld}"><span class="rs-diff-rename-prefix">from</span><span class="rs-diff-rename-path"><bdi>${safeOld}</bdi></span></span>`;
+}
+
 export function renderCommitDetailHtml(
   data: GitCommitDetailResponse,
   fallbackHash: string,
@@ -293,14 +328,17 @@ export function renderCommitDetailHtml(
     ? `<div class="rs-commit-files">${
       statsList
         .map(
-          (f, idx) =>
-            `<button type="button" class="rs-file-pill" data-file-idx="${idx}" title="${
-              escapeHtml(f.path)
-            }"><span>${escapeHtml(f.path)}</span>${
-              f.binary
-                ? '<span class="rs-muted">bin</span>'
-                : `<span class="rs-diff-add">+${f.added}</span><span class="rs-diff-del">-${f.removed}</span>`
-            }</button>`,
+          (f, idx) => {
+            const st = f.status || (f.added > 0 && f.removed === 0 ? 'A' : 'M');
+            const tip = f.old_path ? `${f.old_path} → ${f.path}` : f.path;
+            return `<button type="button" class="rs-file-pill" data-file-idx="${idx}" title="${
+              escapeHtml(tip)
+            }">${renderGitFileIconHtml(st, 13)}${
+              renderLeadingPathHtml(f.path)
+            }<span class="rs-file-stats">${
+              renderDiffCountsHtml(f.added, f.removed, Boolean(f.binary))
+            }</span></button>`;
+          },
         )
         .join('')
     }</div>`
@@ -310,9 +348,11 @@ export function renderCommitDetailHtml(
     ? `<span class="rs-muted">&lt;${escapeHtml(data.author_email)}&gt;</span>`
     : '';
   const summaryStatsHtml = statsList.length
-    ? `<span>${statsList.length} file${
+    ? `<span class="rs-git-summary-stats">${statsList.length} file${
       statsList.length === 1 ? '' : 's'
-    } · <span class="rs-diff-add">+${totalAdded}</span> <span class="rs-diff-del">-${totalRemoved}</span></span>`
+    } · ${renderDiffCountsHtml(totalAdded, totalRemoved)} ${
+      renderDiffstatBlocksHtml(totalAdded, totalRemoved)
+    }</span>`
     : '';
   const headerCard = `<div class="rs-commit-card">
     <h4 class="rs-commit-subject">${escapeHtml(data.subject || shortHash)}</h4>
@@ -339,17 +379,31 @@ export function renderCommitDetailHtml(
         const added = st ? st.added : f.added;
         const removed = st ? st.removed : f.removed;
         const badge = f.badge || (st && st.binary ? 'binary' : '');
-        const badgeHtml = badge ? `<span class="rs-diff-badge">${escapeHtml(badge)}</span>` : '';
-        const countsHtml = badge === 'binary'
-          ? '<span class="rs-muted">binary</span>'
-          : `<span class="rs-diff-add">+${added}</span> <span class="rs-diff-del">-${removed}</span>`;
+        const statusCode = st?.status ||
+          (badge === 'added'
+            ? 'A'
+            : badge === 'deleted'
+            ? 'D'
+            : badge === 'renamed'
+            ? 'R'
+            : badge === 'copied'
+            ? 'C'
+            : 'M');
+        const oldPath = st?.old_path || (f.oldPath && f.oldPath !== f.path ? f.oldPath : null);
+        const renameNote = oldPath
+          ? renderRenameNoteHtml(oldPath, statusCode === 'C' || badge === 'copied')
+          : '';
+        const countsHtml = renderDiffCountsHtml(added, removed, badge === 'binary');
         const histIcon = lucideSvg('history', 13);
         const ePath = escapeHtml(f.path);
+        const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
         return `<details open class="rs-diff-file" id="rs-diff-file-${idx}">
           <summary class="rs-diff-file-hdr">
-            <span class="rs-diff-file-hdr-left"><span class="rs-diff-file-path" title="${ePath}">${ePath}</span>${badgeHtml}</span>
-            <span style="display:flex;align-items:center;gap:0.4rem;flex-shrink:0;">
-              <span>${countsHtml}</span>
+            <span class="rs-diff-file-hdr-left" title="${escapeHtml(tip)}">${
+          renderGitFileIconHtml(statusCode, 14)
+        }${renderLeadingPathHtml(f.path)}${renameNote}</span>
+            <span class="rs-file-stats">
+              ${countsHtml}
               <button type="button" class="rs-mini-icon-btn rs-diff-file-hist" data-path="${ePath}" aria-label="File git history" title="File git history">${histIcon}</button>
             </span>
           </summary>
@@ -374,13 +428,25 @@ export function renderWorkingTreeDiffHtml(
   const diffHtml = parsedFiles.length
     ? parsedFiles
       .map((f) => {
-        const badgeHtml = f.badge
-          ? `<span class="rs-diff-badge">${escapeHtml(f.badge)}</span>`
-          : '';
+        const statusCode = f.badge === 'added'
+          ? 'A'
+          : f.badge === 'deleted'
+          ? 'D'
+          : f.badge === 'renamed'
+          ? 'R'
+          : f.badge === 'copied'
+          ? 'C'
+          : 'M';
+        const oldPath = f.oldPath && f.oldPath !== f.path ? f.oldPath : null;
+        const oldNote = oldPath ? renderRenameNoteHtml(oldPath, f.badge === 'copied') : '';
+        const countsHtml = renderDiffCountsHtml(f.added, f.removed, f.badge === 'binary');
         const tableHtml = renderStructuredDiffTable(f.lines, highlight, f.lineIndices);
-        return `<div class="rs-diff-file"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left"><span class="rs-diff-file-path">${
-          escapeHtml(f.path)
-        }</span>${badgeHtml}</span><span><span class="rs-diff-add">+${f.added}</span> <span class="rs-diff-del">-${f.removed}</span></span></div>${tableHtml}</div>`;
+        const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
+        return `<div class="rs-diff-file"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left" title="${
+          escapeHtml(tip)
+        }">${renderGitFileIconHtml(statusCode, 14)}${
+          renderLeadingPathHtml(f.path)
+        }${oldNote}</span><span class="rs-file-stats">${countsHtml}</span></div>${tableHtml}</div>`;
       })
       .join('')
     : '<div class="rs-muted">No uncommitted diff for this file.</div>';

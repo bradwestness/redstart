@@ -890,8 +890,73 @@ button.rs-stop-btn.is-visible {
 .rs-mini-icon-btn.rs-q-send:hover { color: var(--rs-accent); border-color: rgba(var(--rs-accent-rgb), 0.45); background: rgba(var(--rs-accent-rgb), 0.14); }
 .rs-inspector-tabs { padding: 0.5rem 0.8rem; border-bottom: 1px solid var(--rs-border); }
 .rs-inspector-body { flex: 1; overflow-y: auto; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.82rem; }
-.rs-file-row { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; padding: 0.35rem 0.45rem; border-radius: 0.4rem; cursor: pointer; font-family: ui-monospace, monospace; font-size: 0.76rem; }
+.rs-git-header { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; font-size: 0.78rem; }
+.rs-git-branch { display: inline-flex; align-items: center; gap: 0.3rem; min-width: 0; }
+.rs-git-branch-icon { display: inline-flex; align-items: center; color: var(--rs-accent); flex-shrink: 0; }
+.rs-git-delta { display: inline-flex; align-items: center; gap: 0.1rem; font-size: 0.72rem; }
+.rs-git-delta.add { color: #4ade80; }
+.rs-git-delta.mod { color: #fbbf24; }
+.rs-git-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  font-size: 0.72rem; padding: 0.25rem 0.45rem; border-radius: 0.38rem;
+  background: rgba(148, 163, 184, 0.08); border: 1px solid var(--rs-border);
+}
+.rs-git-summary-stats { display: inline-flex; align-items: center; gap: 0.35rem; flex-shrink: 0; }
+.rs-diffstat-blocks { display: inline-flex; align-items: center; gap: 2px; margin-left: 0.1rem; }
+.rs-diffstat-blk { width: 7px; height: 7px; border-radius: 1.5px; display: inline-block; }
+.rs-diffstat-blk.add { background: #4ade80; }
+.rs-diffstat-blk.del { background: #f87171; }
+.rs-diffstat-blk.mut { background: rgba(148, 163, 184, 0.35); }
+.rs-file-list { display: flex; flex-direction: column; gap: 1px; }
+.rs-file-row {
+  display: flex; align-items: center; gap: 0.42rem; padding: 0.34rem 0.45rem;
+  border-radius: 0.4rem; cursor: pointer; font-family: ui-monospace, monospace;
+  font-size: 0.76rem; min-width: 0;
+}
 .rs-file-row:hover { background: rgba(148, 163, 184, 0.1); }
+.rs-git-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.rs-git-icon.add { color: #4ade80; }
+.rs-git-icon.del { color: #f87171; }
+.rs-git-icon.mod { color: #fbbf24; }
+.rs-git-icon.ren { color: #60a5fa; }
+.rs-git-icon.clean { color: var(--rs-muted); }
+.rs-file-path {
+  display: flex; align-items: baseline; flex: 1 1 auto;
+  min-width: 0; overflow: hidden; white-space: nowrap;
+}
+.rs-file-dir {
+  flex: 0 9999 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; direction: rtl; text-align: left; color: var(--rs-muted);
+}
+.rs-file-dir > bdi { unicode-bidi: plaintext; }
+.rs-file-sep { flex: 0 0 auto; color: var(--rs-muted); }
+.rs-file-name {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-weight: 500;
+}
+.rs-file-stats {
+  display: inline-flex; align-items: center; gap: 0.32rem;
+  flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.rs-diff-bin {
+  font-size: 0.64rem; font-weight: 700; padding: 0 0.28rem; border-radius: 0.25rem;
+  color: var(--rs-muted); border: 1px solid var(--rs-border); letter-spacing: 0.03em;
+}
+.rs-tool-diff-badge {
+  display: inline-flex; align-items: center; gap: 0.28rem;
+  font-family: ui-monospace, monospace; font-size: 0.72rem; flex-shrink: 0; white-space: nowrap;
+}
+[data-theme="light"] .rs-git-delta.add,
+[data-theme="light"] .rs-git-icon.add,
+[data-theme="light"] .rs-diff-add { color: #1a7f37; }
+[data-theme="light"] .rs-git-icon.del,
+[data-theme="light"] .rs-diff-del { color: #cf222e; }
+[data-theme="light"] .rs-git-delta.mod,
+[data-theme="light"] .rs-git-icon.mod { color: #9a6700; }
+[data-theme="light"] .rs-git-icon.ren { color: #0969da; }
+[data-theme="light"] .rs-diffstat-blk.add { background: #1a7f37; }
+[data-theme="light"] .rs-diffstat-blk.del { background: #cf222e; }
+.rs-tree-file.is-deleted .rs-tree-label { text-decoration: line-through; opacity: 0.72; }
 .rs-files-toolbar { display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.35rem; }
 .rs-files-toolbar input[type="search"] {
   flex: 1; min-width: 0; margin: 0; padding: 0.3rem 0.65rem 0.3rem 2.15rem;
@@ -1022,7 +1087,8 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
 .rs-hash-btn:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
 .rs-commit-files { display: flex; flex-wrap: wrap; gap: 0.35rem; padding-top: 0.35rem; border-top: 1px solid var(--rs-border); }
 .rs-file-pill {
-  display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.16rem 0.5rem; margin: 0; width: auto;
+  display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.16rem 0.5rem; margin: 0;
+  width: auto; max-width: min(360px, 100%); min-width: 0;
   border-radius: 0.4rem; border: 1px solid var(--rs-border); background: var(--rs-surface);
   font-size: 0.74rem; font-family: ui-monospace, monospace; color: inherit; cursor: pointer;
 }
@@ -1039,7 +1105,18 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   font-size: 0.8rem; font-family: ui-monospace, monospace;
 }
 .rs-diff-file-hdr::-webkit-details-marker { display: none; }
-.rs-diff-file-hdr-left { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
+.rs-diff-file-hdr-left { display: flex; align-items: center; gap: 0.45rem; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.rs-diff-rename-note {
+  display: inline-flex; align-items: baseline; gap: 0.25rem;
+  flex: 0 2 auto; min-width: 0; max-width: 40%;
+  font-size: 0.7rem; color: var(--rs-muted); white-space: nowrap; overflow: hidden;
+}
+.rs-diff-rename-prefix { flex: 0 0 auto; }
+.rs-diff-rename-path {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  direction: rtl; text-align: left;
+}
+.rs-diff-rename-path > bdi { unicode-bidi: plaintext; }
 .rs-diff-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .rs-diff-badge {
   font-size: 0.66rem; padding: 0.05rem 0.35rem; border-radius: 0.3rem;

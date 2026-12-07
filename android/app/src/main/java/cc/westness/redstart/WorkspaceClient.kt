@@ -6,22 +6,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-data class GitFileChangeUi(
-    val path: String,
-    val status: String,
-    val staged: Boolean,
-    val added: Int,
-    val removed: Int,
-)
-
-data class GitStatusUi(
-    val isRepo: Boolean = false,
-    val branch: String? = null,
-    val ahead: Int = 0,
-    val behind: Int = 0,
-    val files: List<GitFileChangeUi> = emptyList(),
-)
-
 data class GpuStatsUi(
     val name: String,
     val tempC: Int?,
@@ -48,25 +32,6 @@ data class HostStatsUi(
     val sampleIntervalSecs: Int? = null,
     val window: String = "3m",
     val charts: List<HostChartSvgUi> = emptyList(),
-)
-
-data class CommitFileStatUi(
-    val path: String,
-    val added: Int,
-    val removed: Int,
-    val binary: Boolean,
-)
-
-data class CommitDetailUi(
-    val hash: String,
-    val shortHash: String,
-    val parents: List<String>,
-    val author: String,
-    val authorEmail: String,
-    val timestamp: Long,
-    val subject: String,
-    val body: String,
-    val files: List<CommitFileStatUi>,
 )
 
 data class DirectoryEntryUi(
@@ -258,15 +223,17 @@ object WorkspaceClient {
                     val o = arr.optJSONObject(i) ?: continue
                     val path = o.optString("path")
                     if (path.isBlank()) continue
-                    add(
-                        GitFileChangeUi(
-                            path = path,
-                            status = o.optString("status", "M"),
-                            staged = o.optBoolean("staged", false),
-                            added = o.optInt("added", 0),
-                            removed = o.optInt("removed", 0),
-                        ),
-                    )
+                    add(GitFileChangeUi(
+                        path = path,
+                        status = o.optString("status", "M"),
+                        staged = o.optBoolean("staged", false),
+                        added = o.optInt("added", 0),
+                        removed = o.optInt("removed", 0),
+                        binary = o.optBoolean("binary", false),
+                        oldPath = o.optNonBlankString("old_path"),
+                        indexStatus = o.optNonBlankString("index_status"),
+                        worktreeStatus = o.optNonBlankString("worktree_status"),
+                    ))
                 }
             }
         }
@@ -376,14 +343,14 @@ object WorkspaceClient {
                     val f = filesArr.optJSONObject(i) ?: continue
                     val fPath = f.optString("path")
                     if (fPath.isBlank()) continue
-                    add(
-                        CommitFileStatUi(
-                            path = fPath,
-                            added = f.optInt("added", 0),
-                            removed = f.optInt("removed", 0),
-                            binary = f.optBoolean("binary", false),
-                        ),
-                    )
+                    add(CommitFileStatUi(
+                        path = fPath,
+                        added = f.optInt("added", 0),
+                        removed = f.optInt("removed", 0),
+                        binary = f.optBoolean("binary", false),
+                        status = f.optNonBlankString("status"),
+                        oldPath = f.optNonBlankString("old_path"),
+                    ))
                 }
             }
         }

@@ -4,12 +4,16 @@ use serde::Serialize;
 use tokio::process::Command;
 
 use crate::git_rail_layout::{SemanticRailRow, compute_commit_graph, rail_palette_vec};
+use crate::git_status::{parse_name_status_z, parse_numstat_z, trim_incomplete_nul_record};
 use crate::highlight::{SemanticHighlight, highlight_path_async};
 use crate::workspace::{run_git_stdout_bounded, validate_relative_path};
+use crate::workspace_cmd::GIT_PATCH_DIFF_FLAGS;
 
 const DEFAULT_HISTORY_LIMIT: usize = 80;
 const MAX_HISTORY_LIMIT: usize = 250;
 const MAX_COMMIT_DIFF_BYTES: usize = 128 * 1024;
+const MAX_COMMIT_META_BYTES: usize = 256 * 1024;
+const MAX_COMMIT_STAT_FILES: usize = 2_000;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct GraphEdge {
@@ -45,6 +49,10 @@ pub struct CommitFileStat {
     pub added: u32,
     pub removed: u32,
     pub binary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -192,30 +200,85 @@ fn parse_commit_metadata(raw: &str, fallback_hash: &str) -> CommitMetadata {
     }
 }
 
-fn parse_numstat_output(raw: &str) -> Vec<CommitFileStat> {
-    let mut stats = Vec::new();
-    for line in raw.lines() {
-        let mut parts = line.splitn(3, '\t');
-        let Some(added_raw) = parts.next() else {
-            continue;
-        };
-        let Some(removed_raw) = parts.next() else {
-            continue;
-        };
-        let Some(path_raw) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let binary = added_raw == "-" || removed_raw == "-";
-        let added = added_raw.parse::<u32>().unwrap_or(0);
-        let removed = removed_raw.parse::<u32>().unwrap_or(0);
-        stats.push(CommitFileStat {
-            path: path_raw.to_owned(),
-            added,
-            removed,
-            binary,
-        });
+fn build_commit_file_stats(numstat_bytes: &[u8], name_status_bytes: &[u8]) -> Vec<CommitFileStat> {
+    let mut statuses = parse_name_status_z(name_status_bytes);
+    parse_numstat_z(numstat_bytes)
+        .into_iter()
+        .take(MAX_COMMIT_STAT_FILES)
+        .map(|(path, stat)| {
+            let (status, old_path) = statuses
+                .remove(&path)
+                .map_or((None, None), |(st, old)| (Some(st), old));
+            CommitFileStat {
+                path,
+                added: stat.added,
+                removed: stat.removed,
+                binary: stat.binary,
+                status,
+                old_path,
+            }
+        })
+        .collect()
+}
+
+async fn fetch_commit_file_stats(
+    cwd: &Path,
+    trimmed: &str,
+    clean_path: Option<&str>,
+) -> Vec<CommitFileStat> {
+    let mut stat_cmd = Command::new("git");
+    stat_cmd.arg("-C").arg(cwd).args([
+        "--literal-pathspecs",
+        "show",
+        "-m",
+        "--first-parent",
+        "--numstat",
+        "-z",
+        "--format=",
+        trimmed,
+    ]);
+    let mut name_status_cmd = Command::new("git");
+    name_status_cmd.arg("-C").arg(cwd).args([
+        "--literal-pathspecs",
+        "show",
+        "-m",
+        "--first-parent",
+        "--name-status",
+        "-z",
+        "--format=",
+        trimmed,
+    ]);
+    if let Some(rel) = clean_path {
+        stat_cmd.arg("--").arg(rel);
+        name_status_cmd.arg("--").arg(rel);
     }
-    stats
+    let (stat_res, ns_res) = tokio::join!(
+        run_git_stdout_bounded(stat_cmd, 512 * 1024),
+        run_git_stdout_bounded(name_status_cmd, 512 * 1024),
+    );
+    match stat_res {
+        Ok((bytes, stat_truncated)) => {
+            let usable_stat = if stat_truncated {
+                trim_incomplete_nul_record(&bytes)
+            } else {
+                bytes.as_slice()
+            };
+            let ns_owned;
+            let usable_ns = match ns_res {
+                Ok((b, ns_truncated)) => {
+                    ns_owned = b;
+                    if ns_truncated {
+                        trim_incomplete_nul_record(&ns_owned)
+                    } else {
+                        ns_owned.as_slice()
+                    }
+                }
+                Err(_) => &[],
+            };
+            build_commit_file_stats(usable_stat, usable_ns)
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Returns structured commit metadata, per-file diff stats, and a clean unified patch
@@ -234,52 +297,34 @@ pub async fn git_commit_diff(
         validate_relative_path(rel)?;
     }
 
-    let meta_out = Command::new("git")
+    let mut meta_cmd = Command::new("git");
+    meta_cmd.arg("-C").arg(cwd).args([
+        "show",
+        "--no-patch",
+        "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b",
+        trimmed,
+    ]);
+    let (meta_bytes, _) = run_git_stdout_bounded(meta_cmd, MAX_COMMIT_META_BYTES).await?;
+    let meta = parse_commit_metadata(&String::from_utf8_lossy(&meta_bytes), trimmed);
+
+    let files = fetch_commit_file_stats(cwd, trimmed, clean_path).await;
+
+    let mut patch_cmd = Command::new("git");
+    patch_cmd
         .arg("-C")
         .arg(cwd)
         .args([
+            "-c",
+            "core.quotePath=false",
+            "--literal-pathspecs",
             "show",
-            "--no-patch",
-            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b",
-            trimmed,
+            "-m",
+            "--first-parent",
+            "--format=",
+            "--patch",
         ])
-        .output()
-        .await
-        .map_err(|err| format!("failed to run git show metadata: {err}"))?;
-    if !meta_out.status.success() {
-        return Err(String::from_utf8_lossy(&meta_out.stderr).trim().to_owned());
-    }
-    let meta = parse_commit_metadata(&String::from_utf8_lossy(&meta_out.stdout), trimmed);
-
-    let mut stat_cmd = Command::new("git");
-    stat_cmd.arg("-C").arg(cwd).args([
-        "--literal-pathspecs",
-        "show",
-        "-m",
-        "--first-parent",
-        "--numstat",
-        "--format=",
-        trimmed,
-    ]);
-    if let Some(rel) = clean_path {
-        stat_cmd.arg("--").arg(rel);
-    }
-    let files = match run_git_stdout_bounded(stat_cmd, 512 * 1024).await {
-        Ok((bytes, _)) => parse_numstat_output(&String::from_utf8_lossy(&bytes)),
-        Err(_) => Vec::new(),
-    };
-
-    let mut patch_cmd = Command::new("git");
-    patch_cmd.arg("-C").arg(cwd).args([
-        "--literal-pathspecs",
-        "show",
-        "-m",
-        "--first-parent",
-        "--format=",
-        "--patch",
-        "--no-color",
-        trimmed,
-    ]);
+        .args(GIT_PATCH_DIFF_FLAGS)
+        .arg(trimmed);
     if let Some(rel) = clean_path {
         patch_cmd.arg("--").arg(rel);
     }
@@ -365,107 +410,5 @@ fn truncate_utf8_local(input: &str, max_bytes: usize) -> (String, bool) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mk(hash: &str, parents: &[&str], refs: &[&str]) -> RawCommit {
-        RawCommit {
-            hash: hash.to_owned(),
-            parents: parents.iter().map(|s| (*s).to_owned()).collect(),
-            author: "Alex".to_owned(),
-            timestamp: 1_700_000_000,
-            subject: format!("Commit {hash}"),
-            refs: refs.iter().map(|s| (*s).to_owned()).collect(),
-        }
-    }
-
-    #[test]
-    fn parses_git_log_records_with_refs_and_multiple_parents() {
-        let sample = "aaaa1111\x1fbbbb2222 cccc3333\x1fBrad\x1f1700000100\x1fMerge branch feat\x1fHEAD -> main, tag: v1.0\n";
-        let parsed = parse_git_log_output(sample);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].hash, "aaaa1111");
-        assert_eq!(parsed[0].parents, vec!["bbbb2222", "cccc3333"]);
-        assert_eq!(parsed[0].refs, vec!["HEAD -> main", "tag: v1.0"]);
-    }
-
-    #[test]
-    fn lays_out_complex_octopus_merge_and_parallel_branches_without_collisions() {
-        // Complex DAG:
-        // M (octopus merge of A, B, C)
-        // A -> base
-        // B -> base
-        // C -> root2 (disconnected subtree!)
-        // base -> root1
-        // root1 (no parents)
-        // root2 (no parents)
-        let raw = vec![
-            mk("M", &["A", "B", "C"], &["HEAD -> main"]),
-            mk("A", &["base"], &["feat-a"]),
-            mk("B", &["base"], &["feat-b"]),
-            mk("C", &["root2"], &["feat-c"]),
-            mk("base", &["root1"], &[]),
-            mk("root1", &[], &[]),
-            mk("root2", &[], &[]),
-        ];
-
-        let (max_lanes, commits) = compute_commit_graph(raw);
-        assert!(
-            max_lanes >= 3,
-            "expected at least 3 lanes for octopus merge, got {max_lanes}"
-        );
-        assert_eq!(commits.len(), 7);
-
-        // Octopus merge M should have 3 distinct outgoing edges (0->0, 0->1, 0->2)
-        let m = &commits[0];
-        assert_eq!(m.col, 0);
-        assert_eq!(m.out_edges.len(), 3);
-        assert_eq!(m.out_edges[0].to_col, 0);
-        assert_eq!(m.out_edges[1].to_col, 1);
-        assert_eq!(m.out_edges[2].to_col, 2);
-
-        // A and B both converge on `base`; `B` should route into A's lane (`base`).
-        let b = &commits[2];
-        assert_eq!(b.out_edges.len(), 1);
-        assert_eq!(b.out_edges[0].to_col, 0);
-
-        // Both roots terminate cleanly with 0 outgoing edges.
-        assert_eq!(commits[5].out_edges.len(), 0);
-        assert_eq!(commits[6].out_edges.len(), 0);
-    }
-
-    #[test]
-    fn parses_commit_metadata_and_numstats() {
-        let meta_raw = "430be5bd268c16d5\x1faaaa1111 bbbb2222\x1fAlex Dev\x1falex@example.com\x1f1796248716\x1fLink to SDK\x1fBody line 1\nBody line 2\n";
-        let meta = parse_commit_metadata(meta_raw, "fallback");
-        assert_eq!(meta.hash, "430be5bd268c16d5");
-        assert_eq!(meta.parents, vec!["aaaa1111", "bbbb2222"]);
-        assert_eq!(meta.author, "Alex Dev");
-        assert_eq!(meta.author_email, "alex@example.com");
-        assert_eq!(meta.timestamp, 1_796_248_716);
-        assert_eq!(meta.subject, "Link to SDK");
-        assert_eq!(meta.body, "Body line 1\nBody line 2");
-
-        let numstat = "12\t3\tdocs/plugin-authoring.md\n-\t-\tassets/logo.png\n";
-        let stats = parse_numstat_output(numstat);
-        assert_eq!(stats.len(), 2);
-        assert_eq!(
-            stats[0],
-            CommitFileStat {
-                path: "docs/plugin-authoring.md".to_owned(),
-                added: 12,
-                removed: 3,
-                binary: false,
-            }
-        );
-        assert_eq!(
-            stats[1],
-            CommitFileStat {
-                path: "assets/logo.png".to_owned(),
-                added: 0,
-                removed: 0,
-                binary: true,
-            }
-        );
-    }
-}
+#[path = "git_graph_tests.rs"]
+mod tests;

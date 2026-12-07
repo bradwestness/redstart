@@ -19,6 +19,17 @@ Deno.test('diff_parse: identifies git, cc, and combined file boundaries', () => 
     path: 'src/new.rs',
     oldPath: 'src/old.rs',
   });
+  assertDeepEqual(
+    parseDiffFileBoundary('diff --git a/docs/part b/spec.md b/docs/part b/spec.md'),
+    {
+      path: 'docs/part b/spec.md',
+      oldPath: 'docs/part b/spec.md',
+    },
+  );
+  assertDeepEqual(parseDiffFileBoundary('diff --git CHANGELOG.md CHANGELOG.md'), {
+    path: 'CHANGELOG.md',
+    oldPath: 'CHANGELOG.md',
+  });
   assertDeepEqual(parseDiffFileBoundary('diff --cc src/merge.rs'), {
     path: 'src/merge.rs',
     oldPath: null,

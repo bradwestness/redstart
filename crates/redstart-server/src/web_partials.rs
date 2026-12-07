@@ -5,9 +5,10 @@ use maud::{Markup, PreEscaped, html};
 
 use crate::git_graph::{GitGraphCommit, GitHistoryResponse};
 use crate::git_rail_layout::{RailNodeKind, rail_color_at, render_semantic_rail_svg_paths};
-use crate::web::{ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_FOLDER, lucide};
+use crate::web::{ICON_FOLDER, lucide};
+pub use crate::web_git_changes::render_git_changes_panel;
 pub use crate::web_host_partial::render_host_panel;
-use crate::workspace::{DirectoryListResponse, GitStatusResponse};
+use crate::workspace::DirectoryListResponse;
 
 /// Percent-encodes a single URL query component per RFC 3986 unreserved characters.
 #[must_use]
@@ -31,58 +32,6 @@ fn format_local_date(unix_secs: i64) -> String {
         .timestamp_opt(unix_secs, 0)
         .single()
         .map_or_else(String::new, |dt| dt.format("%Y-%m-%d").to_string())
-}
-
-/// Renders the Git Changes inspector panel partial plus an HTMX OOB update for `#rs-branch-pill`.
-#[must_use]
-pub fn render_git_changes_panel(g: &GitStatusResponse) -> Markup {
-    let branch_name = g.branch.as_deref().unwrap_or("HEAD");
-    let show_pill = g.is_repo && g.branch.as_deref().is_some_and(|b| !b.is_empty());
-    let pill_text = if g.files.is_empty() {
-        branch_name.to_owned()
-    } else {
-        format!("{branch_name}* {}", g.files.len())
-    };
-
-    html! {
-        // Out-of-band update keeps the composer's branch badge synced on every HTMX refresh.
-        span class="rs-branch-pill rs-mono" id="rs-branch-pill" hx-swap-oob="outerHTML" hidden[!show_pill] {
-            @if show_pill { (pill_text) }
-        }
-        @if !g.is_repo {
-            div class="rs-muted" { "Not a git repository." }
-        } @else {
-            div class="rs-mono" style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
-                strong { (branch_name) }
-                @if g.ahead > 0 {
-                    span class="rs-git-delta" title="Commits ahead" {
-                        (lucide(ICON_ARROW_UP, 12))
-                        (g.ahead)
-                    }
-                }
-                @if g.behind > 0 {
-                    span class="rs-git-delta" title="Commits behind" {
-                        (lucide(ICON_ARROW_DOWN, 12))
-                        (g.behind)
-                    }
-                }
-            }
-            @if g.files.is_empty() {
-                div class="rs-muted" { "Working tree clean." }
-            } @else {
-                @for f in &g.files {
-                    div class="rs-file-row" data-preview-diff=(f.path) data-git-status=(f.status) {
-                        span { (f.status) " " (f.path) }
-                        span {
-                            span class="rs-diff-add" { "+" (f.added) }
-                            " "
-                            span class="rs-diff-del" { "-" (f.removed) }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Renders the Git History inspector panel partial with server-rendered SVG lane rails.
@@ -235,7 +184,7 @@ pub fn render_dirs_partial(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::{DirectoryEntry, GitFileChange};
+    use crate::workspace::{DirectoryEntry, GitFileChange, GitStatusResponse};
 
     #[test]
     fn git_changes_partial_emits_oob_branch_pill_and_rows() {
@@ -244,19 +193,41 @@ mod tests {
             branch: Some("main".to_owned()),
             ahead: 1,
             behind: 0,
-            files: vec![GitFileChange {
-                path: "src/lib.rs".to_owned(),
-                status: "M".to_owned(),
-                staged: false,
-                added: 12,
-                removed: 3,
-            }],
+            files: vec![
+                GitFileChange {
+                    path: "src/lib.rs".to_owned(),
+                    status: "M".to_owned(),
+                    staged: false,
+                    added: 12,
+                    removed: 0,
+                    binary: false,
+                    old_path: None,
+                    index_status: None,
+                    worktree_status: Some("M".to_owned()),
+                },
+                GitFileChange {
+                    path: "assets/icon.png".to_owned(),
+                    status: "??".to_owned(),
+                    staged: false,
+                    added: 0,
+                    removed: 0,
+                    binary: true,
+                    old_path: None,
+                    index_status: None,
+                    worktree_status: Some("?".to_owned()),
+                },
+            ],
         };
         let rendered = render_git_changes_panel(&status).into_string();
         assert!(rendered.contains(r#"id="rs-branch-pill""#));
         assert!(rendered.contains(r#"hx-swap-oob="outerHTML""#));
-        assert!(rendered.contains("main* 1"));
+        assert!(rendered.contains("main* 2"));
         assert!(rendered.contains(r#"data-preview-diff="src/lib.rs""#));
+        assert!(rendered.contains("rs-file-name"));
+        assert!(rendered.contains("rs-git-icon mod"));
+        assert!(rendered.contains("rs-git-icon add"));
+        assert!(rendered.contains("BIN"));
+        assert!(!rendered.contains("-0"));
     }
 
     #[test]

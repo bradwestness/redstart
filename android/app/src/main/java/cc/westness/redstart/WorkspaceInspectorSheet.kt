@@ -27,38 +27,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AddComment
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -134,13 +123,22 @@ fun WorkspaceInspectorBottomSheet(
                 .padding(bottom = 24.dp),
         ) {
             if (activePreview != null) {
-                FilePreviewPane(
+                ActiveFilePreviewHost(
                     preview = activePreview,
+                    gitStatus = gitStatus,
                     onBack = onClosePreview,
-                    onOpenHistory = if (!activePreview.isDiff) { { selectedTab = 2; onOpenHistory(activePreview.path) } } else null,
+                    onOpenFile = onOpenFile,
+                    onOpenDiff = onOpenDiff,
+                    onOpenHistory = { path ->
+                        selectedTab = 2
+                        onOpenHistory(path)
+                    },
                     onOpenCommit = onOpenCommit,
-                    onDownload = if (activePreview.commitDetail == null) { { onDownloadFile(activePreview.path) } } else null,
-                    onAttach = { onAttachFile(activePreview.path); onDismiss() },
+                    onDownloadFile = onDownloadFile,
+                    onAttachFile = { path ->
+                        onAttachFile(path)
+                        onDismiss()
+                    },
                 )
             } else if (loadingPreviewTitle != null) {
                 FilePreviewLoadingPane(title = loadingPreviewTitle, onBack = onClosePreview)
@@ -234,6 +232,7 @@ fun WorkspaceInspectorBottomSheet(
                         query = fileQuery,
                         onSearchChange = onSearchFiles,
                         onOpenFile = onOpenFile,
+                        onOpenDiff = onOpenDiff,
                         onDownloadFile = onDownloadFile,
                         onAttachFile = { path ->
                             onAttachFile(path)
@@ -253,78 +252,6 @@ fun WorkspaceInspectorBottomSheet(
                         onPollHostStats = onPollHostStats,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilePreviewHeaderBar(
-    title: String,
-    showAsk: Boolean,
-    markdownRendered: Boolean? = null,
-    onToggleMarkdownMode: (() -> Unit)? = null,
-    onBack: () -> Unit,
-    onDownload: (() -> Unit)?,
-    onOpenHistory: (() -> Unit)?,
-    onAttach: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (onDownload != null) {
-            IconButton(onClick = onDownload) {
-                Icon(Icons.Default.Download, contentDescription = "Download file from host")
-            }
-        }
-        if (onOpenHistory != null) {
-            IconButton(onClick = onOpenHistory) {
-                Icon(Icons.Default.History, contentDescription = "File git history")
-            }
-        }
-        if (markdownRendered != null && onToggleMarkdownMode != null) {
-            IconButton(onClick = onToggleMarkdownMode) {
-                Icon(
-                    imageVector = if (markdownRendered) Icons.Default.Code else Icons.Default.Visibility,
-                    contentDescription = if (markdownRendered) "View source" else "View rendered Markdown",
-                    tint = if (markdownRendered) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                )
-            }
-        }
-        if (showAsk) {
-            FilledIconButton(
-                onClick = onAttach,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-                modifier = Modifier
-                    .padding(end = 6.dp)
-                    .size(36.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AddComment,
-                    contentDescription = "Ask agent about this file",
-                    modifier = Modifier.size(18.dp),
-                )
             }
         }
     }
@@ -435,9 +362,11 @@ private fun isPatchPreview(preview: FilePreviewUi, ext: String): Boolean =
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilePreviewPane(
+internal fun FilePreviewPane(
     preview: FilePreviewUi,
     onBack: () -> Unit,
+    onOpenFullFile: (() -> Unit)? = null,
+    onOpenDiff: (() -> Unit)? = null,
     onOpenHistory: (() -> Unit)? = null,
     onOpenCommit: ((String) -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
@@ -457,6 +386,8 @@ private fun FilePreviewPane(
             markdownRendered = if (isMarkdown) renderMarkdown else null,
             onToggleMarkdownMode = if (isMarkdown) { { renderMarkdown = !renderMarkdown } } else null,
             onBack = onBack,
+            onOpenFullFile = onOpenFullFile,
+            onOpenDiff = onOpenDiff,
             onDownload = onDownload,
             onOpenHistory = onOpenHistory,
             onAttach = onAttach,
@@ -594,7 +525,22 @@ internal data class DiffFileSection(
 )
 
 private fun isSkippedDiffHeaderLine(line: String): Boolean =
-    line.startsWith("index ") || line.startsWith("mode ") || line.startsWith("--- ") || line.startsWith("+++ ")
+    line.startsWith("index ") ||
+        line.startsWith("mode ") ||
+        line.startsWith("--- ") ||
+        line.startsWith("+++ ") ||
+        line.startsWith("old mode ") ||
+        line.startsWith("new mode ") ||
+        line.startsWith("similarity index ") ||
+        line.startsWith("dissimilarity index ") ||
+        line.startsWith("rename from ") ||
+        line.startsWith("copy from ")
+
+private fun extractDiffDestPathHeader(line: String): String? = when {
+    line.startsWith("rename to ") -> line.removePrefix("rename to ").ifEmpty { null }
+    line.startsWith("copy to ") -> line.removePrefix("copy to ").ifEmpty { null }
+    else -> null
+}
 
 internal fun splitUnifiedDiffByFile(
     rawDiff: String,
@@ -616,11 +562,13 @@ internal fun splitUnifiedDiffByFile(
     }
     rawLines.forEachIndexed { idx, line ->
         tracker.prepareLine(rawLines, idx)
+        val destOverride = if (!tracker.inHunk) extractDiffDestPathHeader(line) else null
         when {
             isDiffFileBoundary(line) -> {
                 flush()
                 currentPath = parseDiffFileBoundaryPath(line)
             }
+            destOverride != null -> currentPath = destOverride
             !tracker.inHunk && isSkippedDiffHeaderLine(line) -> Unit
             line.isEmpty() && idx == rawLines.lastIndex -> Unit
             else -> {
@@ -760,22 +708,28 @@ private fun CommitDetailHeaderCard(
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = "${commit.files.size} file${if (commit.files.size == 1) "" else "s"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Text(
-                                    text = "+$totalAdded",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = Color(0xFF4ADE80),
-                                )
-                                Text(
-                                    text = "-$totalRemoved",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = Color(0xFFF87171),
-                                )
+                                if (totalAdded > 0) {
+                                    Text(
+                                        text = "+$totalAdded",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = Color(0xFF4ADE80),
+                                    )
+                                }
+                                if (totalRemoved > 0) {
+                                    Text(
+                                        text = "-$totalRemoved",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = Color(0xFFF87171),
+                                    )
+                                }
+                                DiffStatBlocks(added = totalAdded, removed = totalRemoved)
                             }
                         }
                     }
@@ -803,144 +757,6 @@ private fun CommitDetailHeaderCard(
 }
 
 @Composable
-private fun GitChangesTab(
-    gitStatus: GitStatusUi?,
-    onOpenDiff: (String) -> Unit,
-) {
-    if (gitStatus == null) {
-        Text(
-            text = "Loading git status…",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(20.dp),
-        )
-        return
-    }
-    if (!gitStatus.isRepo) {
-        Text(
-            text = "This directory is not a git repository.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(20.dp),
-        )
-        return
-    }
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.CallSplit,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = gitStatus.branch ?: "HEAD",
-                style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
-            )
-            if (gitStatus.ahead > 0) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowUpward,
-                        contentDescription = "Commits ahead",
-                        tint = Color(0xFF4ADE80),
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = "${gitStatus.ahead}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = Color(0xFF4ADE80),
-                    )
-                }
-            }
-            if (gitStatus.behind > 0) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowDownward,
-                        contentDescription = "Commits behind",
-                        tint = Color(0xFFF59E0B),
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = "${gitStatus.behind}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = Color(0xFFF59E0B),
-                    )
-                }
-            }
-        }
-        if (gitStatus.files.isEmpty()) {
-            Text(
-                text = "Working tree clean.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            )
-            return
-        }
-        LazyColumn(modifier = Modifier.fillMaxWidth()) {
-            items(gitStatus.files, key = { it.path }) { file ->
-                val statusColor = when (file.status) {
-                    "A", "??" -> Color(0xFF4ADE80)
-                    "D" -> Color(0xFFF87171)
-                    else -> Color(0xFFF59E0B)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenDiff(file.path) }
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = file.status,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = statusColor,
-                    )
-                    Text(
-                        text = file.path,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (file.added > 0) {
-                        Text(
-                            text = "+${file.added}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color(0xFF4ADE80),
-                        )
-                    }
-                    if (file.removed > 0) {
-                        Text(
-                            text = "-${file.removed}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color(0xFFF87171),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun WorkspaceFilesTab(
     cwd: String,
     files: List<String>,
@@ -948,15 +764,14 @@ private fun WorkspaceFilesTab(
     query: String,
     onSearchChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
+    onOpenDiff: (String) -> Unit,
     onDownloadFile: (String) -> Unit,
     onAttachFile: (String) -> Unit,
 ) {
     var expandedDirs by remember(cwd) { mutableStateOf(emptySet<String>()) }
     val tree = remember(files) { WorkspaceFileTree.build(files) }
     val allDirPaths = remember(tree) { WorkspaceFileTree.collectAllDirPaths(tree) }
-    val gitStatusByPath = remember(gitStatus) {
-        gitStatus?.files?.associate { it.path.replace('\\', '/') to it.status.trim() }.orEmpty()
-    }
+    val gitStatusByPath = remember(gitStatus) { resolveGitStatusByPath(gitStatus) }
     val isSearching = query.isNotBlank()
     val anyExpanded = remember(allDirPaths, expandedDirs) {
         allDirPaths.any { it in expandedDirs }
@@ -1073,6 +888,7 @@ private fun WorkspaceFilesTab(
                     is FlattenedTreeRow.FileRow -> WorkspaceTreeFileRow(
                         row = row,
                         onOpenFile = { onOpenFile(row.path) },
+                        onOpenDiff = { onOpenDiff(row.path) },
                         onDownloadFile = { onDownloadFile(row.path) },
                         onAttachFile = { onAttachFile(row.path) },
                     )
@@ -1155,53 +971,45 @@ private fun WorkspaceTreeDirRow(
 private fun WorkspaceTreeFileRow(
     row: FlattenedTreeRow.FileRow,
     onOpenFile: () -> Unit,
+    onOpenDiff: () -> Unit,
     onDownloadFile: () -> Unit,
     onAttachFile: () -> Unit,
 ) {
+    val isDeleted = classifyGitStatus(row.gitStatus) == GitChangeKind.DELETED
     val indentDp = (row.depth * 14).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenFile)
+            .clickable(onClick = if (isDeleted) onOpenDiff else onOpenFile)
             .padding(start = 34.dp + indentDp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Default.Description,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(15.dp),
-        )
+        GitFileStatusIcon(status = row.gitStatus, size = 15.dp)
         Text(
             text = row.name,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FontFamily.Monospace,
+                textDecoration = if (isDeleted) {
+                    androidx.compose.ui.text.style.TextDecoration.LineThrough
+                } else {
+                    androidx.compose.ui.text.style.TextDecoration.None
+                },
+            ),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDeleted) 0.72f else 1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (!row.gitStatus.isNullOrBlank()) {
-            val badgeColor = when {
-                row.gitStatus.contains('D') -> Color(0xFFF87171)
-                row.gitStatus.contains('A') || row.gitStatus.contains('?') -> Color(0xFF4ADE80)
-                else -> Color(0xFFFBBF24)
+        if (!isDeleted) {
+            IconButton(onClick = onDownloadFile, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = "Download file",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
             }
-            Text(
-                text = row.gitStatus,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = badgeColor,
-            )
-        }
-        IconButton(onClick = onDownloadFile, modifier = Modifier.size(30.dp)) {
-            Icon(
-                imageVector = Icons.Default.Download,
-                contentDescription = "Download file",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
         }
         IconButton(onClick = onAttachFile, modifier = Modifier.size(30.dp)) {
             Icon(
