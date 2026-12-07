@@ -641,8 +641,12 @@ async fn server_serves_fingerprinted_assets_and_htmx_partials() {
     assert!(ui_resp.contains(&urls.web_css));
     assert!(ui_resp.contains(&urls.pico_css));
     assert!(ui_resp.contains(&urls.htmx_js));
-    for script in &urls.app_scripts {
-        assert!(ui_resp.contains(script), "missing script {script}");
+    assert!(ui_resp.contains(&urls.entry_module_js));
+    for script in &urls.ts_module_scripts {
+        assert!(
+            ui_resp.contains(script),
+            "missing TS module script {script}"
+        );
     }
 
     // 1d. Cross-port same-site CSRF POST with session cookie is blocked with 403 Forbidden.

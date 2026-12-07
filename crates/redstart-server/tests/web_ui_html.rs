@@ -1,0 +1,313 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use redstart_server::db::ScheduledTask;
+use redstart_server::web::render_web_ui;
+use redstart_server::web_assets;
+use redstart_server::web_partials::{
+    render_dirs_partial, render_git_changes_panel, render_host_panel,
+};
+use redstart_server::web_schedules::render_schedules_list;
+use redstart_server::workspace::{
+    DirectoryEntry, DirectoryListResponse, GitFileChange, GitStatusResponse, GpuStats,
+    HostStatsResponse,
+};
+use scraper::{Html, Selector};
+
+fn sel(css: &str) -> Selector {
+    Selector::parse(css).expect("valid CSS selector")
+}
+
+fn has_ext(path: &str, expected: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(expected))
+}
+
+#[test]
+fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
+    let html = render_web_ui("devbox", "/tmp", "/acp").into_string();
+    let doc = Html::parse_document(&html);
+
+    // 1. Shell carries version/API handshake metadata.
+    let shell = doc
+        .select(&sel("div.rs-shell"))
+        .next()
+        .expect("rs-shell container");
+    assert!(shell.value().attr("data-server-version").is_some());
+    assert!(shell.value().attr("data-api-version").is_some());
+    assert_eq!(shell.value().attr("data-base-prefix"), Some("/acp"));
+
+    // 2. Inspector panels enforce hx-sync="this:replace".
+    for (id, panel) in [
+        ("rs-inspector-panel-changes", "changes"),
+        ("rs-inspector-panel-history", "history"),
+        ("rs-inspector-panel-host", "host"),
+    ] {
+        let el = doc
+            .select(&sel(&format!("#{id}")))
+            .next()
+            .unwrap_or_else(|| panic!("missing #{id}"));
+        assert_eq!(el.value().attr("data-panel"), Some(panel));
+        assert_eq!(el.value().attr("hx-sync"), Some("this:replace"));
+    }
+
+    // 3. Compat banner & server self-update apply button start hidden.
+    assert!(doc.select(&sel("#rs-compat-banner")).next().is_some());
+    assert!(doc.select(&sel("#rs-server-update-box")).next().is_some());
+    let apply_btn = doc
+        .select(&sel("#rs-server-update-apply-btn"))
+        .next()
+        .expect("#rs-server-update-apply-btn");
+    assert!(
+        apply_btn.value().attr("hidden").is_some(),
+        "apply button must start hidden until update check confirms installable release"
+    );
+
+    // 4. <script type="importmap"> is in <head>, valid JSON, and precedes <script type="module">.
+    let importmap = doc
+        .select(&sel(r#"head > script[type="importmap"]"#))
+        .next()
+        .expect("head importmap script");
+    let map_json: serde_json::Value =
+        serde_json::from_str(&importmap.text().collect::<String>()).expect("valid importmap JSON");
+    let imports = map_json
+        .get("imports")
+        .and_then(serde_json::Value::as_object)
+        .expect("importmap imports object");
+    assert!(
+        imports
+            .get("@rs/diff_parse")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|u| u.starts_with("/acp/assets/diff_parse.") && has_ext(u, "js"))
+    );
+    assert!(
+        imports
+            .get("@rs/ui")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|u| u.starts_with("/acp/assets/ui.") && has_ext(u, "js"))
+    );
+
+    // 5. Only a single <script type="module" src=".../ui.*.js"> entry runs in <body> (no legacy defer scripts).
+    let body_scripts: Vec<_> = doc.select(&sel("body > script")).collect();
+    assert_eq!(
+        body_scripts.len(),
+        1,
+        "expected a single ES module entry script"
+    );
+    let entry = body_scripts[0].value();
+    assert_eq!(entry.attr("type"), Some("module"));
+    assert!(
+        entry
+            .attr("src")
+            .is_some_and(|s| s.starts_with("/acp/assets/ui.") && has_ext(s, "js"))
+    );
+    assert!(
+        doc.select(&sel("script[defer]")).next().is_none(),
+        "no legacy classic <script defer> tags should remain"
+    );
+}
+
+#[test]
+fn maud_htmx_partials_render_valid_dom_structure_and_oob_swaps() {
+    // Git changes partial emits OOB branch pill and changed file rows.
+    let git_html = render_git_changes_panel(&GitStatusResponse {
+        is_repo: true,
+        branch: Some("main".to_owned()),
+        ahead: 1,
+        behind: 0,
+        files: vec![GitFileChange {
+            path: "src/lib.rs".to_owned(),
+            status: "M".to_owned(),
+            staged: false,
+            added: 12,
+            removed: 3,
+        }],
+    })
+    .into_string();
+    let git_doc = Html::parse_fragment(&git_html);
+    let branch_pill = git_doc
+        .select(&sel(r#"[hx-swap-oob="outerHTML"]#rs-branch-pill"#))
+        .next()
+        .expect("OOB branch pill");
+    assert!(branch_pill.text().collect::<String>().contains("main* 1"));
+    let diff_rows: Vec<_> = git_doc.select(&sel("[data-preview-diff]")).collect();
+    assert_eq!(diff_rows.len(), 1);
+    assert_eq!(
+        diff_rows[0].value().attr("data-preview-diff"),
+        Some("src/lib.rs")
+    );
+
+    // Directory browser partial emits declarative hx-get navigation + OOB path readout.
+    let dirs_html = render_dirs_partial(
+        &DirectoryListResponse {
+            current_dir: "/home/dev/repos".to_owned(),
+            parent_dir: Some("/home/dev".to_owned()),
+            filter: String::new(),
+            exists: true,
+            entries: vec![DirectoryEntry {
+                name: "redstart".to_owned(),
+                path: "/home/dev/repos/redstart".to_owned(),
+                is_git_repo: true,
+            }],
+        },
+        "/acp",
+        "/home/dev",
+    )
+    .into_string();
+    let dirs_doc = Html::parse_fragment(&dirs_html);
+    assert!(
+        dirs_doc
+            .select(&sel(r#"[hx-get^="/acp/partials/dirs?"]"#))
+            .next()
+            .is_some()
+    );
+    assert!(
+        dirs_doc
+            .select(&sel(r#"[hx-swap-oob="outerHTML"]#rs-dir-current"#))
+            .next()
+            .is_some()
+    );
+    assert!(dirs_doc.select(&sel(".rs-git-badge")).next().is_some());
+}
+
+#[test]
+fn maud_host_and_schedules_partials_render_expected_controls() {
+    // Host telemetry partial renders structured cards and progress gauges.
+    let host_html = render_host_panel(&HostStatsResponse {
+        hostname: "homelab".to_owned(),
+        os: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        uptime_secs: Some(3600),
+        load_avg: Some([0.42, 0.35, 0.28]),
+        cpu_cores: 16,
+        cpu_usage_pct: Some(25.0),
+        mem_used_mb: Some(8192),
+        mem_total_mb: Some(32768),
+        disk_used_gb: Some(120.0),
+        disk_total_gb: Some(500.0),
+        gpu: None,
+        gpus: vec![GpuStats {
+            name: "RTX 4090".to_owned(),
+            temp_c: Some(41),
+            util_pct: Some(12),
+            mem_used_mb: Some(2048),
+            mem_total_mb: Some(24576),
+        }],
+        running_agents: vec!["agy".to_owned()],
+        sample_interval_secs: None,
+        sample_count: None,
+        window: None,
+        charts: Vec::new(),
+    })
+    .into_string();
+    let host_doc = Html::parse_fragment(&host_html);
+    assert!(host_doc.select(&sel("progress")).count() >= 2);
+    let host_text: String = host_doc.root_element().text().collect();
+    assert!(host_text.contains("homelab"));
+    assert!(host_text.contains("RTX 4090"));
+
+    // Schedules partial emits declarative HTMX toggle/run/delete buttons.
+    let sched_html = render_schedules_list(
+        &[ScheduledTask {
+            id: "sched-1".to_owned(),
+            name: "Morning CI".to_owned(),
+            prompt: "Check CI".to_owned(),
+            cron_expr: "0 8 * * 1-5".to_owned(),
+            agent_id: Some("agy".to_owned()),
+            cwd: "/repos/redstart".to_owned(),
+            enabled: true,
+            reuse_session: false,
+            last_run_at: None,
+            next_run_at: Some(1_800_000_000),
+            last_status: Some("ok".to_owned()),
+            last_session_id: Some("sess-1".to_owned()),
+            last_preview: Some("All green".to_owned()),
+            last_error: None,
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_000,
+        }],
+        "/acp",
+    )
+    .into_string();
+    let sched_doc = Html::parse_fragment(&sched_html);
+    assert!(
+        sched_doc
+            .select(&sel(
+                r#"[hx-post="/acp/partials/schedules/sched-1/toggle"]"#
+            ))
+            .next()
+            .is_some()
+    );
+    assert!(
+        sched_doc
+            .select(&sel(r#"[hx-post="/acp/partials/schedules/sched-1/run"]"#))
+            .next()
+            .is_some()
+    );
+    assert!(
+        sched_doc
+            .select(&sel(r#"[hx-delete="/acp/partials/schedules/sched-1"]"#))
+            .next()
+            .is_some()
+    );
+    assert!(
+        sched_doc
+            .select(&sel(r#"[data-open-session="sess-1"]"#))
+            .next()
+            .is_some()
+    );
+}
+
+#[test]
+fn web_assets_manifest_stays_in_sync_with_ts_dir_and_deno_json() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let asset_urls = web_assets::urls("");
+
+    assert!(
+        !manifest_dir.join("assets/js").exists(),
+        "legacy assets/js/ directory must remain removed"
+    );
+
+    // Every non-type-only .ts file in assets/ts/ must appear in both web_assets::TS_MODULES and deno.json.
+    let ts_disk: BTreeSet<String> = fs::read_dir(manifest_dir.join("assets/ts"))
+        .expect("read assets/ts")
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("ts"))
+        .map(|e| {
+            e.path()
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .expect("utf8 stem")
+                .to_owned()
+        })
+        .filter(|stem| stem != "types" && !has_ext(stem, "d") && !has_ext(stem, "test"))
+        .collect();
+
+    let import_map: serde_json::Value =
+        serde_json::from_str(&asset_urls.import_map_json).expect("valid importmap");
+    let map_imports = import_map["imports"].as_object().expect("imports map");
+    let ts_manifest: BTreeSet<String> = map_imports
+        .keys()
+        .map(|k| k.strip_prefix("@rs/").expect("@rs/ prefix").to_owned())
+        .collect();
+    assert_eq!(
+        ts_disk, ts_manifest,
+        "assets/ts/*.ts and web_assets::TS_MODULES importmap must stay in sync"
+    );
+
+    let deno_raw = fs::read_to_string(manifest_dir.join("deno.json")).expect("read deno.json");
+    let deno_json: serde_json::Value = serde_json::from_str(&deno_raw).expect("parse deno.json");
+    let deno_imports = deno_json["imports"].as_object().expect("deno.json imports");
+    for stem in &ts_disk {
+        let key = format!("@rs/{stem}");
+        let expected_path = format!("./assets/ts/{stem}.ts");
+        assert_eq!(
+            deno_imports.get(&key).and_then(serde_json::Value::as_str),
+            Some(expected_path.as_str()),
+            "deno.json imports must map {key} -> {expected_path}"
+        );
+    }
+}

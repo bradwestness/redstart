@@ -1,56 +1,76 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 const PICO_CSS: &str = include_str!("../assets/pico.min.css");
 const HTMX_JS: &str = include_str!("../assets/htmx.min.js");
 const WEB_CSS: &str = include_str!("../assets/web.css");
 
-const JS_MODULES: &[(&str, &str)] = &[
-    ("state", include_str!("../assets/js/state.js")),
-    ("tab_status", include_str!("../assets/js/tab_status.js")),
-    ("diff_parse", include_str!("../assets/js/diff_parse.js")),
-    ("highlight", include_str!("../assets/js/highlight.js")),
-    ("svg_cards", include_str!("../assets/js/svg_cards.js")),
-    (
-        "markdown_extras",
-        include_str!("../assets/js/markdown_extras.js"),
-    ),
-    ("markdown", include_str!("../assets/js/markdown.js")),
-    ("plan", include_str!("../assets/js/plan.js")),
-    ("usage", include_str!("../assets/js/usage.js")),
-    ("tool_groups", include_str!("../assets/js/tool_groups.js")),
-    ("timeline", include_str!("../assets/js/timeline.js")),
-    ("tool_media", include_str!("../assets/js/tool_media.js")),
-    (
-        "workspace_media",
-        include_str!("../assets/js/workspace_media.js"),
-    ),
-    ("tools", include_str!("../assets/js/tools.js")),
-    ("sessions", include_str!("../assets/js/sessions.js")),
-    (
-        "snapshot_merge",
-        include_str!("../assets/js/snapshot_merge.js"),
-    ),
-    ("history", include_str!("../assets/js/history.js")),
-    ("viewer", include_str!("../assets/js/viewer.js")),
-    ("host_stats", include_str!("../assets/js/host_stats.js")),
-    ("inspector", include_str!("../assets/js/inspector.js")),
-    ("schedules", include_str!("../assets/js/schedules.js")),
-    ("mentions", include_str!("../assets/js/mentions.js")),
-    ("commands", include_str!("../assets/js/commands.js")),
-    ("queue", include_str!("../assets/js/queue.js")),
-    ("elicitation", include_str!("../assets/js/elicitation.js")),
-    ("phase3", include_str!("../assets/js/phase3.js")),
-    ("ws_messages", include_str!("../assets/js/ws_messages.js")),
-    (
-        "server_update",
-        include_str!("../assets/js/server_update.js"),
-    ),
-    ("ws", include_str!("../assets/js/ws.js")),
-    ("voice", include_str!("../assets/js/voice.js")),
-    ("prefs", include_str!("../assets/js/prefs.js")),
-    ("composer", include_str!("../assets/js/composer.js")),
-    ("ui", include_str!("../assets/js/ui.js")),
+const ENTRY_TS_MODULE: &str = "ui";
+
+macro_rules! ts_modules {
+    ($($stem:literal),* $(,)?) => {
+        &[
+            $(
+                (
+                    $stem,
+                    include_str!(concat!(env!("OUT_DIR"), "/web_js/", $stem, ".js")),
+                ),
+            )*
+        ]
+    };
+}
+
+/// Vanilla TypeScript ES modules compiled to JS at build time by `build.rs` (via `oxc`).
+const TS_MODULES: &[(&str, &str)] = ts_modules![
+    "api",
+    "attachments",
+    "commands",
+    "composer",
+    "composer_wrap",
+    "config_popover",
+    "diff_parse",
+    "diff_table",
+    "dom",
+    "elicitation",
+    "elicitation_card",
+    "highlight",
+    "highlight_cache",
+    "history",
+    "host_stats",
+    "inspector",
+    "interactive_state",
+    "markdown",
+    "markdown_extras",
+    "markdown_patch",
+    "mentions",
+    "phase3",
+    "phase3_composer",
+    "plan",
+    "prefs",
+    "queue",
+    "schedules",
+    "server_update",
+    "sessions",
+    "snapshot_merge",
+    "state",
+    "svg_cards",
+    "svg_export",
+    "tab_status",
+    "timeline",
+    "timeline_nodes",
+    "tool_groups",
+    "tool_media",
+    "tools",
+    "tts",
+    "ui",
+    "usage",
+    "usage_parse",
+    "viewer",
+    "voice",
+    "workspace_media",
+    "ws",
+    "ws_handshake",
+    "ws_messages",
 ];
 
 const MIME_CSS: &str = "text/css; charset=utf-8";
@@ -70,15 +90,50 @@ pub struct AssetUrls {
     pub pico_css: String,
     pub web_css: String,
     pub htmx_js: String,
-    pub app_scripts: Vec<String>,
+    /// Safely escaped JSON body for `<script type="importmap">`.
+    pub import_map_json: String,
+    /// Fingerprinted entry ES module URL (`<script type="module" src="...">`).
+    pub entry_module_js: String,
+    /// Fingerprinted ES module URLs mapped in `import_map_json`.
+    pub ts_module_scripts: Vec<String>,
 }
 
 struct AssetManifest {
     pico_css_name: String,
     web_css_name: String,
     htmx_js_name: String,
-    app_script_names: Vec<String>,
+    ts_module_entries: Vec<(&'static str, String)>,
+    entry_module_name: String,
     by_name: HashMap<String, ResolvedAsset>,
+}
+
+/// Escapes serialized JSON for safe embedding inside an HTML `<script>` element.
+fn escape_json_for_script_tag(raw_json: &str) -> String {
+    let mut escaped = String::with_capacity(raw_json.len());
+    for ch in raw_json.chars() {
+        match ch {
+            '<' => escaped.push_str("\\u003c"),
+            '>' => escaped.push_str("\\u003e"),
+            '&' => escaped.push_str("\\u0026"),
+            '\u{2028}' => escaped.push_str("\\u2028"),
+            '\u{2029}' => escaped.push_str("\\u2029"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+fn build_import_map_json(base_prefix: &str, entries: &[(&'static str, String)]) -> String {
+    let mut imports = BTreeMap::new();
+    for (stem, name) in entries {
+        imports.insert(
+            format!("@rs/{stem}"),
+            format!("{base_prefix}/assets/{name}"),
+        );
+    }
+    let payload = serde_json::json!({ "imports": imports });
+    let raw = serde_json::to_string(&payload).unwrap_or_else(|_| "{\"imports\":{}}".to_owned());
+    escape_json_for_script_tag(&raw)
 }
 
 /// Deterministic 64-bit FNV-1a content digest for cache-busting asset filenames.
@@ -149,8 +204,9 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         },
     );
 
-    let mut app_script_names = Vec::with_capacity(JS_MODULES.len());
-    for &(stem, body) in JS_MODULES {
+    let mut ts_module_entries = Vec::with_capacity(TS_MODULES.len());
+    let mut entry_module_name = String::new();
+    for &(stem, body) in TS_MODULES {
         let name = fingerprinted_name(stem, "js", body);
         by_name.insert(
             name.clone(),
@@ -160,14 +216,18 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
                 immutable: true,
             },
         );
-        app_script_names.push(name);
+        if stem == ENTRY_TS_MODULE {
+            entry_module_name.clone_from(&name);
+        }
+        ts_module_entries.push((stem, name));
     }
 
     AssetManifest {
         pico_css_name,
         web_css_name,
         htmx_js_name,
-        app_script_names,
+        ts_module_entries,
+        entry_module_name,
         by_name,
     }
 });
@@ -176,14 +236,17 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
 #[must_use]
 pub fn urls(base_prefix: &str) -> AssetUrls {
     let m = &*MANIFEST;
+    let import_map_json = build_import_map_json(base_prefix, &m.ts_module_entries);
     AssetUrls {
         pico_css: format!("{base_prefix}/assets/{}", m.pico_css_name),
         web_css: format!("{base_prefix}/assets/{}", m.web_css_name),
         htmx_js: format!("{base_prefix}/assets/{}", m.htmx_js_name),
-        app_scripts: m
-            .app_script_names
+        import_map_json,
+        entry_module_js: format!("{base_prefix}/assets/{}", m.entry_module_name),
+        ts_module_scripts: m
+            .ts_module_entries
             .iter()
-            .map(|name| format!("{base_prefix}/assets/{name}"))
+            .map(|(_, name)| format!("{base_prefix}/assets/{name}"))
             .collect(),
     }
 }
@@ -201,16 +264,45 @@ mod tests {
     #[test]
     fn fingerprinted_assets_resolve_as_immutable() {
         let asset_urls = urls("");
+        assert_ne!(asset_urls.entry_module_js, "");
+        assert_ne!(asset_urls.ts_module_scripts, Vec::<String>::new());
         for url in std::iter::once(&asset_urls.pico_css)
             .chain(std::iter::once(&asset_urls.web_css))
             .chain(std::iter::once(&asset_urls.htmx_js))
-            .chain(asset_urls.app_scripts.iter())
+            .chain(std::iter::once(&asset_urls.entry_module_js))
+            .chain(asset_urls.ts_module_scripts.iter())
         {
             let name = url.strip_prefix("/assets/").expect("prefixed asset URL");
             let resolved = lookup(name).expect("fingerprinted asset should exist");
             assert!(resolved.immutable, "{name} should be immutable");
             assert!(!resolved.body.is_empty(), "{name} should be non-empty");
         }
+    }
+
+    #[test]
+    fn import_map_maps_ts_modules_and_escapes_script_breakout() {
+        let asset_urls = urls("/acp");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&asset_urls.import_map_json).expect("valid import map JSON");
+        let imports = parsed
+            .get("imports")
+            .and_then(serde_json::Value::as_object)
+            .expect("imports object");
+        let diff_parse = imports
+            .get("@rs/diff_parse")
+            .and_then(serde_json::Value::as_str)
+            .expect("@rs/diff_parse entry");
+        assert!(diff_parse.starts_with("/acp/assets/diff_parse."));
+        assert!(
+            std::path::Path::new(diff_parse)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+        );
+
+        let hostile = urls("</script><script>alert(1)</script>");
+        assert!(!hostile.import_map_json.contains("</script>"));
+        assert!(!hostile.import_map_json.contains('<'));
+        assert!(!hostile.import_map_json.contains('>'));
     }
 
     #[test]

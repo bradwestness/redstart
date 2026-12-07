@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ratcheting source file line-count gate.
-# - Any NEW source file under crates/*/src/, crates/*/assets/js/, or
+# - Any NEW source file under crates/*/src/, crates/*/assets/ts/, or
 #   android/app/src/main/java/cc/westness/redstart/ must be <= MAX_LINES (default 500).
 # - Existing oversized files recorded in scripts/file-size-baseline.txt may NEVER grow
 #   past their recorded baseline cap (and should be ratcheted downward as we refactor).
@@ -21,9 +21,9 @@ fi
 mapfile -t FILES < <(
   cd "$ROOT_DIR" && find \
     crates/*/src \
-    crates/*/assets/js \
+    crates/*/assets/ts \
     android/app/src/main/java/cc/westness/redstart \
-    -type f \( -name '*.rs' -o -name '*.kt' -o -name '*.js' \) 2>/dev/null | sort
+    -type f \( -name '*.rs' -o -name '*.kt' -o -name '*.ts' \) 2>/dev/null | sort
 )
 
 failures=0

@@ -165,7 +165,7 @@ def build_fixer_prompt(scope_text, focus, round_num, min_severity, significant_f
 
 def default_gates_instructions():
     return """   - Always run `./scripts/check-file-sizes.sh`.
-   - If any JS under `crates/redstart-server/assets/js/` changed: `for f in crates/redstart-server/assets/js/*.js; do node --check "$f" || exit 1; done`.
+   - If any TypeScript under `crates/redstart-server/assets/ts/` changed: `(cd crates/redstart-server && deno task fmt:check && deno task lint && deno task check && deno task test)` (ensure zero `any`, zero `as unknown`, zero `// deno-lint-ignore`).
    - If any Rust code changed: `cargo fmt`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` (or targeted tests + full `cargo test`).
    - If any Kotlin/Android code changed: `JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@17 ./android/gradlew -p android detekt testDebugUnitTest` (and regenerate UniFFI bindings if `crates/redstart-core/src/lib.rs` exports changed)."""
 

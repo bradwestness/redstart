@@ -46,9 +46,18 @@ zip = { version = "2", default-features = false, features = ["deflate-miniz"] }
 libc = "0.2"
 rustix = { version = "1", default-features = false, features = ["process"] }
 
+[build-dependencies]
+oxc_allocator = "0.161"
+oxc_codegen = { version = "0.161", default-features = false }
+oxc_parser = "0.161"
+oxc_semantic = "0.161"
+oxc_span = "0.161"
+oxc_transformer = "0.161"
+
 [dev-dependencies]
 http-body-util = "0.1"
 madsim = { version = "0.2.34", default-features = false, features = ["macros"] }
+scraper = "0.29"
 tokio-tungstenite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 

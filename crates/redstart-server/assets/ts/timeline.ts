@@ -1,0 +1,300 @@
+/** Keyed in-place timeline reconciler, item signature builder, and live activity indicator. */
+import { $, escapeHtml } from '@rs/dom';
+import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
+import {
+  type AgentMessageElement,
+  buildSingleTimelineNode,
+  patchAgentNode,
+} from '@rs/timeline_nodes';
+import {
+  captureTimelineAnchor,
+  getAskQuestionToolState,
+  groupWebTimelineEntries,
+  renderGroupStatusIconHtml,
+  restoreTimelineAnchor,
+  timelineItemKeyAndSig,
+} from '@rs/tool_groups';
+import { bindDetailsToggle, patchToolDetailsNode, type RedstartDetailsElement } from '@rs/tools';
+import type { TimelineItem, WebState } from '@rs/types';
+import { teardownMediaElements } from '@rs/workspace_media';
+
+export { patchAgentNode, timelineItemKeyAndSig };
+export type { AgentMessageElement, RedstartDetailsElement };
+
+interface TimelineWebState extends WebState {
+  seenTimelineKeys?: Set<string>;
+}
+
+interface NoticePillElement extends HTMLElement {
+  _rsNoticeTimer?: ReturnType<typeof setTimeout>;
+}
+
+function getSeenTimelineKeys(): Set<string> {
+  const s: TimelineWebState = state;
+  if (!s.seenTimelineKeys) s.seenTimelineKeys = new Set<string>();
+  return s.seenTimelineKeys;
+}
+
+function scheduleActiveTurnsPollAfterIdle(): void {
+  const shouldPoll = Boolean(
+    state.ws &&
+      state.ws.readyState === WebSocket.OPEN &&
+      (state.activeTurns.size > 0 || state.localPromptSessions.size > 0 || state.isGenerating),
+  );
+  if (!shouldPoll) {
+    if (state.activeTurnsTimer !== null) {
+      clearTimeout(state.activeTurnsTimer);
+      state.activeTurnsTimer = null;
+    }
+    return;
+  }
+  if (state.activeTurnsTimer !== null) return;
+  state.activeTurnsTimer = setTimeout(() => {
+    state.activeTurnsTimer = null;
+    void appHooks.syncActiveTurns();
+  }, 4000);
+}
+
+export function renderTimeline(forceReset = false): void {
+  const el = $('rs-timeline');
+  if (!el) return;
+  const prevScrollTop = el.scrollTop;
+  if (!forceReset && state.isPinnedToBottom && Date.now() >= state.autoScrollingUntil) {
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist > 56) state.isPinnedToBottom = false;
+  }
+  const anchor = !forceReset && !state.isPinnedToBottom ? captureTimelineAnchor(el) : null;
+  const seenTimelineKeys = getSeenTimelineKeys();
+  if (forceReset) {
+    teardownMediaElements(el);
+    el.innerHTML = '';
+    seenTimelineKeys.clear();
+  }
+  const loadingStub = el.querySelector(':scope > .rs-loading-stub');
+  if (loadingStub) loadingStub.remove();
+
+  let lastUserIdx = -1;
+  state.items.forEach((it, idx) => {
+    if (it.type === 'user') lastUserIdx = idx;
+  });
+
+  const animateNew = !forceReset && !state.isReplaying;
+
+  const commitNode = (
+    container: Element,
+    idx: number,
+    key: string,
+    sig: string,
+    node: HTMLElement,
+    animateAppend = false,
+  ): void => {
+    node.dataset.rsKey = key;
+    node.dataset.rsSig = sig;
+    const isFreshKey = !seenTimelineKeys.has(key);
+    seenTimelineKeys.add(key);
+    if (animateAppend && isFreshKey) {
+      node.classList.add('rs-enter');
+      node.addEventListener('animationend', () => node.classList.remove('rs-enter'), {
+        once: true,
+      });
+    }
+    const existing = container.children[idx];
+    if (existing) {
+      teardownMediaElements(existing);
+      existing.replaceWith(node);
+    } else {
+      container.appendChild(node);
+    }
+  };
+
+  const reconcileSingleNode = (
+    container: Element,
+    slotIdx: number,
+    item: TimelineItem,
+    idx: number,
+    isTopLevel: boolean,
+    groupHasTools = false,
+  ): void => {
+    const isStreaming = Boolean(
+      state.isGenerating && isTopLevel && item.type === 'agent' && idx === state.items.length - 1,
+    );
+    const [key, rawSig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
+    const sig = item.type === 'agent'
+      ? `${rawSig}:${isTopLevel ? `st${isStreaming ? 1 : 0}` : `gt${groupHasTools ? 1 : 0}`}`
+      : rawSig;
+    const existing = container.children[slotIdx] as HTMLElement | undefined;
+    if (existing && existing.dataset.rsKey === key) {
+      if (existing.dataset.rsSig === sig) return;
+      if (item.type === 'agent' && existing.classList.contains('rs-agent-msg')) {
+        patchAgentNode(
+          existing as AgentMessageElement,
+          item,
+          idx,
+          isTopLevel,
+          groupHasTools,
+          isStreaming,
+          animateNew,
+        );
+        existing.dataset.rsSig = sig;
+        return;
+      }
+      if (item.type === 'tool' && existing.classList.contains('rs-tool-card')) {
+        const qState = getAskQuestionToolState(item, idx, lastUserIdx);
+        if (!qState.interactive) {
+          patchToolDetailsNode(
+            existing as RedstartDetailsElement,
+            item,
+            idx,
+            qState.qList,
+            qState.answered,
+            isTopLevel,
+            qState.suppressedByElicitation,
+          );
+          existing.dataset.rsSig = sig;
+          return;
+        }
+      }
+    }
+    commitNode(
+      container,
+      slotIdx,
+      key,
+      sig,
+      buildSingleTimelineNode(item, idx, lastUserIdx, isTopLevel, groupHasTools, isStreaming),
+      animateNew,
+    );
+  };
+
+  const displayEntries = groupWebTimelineEntries(state.items, state.isGenerating, lastUserIdx);
+
+  displayEntries.forEach((entry, renderIdx) => {
+    if (entry.kind === 'group') {
+      const groupHasTools = entry.toolCount > 0;
+      const existing = el.children[renderIdx] as HTMLElement | undefined;
+      if (
+        existing &&
+        existing.dataset.rsKey === entry.key &&
+        existing.classList.contains('rs-tool-group')
+      ) {
+        seenTimelineKeys.add(entry.key);
+        if (existing.dataset.rsSig === entry.sig) return;
+        const iconWrap = existing.querySelector<HTMLElement>(
+          ':scope > summary .rs-tool-group-icon',
+        );
+        const lbl = existing.querySelector<HTMLElement>(':scope > summary .rs-tool-group-label');
+        const cnt = existing.querySelector<HTMLElement>(':scope > summary .rs-tool-group-count');
+        const body = existing.querySelector<HTMLElement>(':scope > .rs-tool-group-body');
+        if (iconWrap && iconWrap.dataset.status !== entry.status) {
+          iconWrap.dataset.status = entry.status;
+          iconWrap.innerHTML = renderGroupStatusIconHtml(entry.status);
+        }
+        if (lbl && lbl.textContent !== entry.summary) lbl.textContent = entry.summary;
+        if (cnt) {
+          cnt.hidden = !groupHasTools;
+          if (groupHasTools && cnt.textContent !== String(entry.toolCount)) {
+            cnt.textContent = String(entry.toolCount);
+          }
+        }
+        if (body) {
+          entry.entries.forEach((child, cIdx) =>
+            reconcileSingleNode(body, cIdx, child.item, child.idx, false, groupHasTools)
+          );
+          while (body.children.length > entry.entries.length) {
+            const last = body.lastElementChild;
+            if (!last) break;
+            teardownMediaElements(last);
+            last.remove();
+          }
+        }
+        existing.dataset.rsSig = entry.sig;
+        return;
+      }
+      const grp: RedstartDetailsElement = document.createElement('details');
+      grp.className = 'rs-tool-group';
+      const sum = document.createElement('summary');
+      sum.className = 'rs-tool-group-sum';
+      sum.innerHTML = `<span class="rs-tool-group-icon" data-status="${escapeHtml(entry.status)}">${
+        renderGroupStatusIconHtml(entry.status)
+      }</span><span class="rs-tool-group-label rs-mono">${
+        escapeHtml(entry.summary)
+      }</span><span class="rs-tool-group-count rs-mono"${
+        groupHasTools ? '' : ' hidden'
+      }>${entry.toolCount}</span>`;
+      const body = document.createElement('div');
+      body.className = 'rs-tool-group-body';
+      entry.entries.forEach((child, cIdx) =>
+        reconcileSingleNode(body, cIdx, child.item, child.idx, false, groupHasTools)
+      );
+      grp.append(sum, body);
+      bindDetailsToggle(grp, entry.key, false);
+      commitNode(el, renderIdx, entry.key, entry.sig, grp, animateNew);
+      return;
+    }
+    reconcileSingleNode(el, renderIdx, entry.item, entry.idx, true);
+  });
+
+  while (el.children.length > displayEntries.length) {
+    const last = el.lastElementChild;
+    if (!last) break;
+    teardownMediaElements(last);
+    last.remove();
+  }
+  if (state.isPinnedToBottom) {
+    el.scrollTop = el.scrollHeight;
+  } else {
+    restoreTimelineAnchor(el, anchor, prevScrollTop);
+  }
+  appHooks.updateJumpLatestBtn();
+}
+
+export function setLiveActivity(label: string | null): void {
+  const nextLabel = label ? String(label) : null;
+  const nextGen = Boolean(nextLabel);
+  const changed = state.isGenerating !== nextGen || state.activityLabel !== nextLabel;
+  state.isGenerating = nextGen;
+  state.activityLabel = nextLabel;
+  const stopBtn = $<HTMLButtonElement>('rs-stop-btn');
+  const pill = $<NoticePillElement>('rs-activity-pill');
+  const bar = $('rs-live-progress');
+  if (stopBtn) {
+    stopBtn.classList.toggle('is-visible', nextGen);
+    stopBtn.disabled = !nextGen;
+    stopBtn.tabIndex = nextGen ? 0 : -1;
+    stopBtn.setAttribute('aria-hidden', nextGen ? 'false' : 'true');
+  }
+  if (bar) bar.hidden = !nextGen;
+  appHooks.syncComposerActionButton();
+  if (pill) {
+    if (nextLabel) {
+      if (pill._rsNoticeTimer !== undefined) clearTimeout(pill._rsNoticeTimer);
+      if (pill.dataset) delete pill.dataset.rsNotice;
+      pill.hidden = false;
+      let textEl = pill.querySelector<HTMLElement>('.rs-activity-text');
+      if (!textEl) {
+        pill.innerHTML =
+          '<span class="rs-live-dot" aria-hidden="true"></span><span class="rs-activity-text"></span>';
+        textEl = pill.querySelector<HTMLElement>('.rs-activity-text');
+      }
+      if (textEl && textEl.textContent !== nextLabel) {
+        textEl.textContent = nextLabel;
+        textEl.classList.remove('is-swapping');
+        void textEl.offsetWidth;
+        textEl.classList.add('is-swapping');
+      }
+    } else if (changed || !(pill.dataset && pill.dataset.rsNotice === '1')) {
+      if (pill._rsNoticeTimer !== undefined) clearTimeout(pill._rsNoticeTimer);
+      if (pill.dataset) delete pill.dataset.rsNotice;
+      pill.hidden = true;
+      pill.textContent = '';
+    }
+  }
+  if (changed && !state.isReplaying) {
+    scheduleRenderTimeline();
+    appHooks.renderPlanBar();
+    if (!nextGen) scheduleActiveTurnsPollAfterIdle();
+  }
+  appHooks.syncTabStatus();
+}
+
+appHooks.renderTimeline = renderTimeline;
+appHooks.setLiveActivity = setLiveActivity;

@@ -59,6 +59,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                 link id="rs-favicon" rel="icon" type="image/png" href=(favicon_href);
                 link rel="stylesheet" href=(assets.pico_css);
                 link rel="stylesheet" href=(assets.web_css);
+                script type="importmap" { (PreEscaped(&assets.import_map_json)) }
                 script src=(assets.htmx_js) {}
             }
             body {
@@ -233,9 +234,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     }
                 }
                 (render_dialogs(&favicon_href, &schedules_post_url))
-                @for script_src in &assets.app_scripts {
-                    script defer src=(script_src) {}
-                }
+                script type="module" src=(assets.entry_module_js) {}
             }
         }
     }
