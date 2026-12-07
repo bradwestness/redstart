@@ -1,0 +1,185 @@
+/** HTTP / WebSocket transport, token auth helpers, and authenticated image loading. */
+import { getBasePrefix, getToken, isRecord } from '@rs/dom';
+import { appHooks, state } from '@rs/state';
+import type { RpcErrorLike } from '@rs/types';
+
+export function authHeaders(): Record<string, string> {
+  const tok = getToken();
+  return tok ? { Authorization: `Bearer ${tok}` } : {};
+}
+
+export function withToken(url: string): string {
+  const tok = getToken();
+  if (!tok) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tok);
+}
+
+interface HtmxConfigEvent extends Event {
+  detail?: { headers?: Record<string, string> };
+}
+
+let htmxAuthBound = false;
+
+export function bindHtmxAuthHeaders(): void {
+  if (htmxAuthBound || typeof document === 'undefined' || !document.body) return;
+  htmxAuthBound = true;
+  document.body.addEventListener('htmx:configRequest', (ev: Event) => {
+    const tok = getToken();
+    const detail = (ev as HtmxConfigEvent).detail;
+    if (tok && detail?.headers) {
+      detail.headers['Authorization'] = `Bearer ${tok}`;
+    }
+  });
+}
+
+async function defaultApiGet<T = unknown>(path: string): Promise<T> {
+  const res = await fetch(getBasePrefix() + path, { headers: authHeaders() });
+  if (!res.ok) throw new Error(`${res.status}`);
+  return (await res.json()) as T;
+}
+
+async function defaultApiPost<T = unknown>(path: string, body: unknown): Promise<T | null> {
+  const res = await fetch(getBasePrefix() + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${res.status}`);
+  const txt = await res.text();
+  return txt ? (JSON.parse(txt) as T) : null;
+}
+
+function defaultRpcCall<T = unknown>(
+  method: string,
+  params?: Record<string, unknown>,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      reject(new Error('Not connected'));
+      return;
+    }
+    const id = state.rpcId++;
+    const sessionId = isRecord(params) && typeof params.sessionId === 'string'
+      ? params.sessionId
+      : null;
+    state.pendingRpc.set(id, {
+      resolve: (v) => resolve(v as T),
+      reject,
+      sessionId,
+    });
+    state.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+  });
+}
+
+export interface ApiClient {
+  get: <T = unknown>(path: string) => Promise<T>;
+  post: <T = unknown>(path: string, body: unknown) => Promise<T | null>;
+  rpcCall: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
+}
+
+export const apiClient: ApiClient = {
+  get: defaultApiGet,
+  post: defaultApiPost,
+  rpcCall: defaultRpcCall,
+};
+
+export function resetApiClient(): void {
+  apiClient.get = defaultApiGet;
+  apiClient.post = defaultApiPost;
+  apiClient.rpcCall = defaultRpcCall;
+}
+
+export function apiGet<T = unknown>(path: string): Promise<T> {
+  return apiClient.get<T>(path);
+}
+
+export function apiPost<T = unknown>(path: string, body: unknown): Promise<T | null> {
+  return apiClient.post<T>(path, body);
+}
+
+export function rpcCall<T = unknown>(
+  method: string,
+  params?: Record<string, unknown>,
+): Promise<T> {
+  return apiClient.rpcCall<T>(method, params);
+}
+
+appHooks.apiPost = (path, body) => apiPost(path, body);
+
+export interface AuthImageElement {
+  isConnected: boolean;
+  src?: string;
+  dataset: Record<string, string | undefined>;
+  removeAttribute: (name: string) => void;
+  _rsBlobSeq?: number;
+}
+
+export function revokeAuthImageBlob(imgEl: AuthImageElement | null | undefined): void {
+  if (!imgEl) return;
+  imgEl._rsBlobSeq = (imgEl._rsBlobSeq || 0) + 1;
+  if (imgEl.dataset?.blobUrl) {
+    try {
+      URL.revokeObjectURL(imgEl.dataset.blobUrl);
+    } catch {
+      /* ignore revoke error */
+    }
+    delete imgEl.dataset.blobUrl;
+    imgEl.removeAttribute('src');
+  }
+}
+
+export async function loadAuthImageInto(
+  imgEl: AuthImageElement | null | undefined,
+  path: string,
+): Promise<void> {
+  if (!imgEl) return;
+  const seq = (imgEl._rsBlobSeq = (imgEl._rsBlobSeq || 0) + 1);
+  try {
+    const res = await fetch(getBasePrefix() + path, { headers: authHeaders() });
+    if (!res.ok || !imgEl.isConnected || imgEl._rsBlobSeq !== seq) return;
+    const blob = await res.blob();
+    if (!imgEl.isConnected || imgEl._rsBlobSeq !== seq) return;
+    const objUrl = URL.createObjectURL(blob);
+    if (imgEl.dataset.blobUrl) {
+      try {
+        URL.revokeObjectURL(imgEl.dataset.blobUrl);
+      } catch {
+        /* ignore revoke error */
+      }
+    }
+    imgEl.dataset.blobUrl = objUrl;
+    imgEl.src = objUrl;
+  } catch {
+    /* ignore network error */
+  }
+}
+
+export function wsUrlForAgent(agentId: string | null | undefined): string {
+  const loc = globalThis.location;
+  const proto = loc?.protocol === 'https:' ? 'wss:' : 'ws:';
+  const basePrefix = getBasePrefix();
+  const wsBase = basePrefix === '/acp' || basePrefix.endsWith('/acp')
+    ? basePrefix
+    : `${basePrefix}/acp`;
+  const path = agentId ? `${wsBase}/${encodeURIComponent(agentId)}` : wsBase;
+  return withToken(`${proto}//${loc?.host ?? ''}${path}`);
+}
+
+export function rejectPendingRpcs(reason: string): void {
+  for (const [, pending] of state.pendingRpc.entries()) {
+    pending.reject(new Error(reason));
+  }
+  state.pendingRpc.clear();
+}
+
+export function formatRpcErrorMessage(err: unknown): string {
+  if (!isRecord(err)) return String(err || 'RPC error');
+  const e = err as RpcErrorLike;
+  const dataStr = typeof e.data === 'string'
+    ? e.data
+    : (isRecord(e.data) && typeof e.data.details === 'string' ? e.data.details : '');
+  const d = dataStr.trim();
+  const m = (typeof e.message === 'string' ? e.message : '').trim();
+  if (d && (!m || /^(internal error|server error|invalid params)$/i.test(m))) return d;
+  return m || d || JSON.stringify(err);
+}

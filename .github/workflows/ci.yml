@@ -89,12 +89,17 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
       - run: ./scripts/check-file-sizes.sh
-      - name: Check Web UI JS syntax
+      - name: Check and test Web UI TypeScript with Deno
+        working-directory: crates/redstart-server
         run: |
-          for f in crates/redstart-server/assets/js/*.js; do node --check "$f"; done
-          ORDER="state tab_status diff_parse highlight svg_cards markdown_extras markdown plan usage tool_groups timeline tool_media workspace_media tools sessions snapshot_merge history viewer host_stats inspector schedules mentions commands queue elicitation phase3 ws_messages ws voice prefs composer ui"
-          (for m in $ORDER; do cat "crates/redstart-server/assets/js/${m}.js"; echo ""; done) | node --check
+          deno task fmt:check
+          deno task lint
+          deno task check
+          deno task test
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test

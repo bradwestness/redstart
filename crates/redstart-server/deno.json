@@ -1,0 +1,79 @@
+{
+  "nodeModulesDir": "none",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "erasableSyntaxOnly": true,
+    "lib": ["dom", "dom.iterable", "esnext"]
+  },
+  "imports": {
+    "@rs/types": "./assets/ts/types.ts",
+    "@rs/dom": "./assets/ts/dom.ts",
+    "@rs/state": "./assets/ts/state.ts",
+    "@rs/api": "./assets/ts/api.ts",
+    "@rs/interactive_state": "./assets/ts/interactive_state.ts",
+    "@rs/diff_parse": "./assets/ts/diff_parse.ts",
+    "@rs/highlight_cache": "./assets/ts/highlight_cache.ts",
+    "@rs/highlight": "./assets/ts/highlight.ts",
+    "@rs/svg_export": "./assets/ts/svg_export.ts",
+    "@rs/svg_cards": "./assets/ts/svg_cards.ts",
+    "@rs/markdown_extras": "./assets/ts/markdown_extras.ts",
+    "@rs/markdown_patch": "./assets/ts/markdown_patch.ts",
+    "@rs/markdown": "./assets/ts/markdown.ts",
+    "@rs/tool_media": "./assets/ts/tool_media.ts",
+    "@rs/workspace_media": "./assets/ts/workspace_media.ts",
+    "@rs/diff_table": "./assets/ts/diff_table.ts",
+    "@rs/viewer": "./assets/ts/viewer.ts",
+    "@rs/snapshot_merge": "./assets/ts/snapshot_merge.ts",
+    "@rs/tab_status": "./assets/ts/tab_status.ts",
+    "@rs/plan": "./assets/ts/plan.ts",
+    "@rs/usage_parse": "./assets/ts/usage_parse.ts",
+    "@rs/usage": "./assets/ts/usage.ts",
+    "@rs/tool_groups": "./assets/ts/tool_groups.ts",
+    "@rs/tools": "./assets/ts/tools.ts",
+    "@rs/timeline_nodes": "./assets/ts/timeline_nodes.ts",
+    "@rs/timeline": "./assets/ts/timeline.ts",
+    "@rs/sessions": "./assets/ts/sessions.ts",
+    "@rs/config_popover": "./assets/ts/config_popover.ts",
+    "@rs/elicitation_card": "./assets/ts/elicitation_card.ts",
+    "@rs/elicitation": "./assets/ts/elicitation.ts",
+    "@rs/phase3": "./assets/ts/phase3.ts",
+    "@rs/phase3_composer": "./assets/ts/phase3_composer.ts",
+    "@rs/history": "./assets/ts/history.ts",
+    "@rs/queue": "./assets/ts/queue.ts",
+    "@rs/composer_wrap": "./assets/ts/composer_wrap.ts",
+    "@rs/mentions": "./assets/ts/mentions.ts",
+    "@rs/commands": "./assets/ts/commands.ts",
+    "@rs/ws_handshake": "./assets/ts/ws_handshake.ts",
+    "@rs/server_update": "./assets/ts/server_update.ts",
+    "@rs/ws_messages": "./assets/ts/ws_messages.ts",
+    "@rs/ws": "./assets/ts/ws.ts",
+    "@rs/host_stats": "./assets/ts/host_stats.ts",
+    "@rs/inspector": "./assets/ts/inspector.ts",
+    "@rs/schedules": "./assets/ts/schedules.ts",
+    "@rs/tts": "./assets/ts/tts.ts",
+    "@rs/voice": "./assets/ts/voice.ts",
+    "@rs/prefs": "./assets/ts/prefs.ts",
+    "@rs/attachments": "./assets/ts/attachments.ts",
+    "@rs/composer": "./assets/ts/composer.ts",
+    "@rs/ui": "./assets/ts/ui.ts"
+  },
+  "lint": {
+    "include": ["assets/ts/"],
+    "rules": {
+      "tags": ["recommended"]
+    }
+  },
+  "fmt": {
+    "include": ["assets/ts/"],
+    "indentWidth": 2,
+    "lineWidth": 100,
+    "singleQuote": true
+  },
+  "tasks": {
+    "check": "deno check assets/ts/*.ts assets/ts/tests/*.ts",
+    "lint": "deno lint",
+    "fmt:check": "deno fmt --check",
+    "test": "deno test --allow-read --no-prompt assets/ts/tests/"
+  }
+}

@@ -1,0 +1,190 @@
+/** Server handshake negotiation, capability checks, and compatibility banner handling. */
+import { $, getShellEl, isRecord } from '@rs/dom';
+import { appHooks, state } from '@rs/state';
+import type { ServerHandshake } from '@rs/types';
+
+const MAX_HANDSHAKE_U32 = 0xFFFFFFFF;
+const MAX_HANDSHAKE_TOKEN_LEN = 64;
+const MAX_HANDSHAKE_CAPABILITIES = 64;
+const SAFE_SERVER_VERSION_RE = /^[A-Za-z0-9._+-]+$/;
+const SAFE_CAPABILITY_RE = /^[A-Za-z0-9_./-]+$/;
+const ALLOWED_HOST_OS: ReadonlySet<string> = new Set(['linux', 'macos', 'windows', 'freebsd']);
+
+interface BoundButtonElement extends HTMLButtonElement {
+  _rsBound?: boolean;
+}
+
+export function resetReplayState(): void {
+  state.isReplaying = false;
+  state.replayBuffer = null;
+  state.replayPlanSteps = null;
+  state.replayConfigOptions = null;
+  state.replayUsage = null;
+}
+
+export function parsePositiveU32(val: unknown, fallback: number): number {
+  return typeof val === 'number' && Number.isInteger(val) && val >= 1 && val <= MAX_HANDSHAKE_U32
+    ? val
+    : fallback;
+}
+
+export function sanitizeServerVersion(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_HANDSHAKE_TOKEN_LEN) return null;
+  return SAFE_SERVER_VERSION_RE.test(trimmed) ? trimmed : null;
+}
+
+export function sanitizeCapabilities(rawList: unknown): string[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const limit = Math.min(rawList.length, MAX_HANDSHAKE_CAPABILITIES);
+  for (let i = 0; i < limit; i += 1) {
+    const item = rawList[i];
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > MAX_HANDSHAKE_TOKEN_LEN || !SAFE_CAPABILITY_RE.test(trimmed)) {
+      continue;
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+export function sanitizeHostOs(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const norm = raw.trim().toLowerCase();
+  if (!norm) return null;
+  return ALLOWED_HOST_OS.has(norm) ? norm : 'other';
+}
+
+export function parseServerHandshakeFromInit(init: unknown): ServerHandshake {
+  const meta = isRecord(init) && isRecord(init._meta) ? init._meta : null;
+  const rs = meta && isRecord(meta.redstart) ? meta.redstart : null;
+  const rawApi = rs ? parsePositiveU32(rs.apiVersion, 0) : 0;
+  const minClient = rs ? parsePositiveU32(rs.minClientApiVersion, 1) : 1;
+  const serverVersion = rs ? sanitizeServerVersion(rs.serverVersion) : null;
+  const capabilities = rs ? sanitizeCapabilities(rs.capabilities) : [];
+  const hostOs = rs ? sanitizeHostOs(rs.hostOs) : null;
+  return {
+    serverVersion,
+    apiVersion: rawApi,
+    minClientApiVersion: minClient,
+    capabilities,
+    hostOs,
+    legacyUnversioned: rawApi === 0,
+    hardIncompatible: false,
+  };
+}
+
+export function isHardIncompatibleServer(): boolean {
+  return Boolean(state.serverHandshake?.hardIncompatible);
+}
+
+export function buildWebInitializeParams(): Record<string, unknown> {
+  const shell = getShellEl();
+  const pageVersion = sanitizeServerVersion(shell?.dataset.serverVersion) || '0.1.0';
+  const pageApi = parsePositiveU32(
+    Number.parseInt(shell?.dataset.apiVersion || '1', 10),
+    1,
+  );
+  return {
+    protocolVersion: 1,
+    clientCapabilities: { terminal: true, elicitation: { form: {}, url: {} } },
+    clientInfo: { name: 'redstart-web', version: pageVersion },
+    _meta: {
+      redstart: {
+        supportedCanonicalVersions: [1],
+        clientApiVersion: pageApi,
+        minServerApiVersion: 1,
+      },
+    },
+  };
+}
+
+export function hasServerCapability(cap: string): boolean {
+  return Boolean(
+    state.serverHandshake &&
+      Array.isArray(state.serverHandshake.capabilities) &&
+      state.serverHandshake.capabilities.includes(cap),
+  );
+}
+
+export function applyServerHandshakeFromInit(init: unknown): ServerHandshake {
+  const shell = getShellEl();
+  const hs = parseServerHandshakeFromInit(init);
+  const pageVersion = sanitizeServerVersion(shell?.dataset.serverVersion) || '';
+  const pageApi = parsePositiveU32(
+    Number.parseInt(shell?.dataset.apiVersion || '1', 10),
+    1,
+  );
+  let hard = false;
+  let message = '';
+  if (!hs.legacyUnversioned && pageApi < hs.minClientApiVersion) {
+    hard = true;
+    const verPart = hs.serverVersion ? ` v${hs.serverVersion}` : '';
+    message =
+      `Redstart server${verPart} requires Web UI API v${hs.minClientApiVersion} (loaded tab is v${pageApi}). Reload to update.`;
+  } else if (
+    !hs.legacyUnversioned &&
+    (hs.apiVersion !== pageApi ||
+      (pageVersion && hs.serverVersion && hs.serverVersion !== pageVersion))
+  ) {
+    const verPart = hs.serverVersion ? ` to v${hs.serverVersion}` : '';
+    message = `Redstart server updated${verPart}. Reload this tab for the latest UI.`;
+  }
+  const prevHandshake = state.serverHandshake;
+  const prevVersion = prevHandshake?.serverVersion || '';
+  const nextVersion = hs.serverVersion || '';
+  const versionChanged = Boolean(prevHandshake && prevVersion !== nextVersion);
+  hs.hardIncompatible = hard;
+  state.serverHandshake = hs;
+  if (versionChanged) {
+    state.serverUpdateAvailable = false;
+    if (!state.serverUpdateBusy) {
+      const statusEl = $('rs-server-update-status');
+      if (statusEl) statusEl.textContent = 'In-place updates are enabled on this host.';
+    }
+  }
+  appHooks.syncServerSelfUpdateUi();
+  if (hard) {
+    if (appHooks.isPttActive()) appHooks.stopPtt({ cancel: true });
+    const cont = $('rs-continue-banner');
+    if (cont) cont.hidden = true;
+  }
+  appHooks.syncComposerActionButton();
+  appHooks.renderPromptQueue();
+  const banner = $('rs-compat-banner');
+  const msgEl = $('rs-compat-msg');
+  const dismissBtn = $<HTMLButtonElement>('rs-compat-dismiss-btn');
+  const reloadBtn = $<BoundButtonElement>('rs-compat-reload-btn');
+  if (!banner || !msgEl) return hs;
+  const key = `${hs.serverVersion || ''}:${hs.apiVersion}:${hs.minClientApiVersion}:${
+    hard ? 'hard' : 'soft'
+  }`;
+  if (!message || (!hard && state.compatBannerDismissedKey === key)) {
+    banner.hidden = true;
+    return hs;
+  }
+  msgEl.textContent = message;
+  banner.hidden = false;
+  if (reloadBtn && !reloadBtn._rsBound) {
+    reloadBtn._rsBound = true;
+    reloadBtn.addEventListener('click', () => globalThis.location.reload());
+  }
+  if (dismissBtn) {
+    dismissBtn.hidden = hard;
+    dismissBtn.onclick = () => {
+      state.compatBannerDismissedKey = key;
+      banner.hidden = true;
+    };
+  }
+  return hs;
+}
+
+appHooks.isHardIncompatibleServer = isHardIncompatibleServer;
+appHooks.resetReplayState = resetReplayState;
