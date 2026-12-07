@@ -25,6 +25,7 @@ pub mod agent_quota_routes;
 pub mod agent_rpc_waiter;
 pub mod agent_state;
 pub mod agent_turn_coord;
+pub(crate) mod agent_turn_state;
 pub mod attention;
 pub mod attention_resolve;
 pub mod attention_routes;

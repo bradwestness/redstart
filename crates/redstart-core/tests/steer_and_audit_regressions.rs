@@ -381,3 +381,562 @@ for raw in sys.stdin:
 
     agent.shutdown();
 }
+
+const MOCK_OMP_NATIVE_STEER_PY: &str = r#"
+import json, sys, threading
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+active = {}
+lock = threading.Lock()
+
+def run_hold(rid, sid, evt):
+    evt.wait(10.0)
+    with lock:
+        active.pop(sid, None)
+    emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    rid = msg.get("id")
+    p = msg.get("params") or {}
+    if m == "initialize":
+        emit({
+            "jsonrpc": "2.0", "id": rid,
+            "result": {"protocolVersion": 1, "agentCapabilities": {}, "_meta": {"steering": {"supported": True}}}
+        })
+    elif m == "session/new":
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s-omp"}})
+    elif m == "session/prompt":
+        sid = p.get("sessionId")
+        text = " ".join(b.get("text", "") for b in p.get("prompt", []) if b.get("type") == "text")
+        if "hold" in text:
+            evt = threading.Event()
+            with lock:
+                active[sid] = evt
+            threading.Thread(target=run_hold, args=(rid, sid, evt), daemon=True).start()
+        else:
+            emit({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Fallback prompt ran: " + text}}
+                }
+            })
+            emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+    elif m == "_session/steering":
+        sid = p.get("sessionId")
+        text = " ".join(b.get("text", "") for b in p.get("prompt", []) if b.get("type") == "text")
+        if "inject-ok" in text:
+            emit({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "injected", "queue": "steering"}})
+        elif "fail-now" in text:
+            emit({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "failed", "reason": "Injection rejected by omp"}})
+        elif "race-end" in text:
+            with lock:
+                evt = active.get(sid)
+            if evt is not None:
+                evt.set()
+            emit({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "promptRequired", "queue": "steering"}})
+"#;
+
+#[tokio::test]
+async fn omp_native_steering_handles_injected_failed_and_prompt_required_outcomes() {
+    let (ws_url, agent, _db) = spawn_server_with_py_agent(MOCK_OMP_NATIVE_STEER_PY).await;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = Arc::new(RedstartClient::new(
+        ws_url,
+        None,
+        Box::new(EventCollector {
+            events: Arc::clone(&events),
+        }),
+    ));
+    client.connect().await.expect("connect");
+    client.initialize().await.expect("init");
+    assert!(
+        agent.supports_native_steering(),
+        "omp top-level _meta.steering must enable native steering"
+    );
+    let sid = client.new_session("/tmp".to_owned()).await.expect("new");
+
+    // Start a held turn and wait until its session/prompt is committed to child stdin.
+    let c0 = Arc::clone(&client);
+    let sid0 = sid.clone();
+    let t0 = tokio::spawn(async move {
+        let _ = c0.send_prompt(sid0, "hold-turn".to_owned()).await;
+    });
+    wait_for_active_turn(&agent, &sid, true).await;
+
+    // 1. `outcome: "injected"` returns stopReason: "steered".
+    let ok_resp = client
+        .send_prompt_with_queue_mode_and_cwd(
+            sid.clone(),
+            "inject-ok".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("steer".to_owned()),
+            Some("/tmp".to_owned()),
+        )
+        .await
+        .expect("injected steer should succeed");
+    let ok_val: Value = serde_json::from_str(&ok_resp).expect("json");
+    assert_eq!(ok_val["result"]["stopReason"], "steered");
+
+    // 2. `outcome: "failed"` surfaces an error instead of silently claiming "steered".
+    let fail_err = client
+        .send_prompt_with_queue_mode_and_cwd(
+            sid.clone(),
+            "fail-now".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("steer".to_owned()),
+            Some("/tmp".to_owned()),
+        )
+        .await
+        .expect_err("failed native steer must return an error");
+    assert!(
+        fail_err.to_string().contains("Injection rejected by omp"),
+        "unexpected error: {fail_err}"
+    );
+
+    // 3. `outcome: "promptRequired"` transparently falls back to `session/prompt`.
+    let race_resp = client
+        .send_prompt_with_queue_mode_and_cwd(
+            sid.clone(),
+            "race-end".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("steer".to_owned()),
+            Some("/tmp".to_owned()),
+        )
+        .await
+        .expect("promptRequired fallback should complete");
+    let race_val: Value = serde_json::from_str(&race_resp).expect("json");
+    assert_eq!(race_val["result"]["stopReason"], "end_turn");
+    let saw_fallback = events.lock().expect("lock").iter().any(|ev| {
+        matches!(ev, RedstartEvent::TextDelta { text, .. } if text.contains("Fallback prompt ran: race-end"))
+    });
+    assert!(saw_fallback, "expected fallback session/prompt output");
+    let _ = tokio::time::timeout(Duration::from_secs(4), t0).await;
+
+    client.disconnect().await;
+    agent.shutdown();
+}
+
+const MOCK_OMP_STEER_RACE_PY: &str = r#"
+import json, sys, threading, time
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+active = {}
+pending_cancel_steer = {}
+lock = threading.Lock()
+
+def run_hold(rid, sid, st):
+    st["evt"].wait(10.0)
+    with lock:
+        active.pop(sid, None)
+    emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": st["reason"]}})
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    rid = msg.get("id")
+    p = msg.get("params") or {}
+    if m == "initialize":
+        emit({
+            "jsonrpc": "2.0", "id": rid,
+            "result": {"protocolVersion": 1, "agentCapabilities": {}, "_meta": {"steering": {"supported": True}}}
+        })
+    elif m == "session/new":
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s-race"}})
+    elif m == "session/cancel":
+        sid = p.get("sessionId")
+        with lock:
+            st = active.get(sid)
+            steer_id = pending_cancel_steer.pop(sid, None)
+        if st is not None:
+            st["reason"] = "cancelled"
+        if steer_id is not None:
+            emit({"jsonrpc": "2.0", "id": steer_id, "result": {"outcome": "promptRequired", "queue": "steering"}})
+        if st is not None:
+            st["evt"].set()
+    elif m == "session/prompt":
+        sid = p.get("sessionId")
+        text = " ".join(b.get("text", "") for b in p.get("prompt", []) if b.get("type") == "text")
+        with lock:
+            busy = sid in active
+        if busy:
+            emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Session is busy"}})
+            continue
+        if "hold" in text:
+            st = {"evt": threading.Event(), "reason": "end_turn"}
+            with lock:
+                active[sid] = st
+            threading.Thread(target=run_hold, args=(rid, sid, st), daemon=True).start()
+        else:
+            emit({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "RAN:" + text}}
+                }
+            })
+            emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+    elif m == "_session/steering":
+        sid = p.get("sessionId")
+        text = " ".join(b.get("text", "") for b in p.get("prompt", []) if b.get("type") == "text")
+        if "wait-cancel" in text:
+            with lock:
+                pending_cancel_steer[sid] = rid
+        elif "gap-check" in text:
+            with lock:
+                st = active.pop(sid, None)
+            def finish_then_require(steer_id, old_st):
+                if old_st is not None:
+                    old_st["reason"] = "end_turn"
+                    old_st["evt"].set()
+                time.sleep(0.15)
+                emit({"jsonrpc": "2.0", "id": steer_id, "result": {"outcome": "promptRequired", "queue": "steering"}})
+            threading.Thread(target=finish_then_require, args=(rid, st), daemon=True).start()
+"#;
+
+async fn wait_for_active_turn(agent: &AgentHandle, sid: &str, want_active: bool) {
+    for _ in 0..120 {
+        let matched = if want_active {
+            agent.has_in_flight_prompts(sid)
+        } else {
+            !agent.has_active_turn(sid)
+        };
+        if matched {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    if want_active {
+        assert!(agent.has_in_flight_prompts(sid));
+    } else {
+        assert!(!agent.has_active_turn(sid));
+    }
+}
+
+#[tokio::test]
+async fn omp_native_steer_cancel_aborts_prompt_required_fallback() {
+    let (ws_url, agent, _db) = spawn_server_with_py_agent(MOCK_OMP_STEER_RACE_PY).await;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = Arc::new(RedstartClient::new(
+        ws_url,
+        None,
+        Box::new(EventCollector {
+            events: Arc::clone(&events),
+        }),
+    ));
+    client.connect().await.expect("connect");
+    client.initialize().await.expect("init");
+    let sid = client.new_session("/tmp".to_owned()).await.expect("new");
+
+    let c0 = Arc::clone(&client);
+    let sid0 = sid.clone();
+    let t0 = tokio::spawn(async move { c0.send_prompt(sid0, "hold-a".to_owned()).await });
+    wait_for_active_turn(&agent, &sid, true).await;
+
+    let c1 = Arc::clone(&client);
+    let sid1 = sid.clone();
+    let steer_task = tokio::spawn(async move {
+        c1.send_prompt_with_queue_mode_and_cwd(
+            sid1,
+            "wait-cancel-steer".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("steer".to_owned()),
+            Some("/tmp".to_owned()),
+        )
+        .await
+    });
+    for _ in 0..120 {
+        if agent
+            .active_turns()
+            .iter()
+            .any(|t| t.session_id == sid && t.label.contains("Steering"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client.cancel_turn(sid.clone()).await.expect("cancel");
+
+    let steer_resp = tokio::time::timeout(Duration::from_secs(4), steer_task)
+        .await
+        .expect("steer must settle after cancel")
+        .expect("join")
+        .expect("cancelled steer should return JSON-RPC result");
+    let steer_val: Value = serde_json::from_str(&steer_resp).expect("json");
+    assert_eq!(steer_val["result"]["stopReason"], "cancelled");
+    let _ = tokio::time::timeout(Duration::from_secs(4), t0).await;
+
+    let ran_after_cancel = events.lock().expect("lock").iter().any(|ev| {
+        matches!(ev, RedstartEvent::TextDelta { text, .. } if text.contains("RAN:wait-cancel-steer"))
+    });
+    assert!(
+        !ran_after_cancel,
+        "preempted native steer must NOT execute as a new session/prompt after session/cancel"
+    );
+    wait_for_active_turn(&agent, &sid, false).await;
+
+    client.disconnect().await;
+    agent.shutdown();
+}
+
+#[tokio::test]
+async fn omp_native_steer_prompt_required_blocks_queued_prompt_jump() {
+    let (ws_url, agent, _db) = spawn_server_with_py_agent(MOCK_OMP_STEER_RACE_PY).await;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = Arc::new(RedstartClient::new(
+        ws_url,
+        None,
+        Box::new(EventCollector {
+            events: Arc::clone(&events),
+        }),
+    ));
+    client.connect().await.expect("connect");
+    client.initialize().await.expect("init");
+    let sid = client.new_session("/tmp".to_owned()).await.expect("new");
+
+    let c2 = Arc::clone(&client);
+    let sid2 = sid.clone();
+    let t2 = tokio::spawn(async move { c2.send_prompt(sid2, "hold-b".to_owned()).await });
+    wait_for_active_turn(&agent, &sid, true).await;
+
+    let q_resp = client
+        .send_prompt_with_queue_mode_and_cwd(
+            sid.clone(),
+            "queued-second".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("queue".to_owned()),
+            Some("/tmp".to_owned()),
+        )
+        .await
+        .expect("enqueue Q1");
+    let q_val: Value = serde_json::from_str(&q_resp).expect("json");
+    assert_eq!(q_val["result"]["stopReason"], "queued");
+
+    let gap_resp = client
+        .send_prompt_with_queue_mode_and_cwd(
+            sid.clone(),
+            "gap-check".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("steer".to_owned()),
+            Some("/tmp".to_owned()),
+        )
+        .await
+        .expect("gap-check steer must complete via fallback prompt");
+    let gap_val: Value = serde_json::from_str(&gap_resp).expect("json");
+    assert_eq!(gap_val["result"]["stopReason"], "end_turn");
+    let _ = tokio::time::timeout(Duration::from_secs(4), t2).await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let ran_q1 = events.lock().expect("lock").iter().any(|ev| {
+            matches!(ev, RedstartEvent::TextDelta { text, .. } if text.contains("RAN:queued-second"))
+        });
+        if ran_q1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "queued follow-up prompt never drained; events: {:?}",
+            events.lock().expect("lock")
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let deltas: Vec<String> = events
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter_map(|ev| match ev {
+            RedstartEvent::TextDelta { text, .. } if text.starts_with("RAN:") => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas,
+        vec!["RAN:gap-check".to_owned(), "RAN:queued-second".to_owned()],
+        "native steer fallback must run strictly before queued follow-up prompt"
+    );
+
+    client.disconnect().await;
+    agent.shutdown();
+}
+
+const MOCK_OMP_FALLBACK_CRASH_PY: &str = r#"
+import json, sys, threading
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+active = {}
+lock = threading.Lock()
+
+def run_hold(rid, sid, evt):
+    evt.wait(10.0)
+    with lock:
+        active.pop(sid, None)
+    emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    rid = msg.get("id")
+    p = msg.get("params") or {}
+    if m == "initialize":
+        emit({
+            "jsonrpc": "2.0", "id": rid,
+            "result": {"protocolVersion": 1, "agentCapabilities": {}, "_meta": {"steering": {"supported": True}}}
+        })
+    elif m == "session/new":
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s-crash"}})
+    elif m == "session/prompt":
+        sid = p.get("sessionId")
+        text = " ".join(b.get("text", "") for b in p.get("prompt", []) if b.get("type") == "text")
+        if "hold" in text:
+            evt = threading.Event()
+            with lock:
+                active[sid] = evt
+            threading.Thread(target=run_hold, args=(rid, sid, evt), daemon=True).start()
+        elif "crash-fallback" in text:
+            sys.exit(1)
+        else:
+            emit({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OK:" + text}}
+                }
+            })
+            emit({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+    elif m == "_session/steering":
+        sid = p.get("sessionId")
+        with lock:
+            evt = active.get(sid)
+        if evt is not None:
+            evt.set()
+        emit({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "promptRequired", "queue": "steering"}})
+"#;
+
+#[tokio::test]
+async fn omp_native_steer_fallback_crash_settles_client_rpc_and_reservation_uses_v1_steer() {
+    let (ws_url, agent, _db) = spawn_server_with_py_agent(MOCK_OMP_FALLBACK_CRASH_PY).await;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let client = Arc::new(RedstartClient::new(
+        ws_url,
+        None,
+        Box::new(EventCollector {
+            events: Arc::clone(&events),
+        }),
+    ));
+    client.connect().await.expect("connect");
+    client.initialize().await.expect("init");
+    assert!(agent.supports_native_steering());
+    let sid = client.new_session("/tmp".to_owned()).await.expect("new");
+
+    // 1. Reservation-only turn (empty prompt_ids): native steer must NOT overtake via
+    // `_session/steering`; it must fall through to v1 steer preemption and run cleanly.
+    let (_preempt_gen, mut preempt_rx) = agent.subscribe_preempt(&sid);
+    let reservation = agent.begin_transition(&sid, false);
+    let steer_resp = client
+        .send_prompt_with_queue_mode_and_cwd(
+            sid.clone(),
+            "during-reservation".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("steer".to_owned()),
+            Some("/tmp".to_owned()),
+        )
+        .await
+        .expect("v1 steer during reservation must succeed");
+    let steer_val: Value = serde_json::from_str(&steer_resp).expect("json");
+    assert_eq!(steer_val["result"]["stopReason"], "steered");
+    assert_eq!(
+        steer_val["result"]["_meta"]["redstart"]["extension"],
+        "steer"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), preempt_rx.changed())
+            .await
+            .is_ok(),
+        "v1 steer fallback must preempt the starting/reloading turn"
+    );
+    drop(reservation);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        if events.lock().expect("lock").iter().any(|ev| {
+            matches!(ev, RedstartEvent::TextDelta { text, .. } if text.contains("OK:during-reservation"))
+        }) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "v1 steer prompt never ran"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    wait_for_active_turn(&agent, &sid, false).await;
+
+    // 2. Child crashes while executing promptRequired fallback session/prompt -> client RPC must
+    // settle immediately with "Agent connection interrupted" instead of hanging forever.
+    let c0 = Arc::clone(&client);
+    let sid0 = sid.clone();
+    let t0 = tokio::spawn(async move { c0.send_prompt(sid0, "hold-crash".to_owned()).await });
+    wait_for_active_turn(&agent, &sid, true).await;
+
+    let crash_err = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.send_prompt_with_queue_mode_and_cwd(
+            sid.clone(),
+            "crash-fallback".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some("steer".to_owned()),
+            Some("/tmp".to_owned()),
+        ),
+    )
+    .await
+    .expect("client RPC must not hang when child crashes during promptRequired fallback")
+    .expect_err("crashed fallback prompt must return an error");
+    assert!(
+        crash_err
+            .to_string()
+            .contains("Agent connection interrupted"),
+        "expected interrupted error, got: {crash_err}"
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(3), t0).await;
+
+    client.disconnect().await;
+    agent.shutdown();
+}

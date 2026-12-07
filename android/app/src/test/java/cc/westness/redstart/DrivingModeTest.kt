@@ -377,6 +377,9 @@ class DrivingModeTest {
         assertEquals(Color(0xFF4285F4), paletteForDrivingPhase(DrivingPhase.LISTENING, "gemini").primary)
         assertEquals(Color(0xFF06B6D4), paletteForDrivingPhase(DrivingPhase.LISTENING, "opencode").primary)
         assertEquals(Color(0xFFEAB308), paletteForDrivingPhase(DrivingPhase.LISTENING, "goose").primary)
+        assertEquals(Color(0xFFEC4899), paletteForDrivingPhase(DrivingPhase.LISTENING, "omp").primary)
+        assertEquals(Color(0xFFEC4899), paletteForDrivingPhase(DrivingPhase.LISTENING, "omp-work").primary)
+        assertEquals(Color(0xFFE85D3F), paletteForDrivingPhase(DrivingPhase.LISTENING, "composer").primary)
         assertEquals(Color(0xFFE85D3F), paletteForDrivingPhase(DrivingPhase.LISTENING, "agy").primary)
 
         // Different agents get distinct tinted dark cockpit backgrounds while staying OLED-dark.
@@ -420,7 +423,7 @@ class DrivingModeTest {
 
     @Test
     fun redstartThemeOnPrimaryMeetsContrastAcrossAllAgentsInDarkAndLightMode() {
-        val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose")
+        val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose", "omp")
         for (agent in agents) {
             for (dark in listOf(true, false)) {
                 val scheme = redstartColorScheme(darkTheme = dark, agentId = agent)
@@ -446,7 +449,7 @@ class DrivingModeTest {
 
     @Test
     fun drivingModePausedAndAllPhasesMeetWcagIconContrastForEveryAgent() {
-        val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose")
+        val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose", "omp")
         for (agent in agents) {
             val surfaces = drivingSurfaceColorsFor(agent)
             val paused = paletteForDrivingPhase(DrivingPhase.PAUSED, agent)
@@ -473,7 +476,7 @@ class DrivingModeTest {
 
     @Test
     fun drivingModeStillHorizonLinesMeetWcagNonTextContrastForAllAgentsAndPhases() {
-        val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose")
+        val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose", "omp")
         for (agent in agents) {
             val surfaces = drivingSurfaceColorsFor(agent)
             for (phase in DrivingPhase.entries) {

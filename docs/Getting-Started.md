@@ -6,7 +6,7 @@ This walkthrough takes you from a fresh workstation to a private, HTTPS-secured 
 
 1. **A workstation (Linux, macOS, or Windows)** where your coding repositories and ACP agent CLI live.
 2. **A free [Tailscale](https://tailscale.com/) account** (used to give your workstation a private `*.ts.net` HTTPS hostname reachable only by your own devices).
-3. **At least one ACP-capable coding agent CLI** (`agy`, `claude-code-acp`, `codex-acp`, `gemini`, `opencode`, `qwen`, or `goose`).
+3. **At least one ACP-capable coding agent CLI** (`agy`, `claude-code-acp`, `codex-acp`, `gemini`, `opencode`, `qwen`, `goose`, or `omp`).
 
 *(No Rust toolchain or git clone required beforehand—the one-command setup script below installs Rust into user space automatically if missing and leaves no temporary repo checkout behind.)*
 

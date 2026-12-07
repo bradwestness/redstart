@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{
@@ -13,7 +13,7 @@ use tokio::sync::{
 };
 use tracing::{error, info, warn};
 
-use crate::agent_canonical::{CanonicalSessionTracker, CanonicalStdoutAction};
+use crate::agent_canonical::{CanonicalSessionTracker, CanonicalStdoutAction, RetryStdinRequest};
 use crate::agent_dialect::{
     OutboundAction, normalize_outbound_frame, try_handle_unsupported_agent_request,
 };
@@ -23,6 +23,7 @@ use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
 use crate::agent_state::{
     EventRingBuffer, InitAttempt, InitCache, LiveEmptySessionCache, read_bounded_line_lossy,
 };
+pub(crate) use crate::agent_turn_coord::ActiveSteerAttempt;
 use crate::agent_turn_coord::ActiveTurnTracker;
 pub use crate::agent_turn_coord::{ActiveTurnInfo, SteerTransitionGuard};
 use crate::indexer_queue::{IndexerSlot, emit_index};
@@ -106,6 +107,7 @@ impl AgentHandle {
             active_turns: active_turns.clone(),
             interactive: interactive.clone(),
             pending_rpcs: pending_rpcs.clone(),
+            preempt: preempt.clone(),
             indexer_tx: Arc::clone(&indexer_tx),
         };
         let handle = Self {
@@ -245,6 +247,13 @@ impl AgentHandle {
         self.active_turns.begin_transition(session_id, true)
     }
 
+    /// Atomically probes whether `session_id` has an in-flight prompt for native steering,
+    /// returning a [`SteerTransitionGuard`] only when a prompt is actively executing on the child.
+    #[must_use]
+    pub(crate) fn try_begin_active_steer(&self, session_id: &str) -> ActiveSteerAttempt {
+        self.active_turns.try_begin_active_steer(session_id)
+    }
+
     /// Holds `has_active_turn(session_id) == true` across a steer or queued dispatch transition.
     #[must_use]
     pub fn begin_transition(&self, session_id: &str, is_steer: bool) -> SteerTransitionGuard {
@@ -362,10 +371,16 @@ impl AgentHandle {
         self.canonical.cached_config_options(session_id)
     }
 
-    /// Returns whether `session_id` currently has an in-flight `session/prompt` turn.
+    /// Returns whether `session_id` currently has an active turn or transition guard.
     #[must_use]
     pub fn has_active_turn(&self, session_id: &str) -> bool {
         self.active_turns.has_active_turn(session_id)
+    }
+
+    /// Returns whether `session_id` currently has a `session/prompt` committed to child stdin.
+    #[must_use]
+    pub fn has_in_flight_prompts(&self, session_id: &str) -> bool {
+        self.active_turns.has_in_flight_prompts(session_id)
     }
 
     #[must_use]
@@ -517,6 +532,45 @@ impl AgentHandle {
         }
     }
 
+    /// Reserves a FIFO `stdin_tx` permit and commits a native `_session/steering` RPC while
+    /// binding its `SteerTransitionGuard` and current preemption generation into
+    /// [`CanonicalSessionTracker`] so `promptRequired` fallbacks stay guarded across turn-end
+    /// and `session/cancel` races.
+    pub(crate) async fn send_native_steer(
+        &self,
+        line: String,
+        session_id: &str,
+        steer_guard: SteerTransitionGuard,
+    ) -> std::result::Result<(), PromptSendError> {
+        check_single_line(&line).map_err(PromptSendError::Transport)?;
+        let expected_gen = self.preempt.current_gen(session_id);
+        let permit = self.stdin_tx.reserve().await.map_err(|_| {
+            PromptSendError::Transport(anyhow!("ACP agent supervisor channel closed"))
+        })?;
+        let mut steer_ctx = Some((expected_gen, steer_guard));
+        let mut evicted_steer = None;
+        let sent = self.preempt.run_if_gen(session_id, expected_gen, || {
+            if let Some(ev) = crate::indexer::IndexEvent::from_inbound_line(&line) {
+                emit_index(&self.indexer_tx, ev);
+            }
+            let line = self.canonical.rewrite_inbound_phase2(line);
+            self.live_empty.observe_stdin_line(&line);
+            evicted_steer = self
+                .canonical
+                .observe_stdin_line_with_steer(&line, steer_ctx.take());
+            self.interactive.observe_stdin_line(&line);
+            self.active_turns
+                .observe_stdin_and_commit(line, |l| permit.send(l));
+        });
+        drop(evicted_steer);
+        drop(steer_ctx);
+        if sent {
+            Ok(())
+        } else {
+            Err(PromptSendError::Preempted)
+        }
+    }
+
     fn commit_stdin_permit(&self, permit: mpsc::Permit<'_, String>, line: String) {
         // Index original user prompts BEFORE Phase 2 rewriting so synthetic `/compact` turns and
         // `[System instruction: ...]` prefixes never pollute SQLite/FTS5 chat history.
@@ -596,19 +650,131 @@ struct SupervisorState {
     active_turns: ActiveTurnTracker,
     interactive: AgentInteractiveTracker,
     pending_rpcs: PendingRpcMap,
+    preempt: SessionPreemptTracker,
     indexer_tx: IndexerSlot,
 }
 
 impl SupervisorState {
     fn reset_child_state(&self) {
         let next_gen = self.child_gen_tx.borrow().wrapping_add(1);
-        let _ = self.child_gen_tx.send(next_gen);
+        self.child_gen_tx.send_replace(next_gen);
         self.init_cache.reset();
         self.live_empty.reset();
-        self.canonical.reset();
         self.pending_rpcs.reset();
         self.active_turns.reset();
+        let interrupted_steers = self.canonical.reset();
         self.interactive.reset();
+        for req_id in interrupted_steers {
+            self.broadcast_retry_error(&req_id, "Agent connection interrupted");
+        }
+    }
+
+    fn broadcast_synthetic_rpc_reply(&self, line: String) {
+        self.pending_rpcs.try_resolve(&line);
+        let _ = self.stdout_tx.send(OutboundFrame {
+            seq: None,
+            line,
+            finished_session_id: None,
+            is_loading: false,
+            loading_session_id: None,
+        });
+    }
+
+    fn broadcast_retry_error(&self, req_id: &Value, message: &str) {
+        if let Ok(line) = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": { "code": -32000, "message": message }
+        })) {
+            self.broadcast_synthetic_rpc_reply(line);
+        }
+    }
+
+    fn broadcast_retry_cancelled(&self, req_id: &Value) {
+        if let Ok(line) = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "stopReason": "cancelled" }
+        })) {
+            self.broadcast_synthetic_rpc_reply(line);
+        }
+    }
+
+    fn commit_retry_permit(
+        &self,
+        permit: mpsc::Permit<'_, String>,
+        line: String,
+        expected_gen: u64,
+        is_native_steer: bool,
+    ) -> bool {
+        if *self.child_gen_tx.borrow() != expected_gen
+            || !self
+                .canonical
+                .observe_retry_stdin_if_gen(&line, expected_gen)
+        {
+            return false;
+        }
+        self.live_empty.observe_stdin_line(&line);
+        self.interactive.observe_stdin_line(&line);
+        let sent = self
+            .active_turns
+            .observe_stdin_if_gen_and_commit(expected_gen, line, |l| permit.send(l));
+        sent || is_native_steer
+    }
+
+    /// Commits a host-generated retry RPC (such as `session/prompt` fallback after a
+    /// `promptRequired` native steer race or legacy config fallback) without re-indexing the
+    /// original user prompt, guarding against child restart and `SessionPreemptTracker` cancel.
+    async fn commit_retry_stdin(&self, expected_gen: u64, retry: RetryStdinRequest) {
+        let RetryStdinRequest {
+            req_id,
+            line,
+            native_steer,
+        } = retry;
+        let is_native_steer = native_steer.is_some();
+        let (steer_preempt, steer_guard) = match native_steer {
+            Some(ctx) => (
+                ctx.expected_preempt_gen.map(|g| (ctx.session_id, g)),
+                ctx.steer_guard,
+            ),
+            None => (None, None),
+        };
+        if *self.child_gen_tx.borrow() != expected_gen {
+            self.broadcast_retry_error(&req_id, "Agent connection interrupted");
+            drop(steer_guard);
+            return;
+        }
+        if let Some((ref sid, expected_preempt_gen)) = steer_preempt
+            && self.preempt.current_gen(sid) != expected_preempt_gen
+        {
+            self.broadcast_retry_cancelled(&req_id);
+            drop(steer_guard);
+            return;
+        }
+        let Ok(permit) = self.stdin_tx.reserve().await else {
+            self.broadcast_retry_error(&req_id, "Agent connection interrupted");
+            drop(steer_guard);
+            return;
+        };
+        let mut restarted = false;
+        let committed = if let Some((ref sid, expected_preempt_gen)) = steer_preempt {
+            self.preempt.run_if_gen(sid, expected_preempt_gen, || {
+                if !self.commit_retry_permit(permit, line, expected_gen, is_native_steer) {
+                    restarted = true;
+                }
+            })
+        } else if !self.commit_retry_permit(permit, line, expected_gen, is_native_steer) {
+            restarted = true;
+            false
+        } else {
+            true
+        };
+        if restarted {
+            self.broadcast_retry_error(&req_id, "Agent connection interrupted");
+        } else if !committed {
+            self.broadcast_retry_cancelled(&req_id);
+        }
+        drop(steer_guard);
     }
 }
 
@@ -768,9 +934,10 @@ async fn run_once(
                 CanonicalStdoutAction::Forward(norm) => (norm, None),
                 CanonicalStdoutAction::ForwardWithSidecar(norm, sidecar) => (norm, Some(sidecar)),
                 CanonicalStdoutAction::RetryStdin(retry_req) => {
-                    let tx = out_st.stdin_tx.clone();
+                    let retry_st = out_st.clone();
+                    let expected_gen = *out_st.child_gen_tx.borrow();
                     tokio::spawn(async move {
-                        let _ = tx.send(retry_req).await;
+                        retry_st.commit_retry_stdin(expected_gen, retry_req).await;
                     });
                     continue;
                 }
@@ -886,173 +1053,5 @@ async fn run_once(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn caches_initialize_result_and_rewrites_request_id() {
-        let cache = InitCache::default();
-
-        // First initialize is forwarded (returns None) and tracked as pending.
-        let req1 =
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}"#;
-        assert!(cache.try_handle_initialize(req1).is_none());
-
-        // Agent responds with result for id 1.
-        let resp1 = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"strict-agent","version":"0.1.0"}}}"#;
-        cache.observe_stdout_line(resp1);
-
-        // Second initialize with a different id (including string id) is answered from cache.
-        let req2 = r#"{"jsonrpc":"2.0","id":"reconnect-42","method":"initialize","params":{"protocolVersion":1}}"#;
-        let cached = cache
-            .try_handle_initialize(req2)
-            .expect("second initialize should be served from cache");
-        let parsed: Value = serde_json::from_str(&cached).expect("valid json");
-        assert_eq!(parsed["id"], "reconnect-42");
-        assert_eq!(parsed["result"]["agentInfo"]["name"], "strict-agent");
-
-        // Non-initialize requests are never intercepted.
-        let prompt = r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{}}"#;
-        assert!(cache.try_handle_initialize(prompt).is_none());
-
-        // Reset clears the cache (e.g. on child process restart).
-        cache.reset();
-        assert!(cache.try_handle_initialize(req2).is_none());
-    }
-
-    #[test]
-    fn active_turn_tracker_tracks_prompt_updates_and_completion() {
-        let tracker = ActiveTurnTracker::default();
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":42,"method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
-        );
-        let snap = tracker.snapshot();
-        assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].session_id, "s-1");
-        assert_eq!(snap[0].label, "Thinking…");
-
-        tracker.observe_stdout_line(
-            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call","title":"cargo test","status":"in_progress"}}}"#,
-        );
-        assert_eq!(tracker.snapshot()[0].label, "Running cargo test…");
-
-        tracker.observe_stdout_line(
-            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}}}"#,
-        );
-        assert_eq!(tracker.snapshot()[0].label, "Responding…");
-
-        tracker
-            .observe_stdout_line(r#"{"jsonrpc":"2.0","id":42,"result":{"stopReason":"end_turn"}}"#);
-        assert_eq!(tracker.snapshot().len(), 0);
-    }
-
-    #[test]
-    fn short_circuits_session_load_while_turn_is_active_and_allows_after_completion() {
-        let tracker = ActiveTurnTracker::default();
-        let check = |req| {
-            crate::agent_load_tracker::try_short_circuit_active_session_load(req, |sid| {
-                tracker.has_active_turn(sid)
-            })
-        };
-        let load_req =
-            r#"{"jsonrpc":"2.0","id":7,"method":"session/load","params":{"sessionId":"s-active"}}"#;
-        // Idle session: should forward normally.
-        assert!(check(load_req).is_none());
-
-        // Start a prompt on s-active: session/load MUST be short-circuited.
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{"sessionId":"s-active","prompt":[]}}"#,
-        );
-        let resp = check(load_req).expect("active session/load should short-circuit");
-        let parsed: Value = serde_json::from_str(&resp).expect("valid JSON");
-        assert_eq!(parsed["id"], 7);
-        assert_eq!(parsed["result"]["_redstartActiveTurn"], true);
-
-        // Other idle sessions still forward normally.
-        let other_load =
-            r#"{"jsonrpc":"2.0","id":8,"method":"session/load","params":{"sessionId":"s-other"}}"#;
-        assert!(check(other_load).is_none());
-
-        // Once the prompt finishes, session/load forwards normally again.
-        tracker
-            .observe_stdout_line(r#"{"jsonrpc":"2.0","id":10,"result":{"stopReason":"end_turn"}}"#);
-        assert!(check(load_req).is_none());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn initial_spawn_preserves_immediate_stdin_line() {
-        let handle = AgentHandle::spawn("cat".to_owned(), Vec::new(), None);
-        let mut rx = handle.subscribe();
-        let line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
-        handle.send_line(line.to_owned()).await.expect("send_line");
-        let frame = tokio::time::timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .expect("initial line must not be drained on first spawn")
-            .expect("broadcast frame");
-        assert_eq!(frame.line, line);
-        handle.shutdown();
-    }
-
-    #[test]
-    fn guard_defers_turn_finished_across_retries_and_aborted_steers_and_ignores_stale_reset() {
-        let (tx, mut rx) = crate::indexer::IndexerHandle::test_channel();
-        let tracker = ActiveTurnTracker::with_deps(
-            Arc::new(Mutex::new(Some(tx))),
-            AgentInteractiveTracker::default(),
-        );
-        let guard = tracker.begin_transition("s-1", false);
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":"rs-prompt-1-0","method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
-        );
-        let (fin, _) = tracker.observe_stdout_line(
-            r#"{"jsonrpc":"2.0","id":"rs-prompt-1-0","result":{"stopReason":"cancelled"}}"#,
-        );
-        assert!(
-            fin.is_none()
-                && tracker.has_active_turn("s-1")
-                && !tracker.has_in_flight_prompts("s-1")
-        );
-        assert!(rx.try_recv().is_err());
-
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":"rs-prompt-1-1","method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
-        );
-        let (fin, _) = tracker.observe_stdout_line(
-            r#"{"jsonrpc":"2.0","id":"rs-prompt-1-1","result":{"stopReason":"end_turn"}}"#,
-        );
-        assert!(fin.is_none());
-        drop(guard);
-        assert!(!tracker.has_active_turn("s-1"));
-        assert!(matches!(
-            rx.try_recv().expect("deferred TurnFinished"),
-            crate::indexer::IndexEvent::TurnFinished { session_id, stop_reason, is_error: false }
-                if session_id == "s-1" && stop_reason == "end_turn"
-        ));
-
-        // Aborted steer emits suppressed Turn 1 finish; stale reset guard is ignored.
-        tracker.observe_stdin_line(
-            r#"{"jsonrpc":"2.0","id":"qprompt-1-0","method":"session/prompt","params":{"sessionId":"s-2","prompt":[]}}"#,
-        );
-        let steer_guard = tracker.begin_transition("s-2", true);
-        let (fin, _) = tracker.observe_stdout_line(
-            r#"{"jsonrpc":"2.0","id":"qprompt-1-0","result":{"stopReason":"cancelled"}}"#,
-        );
-        assert!(fin.is_none());
-        drop(steer_guard);
-        assert!(!tracker.has_active_turn("s-2"));
-        assert!(matches!(
-            rx.try_recv().expect("aborted steer finish"),
-            crate::indexer::IndexEvent::TurnFinished { session_id, stop_reason, .. }
-                if session_id == "s-2" && stop_reason == "cancelled"
-        ));
-
-        let stale = tracker.begin_transition("s-3", true);
-        tracker.reset();
-        let fresh = tracker.begin_transition("s-3", true);
-        drop(stale);
-        assert!(tracker.has_active_turn("s-3"));
-        drop(fresh);
-        assert!(!tracker.has_active_turn("s-3"));
-    }
-}
+#[path = "agent_tests.rs"]
+mod tests;

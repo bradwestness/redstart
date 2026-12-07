@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,81 +8,12 @@ use tokio::time::Instant;
 use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_load_tracker::{STALE_LOAD_IDLE_THRESHOLD, SessionLoadTracker};
 pub use crate::agent_prompt_wait::ActiveTurnInfo;
-use crate::agent_prompt_wait::now_unix_secs;
 use crate::agent_rpc_waiter::{
     compute_update_activity_label, extract_param_session_id, extract_turn_finish_info,
 };
+use crate::agent_turn_state::ActiveTurnState;
 use crate::indexer::IndexEvent;
 use crate::indexer_queue::{IndexerSlot, emit_index};
-
-const MAX_TRACKED_SESSIONS: usize = 512;
-const MAX_IDS_PER_SESSION: usize = 64;
-
-#[derive(Debug, Clone)]
-struct ActiveTurnEntry {
-    prompt_ids: Vec<Value>,
-    steer_pending: u32,
-    suppressed_finish: Option<(String, bool)>,
-    label: String,
-    started_at: u64,
-    last_activity: Instant,
-}
-
-impl ActiveTurnEntry {
-    fn new(label: &str) -> Self {
-        Self {
-            prompt_ids: Vec::new(),
-            steer_pending: 0,
-            suppressed_finish: None,
-            label: label.to_owned(),
-            started_at: now_unix_secs(),
-            last_activity: Instant::now(),
-        }
-    }
-
-    fn push_id(&mut self, id: Value) {
-        if !self.prompt_ids.contains(&id) {
-            if self.prompt_ids.len() >= MAX_IDS_PER_SESSION {
-                self.prompt_ids.remove(0);
-            }
-            self.prompt_ids.push(id);
-        }
-    }
-}
-
-#[derive(Default)]
-struct ActiveTurnState {
-    entries: HashMap<String, ActiveTurnEntry>,
-    reset_gen: u64,
-}
-
-impl ActiveTurnState {
-    fn prune_if_full(&mut self, keep_sid: &str) {
-        if self.entries.len() < MAX_TRACKED_SESSIONS || self.entries.contains_key(keep_sid) {
-            return;
-        }
-        if let Some(oldest) = self
-            .entries
-            .iter()
-            .filter(|(sid, e)| sid.as_str() != keep_sid && e.steer_pending == 0)
-            .min_by_key(|(_, e)| e.started_at)
-            .map(|(sid, _)| sid.clone())
-        {
-            self.entries.remove(&oldest);
-        }
-    }
-
-    fn upsert_entry(&mut self, sid: &str, label: &str) -> &mut ActiveTurnEntry {
-        self.prune_if_full(sid);
-        let entry = self
-            .entries
-            .entry(sid.to_owned())
-            .or_insert_with(|| ActiveTurnEntry::new(label));
-        label.clone_into(&mut entry.label);
-        entry.last_activity = Instant::now();
-        entry
-    }
-}
 
 /// Tracks active turns, `session/load` replays, and in-progress steer/retry lifecycles for an ACP
 /// agent.
@@ -94,6 +24,16 @@ pub(crate) struct ActiveTurnTracker {
     idle_notify: Arc<Notify>,
     indexer_tx: IndexerSlot,
     interactive: AgentInteractiveTracker,
+}
+
+/// Result of probing whether a session can accept a native `_session/steering` RPC.
+pub(crate) enum ActiveSteerAttempt {
+    /// Session has an in-flight prompt on the child; steer guard acquired atomically.
+    InFlight(SteerTransitionGuard),
+    /// Session has a reservation/transition guard active, but no prompt is currently in flight.
+    Transitioning,
+    /// Session is idle (no active turn or reservation).
+    Idle,
 }
 
 /// RAII guard keeping `has_active_turn(session_id) == true` across the full cancel -> settle ->
@@ -172,6 +112,21 @@ impl ActiveTurnTracker {
         let entry = state.upsert_entry(sid, label);
         entry.steer_pending = entry.steer_pending.saturating_add(1);
         self.make_guard(sid, state.reset_gen)
+    }
+
+    /// Atomically acquires a steer guard iff `sid` currently has an in-flight prompt on the child,
+    /// distinguishing a reservation-only transition from a truly idle session under the same lock.
+    pub(crate) fn try_begin_active_steer(&self, sid: &str) -> ActiveSteerAttempt {
+        let mut state = self.lock_inner();
+        let Some(entry) = state.entries.get_mut(sid) else {
+            return ActiveSteerAttempt::Idle;
+        };
+        if entry.prompt_ids.is_empty() {
+            return ActiveSteerAttempt::Transitioning;
+        }
+        entry.touch("Steering…");
+        entry.steer_pending = entry.steer_pending.saturating_add(1);
+        ActiveSteerAttempt::InFlight(self.make_guard(sid, state.reset_gen))
     }
 
     /// Atomically reserves `sid` if and only if no turn or reservation is active on it.
@@ -289,6 +244,24 @@ impl ActiveTurnTracker {
     }
 
     pub(crate) fn observe_stdin_and_commit(&self, line: String, commit: impl FnOnce(String)) {
+        let _ = self.observe_stdin_commit_inner(None, line, commit);
+    }
+
+    pub(crate) fn observe_stdin_if_gen_and_commit(
+        &self,
+        expected_gen: u64,
+        line: String,
+        commit: impl FnOnce(String),
+    ) -> bool {
+        self.observe_stdin_commit_inner(Some(expected_gen), line, commit)
+    }
+
+    fn observe_stdin_commit_inner(
+        &self,
+        expected_gen: Option<u64>,
+        line: String,
+        commit: impl FnOnce(String),
+    ) -> bool {
         if let Some(value) = (line.contains("\"session/") || line.contains("\"_session/steering\""))
             .then(|| serde_json::from_str::<Value>(&line).ok())
             .flatten()
@@ -298,6 +271,9 @@ impl ActiveTurnTracker {
             )
         {
             let mut state = self.lock_inner();
+            if expected_gen.is_some_and(|g| state.reset_gen != g) {
+                return false;
+            }
             let req_id = value.get("id").filter(|v| !v.is_null()).cloned();
             match (method, req_id) {
                 ("session/load", Some(id)) => self.loads.record_load(sid, id),
@@ -329,9 +305,18 @@ impl ActiveTurnTracker {
                 _ => {}
             }
             commit(line);
-            return;
+            return true;
+        }
+        if let Some(g) = expected_gen {
+            let state = self.lock_inner();
+            if state.reset_gen != g {
+                return false;
+            }
+            commit(line);
+            return true;
         }
         commit(line);
+        true
     }
 
     fn observe_stdout_notification(&self, method: &str, value: &Value) {

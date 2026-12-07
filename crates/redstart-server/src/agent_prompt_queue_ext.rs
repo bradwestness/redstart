@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use tracing::warn;
 
-use crate::agent::AgentHandle;
+use crate::agent::{ActiveSteerAttempt, AgentHandle, SteerTransitionGuard};
 use crate::db::{QueuedPromptRecord, QueuedPromptSummary, ServerDb};
 use crate::prompt_queue::PromptQueueHandle;
 use crate::prompt_queue_drain_guard::try_track_drain_dispatch;
@@ -70,11 +70,7 @@ pub(crate) fn build_queue_update_frame(session_id: &str, items: &[QueuedPromptSu
             "update": {
                 "sessionUpdate": "_redstart_queue_update",
                 "items": serialized_items,
-                "_meta": {
-                    "redstart": {
-                        "extension": "prompt_queue"
-                    }
-                }
+                "_meta": { "redstart": { "extension": "prompt_queue" } }
             }
         }
     })
@@ -159,12 +155,16 @@ pub(crate) fn parse_queue_mode_prompt(line: &str) -> Option<QueueModePrompt> {
 }
 
 /// Outcome of handling a Redstart `prompt_queue`/`steer` directive on `session/prompt`.
-#[derive(Debug)]
 pub(crate) enum QueuePromptIntercept {
     /// Pass through to normal `session/prompt` execution with private `_meta.redstart` stripped.
     PassThrough(String),
-    /// Forward a rewritten native steering RPC (`_session/steering`) to the upstream agent.
-    ForwardLine(String),
+    /// Forward a rewritten native steering RPC (`_session/steering`) with an active turn guard.
+    ForwardNativeSteer {
+        req_id: Value,
+        session_id: String,
+        line: String,
+        steer_guard: SteerTransitionGuard,
+    },
     /// Reply directly to the WebSocket client with immediate ACP v2-style acceptance.
     DirectReply(String),
 }
@@ -201,6 +201,27 @@ pub(crate) async fn handle_queue_mode_prompt(
     db_cell: &Arc<OnceCell<ServerDb>>,
 ) -> QueuePromptIntercept {
     match req.mode {
+        QueueMode::Steer if agent.supports_native_steering() => {
+            match agent.try_begin_active_steer(&req.session_id) {
+                ActiveSteerAttempt::InFlight(steer_guard) => {
+                    let line = json!({
+                        "jsonrpc": "2.0", "id": req.req_id, "method": "_session/steering",
+                        "params": { "sessionId": req.session_id, "prompt": req.blocks }
+                    })
+                    .to_string();
+                    return QueuePromptIntercept::ForwardNativeSteer {
+                        req_id: req.req_id,
+                        session_id: req.session_id,
+                        line,
+                        steer_guard,
+                    };
+                }
+                ActiveSteerAttempt::Idle => {
+                    return QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line));
+                }
+                ActiveSteerAttempt::Transitioning => {}
+            }
+        }
         QueueMode::Steer if !agent.has_active_turn(&req.session_id) => {
             return QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line));
         }
@@ -214,19 +235,6 @@ pub(crate) async fn handle_queue_mode_prompt(
             if !has_queued && !agent.has_active_turn(&req.session_id) {
                 return QueuePromptIntercept::PassThrough(strip_redstart_prompt_meta(raw_line));
             }
-        }
-        QueueMode::Steer if agent.supports_native_steering() => {
-            let native_steer = json!({
-                "jsonrpc": "2.0",
-                "id": req.req_id,
-                "method": "_session/steering",
-                "params": {
-                    "sessionId": req.session_id,
-                    "prompt": req.blocks,
-                }
-            })
-            .to_string();
-            return QueuePromptIntercept::ForwardLine(native_steer);
         }
         _ => {}
     }
@@ -267,18 +275,10 @@ pub(crate) async fn handle_queue_mode_prompt(
                 .await;
             prompt_queue.notify_change();
             let reply = json!({
-                "jsonrpc": "2.0",
-                "id": req.req_id,
+                "jsonrpc": "2.0", "id": req.req_id,
                 "result": {
-                    "stopReason": "queued",
-                    "messageId": rec.id,
-                    "_meta": {
-                        "redstart": {
-                            "extension": "prompt_queue",
-                            "queued": true,
-                            "queueId": rec.id
-                        }
-                    }
+                    "stopReason": "queued", "messageId": rec.id,
+                    "_meta": { "redstart": { "extension": "prompt_queue", "queued": true, "queueId": rec.id } }
                 }
             })
             .to_string();

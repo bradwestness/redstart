@@ -4,9 +4,8 @@ use std::sync::atomic::AtomicUsize;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use redstart_server::config::{
-    PairArgs, ProbeArgs, ServerCommand, ServerConfig, normalized_command_stem,
-};
+use redstart_server::agent_discovery::collect_configured_agent_specs;
+use redstart_server::config::{PairArgs, ProbeArgs, ServerCommand, ServerConfig};
 use redstart_server::env_file::{derive_web_url, read_saved_env_value, write_private_file};
 use redstart_server::mdns::MdnsAdvertiser;
 use redstart_server::pairing::{
@@ -35,8 +34,8 @@ async fn main() -> Result<()> {
             run_discover(config.cwd.as_ref());
             return Ok(());
         }
-        Some(ServerCommand::Probe(probe_args)) => {
-            return run_probe(&probe_args, config.cwd.as_ref()).await;
+        Some(ServerCommand::Probe(ref probe_args)) => {
+            return run_probe(probe_args, &config).await;
         }
         Some(ServerCommand::McpStdio(mcp_args)) => {
             return redstart_server::mcp_stdio::run_mcp_stdio(&mcp_args.url).await;
@@ -186,55 +185,8 @@ fn build_agent_specs(
     effective_args: &[String],
     auto_discover: bool,
 ) -> Vec<AgentSpec> {
-    let mut specs = Vec::new();
-
-    // Primary agent from explicit --command / trailing args (when provided).
-    if let Some(cmd) = config
-        .command
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let stem = normalized_command_stem(cmd);
-        let (primary_id, primary_label) = match stem.as_str() {
-            "agy" => ("agy".to_owned(), "Antigravity".to_owned()),
-            "qwen" => ("qwen".to_owned(), "Qwen Code".to_owned()),
-            "claude-code-acp" => ("claude".to_owned(), "Claude Code".to_owned()),
-            "codex-acp" => ("codex".to_owned(), "Codex".to_owned()),
-            "gemini" => ("gemini".to_owned(), "Gemini CLI".to_owned()),
-            "opencode" => ("opencode".to_owned(), "OpenCode".to_owned()),
-            "goose" => ("goose".to_owned(), "Goose".to_owned()),
-            other => (other.to_owned(), other.to_owned()),
-        };
-        specs.push(AgentSpec {
-            id: primary_id,
-            label: primary_label,
-            command: cmd.to_owned(),
-            args: effective_args.to_vec(),
-            cwd: config.cwd.clone(),
-        });
-    }
-
-    // Explicit --agent specs
-    for raw in &config.agents {
-        if let Some(spec) = AgentSpec::parse_cli(raw, config.cwd.clone()) {
-            if !specs.iter().any(|existing| existing.id == spec.id) {
-                specs.push(spec);
-            }
-        } else {
-            warn!(spec = %raw, "Ignoring invalid --agent specification (expected id=cmd args...)");
-        }
-    }
-
-    // Live auto-discovery of installed ACP CLIs on this machine
-    if auto_discover {
-        for discovered in discover_local_agents(config.cwd.as_ref()) {
-            if !specs.iter().any(|existing| existing.id == discovered.id) {
-                specs.push(discovered);
-            }
-        }
-    }
-
+    let mut specs =
+        collect_configured_agent_specs(config, effective_args, config.cwd.as_ref(), auto_discover);
     // Fallback when no --command was given and no ACP CLI was discovered on PATH yet.
     if specs.is_empty() {
         specs.push(AgentSpec {
@@ -245,7 +197,6 @@ fn build_agent_specs(
             cwd: config.cwd.clone(),
         });
     }
-
     specs
 }
 
@@ -269,15 +220,32 @@ fn run_discover(cwd: Option<&std::path::PathBuf>) {
     );
 }
 
-async fn run_probe(args: &ProbeArgs, cwd: Option<&std::path::PathBuf>) -> Result<()> {
-    let probe_cwd = cwd
-        .cloned()
+fn collect_probe_specs(
+    config: &ServerConfig,
+    probe_cwd: &std::path::Path,
+    filter_id: Option<&str>,
+) -> Vec<AgentSpec> {
+    let cwd_opt = Some(probe_cwd.to_path_buf());
+    let effective_args = config.effective_args();
+    let mut specs = collect_configured_agent_specs(
+        config,
+        &effective_args,
+        cwd_opt.as_ref(),
+        !config.no_auto_discover,
+    );
+    if let Some(id) = filter_id {
+        specs.retain(|s| s.id.eq_ignore_ascii_case(id));
+    }
+    specs
+}
+
+async fn run_probe(args: &ProbeArgs, config: &ServerConfig) -> Result<()> {
+    let probe_cwd = config
+        .cwd
+        .clone()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let mut specs = discover_local_agents(Some(&probe_cwd));
-    if let Some(filter_id) = args.agent.as_deref() {
-        specs.retain(|s| s.id.eq_ignore_ascii_case(filter_id));
-    }
+    let specs = collect_probe_specs(config, &probe_cwd, args.agent.as_deref());
     if specs.is_empty() {
         if args.json {
             println!("[]");
@@ -427,4 +395,54 @@ async fn shutdown_signal() {
     }
     redstart_server::prompt_queue_drain_guard::pause_queue_draining_for_shutdown();
     info!("Shutdown signal received; paused prompt queue draining");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_probe_specs_includes_explicit_agent_and_command_flags() {
+        let cfg = ServerConfig::try_parse_from([
+            "redstart-server",
+            "--no-auto-discover",
+            "--command",
+            "omp",
+            "--agent",
+            "custom:Custom Agent=/usr/bin/custom --acp",
+            "probe",
+        ])
+        .expect("parse probe config");
+        let specs = collect_probe_specs(&cfg, std::path::Path::new("/tmp"), None);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].id, "omp");
+        assert_eq!(specs[0].label, "Oh My Pi");
+        assert_eq!(specs[0].args, vec!["acp"]);
+        assert_eq!(specs[1].id, "custom");
+        assert_eq!(specs[1].label, "Custom Agent");
+
+        let filtered = collect_probe_specs(&cfg, std::path::Path::new("/tmp"), Some("custom"));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "custom");
+
+        for (cmd, id, expected_args) in [
+            ("qwen", "qwen", vec!["--acp"]),
+            ("gemini", "gemini", vec!["--acp"]),
+            ("opencode", "opencode", vec!["acp"]),
+            ("goose", "goose", vec!["acp"]),
+        ] {
+            let probe_cfg = ServerConfig::try_parse_from([
+                "redstart-server",
+                "--no-auto-discover",
+                "--command",
+                cmd,
+                "probe",
+            ])
+            .expect("parse probe with known command");
+            let probe_specs = collect_probe_specs(&probe_cfg, std::path::Path::new("/tmp"), None);
+            assert_eq!(probe_specs.len(), 1);
+            assert_eq!(probe_specs[0].id, id);
+            assert_eq!(probe_specs[0].args, expected_args);
+        }
+    }
 }

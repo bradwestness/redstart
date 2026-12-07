@@ -235,12 +235,8 @@ internal fun AccountQuotaSection(
         }
 
         when {
-            isLoading && snapshot == null -> {
-                Text(
-                    text = "Checking account quota…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            isLoading -> {
+                AccountQuotaLoadingShimmer()
             }
             loadFailed && snapshot == null -> {
                 Text(

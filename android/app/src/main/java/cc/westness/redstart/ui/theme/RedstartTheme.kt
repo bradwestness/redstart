@@ -140,6 +140,10 @@ data class AgentBrandColors(
     val container: Color,
 )
 
+private val OmpAgentBrandRegex = Regex("""(?:^|[-_:\s])omp(?:$|[-_:\s])|oh-my-pi""")
+
+private fun isOmpAgentBrand(raw: String): Boolean = OmpAgentBrandRegex.containsMatchIn(raw)
+
 fun agentBrandColorsFor(agentId: String?): AgentBrandColors {
     val raw = agentId?.trim()?.lowercase().orEmpty()
     return when {
@@ -149,6 +153,7 @@ fun agentBrandColorsFor(agentId: String?): AgentBrandColors {
         "gemini" in raw -> AgentBrandColors(Color(0xFF4285F4), Color(0xFF7DD3FC), Color(0xFF172C54))
         "opencode" in raw -> AgentBrandColors(Color(0xFF06B6D4), Color(0xFF67E8F9), Color(0xFF0B3B46))
         "goose" in raw -> AgentBrandColors(Color(0xFFEAB308), Color(0xFFFDE047), Color(0xFF453407))
+        isOmpAgentBrand(raw) -> AgentBrandColors(Color(0xFFEC4899), Color(0xFFF9A8D4), Color(0xFF4A1230))
         else -> AgentBrandColors(FlameDark, EmberDark, Color(0xFF4A1D14))
     }
 }
@@ -213,6 +218,14 @@ private fun agentAccentFor(agentId: String?): AgentAccent? {
             lightPrimary = Color(0xFFCA8A04),
             lightPrimaryContainer = Color(0xFFFEF9C3),
             lightOnPrimaryContainer = Color(0xFF422006),
+        )
+        isOmpAgentBrand(raw) -> AgentAccent(
+            darkPrimary = Color(0xFFEC4899),
+            darkPrimaryContainer = Color(0xFF4A1230),
+            darkOnPrimaryContainer = Color(0xFFFCE7F3),
+            lightPrimary = Color(0xFFDB2777),
+            lightPrimaryContainer = Color(0xFFFCE7F3),
+            lightOnPrimaryContainer = Color(0xFF831843),
         )
         else -> null
     }
