@@ -56,7 +56,7 @@ All changes MUST land on `main` via short-lived, semantically named Pull Request
 1. **Always create a semantically named branch off up-to-date `main`:** Use conventional semantic prefixes (`feat/<slug>`, `fix/<slug>`, `refactor/<slug>`, `perf/<slug>`, `chore/<slug>`, or `docs/<slug>`) describing the change (e.g. `feat/minimalist-driving-mode`, `fix/diff-hunk-offsets`).
 2. **Run `review-loop` & all verification gates on the branch** before opening or updating the PR.
 3. **Open a Pull Request against `main`** (e.g. via `gh pr create`) with a concise summary, file links, and verification notes.
-4. **Wait for required CI checks (`rust` and `android-apk`)** to pass, then **squash-merge** into `main` (GitHub automatically deletes the merged branch). Cut release tags (`vX.Y.Z`) directly on `main` only when ready to ship a release.
+4. **Wait for required CI checks (`rust` and `android-apk`)** to pass, then **squash-merge** into `main` (GitHub automatically deletes the merged remote branch). Immediately afterward, switch back to `main`, pull, run `git fetch --prune` (so stale `origin/<branch>` refs do not linger as dangling twigs in git history), and delete the merged local branch (`git branch -D <branch>`). Cut release tags (`vX.Y.Z`) directly on `main` only when ready to ship a release.
 
 ## Repository Hygiene — Keep Everything In Sync
 

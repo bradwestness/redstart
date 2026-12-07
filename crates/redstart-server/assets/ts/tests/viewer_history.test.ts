@@ -260,3 +260,60 @@ Deno.test('viewer: closing or superseding an in-flight preview never reopens dia
     resetAllClientState();
   }
 });
+
+Deno.test('viewer: previewDiff treats git rm --cached (D + ??) as present on disk, and D-only as deleted', async () => {
+  resetAllClientState({ basePrefix: '', defaultCwd: '/repo' });
+  const viewerDialog = makeMockEl('dialog', 'rs-viewer-dialog');
+  const viewerTitle = makeMockEl('div', 'rs-viewer-title');
+  const viewerSubtitle = makeMockEl('div', 'rs-viewer-subtitle');
+  const viewerExtra = makeMockEl('div', 'rs-viewer-extra-actions');
+  const viewerBody = makeMockEl('div', 'rs-viewer-body');
+  const mockDoc = makeMockDocument({
+    'rs-viewer-dialog': viewerDialog,
+    'rs-viewer-title': viewerTitle,
+    'rs-viewer-subtitle': viewerSubtitle,
+    'rs-viewer-extra-actions': viewerExtra,
+    'rs-viewer-body': viewerBody,
+  });
+
+  try {
+    await withBrowserEnv({ document: mockDoc }, async () => {
+      await withApiClient(
+        {
+          get: <T>() =>
+            Promise.resolve({
+              path: 'config.env',
+              diff: '@@ -1 +0,0 @@\n-SECRET=1\n',
+            } as T),
+        },
+        async () => {
+          state.cwd = '/repo';
+          state.gitStatus = {
+            is_repo: true,
+            files: [
+              { path: 'config.env', status: 'D' },
+              { path: 'config.env', status: '??' },
+              { path: 'gone.txt', status: 'D' },
+            ],
+          };
+
+          await previewDiff('config.env');
+          assert.strictEqual(
+            viewerExtra.innerHTML.includes('id="rs-viewer-open-file"'),
+            true,
+            'expected View full file button when D and ?? coexist for config.env',
+          );
+
+          await previewDiff('gone.txt');
+          assert.strictEqual(
+            viewerExtra.innerHTML.includes('id="rs-viewer-open-file"'),
+            false,
+            'expected View full file button hidden when only D exists for gone.txt',
+          );
+        },
+      );
+    });
+  } finally {
+    resetAllClientState();
+  }
+});

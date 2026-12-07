@@ -126,20 +126,37 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
 }
 
 #[test]
-fn maud_htmx_partials_render_valid_dom_structure_and_oob_swaps() {
-    // Git changes partial emits OOB branch pill and changed file rows.
+fn maud_git_changes_partial_renders_semantic_icons_and_summary() {
+    // Git changes partial emits OOB branch pill, summary bar, semantic icons, and filename-first paths.
     let git_html = render_git_changes_panel(&GitStatusResponse {
         is_repo: true,
         branch: Some("main".to_owned()),
         ahead: 1,
         behind: 0,
-        files: vec![GitFileChange {
-            path: "src/lib.rs".to_owned(),
-            status: "M".to_owned(),
-            staged: false,
-            added: 12,
-            removed: 3,
-        }],
+        files: vec![
+            GitFileChange {
+                path: "src/lib.rs".to_owned(),
+                status: "M".to_owned(),
+                staged: false,
+                added: 12,
+                removed: 3,
+                binary: false,
+                old_path: None,
+                index_status: None,
+                worktree_status: Some("M".to_owned()),
+            },
+            GitFileChange {
+                path: "assets/new.png".to_owned(),
+                status: "??".to_owned(),
+                staged: false,
+                added: 0,
+                removed: 0,
+                binary: true,
+                old_path: None,
+                index_status: None,
+                worktree_status: Some("?".to_owned()),
+            },
+        ],
     })
     .into_string();
     let git_doc = Html::parse_fragment(&git_html);
@@ -147,14 +164,46 @@ fn maud_htmx_partials_render_valid_dom_structure_and_oob_swaps() {
         .select(&sel(r#"[hx-swap-oob="outerHTML"]#rs-branch-pill"#))
         .next()
         .expect("OOB branch pill");
-    assert!(branch_pill.text().collect::<String>().contains("main* 1"));
+    assert!(branch_pill.text().collect::<String>().contains("main* 2"));
+    assert_eq!(
+        git_doc
+            .select(&sel(".rs-git-summary .rs-diffstat-blocks .rs-diffstat-blk"))
+            .count(),
+        5,
+        "summary bar should render 5 proportional diffstat blocks"
+    );
     let diff_rows: Vec<_> = git_doc.select(&sel("[data-preview-diff]")).collect();
-    assert_eq!(diff_rows.len(), 1);
+    assert_eq!(diff_rows.len(), 2);
     assert_eq!(
         diff_rows[0].value().attr("data-preview-diff"),
         Some("src/lib.rs")
     );
+    assert!(
+        diff_rows[0]
+            .select(&sel(".rs-git-icon.mod svg"))
+            .next()
+            .is_some()
+    );
+    assert_eq!(
+        diff_rows[0]
+            .select(&sel(".rs-file-name"))
+            .next()
+            .expect("filename span")
+            .text()
+            .collect::<String>(),
+        "lib.rs"
+    );
+    assert!(
+        diff_rows[1]
+            .select(&sel(".rs-git-icon.add svg"))
+            .next()
+            .is_some()
+    );
+    assert!(diff_rows[1].select(&sel(".rs-diff-bin")).next().is_some());
+}
 
+#[test]
+fn maud_htmx_partials_render_valid_dom_structure_and_oob_swaps() {
     // Directory browser partial emits declarative hx-get navigation + OOB path readout.
     let dirs_html = render_dirs_partial(
         &DirectoryListResponse {

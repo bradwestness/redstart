@@ -1,23 +1,27 @@
 /** Modal preview dialog for workspace files, working-tree diffs, commits, and downloads. */
-import { $, escapeHtml, getBasePrefix, getErrorMessage, getToken, lucideSvg } from '@rs/dom';
-import { apiGet, authHeaders, loadAuthImageInto, revokeAuthImageBlob } from '@rs/api';
-import { appHooks, showTransientNotice, state } from '@rs/state';
+import { $, escapeHtml, getErrorMessage, lucideSvg } from '@rs/dom';
+import { apiGet, loadAuthImageInto, revokeAuthImageBlob } from '@rs/api';
+import { appHooks, state } from '@rs/state';
 import {
   type CommitFileStat,
   type GitCommitDetailResponse,
   renderCommitDetailHtml,
   renderWorkingTreeDiffHtml,
 } from '@rs/diff_table';
+import { classifyGitStatus } from '@rs/git_visuals';
+import { renderCodeCard, renderMarkdown, wireCopyCodeButtons } from '@rs/markdown';
 import {
-  isDownloadableArtifactPath,
-  renderCodeCard,
-  renderMarkdown,
-  wireCopyCodeButtons,
-} from '@rs/markdown';
+  buildWorkspaceDownloadUrl,
+  downloadWorkspaceFile,
+  formatFileSize,
+  type ResolvedWorkspaceFileHref,
+  resolveWorkspaceFileHref,
+} from '@rs/workspace_download';
 import { teardownMediaElements } from '@rs/workspace_media';
 import type { SemanticHighlight } from '@rs/types';
 
-export type { CommitFileStat, GitCommitDetailResponse };
+export type { CommitFileStat, GitCommitDetailResponse, ResolvedWorkspaceFileHref };
+export { buildWorkspaceDownloadUrl, downloadWorkspaceFile, resolveWorkspaceFileHref };
 
 export interface ViewerDialogOptions {
   title: string;
@@ -42,12 +46,6 @@ export interface WorkspaceFileContentResponse {
   mime_type: string;
   size_bytes: number;
   highlight?: SemanticHighlight | null;
-}
-
-export interface ResolvedWorkspaceFileHref {
-  path: string;
-  isArtifact: boolean;
-  isRelative: boolean;
 }
 
 const boundViewerDialogs = new WeakSet<HTMLElement>();
@@ -230,19 +228,27 @@ export async function previewDiff(path: string): Promise<void> {
   }
   if (seq !== viewerLoadSeq) return;
 
+  const normPath = path.replace(/\\/g, '/');
+  const matchingEntries = state.gitStatus?.files?.filter(
+    (f) => f.path.replace(/\\/g, '/') === normPath,
+  ) ?? [];
+  const isDeleted = matchingEntries.length > 0 &&
+    matchingEntries.every((f) => classifyGitStatus(f.status) === 'del');
+  const actions: string[] = [];
+  if (!isDeleted) actions.push(viewerIconBtn('rs-viewer-open-file', 'fileCode', 'View full file'));
+  actions.push(
+    viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history'),
+    viewerIconBtn(
+      'rs-viewer-ask-btn',
+      'messageSquarePlus',
+      'Ask agent about this file',
+      'rs-icon-btn-accent',
+    ),
+  );
   openViewerDialog({
     title: path,
     subtitle: 'Working tree diff',
-    actionsHtml: [
-      viewerIconBtn('rs-viewer-open-file', 'fileCode', 'View full file'),
-      viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history'),
-      viewerIconBtn(
-        'rs-viewer-ask-btn',
-        'messageSquarePlus',
-        'Ask agent about this file',
-        'rs-icon-btn-accent',
-      ),
-    ].join(''),
+    actionsHtml: actions.join(''),
     bodyHtml: renderWorkingTreeDiffHtml(data.diff, data.highlight ?? null, Boolean(data.truncated)),
   });
   const openBtn = $('rs-viewer-open-file');
@@ -263,94 +269,9 @@ export function attachWorkspaceFileToPrompt(path: string): void {
   appHooks.syncComposerActionButton();
 }
 
-export function buildWorkspaceDownloadUrl(filePath: string, cwdOverride?: string | null): string {
-  const cwd = cwdOverride || state.cwd || '.';
-  const q = `cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(filePath)}`;
-  return `${getBasePrefix()}/workspace/download?${q}`;
-}
-
-function triggerAnchorDownload(href: string, filename: string): void {
-  const a = document.createElement('a');
-  a.href = href;
-  a.download = filename || 'download';
-  a.rel = 'noopener noreferrer';
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => a.remove(), 200);
-}
-
-export async function downloadWorkspaceFile(
-  filePath: string,
-  cwdOverride?: string | null,
-): Promise<void> {
-  if (!filePath) return;
-  const url = buildWorkspaceDownloadUrl(filePath, cwdOverride);
-  const baseName = String(filePath).split(/[\\/]/).pop() || 'download';
-  if (!getToken()) {
-    // Cookie / Tailscale auth: stream directly via native browser download without buffering in RAM.
-    triggerAnchorDownload(url, baseName);
-    return;
-  }
-  // Bearer-token mode: authenticate via Authorization header so the secret token never enters browser download history.
-  try {
-    const res = await fetch(url, { headers: authHeaders() });
-    if (!res.ok) {
-      const msg = (await res.text().catch(() => '')).trim() || `HTTP ${res.status}`;
-      showTransientNotice(`Download failed: ${msg}`);
-      return;
-    }
-    const cd = res.headers.get('Content-Disposition') || '';
-    const match = /filename="?([^";\r\n]+)"?/i.exec(cd);
-    const filename = (match?.[1] ? match[1].trim() : '') || baseName;
-    const blob = await res.blob();
-    const objUrl = URL.createObjectURL(blob);
-    triggerAnchorDownload(objUrl, filename);
-    setTimeout(() => {
-      try {
-        URL.revokeObjectURL(objUrl);
-      } catch {
-        /* ignore revoke error */
-      }
-    }, 60_000);
-  } catch (err) {
-    showTransientNotice(`Download failed: ${getErrorMessage(err, 'network error')}`);
-  }
-}
-
-function normalizeHomeAliasPath(p: string): string {
-  return p.replace(/^\/var\/home\//, '/home/').replace(/\/+$/, '');
-}
-
-export function resolveWorkspaceFileHref(
-  fileHref: string | null | undefined,
-  cwdOverride?: string | null,
-): ResolvedWorkspaceFileHref | null {
-  const raw = String(fileHref || '').trim();
-  if (!/^file:\/\//i.test(raw)) return null;
-  let stripped = (raw.replace(/^file:\/\//i, '').split('#')[0] ?? '').split('?')[0] ?? '';
-  try {
-    stripped = decodeURIComponent(stripped);
-  } catch {
-    /* keep undecoded path */
-  }
-  if (!stripped) return null;
-  const isArtifact = isDownloadableArtifactPath(stripped);
-  const normCwd = normalizeHomeAliasPath(cwdOverride || state.cwd || '');
-  const normPath = normalizeHomeAliasPath(stripped);
-  if (normCwd && normPath.startsWith(`${normCwd}/`)) {
-    return { path: normPath.slice(normCwd.length + 1), isArtifact, isRelative: true };
-  }
-  return { path: stripped, isArtifact, isRelative: false };
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
-
 function wireCommonFileViewerActions(path: string, reqCwd: string): void {
+  const diffEl = $('rs-viewer-diff-btn');
+  if (diffEl) diffEl.onclick = () => void previewDiff(path);
   const histEl = $('rs-viewer-hist-btn');
   if (histEl) histEl.onclick = () => openFileHistoryFromViewer(path);
   const dlEl = $('rs-viewer-dl-btn');
@@ -385,6 +306,13 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
   const metaSub = data.is_binary
     ? `${data.mime_type} · ${sizeLabel}`
     : `${data.line_count} lines · ${sizeLabel}${data.truncated ? ' · truncated' : ''}`;
+  const normPath = path.replace(/\\/g, '/');
+  const hasGitDiff = Boolean(
+    state.gitStatus?.files?.some((f) => f.path.replace(/\\/g, '/') === normPath),
+  );
+  const diffBtn = hasGitDiff
+    ? viewerIconBtn('rs-viewer-diff-btn', 'fileDiff', 'View working-tree diff')
+    : '';
   const dlBtn = viewerIconBtn('rs-viewer-dl-btn', 'download', 'Download file from host');
   const histBtn = viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history');
   const askBtn = viewerIconBtn(
@@ -393,8 +321,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
     'Ask agent about this file',
     'rs-icon-btn-accent',
   );
-
-  const commonActions = `${dlBtn}${histBtn}${askBtn}`;
+  const commonActions = `${diffBtn}${dlBtn}${histBtn}${askBtn}`;
 
   if (data.is_binary && data.mime_type.startsWith('image/')) {
     const rawPath = `/workspace/raw?cwd=${encodeURIComponent(reqCwd)}&path=${
@@ -442,7 +369,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
       openViewerDialog({
         title: path,
         subtitle: metaSub,
-        actionsHtml: `${dlBtn}${histBtn}${mdModeBtn}${askBtn}`,
+        actionsHtml: `${diffBtn}${dlBtn}${histBtn}${mdModeBtn}${askBtn}`,
         bodyHtml: rendered
           ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>`
           : renderCodeCard('markdown', data.content || '', true, data.highlight ?? null, false),

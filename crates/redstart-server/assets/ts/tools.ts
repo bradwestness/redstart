@@ -1,5 +1,6 @@
 /** Tool output formatting, well-known tool card rendering, and details patching. */
 import { $, escapeHtml, isRecord, lucideSvg } from '@rs/dom';
+import { inferDiffSummary, renderDiffCountsHtml, renderGitFileIconHtml } from '@rs/git_visuals';
 import { highlightDiffHtml } from '@rs/markdown';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
 import { formatCompactWebToolTitle, webItemDetailKey } from '@rs/tool_groups';
@@ -463,9 +464,15 @@ export function patchToolDetailsNode(
       item.rawObj,
       item.uiCard,
     );
+    const diffSummary = badgeHtml ? null : inferDiffSummary(item.detail);
+    const diffBadge = diffSummary
+      ? `<span class="rs-tool-diff-badge">${renderGitFileIconHtml(diffSummary.status, 13)}${
+        renderDiffCountsHtml(diffSummary.added, diffSummary.removed)
+      }</span>`
+      : badgeHtml;
     sum.title = item.title || '';
     const titleText = formatCompactWebToolTitle(item.title);
-    sum.innerHTML = summaryRowHtml(icon, titleText, `${statusPill}${badgeHtml}`);
+    sum.innerHTML = summaryRowHtml(icon, titleText, `${statusPill}${diffBadge}`);
     if (bodyWrap._rsHtml !== bodyHtml) {
       bodyWrap._rsHtml = bodyHtml;
       bodyWrap.innerHTML = bodyHtml;

@@ -844,22 +844,7 @@ fun ToolCallCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (diffStats != null && (diffStats.added > 0 || diffStats.removed > 0)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (diffStats.added > 0) {
-                            Text(
-                                text = "+${diffStats.added}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = Color(0xFF4ADE80),
-                            )
-                        }
-                        if (diffStats.removed > 0) {
-                            Text(
-                                text = "-${diffStats.removed}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = Color(0xFFF87171),
-                            )
-                        }
-                    }
+                    ToolDiffStatsBadge(diffStats.added, diffStats.removed, detail)
                 } else if (mediaTarget != null) {
                     Text(
                         text = mediaTarget.badgeLabel,

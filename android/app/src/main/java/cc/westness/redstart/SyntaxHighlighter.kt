@@ -516,9 +516,7 @@ internal fun isDiffFileBoundary(line: String): Boolean =
         line.startsWith("diff --combined ")
 
 internal fun parseDiffFileBoundaryPath(line: String): String = when {
-    line.startsWith("diff --git ") ->
-        Regex("^diff --git a/(.+?) b/(.+)$").find(line)?.groupValues?.getOrNull(2)
-            ?: line.removePrefix("diff --git ").trim()
+    line.startsWith("diff --git ") -> parseGitDiffBoundaryPath(line.removePrefix("diff --git "))
     line.startsWith("diff --cc ") ->
         line.removePrefix("diff --cc ").trim().ifEmpty { "diff" }
     line.startsWith("diff --combined ") ->

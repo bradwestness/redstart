@@ -1,37 +1,17 @@
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+pub use crate::git_status::{GitFileChange, GitStatusResponse, git_status_summary};
 pub(crate) use crate::workspace_cmd::run_git_stdout_bounded;
-use crate::workspace_cmd::{GPU_COMMAND_TIMEOUT, run_command_stdout_bounded};
+use crate::workspace_cmd::{GIT_PATCH_DIFF_FLAGS, GPU_COMMAND_TIMEOUT, run_command_stdout_bounded};
 
 const MAX_FILE_BYTES: usize = 128 * 1024;
 const MAX_RAW_MEDIA_BYTES: usize = 8 * 1024 * 1024;
-const MAX_GIT_STATUS_BYTES: usize = 2 * 1024 * 1024;
-const MAX_GIT_STATUS_FILES: usize = 2_000;
 const MAX_GPU_OUTPUT_BYTES: usize = 256 * 1024;
 const DEFAULT_FILE_LIMIT: usize = 1000;
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct GitFileChange {
-    pub path: String,
-    pub status: String,
-    pub staged: bool,
-    pub added: u32,
-    pub removed: u32,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct GitStatusResponse {
-    pub is_repo: bool,
-    pub branch: Option<String>,
-    pub ahead: u32,
-    pub behind: u32,
-    pub files: Vec<GitFileChange>,
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GitDiffResponse {
@@ -150,7 +130,10 @@ pub fn resolve_contained_path(cwd: &Path, rel_path: &str) -> Result<PathBuf, Str
     Ok(canonical_target)
 }
 
-async fn resolve_contained_path_async(cwd: &Path, rel_path: &str) -> Result<PathBuf, String> {
+pub(crate) async fn resolve_contained_path_async(
+    cwd: &Path,
+    rel_path: &str,
+) -> Result<PathBuf, String> {
     validate_relative_path(rel_path)?;
     let canonical_cwd = tokio::fs::canonicalize(cwd)
         .await
@@ -165,7 +148,7 @@ async fn resolve_contained_path_async(cwd: &Path, rel_path: &str) -> Result<Path
     Ok(canonical_target)
 }
 
-async fn read_regular_file_bounded(
+pub(crate) async fn read_regular_file_bounded(
     path: &Path,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, bool, u64), String> {
@@ -188,84 +171,26 @@ async fn read_regular_file_bounded(
     Ok((buf, truncated, size_bytes))
 }
 
-/// Collects git branch, ahead/behind counts, and changed file list with line stats.
-pub async fn git_status_summary(cwd: &Path) -> GitStatusResponse {
-    let mut status_cmd = Command::new("git");
-    status_cmd
-        .arg("-C")
-        .arg(cwd)
-        .args(["status", "--porcelain=v1", "-b"]);
-    let Ok((stdout_bytes, status_truncated)) =
-        run_git_stdout_bounded(status_cmd, MAX_GIT_STATUS_BYTES).await
-    else {
-        return empty_git_status();
-    };
-    let stdout = String::from_utf8_lossy(&stdout_bytes);
-    let usable_status = if status_truncated {
-        stdout.rsplit_once('\n').map_or("", |(head, _)| head)
-    } else {
-        stdout.as_ref()
-    };
-    let mut parsed = parse_porcelain_status(usable_status);
-    if parsed.files.is_empty() {
-        return parsed;
-    }
-
-    // Enrich with added/removed line counts from working tree + staged diffs.
-    let mut numstats: HashMap<String, (u32, u32)> = HashMap::new();
-    for args in [
-        ["diff", "--numstat"].as_slice(),
-        ["diff", "--cached", "--numstat"].as_slice(),
-    ] {
-        let mut diff_cmd = Command::new("git");
-        diff_cmd.arg("-C").arg(cwd).args(args);
-        if let Ok((diff_bytes, diff_truncated)) =
-            run_git_stdout_bounded(diff_cmd, MAX_GIT_STATUS_BYTES).await
-        {
-            let text = String::from_utf8_lossy(&diff_bytes);
-            let usable_diff = if diff_truncated {
-                text.rsplit_once('\n').map_or("", |(head, _)| head)
-            } else {
-                text.as_ref()
-            };
-            for (path, (a, r)) in parse_numstat(usable_diff) {
-                let entry = numstats.entry(path).or_insert((0, 0));
-                entry.0 = entry.0.saturating_add(a);
-                entry.1 = entry.1.saturating_add(r);
-            }
-        }
-    }
-
-    for file in &mut parsed.files {
-        if let Some((a, r)) = numstats.get(&file.path) {
-            file.added = *a;
-            file.removed = *r;
-        }
-    }
-    parsed
-}
-
 /// Returns the unified diff for a single file inside `cwd` (including synthetic diff for untracked files).
 pub async fn git_file_diff(cwd: &Path, rel_path: &str) -> Result<GitDiffResponse, String> {
     validate_relative_path(rel_path)?;
 
     let mut diff_text = String::new();
     let mut was_truncated = false;
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(cwd)
-        .args(["--literal-pathspecs", "diff", "HEAD", "--", rel_path]);
-    if let Ok((bytes, truncated)) = run_git_stdout_bounded(cmd, MAX_FILE_BYTES).await {
-        diff_text = String::from_utf8_lossy(&bytes).into_owned();
-        was_truncated = truncated;
-    }
-
-    if diff_text.trim().is_empty() {
-        let mut cmd2 = Command::new("git");
-        cmd2.arg("-C")
+    for extra in [
+        ["HEAD", "--", rel_path].as_slice(),
+        ["--", rel_path].as_slice(),
+    ] {
+        if !diff_text.trim().is_empty() {
+            break;
+        }
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
             .arg(cwd)
-            .args(["--literal-pathspecs", "diff", "--", rel_path]);
-        if let Ok((bytes, truncated)) = run_git_stdout_bounded(cmd2, MAX_FILE_BYTES).await {
+            .args(["-c", "core.quotePath=false", "--literal-pathspecs", "diff"])
+            .args(GIT_PATCH_DIFF_FLAGS)
+            .args(extra);
+        if let Ok((bytes, truncated)) = run_git_stdout_bounded(cmd, MAX_FILE_BYTES).await {
             diff_text = String::from_utf8_lossy(&bytes).into_owned();
             was_truncated = truncated;
         }
@@ -344,7 +269,7 @@ pub async fn list_workspace_files(
 
 pub use crate::workspace_media::infer_mime_type;
 
-fn is_likely_binary(path: &str, bytes: &[u8]) -> bool {
+pub(crate) fn is_likely_binary(path: &str, bytes: &[u8]) -> bool {
     let mime = infer_mime_type(path);
     if mime.starts_with("image/") && mime != "image/svg+xml" {
         return true;
@@ -479,106 +404,6 @@ pub async fn collect_host_stats(cwd: &Path, running_agents: Vec<String>) -> Host
         window: None,
         charts: Vec::new(),
     }
-}
-
-fn empty_git_status() -> GitStatusResponse {
-    GitStatusResponse {
-        is_repo: false,
-        branch: None,
-        ahead: 0,
-        behind: 0,
-        files: Vec::new(),
-    }
-}
-
-pub(crate) fn parse_porcelain_status(output: &str) -> GitStatusResponse {
-    let mut branch: Option<String> = None;
-    let mut ahead = 0u32;
-    let mut behind = 0u32;
-    let mut files = Vec::new();
-
-    for line in output.lines() {
-        if let Some(rest) = line.strip_prefix("## ") {
-            let branch_part = rest.split("...").next().unwrap_or(rest).trim();
-            let clean_branch = branch_part
-                .strip_prefix("No commits yet on ")
-                .unwrap_or(branch_part)
-                .split_whitespace()
-                .next()
-                .unwrap_or(branch_part);
-            if !clean_branch.is_empty() {
-                branch = Some(clean_branch.to_owned());
-            }
-            if let Some(bracket_start) = rest.find('[')
-                && let Some(bracket_end) = rest[bracket_start..].find(']')
-            {
-                let inner = &rest[bracket_start + 1..bracket_start + bracket_end];
-                for part in inner.split(',') {
-                    let trimmed = part.trim();
-                    if let Some(n) = trimmed.strip_prefix("ahead ") {
-                        ahead = n.trim().parse().unwrap_or(0);
-                    } else if let Some(n) = trimmed.strip_prefix("behind ") {
-                        behind = n.trim().parse().unwrap_or(0);
-                    }
-                }
-            }
-            continue;
-        }
-        if files.len() >= MAX_GIT_STATUS_FILES {
-            break;
-        }
-        if line.len() < 4 || !line.is_char_boundary(2) || !line.is_char_boundary(3) {
-            continue;
-        }
-        let code = &line[..2];
-        let raw_path = line[3..].trim();
-        let path = raw_path
-            .rsplit(" -> ")
-            .next()
-            .unwrap_or(raw_path)
-            .trim_matches('"')
-            .to_owned();
-        if path.is_empty() {
-            continue;
-        }
-        let staged = !code.starts_with(' ') && code != "??";
-        let status = if code == "??" {
-            "??".to_owned()
-        } else {
-            code.trim().to_owned()
-        };
-        files.push(GitFileChange {
-            path,
-            status,
-            staged,
-            added: 0,
-            removed: 0,
-        });
-    }
-
-    GitStatusResponse {
-        is_repo: true,
-        branch,
-        ahead,
-        behind,
-        files,
-    }
-}
-
-pub(crate) fn parse_numstat(output: &str) -> Vec<(String, (u32, u32))> {
-    let mut out = Vec::new();
-    for line in output.lines() {
-        let mut cols = line.splitn(3, '\t');
-        let (Some(a_str), Some(r_str), Some(path)) = (cols.next(), cols.next(), cols.next()) else {
-            continue;
-        };
-        let added = a_str.trim().parse::<u32>().unwrap_or(0);
-        let removed = r_str.trim().parse::<u32>().unwrap_or(0);
-        if !path.trim().is_empty() {
-            out.push((path.trim().to_owned(), (added, removed)));
-        }
-    }
-    out
 }
 
 fn walk_directory_bounded(root: &Path, max_depth: usize, max_entries: usize) -> Vec<String> {
@@ -997,53 +822,6 @@ fn list_host_directories_sync(raw_path: &str, fallback_cwd: &Path) -> DirectoryL
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_git_porcelain_v1_branch_ahead_behind_and_files() {
-        let sample = "\
-## main...origin/main [ahead 2, behind 1]
- M crates/redstart-server/src/server.rs
-A  crates/redstart-server/src/workspace.rs
-?? notes.md
-R  old.rs -> new.rs
-";
-        let parsed = parse_porcelain_status(sample);
-        assert!(parsed.is_repo);
-        assert_eq!(parsed.branch.as_deref(), Some("main"));
-        assert_eq!(parsed.ahead, 2);
-        assert_eq!(parsed.behind, 1);
-        assert_eq!(parsed.files.len(), 4);
-        assert_eq!(parsed.files[0].path, "crates/redstart-server/src/server.rs");
-        assert!(!parsed.files[0].staged);
-        assert_eq!(
-            parsed.files[1].path,
-            "crates/redstart-server/src/workspace.rs"
-        );
-        assert!(parsed.files[1].staged);
-        assert_eq!(parsed.files[2].status, "??");
-        assert_eq!(parsed.files[3].path, "new.rs");
-    }
-
-    #[test]
-    fn caps_git_porcelain_file_list() {
-        use std::fmt::Write as _;
-        let mut sample = String::from("## main\n");
-        for i in 0..(MAX_GIT_STATUS_FILES + 500) {
-            let _ = writeln!(sample, "?? file_{i:05}.txt");
-        }
-        let parsed = parse_porcelain_status(&sample);
-        assert!(parsed.is_repo);
-        assert_eq!(parsed.files.len(), MAX_GIT_STATUS_FILES);
-    }
-
-    #[test]
-    fn parses_git_numstat_output() {
-        let sample = "14\t3\tsrc/main.rs\n-\t-\tassets/logo.png\n";
-        let stats = parse_numstat(sample);
-        assert_eq!(stats.len(), 2);
-        assert_eq!(stats[0], ("src/main.rs".to_owned(), (14, 3)));
-        assert_eq!(stats[1], ("assets/logo.png".to_owned(), (0, 0)));
-    }
 
     #[test]
     fn rejects_path_traversal_outside_workspace() {

@@ -1,6 +1,7 @@
 /** Right-hand workspace inspector tabs, HTMX panel loader, and interactive file tree. */
 import { apiGet } from '@rs/api';
 import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
+import { classifyGitStatus, renderGitFileIconHtml } from '@rs/git_visuals';
 import {
   abortActiveHostXhr,
   bindHostPanelEvents,
@@ -74,9 +75,6 @@ const extractFilesArray = (res: unknown): string[] | null =>
 const byName = (a: { name: string }, b: { name: string }): number =>
   a.name.toLowerCase().localeCompare(b.name.toLowerCase());
 
-const gitBadgeClass = (st: string | undefined): string =>
-  !st ? 'mod' : st.includes('D') ? 'del' : st.includes('A') || st.includes('?') ? 'add' : 'mod';
-
 function buildFileTree(paths: readonly string[]): TreeNode {
   const root: MutableDir = { name: '', path: '', dirs: new Map(), files: [] };
   for (const rawPath of paths) {
@@ -123,7 +121,12 @@ function buildGitFileMaps(): { gitMap: Map<string, string>; dirtyDirs: Set<strin
   for (const gf of state.gitStatus?.files || []) {
     const norm = String(gf.path || '').replace(/\\/g, '/');
     if (!norm) continue;
-    gitMap.set(norm, (gf.status || 'M').trim());
+    const status = (gf.status || 'M').trim();
+    const prev = gitMap.get(norm);
+    // Prefer an on-disk / non-deleted status when Git emits both `D` and `??` (e.g. `git rm --cached`).
+    if (!prev || classifyGitStatus(prev) === 'del' || classifyGitStatus(status) !== 'del') {
+      gitMap.set(norm, status);
+    }
     let acc = '';
     for (const seg of norm.split('/').slice(0, -1)) {
       acc = acc ? `${acc}/${seg}` : seg;
@@ -367,7 +370,6 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
 
   const listWrap = Object.assign(document.createElement('div'), { className: 'rs-tree-wrap' });
   const { gitMap, dirtyDirs } = buildGitFileMaps();
-  const fileIcon = lucideSvg('file', 13);
   const dlIcon = lucideSvg('download', 13);
   const filterLocal = (raw: string): string[] => {
     const q = raw.trim().toLowerCase();
@@ -424,22 +426,27 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
       }
       for (const f of dirNode.files) {
         const st = gitMap.get(f.path);
-        const badge = st
-          ? `<span class="rs-tree-git-badge ${gitBadgeClass(st)}">${escapeHtml(st)}</span>`
-          : '';
+        const kind = classifyGitStatus(st);
+        const iconHtml = renderGitFileIconHtml(st, 14);
         const safe = escapeHtml(f.name);
+        const rowCls = kind === 'del'
+          ? 'rs-tree-row rs-tree-file is-deleted'
+          : 'rs-tree-row rs-tree-file';
+        const dlBtnHtml = kind === 'del'
+          ? ''
+          : `<button type="button" class="rs-mini-icon-btn rs-tree-dl-btn" ` +
+            `title="Download ${safe}" aria-label="Download ${safe}">${dlIcon}</button>`;
         const html = `${guides}<span class="rs-tree-chev"></span>` +
-          `<span class="rs-tree-icon">${fileIcon}</span><span class="rs-tree-label">${safe}</span>` +
-          `${badge}<button type="button" class="rs-mini-icon-btn rs-tree-dl-btn" ` +
-          `title="Download ${safe}" aria-label="Download ${safe}">${dlIcon}</button>`;
-        const row = makeTreeRow('rs-tree-row rs-tree-file', f.path, html);
+          `<span class="rs-tree-icon">${iconHtml}</span><span class="rs-tree-label">${safe}</span>` +
+          dlBtnHtml;
+        const row = makeTreeRow(rowCls, f.path, html);
         const dlBtn = row.querySelector<HTMLButtonElement>('.rs-tree-dl-btn');
         if (dlBtn) {
           dlBtn.onclick = (
             ev: MouseEvent,
           ) => (ev.stopPropagation(), void downloadWorkspaceFile(f.path));
         }
-        row.onclick = () => void previewFile(f.path);
+        row.onclick = () => void (kind === 'del' ? previewDiff(f.path) : previewFile(f.path));
         listWrap.appendChild(row);
       }
     };

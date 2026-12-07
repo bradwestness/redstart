@@ -6,13 +6,39 @@ export function isDiffFileBoundary(line: string): boolean {
     line.startsWith('diff --combined ');
 }
 
+function parseGitDiffBoundary(rest: string): DiffFileBoundary {
+  // Exact symmetric check for `a/<X> b/<X>` handles paths containing `" b/"`.
+  if (rest.startsWith('a/') && rest.length >= 7 && (rest.length - 5) % 2 === 0) {
+    const pathLen = (rest.length - 5) / 2;
+    if (rest.slice(2 + pathLen, 5 + pathLen) === ' b/') {
+      const left = rest.slice(2, 2 + pathLen);
+      const right = rest.slice(5 + pathLen);
+      if (left === right) {
+        return { path: left, oldPath: left };
+      }
+    }
+  }
+  const match = /^a\/(.+?) b\/(.+)$/.exec(rest);
+  if (match && match[1] !== undefined && match[2] !== undefined) {
+    return { path: match[2], oldPath: match[1] };
+  }
+  // Symmetric fallback for `diff.noprefix = true` (`<X> <X>`).
+  if (rest.length >= 3 && (rest.length - 1) % 2 === 0) {
+    const mid = (rest.length - 1) / 2;
+    if (rest[mid] === ' ') {
+      const left = rest.slice(0, mid);
+      const right = rest.slice(mid + 1);
+      if (left === right) {
+        return { path: left, oldPath: left };
+      }
+    }
+  }
+  return { path: rest.trim(), oldPath: null };
+}
+
 export function parseDiffFileBoundary(line: string): DiffFileBoundary | null {
   if (line.startsWith('diff --git ')) {
-    const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-    return {
-      path: match?.[2] ?? line.replace(/^diff --git\s+/, ''),
-      oldPath: match?.[1] ?? null,
-    };
+    return parseGitDiffBoundary(line.slice('diff --git '.length));
   }
   if (line.startsWith('diff --cc ')) {
     return { path: line.slice('diff --cc '.length).trim() || 'diff', oldPath: null };

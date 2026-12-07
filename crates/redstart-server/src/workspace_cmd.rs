@@ -6,6 +6,14 @@ use tokio::process::Command;
 
 pub(crate) const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const GPU_COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
+/// Canonical patch-rendering flags that override user `diff.noprefix`, `diff.mnemonicPrefix`,
+/// `diff.external`, and `color.diff` configs so diff boundaries always use `a/... b/...`.
+pub(crate) const GIT_PATCH_DIFF_FLAGS: &[&str] = &[
+    "--no-color",
+    "--no-ext-diff",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
 const MAX_STDERR_BYTES: usize = 16 * 1024;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
