@@ -482,13 +482,20 @@ private fun SingleFilePreviewBody(
                 }
             }
             preview.isDiff -> SingleDiffPreviewCard(preview = preview, onLoadDiffContext = onLoadDiffContext)
-            else -> {
+            isPatchPreview(preview, ext) -> {
                 CodeBlockCard(
                     language = ext,
                     code = preview.content.ifBlank { "(empty)" },
                     syntaxHint = preview.path,
                     precomputedHighlight = preview.highlight,
-                    isDiff = isPatchPreview(preview, ext),
+                    isDiff = true,
+                )
+            }
+            else -> {
+                FoldableCodeCard(
+                    language = ext,
+                    code = preview.content.ifBlank { "(empty)" },
+                    highlight = preview.highlight,
                 )
             }
         }

@@ -13,6 +13,8 @@
     "@rs/api": "./assets/ts/api.ts",
     "@rs/interactive_state": "./assets/ts/interactive_state.ts",
     "@rs/diff_parse": "./assets/ts/diff_parse.ts",
+    "@rs/code_fold": "./assets/ts/code_fold.ts",
+    "@rs/code_viewer": "./assets/ts/code_viewer.ts",
     "@rs/diff_split": "./assets/ts/diff_split.ts",
     "@rs/diff_expand": "./assets/ts/diff_expand.ts",
     "@rs/git_visuals": "./assets/ts/git_visuals.ts",

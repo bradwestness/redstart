@@ -71,12 +71,15 @@ private fun sliceSectionHighlight(
     highlight: SemanticHighlightUi?,
     spans: List<List<SemanticSpan>>,
     intra: List<List<IntralineRange>>,
+    origIndices: List<Int>,
 ): SemanticHighlightUi? = highlight?.let {
     val hasIntra = intra.any { r -> r.isNotEmpty() }
+    val rebasedFolds = sliceAndRebaseFolds(it.folds, origIndices)
     SemanticHighlightUi(
         language = it.language,
         lines = spans.toList(),
         intraline = if (hasIntra) intra.toList() else emptyList(),
+        folds = rebasedFolds,
     )
 }
 
@@ -93,6 +96,7 @@ internal fun splitUnifiedDiffByFile(
     val currentLines = mutableListOf<String>()
     val currentSpans = mutableListOf<List<SemanticSpan>>()
     val currentIntra = mutableListOf<List<IntralineRange>>()
+    val currentOrigIndices = mutableListOf<Int>()
     val tracker = DiffHunkTracker()
     fun flush() {
         val p = currentPath ?: return
@@ -100,7 +104,7 @@ internal fun splitUnifiedDiffByFile(
             DiffFileSection(
                 path = p,
                 patch = currentLines.joinToString("\n"),
-                highlight = sliceSectionHighlight(highlight, currentSpans, currentIntra),
+                highlight = sliceSectionHighlight(highlight, currentSpans, currentIntra, currentOrigIndices),
                 inferredStatus = currentStatus,
                 oldPath = currentOldPath,
             ),
@@ -108,6 +112,7 @@ internal fun splitUnifiedDiffByFile(
         currentLines.clear()
         currentSpans.clear()
         currentIntra.clear()
+        currentOrigIndices.clear()
         currentOldPath = null
         currentStatus = null
     }
@@ -134,6 +139,7 @@ internal fun splitUnifiedDiffByFile(
         currentLines.add(line)
         currentSpans.add(highlight?.lines?.getOrNull(idx).orEmpty())
         currentIntra.add(highlight?.intraline?.getOrNull(idx).orEmpty())
+        currentOrigIndices.add(idx)
     }
     flush()
     return sections

@@ -1,4 +1,28 @@
-import type { DiffFileBoundary, DiffLineRole } from '@rs/types';
+import type { DiffFileBoundary, DiffLineRole, SemanticHighlight } from '@rs/types';
+
+export interface DiffModelRow {
+  kind: 'hunk' | 'add' | 'del' | 'context' | 'meta';
+  oldLine: number | null;
+  newLine: number | null;
+  sign: string;
+  code: string;
+  origLineIdx: number | null;
+  shiftUtf16: number;
+  hunkOldStart?: number;
+  hunkOldCount?: number;
+  hunkNewStart?: number;
+  hunkNewCount?: number;
+  hunkLabel?: string;
+}
+
+export interface DiffTableModel {
+  rows: DiffModelRow[];
+  highlight: SemanticHighlight | null;
+  lastOldLine: number;
+  lastNewLine: number;
+  hasStandardHunks: boolean;
+  finalHunkIncomplete: boolean;
+}
 
 export function isDiffFileBoundary(line: string): boolean {
   return line.startsWith('diff --git ') ||
@@ -111,4 +135,126 @@ export function classifyDiffLineRoles(lines: readonly string[]): DiffLineRole[] 
     }
   }
   return roles;
+}
+
+export function parseDiffTableModel(
+  lines: readonly string[],
+  highlight: SemanticHighlight | null,
+  lineIndices: readonly number[] | null,
+): DiffTableModel {
+  let oldLn = 0;
+  let newLn = 0;
+  let hunkOldRem = 0;
+  let hunkNewRem = 0;
+  let lastOldLine = 0;
+  let lastNewLine = 0;
+  let hasStandardHunks = false;
+  const rows: DiffModelRow[] = [];
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx] ?? '';
+    const origLineIdx = Array.isArray(lineIndices) ? (lineIndices[idx] ?? null) : null;
+    if (isDiffHunkHeader(line)) {
+      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(line);
+      if (m && m[1] !== undefined && m[3] !== undefined) {
+        hasStandardHunks = true;
+        oldLn = parseInt(m[1], 10);
+        const oldCount = m[2] !== undefined ? parseInt(m[2], 10) : 1;
+        newLn = parseInt(m[3], 10);
+        const newCount = m[4] !== undefined ? parseInt(m[4], 10) : 1;
+        hunkOldRem = oldCount;
+        hunkNewRem = newCount;
+        if (oldCount === 0) lastOldLine = Math.max(lastOldLine, oldLn);
+        if (newCount === 0) lastNewLine = Math.max(lastNewLine, newLn);
+        const ctx = (m[5] ?? '').trim();
+        const label = ctx ? `Lines ${oldLn} to ${newLn} · ${ctx}` : `Lines ${oldLn} to ${newLn}`;
+        rows.push({
+          kind: 'hunk',
+          oldLine: null,
+          newLine: null,
+          sign: '',
+          code: label,
+          origLineIdx,
+          shiftUtf16: 0,
+          hunkOldStart: oldLn,
+          hunkOldCount: oldCount,
+          hunkNewStart: newLn,
+          hunkNewCount: newCount,
+          hunkLabel: label,
+        });
+      } else {
+        hunkOldRem = 0;
+        hunkNewRem = 0;
+        rows.push({
+          kind: 'hunk',
+          oldLine: null,
+          newLine: null,
+          sign: '',
+          code: line,
+          origLineIdx,
+          shiftUtf16: 0,
+          hunkLabel: line,
+        });
+      }
+      continue;
+    }
+    if (line.startsWith('\\ No newline')) {
+      rows.push({
+        kind: 'meta',
+        oldLine: null,
+        newLine: null,
+        sign: '',
+        code: line,
+        origLineIdx,
+        shiftUtf16: 0,
+      });
+      continue;
+    }
+    if (line.startsWith('+')) {
+      if (hunkNewRem > 0) hunkNewRem--;
+      const curNew = newLn++;
+      lastNewLine = curNew;
+      rows.push({
+        kind: 'add',
+        oldLine: null,
+        newLine: curNew,
+        sign: '+',
+        code: line.slice(1),
+        origLineIdx,
+        shiftUtf16: 1,
+      });
+    } else if (line.startsWith('-')) {
+      if (hunkOldRem > 0) hunkOldRem--;
+      const curOld = oldLn++;
+      lastOldLine = curOld;
+      rows.push({
+        kind: 'del',
+        oldLine: curOld,
+        newLine: null,
+        sign: '-',
+        code: line.slice(1),
+        origLineIdx,
+        shiftUtf16: 1,
+      });
+    } else {
+      if (hunkOldRem > 0) hunkOldRem--;
+      if (hunkNewRem > 0) hunkNewRem--;
+      const hasSp = line.startsWith(' ');
+      const curOld = oldLn++;
+      const curNew = newLn++;
+      lastOldLine = curOld;
+      lastNewLine = curNew;
+      rows.push({
+        kind: 'context',
+        oldLine: curOld,
+        newLine: curNew,
+        sign: ' ',
+        code: hasSp ? line.slice(1) : line,
+        origLineIdx,
+        shiftUtf16: hasSp ? 1 : 0,
+      });
+    }
+  }
+  const finalHunkIncomplete = hasStandardHunks && (hunkOldRem > 0 || hunkNewRem > 0);
+  return { rows, highlight, lastOldLine, lastNewLine, hasStandardHunks, finalHunkIncomplete };
 }

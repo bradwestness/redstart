@@ -31,6 +31,7 @@ export interface SemanticHighlight {
   language: string;
   lines: number[][][];
   intraline?: number[][][];
+  folds?: number[][];
 }
 
 export interface AgentDescriptor {

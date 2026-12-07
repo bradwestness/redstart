@@ -44,6 +44,8 @@ pub(crate) mod git_status_parse;
 pub mod highlight;
 pub mod highlight_dialects;
 pub mod highlight_diff;
+pub(crate) mod highlight_folds;
+pub(crate) mod highlight_folds_lang;
 pub(crate) mod highlight_intraline;
 pub mod highlight_routes;
 pub mod homelab;
