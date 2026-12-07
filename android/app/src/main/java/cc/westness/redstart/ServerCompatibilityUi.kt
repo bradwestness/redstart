@@ -394,6 +394,7 @@ private fun ServerUpdateHelpDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ServerSelfUpdateCard(
     handshake: ServerHandshakeEventInfo?,
@@ -402,6 +403,7 @@ internal fun ServerSelfUpdateCard(
     onCheckForUpdate: () -> Unit,
     onTriggerSelfUpdate: () -> Unit,
     modifier: Modifier = Modifier,
+    serverUpdateAvailable: Boolean = false,
 ) {
     val label = formatServerVersionLabel(handshake) ?: return
     val canSelfUpdate = handshake?.isSelfUpdateSupported() == true
@@ -433,17 +435,22 @@ internal fun ServerSelfUpdateCard(
                 )
             }
             if (canSelfUpdate) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedButton(onClick = onCheckForUpdate, enabled = !isUpdatingServer) {
-                        Text("Check")
+                        Text("Check for update")
                     }
-                    Button(onClick = onTriggerSelfUpdate, enabled = !isUpdatingServer) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(if (isUpdatingServer) " Updating…" else " Update server")
+                    if (serverUpdateAvailable) {
+                        Button(onClick = onTriggerSelfUpdate, enabled = !isUpdatingServer) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(if (isUpdatingServer) " Updating…" else " Update server")
+                        }
                     }
                 }
             }

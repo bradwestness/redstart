@@ -31,6 +31,7 @@ data class RedstartUiState(
     val serverHandshake: ServerHandshakeEventInfo? = null,
     val dismissedCompatibilityKey: String? = null,
     val isUpdatingServer: Boolean = false,
+    val serverUpdateAvailable: Boolean = false,
     val serverUpdateNotice: String? = null,
     val authSupportsLogout: Boolean = false,
     val authMethods: List<AuthMethodInfo> = emptyList(),

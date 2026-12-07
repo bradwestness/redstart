@@ -18,10 +18,19 @@ internal object SessionLifecycleReducers {
     fun applyServerHandshake(
         current: RedstartUiState,
         handshake: ServerHandshakeEventInfo,
-    ): RedstartUiState = current.copy(
-        serverHandshake = handshake,
-        serverUpdateNotice = if (current.isUpdatingServer) current.serverUpdateNotice else null,
-    )
+    ): RedstartUiState {
+        val prevVersion = current.serverHandshake?.serverVersion?.takeIf { it.isNotBlank() }
+        val nextVersion = handshake.serverVersion?.takeIf { it.isNotBlank() }
+        val versionChanged = current.serverHandshake != null && prevVersion != nextVersion
+        val keepUpdateAvailable = current.isUpdatingServer &&
+            handshake.isSelfUpdateSupported() &&
+            !versionChanged
+        return current.copy(
+            serverHandshake = handshake,
+            serverUpdateAvailable = if (keepUpdateAvailable) current.serverUpdateAvailable else false,
+            serverUpdateNotice = if (current.isUpdatingServer) current.serverUpdateNotice else null,
+        )
+    }
 
     fun dismissCompatibilityBanner(current: RedstartUiState): RedstartUiState =
         current.copy(dismissedCompatibilityKey = current.serverHandshake?.compatibilityKey())
@@ -188,6 +197,7 @@ internal object SessionLifecycleReducers {
             serverHandshake = null,
             dismissedCompatibilityKey = null,
             isUpdatingServer = false,
+            serverUpdateAvailable = false,
             serverUpdateNotice = null,
         )
 
