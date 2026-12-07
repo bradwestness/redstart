@@ -115,4 +115,75 @@ class MarkdownParserTest {
             blocks[3],
         )
     }
+
+    @Test
+    fun parsesAngleBracketDestinationsAndInlineMediaInParagraphsListsAndBlockquotes() {
+        val md = """
+            ![Logo](<https://example.com/logo.png>)
+            Here is ![Shot](<screenshots/my demo (1).png>) for review.
+            - ![Before](./before.png)
+            - Label: [![Clip](./clips/demo.mp4)](file:///repo/clips/demo.mp4)
+            > See ![Chart](./chart.svg)
+            > And keep `![NotMedia](./code.png)` verbatim
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(
+            listOf(
+                MdBlock.ImageBlock("Logo", "https://example.com/logo.png"),
+                MdBlock.TextBlock("Here is"),
+                MdBlock.ImageBlock("Shot", "<screenshots/my demo (1).png>"),
+                MdBlock.TextBlock("for review."),
+                MdBlock.ImageBlock("Before", "./before.png"),
+                MdBlock.TextBlock("- Label:"),
+                MdBlock.ImageBlock("Clip", "./clips/demo.mp4"),
+                MdBlock.BlockquoteBlock("See"),
+                MdBlock.ImageBlock("Chart", "./chart.svg"),
+                MdBlock.BlockquoteBlock("And keep `![NotMedia](./code.png)` verbatim"),
+            ),
+            blocks,
+        )
+    }
+
+    @Test
+    fun parsesAngleBracketLinkDestinationsWithSpacesAndParentheses() {
+        val fileLine = "[Report](<file:///home/user/repo/my report (v2).pdf>) tail"
+        val fileOpen = fileLine.indexOf('(')
+        val fileDest = parseMarkdownLinkDestination(fileLine, fileOpen)
+        assertEquals(
+            ParsedLinkDestination(
+                url = "file:///home/user/repo/my report (v2).pdf",
+                endExclusive = fileLine.indexOf(" tail"),
+            ),
+            fileDest,
+        )
+
+        val wikiLine = "[Rust](<https://en.wikipedia.org/wiki/Rust_(programming_language)>)"
+        val wikiDest = parseMarkdownLinkDestination(wikiLine, wikiLine.indexOf('('))
+        assertEquals(
+            ParsedLinkDestination(
+                url = "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                endExclusive = wikiLine.length,
+            ),
+            wikiDest,
+        )
+
+        assertNull(parseMarkdownLinkDestination("[Bad](<a<b>)", 5))
+        assertNull(parseMarkdownLinkDestination("[Bad](<a\nb>)", 5))
+        assertNull(parseMarkdownLinkDestination("[Bad](has space)", 5))
+    }
+
+    @Test
+    fun splitsMultilineCalloutBodyWithInlineImages() {
+        val segments = splitMultilineWithInlineImages("Intro\nLatest chart: ![Chart](plots/chart.svg)\nFooter")
+        assertEquals(
+            listOf(
+                MdBlock.TextBlock("Intro"),
+                MdBlock.TextBlock("Latest chart:"),
+                MdBlock.ImageBlock("Chart", "plots/chart.svg"),
+                MdBlock.TextBlock("Footer"),
+            ),
+            segments,
+        )
+    }
 }

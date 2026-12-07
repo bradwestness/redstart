@@ -109,7 +109,8 @@ viewerDialog.addEventListener('click', (ev) => {
   if (ev.target === viewerDialog) closeViewerDialog();
 });
 viewerDialog.addEventListener('close', () => {
-  revokeViewerBlobUrls($('rs-viewer-body'));
+  if (typeof cleanupViewerBody === 'function') cleanupViewerBody();
+  else revokeViewerBlobUrls($('rs-viewer-body'));
 });
 try {
   if (!localStorage.getItem('rs_pair_onboarded') && urlParams.get('nopair') !== '1') {

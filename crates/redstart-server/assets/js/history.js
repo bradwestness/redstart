@@ -191,6 +191,7 @@ async function selectSession(rawSession, persist = true) {
     state.isPinnedToBottom = true;
     renderPlanBar();
     if (tl) {
+      if (typeof teardownMediaElements === 'function') teardownMediaElements(tl);
       tl.classList.remove('is-loading');
       tl.innerHTML = renderTimelineLoadingShimmer();
       tl.scrollTop = tl.scrollHeight;

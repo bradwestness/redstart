@@ -615,10 +615,20 @@ fun RedstartApp(
         }
     }
 
+    val workspaceMediaContext = remember(state.url, state.token, latestCwd, vm) {
+        WorkspaceMediaContext(
+            wsUrl = state.url,
+            token = state.token?.ifBlank { null },
+            cwd = latestCwd,
+            onDownload = { path, cwd -> WorkspaceDownloadCoordinator.enqueue(vm, path, cwd) },
+        )
+    }
+
     CompositionLocalProvider(
         LocalWorkspaceFileHandler provides handleWorkspaceFileHref,
         LocalHostSvgFetcher provides hostSvgProvider,
         LocalHostHighlightFetcher provides hostHighlightProvider,
+        LocalWorkspaceMediaContext provides workspaceMediaContext,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
     ModalNavigationDrawer(

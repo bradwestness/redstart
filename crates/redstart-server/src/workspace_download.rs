@@ -87,11 +87,28 @@ pub fn is_download_fetch_allowed(headers: &HeaderMap) -> bool {
     true
 }
 
+fn strip_var_home_alias(p: &Path) -> Option<&Path> {
+    p.strip_prefix("/var/home")
+        .or_else(|_| p.strip_prefix("/home"))
+        .ok()
+}
+
 fn lexically_may_be_under_workspace(req: &Path, raw_cwd: &Path, canonical_cwd: &Path) -> bool {
     if req.components().any(|c| matches!(c, Component::ParentDir)) {
         return false;
     }
-    req.starts_with(canonical_cwd) || req.starts_with(raw_cwd)
+    if req.starts_with(canonical_cwd) || req.starts_with(raw_cwd) {
+        return true;
+    }
+    if let Some(req_tail) = strip_var_home_alias(req) {
+        if strip_var_home_alias(canonical_cwd).is_some_and(|c| req_tail.starts_with(c)) {
+            return true;
+        }
+        if strip_var_home_alias(raw_cwd).is_some_and(|c| req_tail.starts_with(c)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Resolves a requested path (relative to `cwd`, or an absolute path contained inside `cwd`)

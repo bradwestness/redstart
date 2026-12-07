@@ -26,14 +26,21 @@ internal sealed interface MdBlock {
     data object HorizontalRule : MdBlock
 }
 
-private val STANDALONE_IMAGE_REGEX = Regex("""^!\[([^]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)$""")
-private val LINKED_IMAGE_REGEX = Regex("""^\[!\[([^]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)]\([^)]+\)$""")
+private const val MD_DEST_PATTERN = """(<[^>\r\n]+>|[^)\s]+)"""
+private const val MD_DEST_NON_CAP = """(?:<[^>\r\n]+>|[^)\s]+)"""
+private val STANDALONE_IMAGE_REGEX = Regex("""^!\[([^\[\]]*)]\($MD_DEST_PATTERN(?:\s+"[^"]*")?\)$""")
+private val LINKED_IMAGE_REGEX = Regex("""^\[!\[([^\[\]]*)]\($MD_DEST_PATTERN(?:\s+"[^"]*")?\)]\($MD_DEST_NON_CAP\)$""")
+private val INLINE_IMAGE_REGEX = Regex(
+    """\[!\[([^\[\]]*)]\($MD_DEST_PATTERN(?:\s+"[^"]*")?\)]\($MD_DEST_NON_CAP\)|!\[([^\[\]]*)]\($MD_DEST_PATTERN(?:\s+"[^"]*")?\)""",
+)
+private val BARE_LIST_PREFIX_REGEX = Regex("""^\s*(?:[-*+]|\d+[.)])\s*$""")
 private val HR_REGEX = Regex("""^(?:[-*_]\s*){3,}$""")
 private val TASK_ITEM_REGEX = Regex("""^(\s*)[-*+]\s+\[([ xX])]\s+(.*)$""")
 private val TABLE_SEP_CELL_REGEX = Regex("""^:?-{3,}:?$""")
 private val CALLOUT_HEADER_REGEX = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*$""", RegexOption.IGNORE_CASE)
 
 private data class ParsedBlock(val block: MdBlock, val nextIdx: Int)
+private data class ParsedBlocks(val blocks: List<MdBlock>, val nextIdx: Int)
 
 private fun splitTableRow(line: String): List<String> {
     var s = line.trim()
@@ -76,14 +83,141 @@ private fun parseTableSeparator(line: String): List<TableAlign>? {
     }
 }
 
+private fun normalizeImageDestination(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length >= 2) {
+        val inner = trimmed.substring(1, trimmed.length - 1).trim()
+        return if (inner.any { it.isWhitespace() }) "<$inner>" else inner
+    }
+    return trimmed
+}
+
 private fun parseStandaloneImage(trimmed: String): MdBlock.ImageBlock? {
     STANDALONE_IMAGE_REGEX.matchEntire(trimmed)?.let { m ->
-        return MdBlock.ImageBlock(alt = m.groupValues[1], url = m.groupValues[2])
+        return MdBlock.ImageBlock(alt = m.groupValues[1], url = normalizeImageDestination(m.groupValues[2]))
     }
     LINKED_IMAGE_REGEX.matchEntire(trimmed)?.let { m ->
-        return MdBlock.ImageBlock(alt = m.groupValues[1], url = m.groupValues[2])
+        return MdBlock.ImageBlock(alt = m.groupValues[1], url = normalizeImageDestination(m.groupValues[2]))
     }
     return null
+}
+
+private fun findCodeSpanRanges(line: String): List<IntRange> {
+    if (!line.contains('`')) return emptyList()
+    val ranges = mutableListOf<IntRange>()
+    var i = 0
+    while (i < line.length) {
+        if (line[i] != '`') {
+            i++
+            continue
+        }
+        val delim = if (i + 1 < line.length && line[i + 1] == '`') "``" else "`"
+        val close = line.indexOf(delim, i + delim.length)
+        if (close > i) {
+            ranges.add(i..(close + delim.length - 1))
+            i = close + delim.length
+        } else {
+            i += delim.length
+        }
+    }
+    return ranges
+}
+
+internal data class ParsedLinkDestination(
+    val url: String,
+    val endExclusive: Int,
+)
+
+internal fun isSafeWebLinkUrl(url: String): Boolean {
+    val validScheme = url.startsWith("https://", ignoreCase = true) ||
+        url.startsWith("http://", ignoreCase = true) ||
+        url.startsWith("mailto:", ignoreCase = true)
+    return validScheme && url.none { it.isWhitespace() || it.isISOControl() }
+}
+
+internal fun isSafeFileLinkUrl(url: String): Boolean =
+    url.startsWith("file:///", ignoreCase = true) && url.none { it.isISOControl() }
+
+private fun parseAngleBracketLinkDestination(line: String, start: Int): ParsedLinkDestination? {
+    var i = start + 1
+    while (i < line.length) {
+        val ch = line[i]
+        if (ch == '<' || ch == '\r' || ch == '\n') return null
+        if (ch == '>') {
+            val closeParen = i + 1
+            if (line.getOrNull(closeParen) != ')') return null
+            val inner = line.substring(start + 1, i).trim()
+            return if (inner.isEmpty()) null else ParsedLinkDestination(inner, closeParen + 1)
+        }
+        i++
+    }
+    return null
+}
+
+/**
+ * Parses a CommonMark inline link destination starting at `(` in `[label](dest)`.
+ * Supports `<...>` destinations (allowing spaces and parentheses, rejecting nested `<` or newlines)
+ * and bare destinations terminated by `)` (rejecting internal whitespace).
+ */
+internal fun parseMarkdownLinkDestination(line: String, openParenIndex: Int): ParsedLinkDestination? {
+    val start = openParenIndex + 1
+    if (start >= line.length) return null
+    if (line[start] == '<') return parseAngleBracketLinkDestination(line, start)
+    val closeParen = line.indexOf(')', start)
+    if (closeParen <= start) return null
+    val raw = line.substring(start, closeParen).trim()
+    if (raw.isEmpty() || raw.any { it.isWhitespace() }) return null
+    return ParsedLinkDestination(url = raw, endExclusive = closeParen + 1)
+}
+
+internal fun splitLineWithInlineImages(line: String, wrapText: (String) -> MdBlock): List<MdBlock>? {
+    if (!line.contains("![")) return null
+    val codeRanges = findCodeSpanRanges(line)
+    val matches = INLINE_IMAGE_REGEX.findAll(line)
+        .filter { m -> codeRanges.none { r -> m.range.first <= r.last && r.first <= m.range.last } }
+        .toList()
+    if (matches.isEmpty()) return null
+    val out = mutableListOf<MdBlock>()
+    var cursor = 0
+    for (m in matches) {
+        val rawBefore = line.substring(cursor, m.range.first)
+        val before = if (cursor == 0) rawBefore.trimEnd() else rawBefore.trim()
+        if (before.isNotBlank() && !BARE_LIST_PREFIX_REGEX.matches(before)) {
+            out.add(wrapText(before))
+        }
+        val isLinked = m.groups[1] != null
+        val alt = if (isLinked) m.groupValues[1] else m.groupValues[3]
+        val dest = if (isLinked) m.groupValues[2] else m.groupValues[4]
+        out.add(MdBlock.ImageBlock(alt = alt, url = normalizeImageDestination(dest)))
+        cursor = m.range.last + 1
+    }
+    val after = line.substring(cursor).trim()
+    if (after.isNotEmpty()) out.add(wrapText(after))
+    return out
+}
+
+internal fun splitMultilineWithInlineImages(text: String): List<MdBlock> {
+    if (text.isBlank()) return emptyList()
+    if (!text.contains("![")) return listOf(MdBlock.TextBlock(text))
+    val out = mutableListOf<MdBlock>()
+    val buf = StringBuilder()
+    fun flush() {
+        val s = buf.toString().trimEnd()
+        if (s.isNotEmpty()) out.add(MdBlock.TextBlock(s))
+        buf.clear()
+    }
+    for (line in text.lines()) {
+        val split = splitLineWithInlineImages(line) { MdBlock.TextBlock(it) }
+        if (split != null) {
+            flush()
+            out.addAll(split)
+        } else {
+            if (buf.isNotEmpty()) buf.append('\n')
+            buf.append(line)
+        }
+    }
+    flush()
+    return out
 }
 
 private fun parseFencedCodeBlock(lines: List<String>, startIdx: Int): ParsedBlock? {
@@ -162,7 +296,7 @@ private fun parsePipeTableBlock(lines: List<String>, startIdx: Int): ParsedBlock
     return ParsedBlock(MdBlock.TableBlock(headers = headers, alignments = sep, rows = rows), idx)
 }
 
-private fun parseBlockquoteBlock(lines: List<String>, startIdx: Int): ParsedBlock? {
+private fun parseBlockquoteBlocks(lines: List<String>, startIdx: Int): ParsedBlocks? {
     if (!lines[startIdx].trim().startsWith(">")) return null
     val rawLines = mutableListOf<String>()
     var idx = startIdx
@@ -178,9 +312,28 @@ private fun parseBlockquoteBlock(lines: List<String>, startIdx: Int): ParsedBloc
         val kind = runCatching { CalloutKind.valueOf(calloutMatch.groupValues[1].uppercase()) }
             .getOrDefault(CalloutKind.NOTE)
         val body = rawLines.drop(1).joinToString("\n").trimEnd()
-        return ParsedBlock(MdBlock.CalloutBlock(kind, body), idx)
+        return ParsedBlocks(listOf(MdBlock.CalloutBlock(kind, body)), idx)
     }
-    return ParsedBlock(MdBlock.BlockquoteBlock(rawLines.joinToString("\n").trimEnd()), idx)
+    val out = mutableListOf<MdBlock>()
+    val quoteBuf = StringBuilder()
+    fun flushQuote() {
+        val s = quoteBuf.toString().trimEnd()
+        if (s.isNotEmpty()) out.add(MdBlock.BlockquoteBlock(s))
+        quoteBuf.clear()
+    }
+    for (qLine in rawLines) {
+        val split = splitLineWithInlineImages(qLine) { MdBlock.BlockquoteBlock(it) }
+        if (split != null) {
+            flushQuote()
+            out.addAll(split)
+        } else {
+            if (quoteBuf.isNotEmpty()) quoteBuf.append('\n')
+            quoteBuf.append(qLine)
+        }
+    }
+    flushQuote()
+    if (out.isEmpty()) out.add(MdBlock.BlockquoteBlock(""))
+    return ParsedBlocks(out, idx)
 }
 
 private fun parseTaskListBlock(lines: List<String>, startIdx: Int): ParsedBlock? {
@@ -201,15 +354,16 @@ private fun parseTaskListBlock(lines: List<String>, startIdx: Int): ParsedBlock?
     return ParsedBlock(MdBlock.TaskListBlock(items), idx)
 }
 
-private fun tryParseStructuredBlock(lines: List<String>, idx: Int): ParsedBlock? {
+private fun tryParseStructuredBlocks(lines: List<String>, idx: Int): ParsedBlocks? {
     val trimmed = lines[idx].trim()
-    return parseFencedCodeBlock(lines, idx)
+    val single = parseFencedCodeBlock(lines, idx)
         ?: parseMathBlock(lines, idx)
         ?: parsePipeTableBlock(lines, idx)
         ?: parseStandaloneImage(trimmed)?.let { ParsedBlock(it, idx + 1) }
         ?: (if (trimmed.isNotEmpty() && HR_REGEX.matches(trimmed)) ParsedBlock(MdBlock.HorizontalRule, idx + 1) else null)
-        ?: parseBlockquoteBlock(lines, idx)
         ?: parseTaskListBlock(lines, idx)
+    if (single != null) return ParsedBlocks(listOf(single.block), single.nextIdx)
+    return parseBlockquoteBlocks(lines, idx)
 }
 
 internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
@@ -225,16 +379,22 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
 
     var idx = 0
     while (idx < lines.size) {
-        val parsed = tryParseStructuredBlock(lines, idx)
+        val parsed = tryParseStructuredBlocks(lines, idx)
         if (parsed != null) {
             flushText()
-            blocks.add(parsed.block)
+            blocks.addAll(parsed.blocks)
             idx = parsed.nextIdx
+            continue
+        }
+        val inlineSplit = splitLineWithInlineImages(lines[idx]) { MdBlock.TextBlock(it) }
+        if (inlineSplit != null) {
+            flushText()
+            blocks.addAll(inlineSplit)
         } else {
             if (textBuf.isNotEmpty()) textBuf.append('\n')
             textBuf.append(lines[idx])
-            idx++
         }
+        idx++
     }
 
     flushText()

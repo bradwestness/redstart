@@ -44,7 +44,7 @@ use crate::web_auth::{
 use crate::web_routes;
 use crate::workspace::{
     git_file_diff, git_status_summary, list_host_directories, list_workspace_files,
-    read_workspace_file, read_workspace_raw_file,
+    read_workspace_file,
 };
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -229,7 +229,10 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .route("/acp/workspace/files", get(workspace_files_handler))
         .route("/acp/workspace/dirs", get(workspace_dirs_handler))
         .route("/acp/workspace/file", get(workspace_file_handler))
-        .route("/acp/workspace/raw", get(workspace_raw_handler))
+        .route(
+            "/acp/workspace/raw",
+            get(workspace_raw_handler).head(workspace_raw_handler),
+        )
         .route("/acp/workspace/download", get(workspace_download_handler))
         .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
@@ -262,7 +265,10 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .route("/workspace/files", get(workspace_files_handler))
         .route("/workspace/dirs", get(workspace_dirs_handler))
         .route("/workspace/file", get(workspace_file_handler))
-        .route("/workspace/raw", get(workspace_raw_handler))
+        .route(
+            "/workspace/raw",
+            get(workspace_raw_handler).head(workspace_raw_handler),
+        )
         .route("/workspace/download", get(workspace_download_handler))
         .route("/host/stats", get(host_stats_handler))
         .route("/healthz", get(health_handler))
@@ -850,53 +856,31 @@ async fn workspace_file_handler(
 
 async fn workspace_raw_handler(
     State(state): State<RouterState>,
+    method: axum::http::Method,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    if !crate::workspace_media::is_raw_media_fetch_allowed(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin media fetch blocked").into_response();
+    }
     let cwd = resolve_query_cwd(&query);
     let Some(path) = query.get("path").map(String::as_str) else {
         return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
     };
-    match read_workspace_raw_file(&cwd, path).await {
-        Ok((bytes, mime)) => {
-            let is_active_content = mime.starts_with("text/html")
-                || mime.starts_with("image/svg+xml")
-                || mime.starts_with("application/xml")
-                || mime.starts_with("text/xml");
-            if is_active_content {
-                (
-                    [
-                        (header::CONTENT_TYPE, "application/octet-stream"),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                        (
-                            header::CONTENT_SECURITY_POLICY,
-                            "default-src 'none'; sandbox",
-                        ),
-                        (header::CONTENT_DISPOSITION, "attachment"),
-                    ],
-                    bytes,
-                )
-                    .into_response()
-            } else {
-                (
-                    [
-                        (header::CONTENT_TYPE, mime),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                        (
-                            header::CONTENT_SECURITY_POLICY,
-                            "default-src 'none'; sandbox",
-                        ),
-                    ],
-                    bytes,
-                )
-                    .into_response()
-            }
-        }
-        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
-    }
+    let sanitize_svg = query
+        .get("sanitize")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+    crate::workspace_media::handle_workspace_raw(
+        &cwd,
+        path,
+        sanitize_svg,
+        method == axum::http::Method::HEAD,
+        &headers,
+    )
+    .await
 }
 
 async fn workspace_download_handler(

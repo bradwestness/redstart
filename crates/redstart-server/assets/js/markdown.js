@@ -1,15 +1,16 @@
 function safeUrl(raw) {
-  const u = String(raw || '').trim();
+  let u = String(raw || '').trim();
+  if (u.startsWith('<') && u.endsWith('>') && u.length >= 2) u = u.slice(1, -1).trim();
   if (!u || /[\x00-\x1f\s]/.test(u)) return '';
-  if (/^(https?:|mailto:|data:image\/(png|jpeg|jpg|gif|webp);base64,)/i.test(u)) return u;
-  return '';
+  return /^(https?:|mailto:|data:image\/(png|jpeg|jpg|gif|webp);base64,)/i.test(u) ? u : '';
 }
 
 function safeFileUrl(raw) {
-  const u = String(raw || '').trim();
-  if (!u || /[\x00-\x1f\s]/.test(u)) return '';
-  if (/^file:\/\/\//i.test(u)) return u;
-  return '';
+  let u = String(raw || '').trim();
+  const br = u.startsWith('<') && u.endsWith('>') && u.length >= 2;
+  if (br) u = u.slice(1, -1).trim();
+  if (!u || (br ? /[\x00-\x1f\r\n<>]/.test(u) : /[\x00-\x1f\s]/.test(u))) return '';
+  return /^file:\/\/\//i.test(u) ? u : '';
 }
 
 const DOWNLOADABLE_ARTIFACT_RE = /\.(?:aab|apk|zip|tar|gz|tgz|xz|bz2|7z|rar|pdf|dmg|pkg|deb|rpm|exe|msi|appimage|wasm|bin|so|dylib|dll|jar|whl|csv|xlsx|docx|pptx|mp3|mp4|mov|wav|ogg|flac)$/i;
@@ -55,14 +56,15 @@ function renderInlineMd(s) {
       return `${pre}${stash(renderInlineLatexHtml(expr), expr)}`;
     });
   }
-  raw = raw.replace(/!\[([^\[\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
-    const safe = safeUrl(url);
+  raw = raw.replace(/!\[([^\[\]]*)\]\((<[^>\r\n]+>|[^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, url) => {
     const plainAlt = renderPlainText(alt);
-    return safe
-      ? stash(`<img src="${escapeHtml(safe)}" alt="${escapeHtml(plainAlt)}" loading="lazy">`, plainAlt)
-      : alt;
+    const wsHtml = typeof tryRenderInlineWorkspaceMedia === 'function' ? tryRenderInlineWorkspaceMedia(plainAlt, url) : '';
+    if (wsHtml) return stash(wsHtml, plainAlt);
+    const safe = safeUrl(url);
+    return safe ? stash(`<img src="${escapeHtml(safe)}" alt="${escapeHtml(plainAlt)}" loading="lazy">`, plainAlt) : alt;
   });
-  raw = raw.replace(/\[([^\[\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+  raw = raw.replace(/\[([^\[\]]+)\]\((<[^>\r\n]+>|[^)\s]+)\)/g, (_, label, url) => {
+    if (/\u0000T(\d+)\u0000/.test(label) && renderLabelHtml(label).includes('rs-ws-media-card')) return label;
     const fileHref = safeFileUrl(url);
     if (fileHref) {
       const isArtifact = isDownloadableArtifactPath(fileHref);
@@ -180,6 +182,10 @@ function renderMarkdown(md, isStreaming = false) {
       }
       continue;
     }
+    if ((trimmed.startsWith('![') || trimmed.startsWith('[![')) && typeof tryRenderStandaloneWorkspaceMedia === 'function') {
+      const mediaHtml = tryRenderStandaloneWorkspaceMedia(trimmed);
+      if (mediaHtml) { html += mediaHtml; i++; continue; }
+    }
     if (trimmed.startsWith('$$') && typeof renderSvgCardHtml === 'function') {
       if (trimmed.length > 4 && trimmed.endsWith('$$')) {
         html += renderSvgCardHtml('math', trimmed.slice(2, -2).trim(), true);
@@ -193,19 +199,13 @@ function renderMarkdown(md, isStreaming = false) {
       i++;
       while (i < lines.length) {
         const curTrim = lines[i].trim();
-        if (curTrim === '$$') {
+        if (curTrim === '$$' || (curTrim.endsWith('$$') && curTrim.length > 2)) {
+          if (curTrim.length > 2) mathLines.push(curTrim.slice(0, -2).trim());
           closed = true;
           i++;
           break;
         }
-        if (curTrim.endsWith('$$') && curTrim.length > 2) {
-          mathLines.push(curTrim.slice(0, -2).trim());
-          closed = true;
-          i++;
-          break;
-        }
-        mathLines.push(lines[i]);
-        i++;
+        mathLines.push(lines[i++]);
       }
       html += renderSvgCardHtml('math', mathLines.join('\n').trim(), closed);
       continue;
@@ -276,6 +276,7 @@ function renderMarkdown(md, isStreaming = false) {
       !lines[i].trim().startsWith('>') &&
       !/^#{1,6}\s+/.test(lines[i].trim()) &&
       !(typeof parseListLine === 'function' && parseListLine(lines[i])) &&
+      !(typeof isStandaloneWorkspaceMediaLine === 'function' && isStandaloneWorkspaceMediaLine(lines[i])) &&
       !/^(?:[-*_]\s*){3,}$/.test(lines[i].trim()) &&
       !(lines[i].includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]))
     ) {
@@ -302,6 +303,7 @@ function wireCopyCodeButtons(root) {
   });
   if (typeof hydrateSvgCards === 'function') hydrateSvgCards(root);
   if (typeof hydrateCodeCards === 'function') hydrateCodeCards(root);
+  if (typeof hydrateWorkspaceMedia === 'function') hydrateWorkspaceMedia(root);
 }
 
 function markStreamBlockIn(el) {
@@ -309,12 +311,20 @@ function markStreamBlockIn(el) {
   el.addEventListener('animationend', () => el.classList.remove('rs-stream-block-in'), { once: true });
 }
 
+const setInlineHtmlSafe = (el, html) => (typeof replaceInnerHtmlPreservingMedia === 'function' ? replaceInnerHtmlPreservingMedia(el, html) : (el.innerHTML = html));
+const replaceChildSafe = (parent, cur, next, hydrate = true) => {
+  if (cur) { if (typeof teardownMediaElements === 'function') teardownMediaElements(cur); cur.replaceWith(next); }
+  else parent.appendChild(next);
+  if (hydrate && typeof hydrateWorkspaceMedia === 'function') hydrateWorkspaceMedia(next);
+};
+const removeChildSafe = (node) => { if (typeof teardownMediaElements === 'function') teardownMediaElements(node); node.remove(); };
+
 function patchStreamingInlineElement(cur, nextEl, isStreaming) {
   const nextInner = nextEl.innerHTML;
   const prevInner = cur._rsPlainHtml != null ? cur._rsPlainHtml : cur.innerHTML;
   if (prevInner === nextInner) {
     if (!isStreaming && cur._rsHasTokenFades) {
-      cur.innerHTML = nextInner;
+      setInlineHtmlSafe(cur, nextInner);
       cur._rsHasTokenFades = false;
     }
     return;
@@ -333,7 +343,7 @@ function patchStreamingInlineElement(cur, nextEl, isStreaming) {
     }
   }
   const prevTextLen = (cur.textContent || '').length;
-  cur.innerHTML = nextInner;
+  setInlineHtmlSafe(cur, nextInner);
   cur._rsPlainHtml = nextInner;
   cur._rsHtml = nextEl.outerHTML;
   cur._rsHasTokenFades = false;
@@ -373,34 +383,10 @@ function patchListInPlace(cur, nextEl, isStreaming, animateNew) {
     nextLi._rsPlainHtml = nextLi.innerHTML;
     nextLi._rsHtml = nextLi.outerHTML;
     if (animateNew && idx >= prevCount) markStreamBlockIn(nextLi);
-    if (curLi) curLi.replaceWith(nextLi);
-    else cur.appendChild(nextLi);
+    replaceChildSafe(cur, curLi, nextLi);
   });
-  while (cur.children.length > nextItems.length) cur.lastElementChild.remove();
+  while (cur.children.length > nextItems.length) removeChildSafe(cur.lastElementChild);
   cur._rsHtml = nextEl.outerHTML;
-}
-
-function patchTableInPlace(curWrap, nextWrap, animateNew) {
-  const curThead = curWrap.querySelector('thead');
-  const nextThead = nextWrap.querySelector('thead');
-  const curTbody = curWrap.querySelector('tbody');
-  const nextTbody = nextWrap.querySelector('tbody');
-  if (!curThead || !nextThead || !curTbody || !nextTbody) return false;
-  if (curThead.innerHTML !== nextThead.innerHTML) curThead.innerHTML = nextThead.innerHTML;
-  const nextRows = Array.from(nextTbody.children);
-  const prevCount = curTbody.children.length;
-  nextRows.forEach((nextTr, idx) => {
-    const curTr = curTbody.children[idx];
-    const nextHtml = nextTr.outerHTML;
-    if (curTr && curTr._rsHtml === nextHtml) return;
-    nextTr._rsHtml = nextHtml;
-    if (animateNew && idx >= prevCount) markStreamBlockIn(nextTr);
-    if (curTr) curTr.replaceWith(nextTr);
-    else curTbody.appendChild(nextTr);
-  });
-  while (curTbody.children.length > nextRows.length) curTbody.lastElementChild.remove();
-  curWrap._rsHtml = nextWrap.outerHTML;
-  return true;
 }
 
 function patchCodeCardInPlace(curCard, nextCard) {
@@ -450,7 +436,7 @@ function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlock
       if (!isStreaming && isListBlock) {
         Array.from(cur.children).forEach((li) => {
           if (li._rsHasTokenFades && li._rsPlainHtml != null) {
-            li.innerHTML = li._rsPlainHtml;
+            setInlineHtmlSafe(li, li._rsPlainHtml);
             li._rsHasTokenFades = false;
           }
         });
@@ -465,8 +451,14 @@ function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlock
       patchListInPlace(cur, nextEl, isStreaming, shouldAnimate);
       return;
     }
-    if (cur && cur.classList.contains('rs-table-wrap') && nextEl.classList.contains('rs-table-wrap')) {
+    if (cur && cur.classList.contains('rs-table-wrap') && nextEl.classList.contains('rs-table-wrap') && typeof patchTableInPlace === 'function') {
       if (patchTableInPlace(cur, nextEl, shouldAnimate)) return;
+    }
+    if (cur && cur.classList.contains('rs-callout') && nextEl.classList.contains('rs-callout') && typeof patchCalloutInPlace === 'function') {
+      if (patchCalloutInPlace(cur, nextEl, isStreaming)) return;
+    }
+    if (cur && cur.classList.contains('rs-ws-media-card') && nextEl.classList.contains('rs-ws-media-card') && typeof patchWorkspaceMediaCardInPlace === 'function') {
+      if (patchWorkspaceMediaCardInPlace(cur, nextEl)) return;
     }
     if (cur && cur.classList.contains('rs-svg-card') && nextEl.classList.contains('rs-svg-card') && typeof patchSvgCardInPlace === 'function') {
       if (patchSvgCardInPlace(cur, nextEl)) return;
@@ -477,14 +469,10 @@ function patchMarkdownBlocksInPlace(body, markdown, isStreaming, animateNewBlock
     }
     nextEl._rsPlainHtml = nextEl.innerHTML;
     nextEl._rsHtml = nextHtml;
-    if (shouldAnimate && (i >= prevCount || (prevCount === 0 && isStreaming))) {
-      markStreamBlockIn(nextEl);
-    }
-    if (cur) cur.replaceWith(nextEl);
-    else body.appendChild(nextEl);
+    if (typeof initMarkdownBlockPlainHtml === 'function') initMarkdownBlockPlainHtml(nextEl);
+    if (shouldAnimate && (i >= prevCount || (prevCount === 0 && isStreaming))) markStreamBlockIn(nextEl);
+    replaceChildSafe(body, cur, nextEl, false);
     wireCopyCodeButtons(nextEl);
   });
-  while (body.children.length > nextChildren.length) {
-    body.lastElementChild.remove();
-  }
+  while (body.children.length > nextChildren.length) removeChildSafe(body.lastElementChild);
 }
