@@ -445,6 +445,7 @@ async fn indexer_broadcasts_active_turns_changed_on_partial_bg_tool_completion_a
         vec![
             "active_turns_changed",
             "turn_finished",
+            "attention_changed",
             "active_turns_changed"
         ],
         "partial terminal tool_call_update for detached background tool must broadcast active_turns_changed"

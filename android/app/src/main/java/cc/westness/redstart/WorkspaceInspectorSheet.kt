@@ -100,6 +100,8 @@ fun WorkspaceInspectorBottomSheet(
     fileQuery: String,
     hostStats: HostStatsUi?,
     activePreview: FilePreviewUi?,
+    loadingPreviewTitle: String? = null,
+    previewError: FilePreviewErrorUi? = null,
     isLoading: Boolean,
     initialTab: Int = 0,
     onRefresh: () -> Unit,
@@ -135,25 +137,15 @@ fun WorkspaceInspectorBottomSheet(
                 FilePreviewPane(
                     preview = activePreview,
                     onBack = onClosePreview,
-                    onOpenHistory = if (!activePreview.isDiff) {
-                        {
-                            selectedTab = 2
-                            onOpenHistory(activePreview.path)
-                        }
-                    } else {
-                        null
-                    },
+                    onOpenHistory = if (!activePreview.isDiff) { { selectedTab = 2; onOpenHistory(activePreview.path) } } else null,
                     onOpenCommit = onOpenCommit,
-                    onDownload = if (activePreview.commitDetail == null) {
-                        { onDownloadFile(activePreview.path) }
-                    } else {
-                        null
-                    },
-                    onAttach = {
-                        onAttachFile(activePreview.path)
-                        onDismiss()
-                    },
+                    onDownload = if (activePreview.commitDetail == null) { { onDownloadFile(activePreview.path) } } else null,
+                    onAttach = { onAttachFile(activePreview.path); onDismiss() },
                 )
+            } else if (loadingPreviewTitle != null) {
+                FilePreviewLoadingPane(title = loadingPreviewTitle, onBack = onClosePreview)
+            } else if (previewError != null) {
+                FilePreviewErrorPane(error = previewError, onBack = onClosePreview)
             } else {
                 // Header
                 Row(

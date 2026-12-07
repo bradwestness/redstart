@@ -2,8 +2,13 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+use tokio::sync::broadcast;
 
+pub(crate) use crate::agent_interactive_pending::{
+    InteractiveKind, PendingInteractiveSnapshot, PendingInteractiveStore, ResolvedInteractive,
+    build_interactive_resolved_frame,
+};
 use crate::agent_load_tracker::{MAX_RPC_ID_BYTES, MAX_RPC_SESSION_ID_BYTES, is_valid_rpc_id};
 use crate::agent_prompt_wait::BgToolRegistry;
 #[cfg(test)]
@@ -16,41 +21,6 @@ use crate::agent_turn_coord::ActiveTurnInfo;
 
 const MAX_LOADED_SESSIONS: usize = 256;
 const MAX_PENDING_SESSION_RPCS: usize = 128;
-const MAX_PENDING_INTERACTIVE: usize = 64;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InteractiveKind {
-    Elicitation,
-    Permission,
-}
-
-impl InteractiveKind {
-    #[must_use]
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Elicitation => "elicitation",
-            Self::Permission => "permission",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ResolvedInteractive {
-    pub(crate) session_id: String,
-    pub(crate) kind: InteractiveKind,
-    pub(crate) request_id: Value,
-    pub(crate) elicitation_id: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct PendingInteractiveEntry {
-    kind: InteractiveKind,
-    session_id: String,
-    request_id_json: String,
-    request_id: Value,
-    elicitation_id: Option<String>,
-    frame: Value,
-}
 
 #[derive(Default)]
 struct InteractiveState {
@@ -61,7 +31,6 @@ struct InteractiveState {
     pending_load_ids: VecDeque<(Value, String)>,
     pending_prompt_ids: VecDeque<(Value, String)>,
     bg_tools: BgToolRegistry,
-    pending_interactive: VecDeque<PendingInteractiveEntry>,
 }
 
 /// Tracks per-child-process loaded sessions, open background tool calls (`run_workflow`,
@@ -70,6 +39,7 @@ struct InteractiveState {
 #[derive(Clone, Default)]
 pub(crate) struct AgentInteractiveTracker {
     inner: Arc<Mutex<InteractiveState>>,
+    pending: PendingInteractiveStore,
 }
 
 impl AgentInteractiveTracker {
@@ -77,6 +47,26 @@ impl AgentInteractiveTracker {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn set_agent_id(&self, agent_id: String) {
+        self.pending.set_agent_id(agent_id);
+    }
+
+    pub(crate) fn set_phone_action_tx(&self, tx: broadcast::Sender<String>) {
+        self.pending.set_phone_action_tx(tx);
+    }
+
+    pub(crate) fn emit_session_agent(&self, slot: &crate::indexer_queue::IndexerSlot, sid: &str) {
+        if let Some(agent_id) = self.pending.agent_id() {
+            crate::indexer_queue::emit_index(
+                slot,
+                crate::indexer_queue::IndexEvent::SessionAgent {
+                    session_id: sid.to_owned(),
+                    agent_id,
+                },
+            );
+        }
     }
 
     pub(crate) fn observe_stdin_line(&self, line: &str) {
@@ -92,28 +82,29 @@ impl AgentInteractiveTracker {
         let id = val.get("id").filter(|v| is_valid_rpc_id(v)).cloned();
         let sid = extract_param_session_id(&val).map(str::to_owned);
 
-        let mut st = self.lock();
         match (method, id, sid) {
-            ("session/new" | "session/fork", Some(req_id), _) => push_bounded_deque(
-                &mut st.pending_new_ids,
-                (req_id, method == "session/new"),
-                MAX_PENDING_SESSION_RPCS,
-            ),
+            ("session/new" | "session/fork", Some(req_id), _) => {
+                push_bounded_deque(
+                    &mut self.lock().pending_new_ids,
+                    (req_id, method == "session/new"),
+                    MAX_PENDING_SESSION_RPCS,
+                );
+            }
             ("session/load" | "session/resume", Some(req_id), Some(s)) => {
                 push_bounded_deque(
-                    &mut st.pending_load_ids,
+                    &mut self.lock().pending_load_ids,
                     (req_id, s),
                     MAX_PENDING_SESSION_RPCS,
                 );
             }
             ("session/prompt", Some(req_id), Some(s)) => {
                 push_bounded_deque(
-                    &mut st.pending_prompt_ids,
+                    &mut self.lock().pending_prompt_ids,
                     (req_id, s),
                     MAX_PENDING_SESSION_RPCS,
                 );
             }
-            ("session/cancel", _, Some(s)) => st.pending_interactive.retain(|e| e.session_id != s),
+            ("session/cancel", _, Some(s)) => self.pending.clear_session(&s),
             _ => {}
         }
     }
@@ -139,10 +130,10 @@ impl AgentInteractiveTracker {
     fn observe_stdout_method(&self, method: &str, val: &Value, is_loading: bool, now: Instant) {
         match method {
             "elicitation/create" | "session/create_elicitation" => {
-                self.record_pending_interactive(InteractiveKind::Elicitation, val);
+                self.pending.record(InteractiveKind::Elicitation, val);
             }
             "session/request_permission" => {
-                self.record_pending_interactive(InteractiveKind::Permission, val);
+                self.pending.record(InteractiveKind::Permission, val);
             }
             "elicitation/complete" => {
                 if let Some(eid) = val
@@ -151,9 +142,7 @@ impl AgentInteractiveTracker {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    let mut st = self.lock();
-                    st.pending_interactive
-                        .retain(|e| e.elicitation_id.as_deref() != Some(eid));
+                    self.pending.remove_by_elicitation_id(eid);
                 }
             }
             "session/update" if !is_loading => {
@@ -165,75 +154,47 @@ impl AgentInteractiveTracker {
 
     fn observe_stdout_response(&self, resp_id: &Value, val: &Value) {
         let has_err = val.get("error").is_some_and(|e| !e.is_null());
-        let mut st = self.lock();
-        if let Some(pos) = st.pending_new_ids.iter().position(|(id, _)| id == resp_id)
-            && let Some((_, is_native_new)) = st.pending_new_ids.remove(pos)
-        {
-            if !has_err
-                && let Some(sid) = val
-                    .get("result")
-                    .and_then(|r| r.get("sessionId"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty() && s.len() <= MAX_RPC_SESSION_ID_BYTES)
+        let clear_sid = {
+            let mut st = self.lock();
+            if let Some(pos) = st.pending_new_ids.iter().position(|(id, _)| id == resp_id)
+                && let Some((_, is_native_new)) = st.pending_new_ids.remove(pos)
             {
-                mark_loaded(&mut st, sid, is_native_new);
+                if !has_err
+                    && let Some(sid) = val
+                        .get("result")
+                        .and_then(|r| r.get("sessionId"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_RPC_SESSION_ID_BYTES)
+                {
+                    mark_loaded(&mut st, sid, is_native_new);
+                }
+                return;
             }
-            return;
-        }
-        if let Some(pos) = st.pending_load_ids.iter().position(|(id, _)| id == resp_id)
-            && let Some((_, sid)) = st.pending_load_ids.remove(pos)
-        {
-            handle_session_rpc_result(&mut st, &sid, val, has_err);
-            return;
-        }
-        if let Some(pos) = st
-            .pending_prompt_ids
-            .iter()
-            .position(|(id, _)| id == resp_id)
-            && let Some((_, sid)) = st.pending_prompt_ids.remove(pos)
-        {
-            handle_session_rpc_result(&mut st, &sid, val, has_err);
-            if extract_turn_finish_info(val).is_some()
-                && !st.pending_prompt_ids.iter().any(|(_, s)| s == &sid)
+            if let Some(pos) = st.pending_load_ids.iter().position(|(id, _)| id == resp_id)
+                && let Some((_, sid)) = st.pending_load_ids.remove(pos)
             {
-                st.pending_interactive.retain(|e| e.session_id != sid);
+                if handle_session_rpc_result(&mut st, &sid, val, has_err) {
+                    Some(sid)
+                } else {
+                    None
+                }
+            } else if let Some(pos) = st
+                .pending_prompt_ids
+                .iter()
+                .position(|(id, _)| id == resp_id)
+                && let Some((_, sid)) = st.pending_prompt_ids.remove(pos)
+            {
+                let evicted = handle_session_rpc_result(&mut st, &sid, val, has_err);
+                let finished = extract_turn_finish_info(val).is_some()
+                    && !st.pending_prompt_ids.iter().any(|(_, s)| s == &sid);
+                (evicted || finished).then_some(sid)
+            } else {
+                None
             }
+        };
+        if let Some(sid) = clear_sid {
+            self.pending.clear_session(&sid);
         }
-    }
-
-    fn record_pending_interactive(&self, kind: InteractiveKind, val: &Value) {
-        let Some(req_id) = val.get("id").filter(|v| is_valid_rpc_id(v)).cloned() else {
-            return;
-        };
-        let Ok(req_id_json) = serde_json::to_string(&req_id) else {
-            return;
-        };
-        let Some(sid) = extract_param_session_id(val).map(str::to_owned) else {
-            return;
-        };
-        let elicitation_id = val
-            .get("params")
-            .and_then(|p| p.get("elicitationId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-
-        let mut st = self.lock();
-        st.pending_interactive
-            .retain(|e| e.request_id_json != req_id_json);
-        push_bounded_deque(
-            &mut st.pending_interactive,
-            PendingInteractiveEntry {
-                kind,
-                session_id: sid,
-                request_id_json: req_id_json,
-                request_id: req_id,
-                elicitation_id,
-                frame: val.clone(),
-            },
-            MAX_PENDING_INTERACTIVE,
-        );
     }
 
     fn observe_background_tool_update(&self, val: &Value, now: Instant) {
@@ -274,63 +235,49 @@ impl AgentInteractiveTracker {
             .observe(sid, tool_id, name, title, is_terminal, now);
     }
 
-    /// Resolves a tracked pending elicitation/permission when any client sends a JSON-RPC response
-    /// matching its request ID.
     #[must_use]
     pub(crate) fn resolve_by_client_response(&self, line: &str) -> Option<ResolvedInteractive> {
-        if self.lock().pending_interactive.is_empty() || !line.contains("\"id\"") {
-            return None;
-        }
-        let val = serde_json::from_str::<Value>(line).ok()?;
-        if val.get("method").is_some()
-            || (val.get("result").is_none() && val.get("error").is_none_or(Value::is_null))
-        {
-            return None;
-        }
-        let resp_id = val.get("id").filter(|v| is_valid_rpc_id(v))?;
-        let resp_id_json = serde_json::to_string(resp_id).ok()?;
-        let mut st = self.lock();
-        let pos = st
-            .pending_interactive
-            .iter()
-            .position(|e| e.request_id_json == resp_id_json)?;
-        let entry = st.pending_interactive.remove(pos)?;
-        Some(ResolvedInteractive {
-            session_id: entry.session_id,
-            kind: entry.kind,
-            request_id: entry.request_id,
-            elicitation_id: entry.elicitation_id,
-        })
+        self.pending.resolve_by_client_response(line)
+    }
+
+    #[must_use]
+    pub(crate) fn peek_pending(
+        &self,
+        kind: InteractiveKind,
+        session_id: &str,
+        request_id_json: &str,
+    ) -> Option<PendingInteractiveSnapshot> {
+        self.pending.peek(kind, session_id, request_id_json)
+    }
+
+    #[must_use]
+    pub(crate) fn resolve_by_key(
+        &self,
+        kind: InteractiveKind,
+        session_id: &str,
+        request_id_json: &str,
+    ) -> Option<ResolvedInteractive> {
+        self.pending
+            .resolve_by_key(kind, session_id, request_id_json)
+    }
+
+    #[must_use]
+    pub(crate) fn all_pending(&self) -> Vec<PendingInteractiveSnapshot> {
+        self.pending.all_pending()
     }
 
     pub(crate) fn clear_session_pending(&self, session_id: &str) {
-        self.lock()
-            .pending_interactive
-            .retain(|e| e.session_id != session_id);
+        self.pending.clear_session(session_id);
     }
 
     #[must_use]
     pub(crate) fn pending_for_session(&self, session_id: &str) -> (Vec<Value>, Vec<Value>) {
-        let st = self.lock();
-        let mut elicitations = Vec::new();
-        let mut permissions = Vec::new();
-        for entry in &st.pending_interactive {
-            if entry.session_id == session_id {
-                match entry.kind {
-                    InteractiveKind::Elicitation => elicitations.push(entry.frame.clone()),
-                    InteractiveKind::Permission => permissions.push(entry.frame.clone()),
-                }
-            }
-        }
-        (elicitations, permissions)
+        self.pending.pending_for_session(session_id)
     }
 
     #[must_use]
     pub(crate) fn has_pending_interactive(&self, session_id: &str) -> bool {
-        self.lock()
-            .pending_interactive
-            .iter()
-            .any(|e| e.session_id == session_id)
+        self.pending.has_for_session(session_id)
     }
 
     #[must_use]
@@ -376,39 +323,28 @@ impl AgentInteractiveTracker {
 
     pub(crate) fn reset(&self) {
         *self.lock() = InteractiveState::default();
+        self.pending.reset();
     }
 }
 
-/// Builds a canonical `_redstart_interactive_resolved` broadcast notification so other connected
-/// clients immediately dismiss an elicitation or permission card answered on another device.
-#[must_use]
-pub(crate) fn build_interactive_resolved_frame(resolved: &ResolvedInteractive) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": {
-            "sessionId": resolved.session_id,
-            "update": {
-                "sessionUpdate": "_redstart_interactive_resolved",
-                "kind": resolved.kind.as_str(),
-                "requestId": resolved.request_id,
-                "elicitationId": resolved.elicitation_id,
-            }
-        }
-    })
-    .to_string()
-}
-
-fn handle_session_rpc_result(st: &mut InteractiveState, sid: &str, val: &Value, has_err: bool) {
+/// Returns `true` if the session was evicted due to `session_not_found`.
+fn handle_session_rpc_result(
+    st: &mut InteractiveState,
+    sid: &str,
+    val: &Value,
+    has_err: bool,
+) -> bool {
     if has_err {
         if let Some(err) = val.get("error")
             && is_session_not_found_error(&extract_error_detail(err))
         {
             evict_session(st, sid);
+            return true;
         }
     } else {
         mark_loaded(st, sid, false);
     }
+    false
 }
 
 fn mark_loaded(st: &mut InteractiveState, session_id: &str, is_native_new: bool) {
@@ -433,7 +369,6 @@ fn evict_session(st: &mut InteractiveState, sid: &str) {
     st.native_new_set.remove(sid);
     st.loaded_order.retain(|s| s != sid);
     st.bg_tools.remove_session(sid);
-    st.pending_interactive.retain(|e| e.session_id != sid);
 }
 
 fn push_bounded_deque<T>(deque: &mut VecDeque<T>, item: T, max: usize) {

@@ -1,6 +1,7 @@
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::web_assets;
+use crate::web_attention_partial::ICON_BELL;
 use crate::web_schedules::render_schedules_dialog;
 
 /// Renders a crisp inline Lucide SVG icon (24x24 viewBox, stroke-width 2).
@@ -139,6 +140,10 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 }
                             }
                             div class="rs-topbar-actions" {
+                                button type="button" class="outline secondary rs-icon-btn rs-inbox-btn" id="rs-inbox-btn" title="Needs attention inbox" aria-label="Needs attention inbox" aria-expanded="false" {
+                                    (lucide(ICON_BELL, 18))
+                                    span id="rs-inbox-badge" class="rs-inbox-badge" hidden {}
+                                }
                                 button type="button" class="outline secondary rs-icon-btn rs-usage-ring-btn" id="rs-usage-pill" title="Inspect context usage & account quota" aria-label="Inspect context usage and account quota" aria-expanded="false" hidden {}
                                 button type="button" class="outline secondary rs-icon-btn" id="rs-tts-btn" title="Spoken Replies (Off)" aria-label="Toggle spoken replies" { (lucide(ICON_VOLUME_X, 18)) }
                                 button type="button" class="outline secondary rs-icon-btn" id="rs-ws-toggle-btn" title="Hide workspace panel" aria-label="Toggle workspace panel" { (lucide(ICON_PANEL_RIGHT_CLOSE, 18)) }
@@ -146,6 +151,8 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
 
                         div class="rs-usage-popover" id="rs-usage-popover" role="region" aria-label="Context and usage inspector" hidden {}
+                        div class="rs-attention-popover" id="rs-attention-popover" role="region" aria-label="Needs attention inbox" hidden { div id="rs-attention-popover-body" {} }
+                        div id="rs-attention-host" hx-sync="this:queue all" {}
 
                         div class="rs-continue-banner" id="rs-continue-banner" hidden {
                             span id="rs-continue-msg" { "Connection paused." }

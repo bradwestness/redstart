@@ -309,6 +309,7 @@ export async function selectSession(
     appHooks.syncComposerActionButton();
     plan.saveSessionCache();
     void appHooks.refreshInspector();
+    appHooks.refreshAttentionInbox();
   })();
   state.openSessionPromise = openPromise;
   try {

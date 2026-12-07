@@ -70,20 +70,45 @@ pub(crate) fn broadcast_active_turns_changed(
     }
 }
 
+pub(crate) fn broadcast_attention_changed(
+    phone_action_tx: &broadcast::Sender<String>,
+    agent_id: Option<&str>,
+    session_id: Option<&str>,
+) {
+    let mut params = serde_json::Map::new();
+    params.insert("action".to_owned(), json!("attention_changed"));
+    if let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        params.insert("agentId".to_owned(), json!(aid));
+    }
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        params.insert("sessionId".to_owned(), json!(sid));
+    }
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "method": "redstart/phone_action",
+        "params": Value::Object(params),
+    });
+    let _ = phone_action_tx.send(frame.to_string());
+}
+
 pub(crate) fn broadcast_turn_finished(
     phone_action_tx: &broadcast::Sender<String>,
     session_id: &str,
     stop_reason: &str,
+    agent_id: Option<&str>,
 ) {
     if !session_id.trim().is_empty() {
+        let mut params = serde_json::Map::new();
+        params.insert("action".to_owned(), json!("turn_finished"));
+        params.insert("sessionId".to_owned(), json!(session_id));
+        params.insert("stopReason".to_owned(), json!(stop_reason));
+        if let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+            params.insert("agentId".to_owned(), json!(aid));
+        }
         let frame = json!({
             "jsonrpc": "2.0",
             "method": "redstart/phone_action",
-            "params": {
-                "action": "turn_finished",
-                "sessionId": session_id,
-                "stopReason": stop_reason
-            }
+            "params": Value::Object(params),
         });
         let _ = phone_action_tx.send(frame.to_string());
     }
@@ -109,6 +134,7 @@ struct SessionBuffer {
     hidden_tool_ids: VecDeque<String>,
     user_row_started: bool,
     suppress_user_echo: bool,
+    agent_id: Option<String>,
     last_touch: u64,
 }
 
@@ -208,6 +234,19 @@ impl IndexerBuffer {
         if let Some(entry) = self.sessions.get_mut(sid) {
             entry.suppress_user_echo = false;
         }
+    }
+
+    pub(crate) async fn set_session_agent(&mut self, db: &ServerDb, sid: &str, agent_id: &str) {
+        if agent_id.trim().is_empty() {
+            return;
+        }
+        let entry = self.touch_or_evict(db, sid).await;
+        entry.agent_id = Some(agent_id.to_owned());
+    }
+
+    #[must_use]
+    pub(crate) fn session_agent(&self, sid: &str) -> Option<&str> {
+        self.sessions.get(sid).and_then(|e| e.agent_id.as_deref())
     }
 
     pub(crate) async fn push_user_chunk(&mut self, db: &ServerDb, sid: &str, text: &str) {

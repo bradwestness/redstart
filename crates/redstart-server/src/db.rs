@@ -219,6 +219,7 @@ impl ServerDb {
         self.migrate_fts_sessions().await?;
         crate::prompt_queue_store::migrate_queue_table(&self.pool).await?;
         crate::host_peers::migrate_saved_hosts_table(&self.pool).await?;
+        crate::db_attention::migrate_attention_columns(&self.pool).await?;
 
         Ok(())
     }

@@ -136,6 +136,8 @@ impl ActiveTurnTracker {
     }
 
     fn emit_turn_finished(&self, session_id: String, stop_reason: String, is_error: bool) {
+        self.interactive
+            .emit_session_agent(&self.indexer_tx, &session_id);
         emit_index(
             &self.indexer_tx,
             IndexEvent::TurnFinished {

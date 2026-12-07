@@ -24,6 +24,7 @@ macro_rules! ts_modules {
 const TS_MODULES: &[(&str, &str)] = ts_modules![
     "api",
     "attachments",
+    "attention",
     "commands",
     "composer",
     "composer_wrap",

@@ -94,6 +94,9 @@ export interface AppHooks {
   applyInlineAvailableCommands: (rawCommands: unknown[]) => void;
   renderTimelineLoadingShimmer: () => string;
   getMergedSlashCommands: () => Array<{ name: string; description?: string }>;
+  refreshAttentionInbox: (force?: boolean) => void;
+  handleAttentionTurnFinished: (sessionId: string | null) => void;
+  jumpToAgentSession: (agentId: string | null, session: SessionRecord) => Promise<void>;
 }
 
 export const appHooks: AppHooks = {
@@ -166,6 +169,9 @@ export const appHooks: AppHooks = {
   applyInlineAvailableCommands: () => {},
   renderTimelineLoadingShimmer: () => '',
   getMergedSlashCommands: () => [],
+  refreshAttentionInbox: () => {},
+  handleAttentionTurnFinished: () => {},
+  jumpToAgentSession: () => Promise.resolve(),
 };
 
 export function createInitialState(): WebState {

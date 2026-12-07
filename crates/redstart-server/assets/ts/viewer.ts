@@ -52,6 +52,7 @@ export interface ResolvedWorkspaceFileHref {
 
 const boundViewerDialogs = new WeakSet<HTMLElement>();
 const boundFileLinkBodies = new WeakSet<HTMLElement>();
+let viewerLoadSeq = 0;
 
 export function viewerIconBtn(
   id: string,
@@ -73,6 +74,7 @@ export function revokeViewerBlobUrls(container: HTMLElement | null | undefined):
 }
 
 export function cleanupViewerBody(): void {
+  viewerLoadSeq += 1;
   const body = $('rs-viewer-body');
   if (body) {
     revokeViewerBlobUrls(body);
@@ -129,31 +131,48 @@ function showViewerError(title: string, label: string, err: unknown): void {
   });
 }
 
+export function renderViewerLoadingShimmer(label = 'Loading file'): string {
+  const widths = [34, 68, 84, 52, 76, 26, 90, 62, 74, 44, 82, 58];
+  const rows = widths.map((w, idx) =>
+    `<div class="rs-viewer-shimmer-row"><span class="rs-shimmer-line rs-viewer-shimmer-num"></span><span class="rs-shimmer-line" style="width:${w}%;${
+      idx % 4 === 2 ? 'margin-left:1.25rem;' : ''
+    }"></span></div>`
+  ).join('');
+  return `<div class="rs-viewer-shimmer" role="status" aria-label="${
+    escapeHtml(label)
+  }">${rows}</div>`;
+}
+
 export async function previewCommit(hash: string): Promise<void> {
+  const seq = ++viewerLoadSeq;
+  const reqCwd = state.cwd;
+  const reqHistoryPath = state.historyPath;
   const shortFallback = hash.slice(0, 7);
   openViewerDialog({
     title: `Commit ${shortFallback}`,
     subtitle: 'Loading commit details…',
-    bodyHtml: '<div class="rs-muted">Loading commit…</div>',
+    bodyHtml: renderViewerLoadingShimmer('Loading commit'),
   });
-  const pathParam = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
+  const pathParam = reqHistoryPath ? `&path=${encodeURIComponent(reqHistoryPath)}` : '';
   let data: GitCommitDetailResponse;
   try {
     data = await apiGet<GitCommitDetailResponse>(
-      `/workspace/commit?cwd=${encodeURIComponent(state.cwd)}&hash=${
+      `/workspace/commit?cwd=${encodeURIComponent(reqCwd)}&hash=${
         encodeURIComponent(hash)
       }${pathParam}`,
     );
   } catch (err) {
+    if (seq !== viewerLoadSeq) return;
     showViewerError(`Commit ${shortFallback}`, 'commit', err);
     return;
   }
+  if (seq !== viewerLoadSeq) return;
 
   const shortHash = data.short_hash || (data.hash || hash).slice(0, 7);
   const fullHash = data.hash || hash;
   const body = openViewerDialog({
     title: data.subject || `Commit ${shortHash}`,
-    subtitle: `${shortHash}${state.historyPath ? ` · filtered to ${state.historyPath}` : ''}`,
+    subtitle: `${shortHash}${reqHistoryPath ? ` · filtered to ${reqHistoryPath}` : ''}`,
     bodyHtml: renderCommitDetailHtml(data, hash),
   });
   if (!body) return;
@@ -192,20 +211,24 @@ export async function previewCommit(hash: string): Promise<void> {
 }
 
 export async function previewDiff(path: string): Promise<void> {
+  const seq = ++viewerLoadSeq;
+  const reqCwd = state.cwd;
   openViewerDialog({
     title: path,
     subtitle: 'Working tree diff',
-    bodyHtml: '<div class="rs-muted">Loading diff…</div>',
+    bodyHtml: renderViewerLoadingShimmer('Loading diff'),
   });
   let data: GitDiffResponse;
   try {
     data = await apiGet<GitDiffResponse>(
-      `/workspace/diff?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`,
+      `/workspace/diff?cwd=${encodeURIComponent(reqCwd)}&path=${encodeURIComponent(path)}`,
     );
   } catch (err) {
+    if (seq !== viewerLoadSeq) return;
     showViewerError(path, 'diff', err);
     return;
   }
+  if (seq !== viewerLoadSeq) return;
 
   openViewerDialog({
     title: path,
@@ -327,32 +350,36 @@ function formatFileSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-function wireCommonFileViewerActions(path: string): void {
+function wireCommonFileViewerActions(path: string, reqCwd: string): void {
   const histEl = $('rs-viewer-hist-btn');
   if (histEl) histEl.onclick = () => openFileHistoryFromViewer(path);
   const dlEl = $('rs-viewer-dl-btn');
-  if (dlEl) dlEl.onclick = () => void downloadWorkspaceFile(path);
+  if (dlEl) dlEl.onclick = () => void downloadWorkspaceFile(path, reqCwd);
   const bodyDlEl = $('rs-viewer-body-dl-btn');
-  if (bodyDlEl) bodyDlEl.onclick = () => void downloadWorkspaceFile(path);
+  if (bodyDlEl) bodyDlEl.onclick = () => void downloadWorkspaceFile(path, reqCwd);
   const askEl = $('rs-viewer-ask-btn');
   if (askEl) askEl.onclick = () => attachWorkspaceFileToPrompt(path);
 }
 
 export async function previewWorkspaceFile(path: string): Promise<void> {
+  const seq = ++viewerLoadSeq;
+  const reqCwd = state.cwd;
   openViewerDialog({
     title: path,
     subtitle: 'Loading file…',
-    bodyHtml: '<div class="rs-muted">Loading file…</div>',
+    bodyHtml: renderViewerLoadingShimmer('Loading file'),
   });
   let data: WorkspaceFileContentResponse;
   try {
     data = await apiGet<WorkspaceFileContentResponse>(
-      `/workspace/file?cwd=${encodeURIComponent(state.cwd)}&path=${encodeURIComponent(path)}`,
+      `/workspace/file?cwd=${encodeURIComponent(reqCwd)}&path=${encodeURIComponent(path)}`,
     );
   } catch (err) {
+    if (seq !== viewerLoadSeq) return;
     showViewerError(path, 'file', err);
     return;
   }
+  if (seq !== viewerLoadSeq) return;
 
   const sizeLabel = formatFileSize(data.size_bytes);
   const metaSub = data.is_binary
@@ -370,7 +397,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
   const commonActions = `${dlBtn}${histBtn}${askBtn}`;
 
   if (data.is_binary && data.mime_type.startsWith('image/')) {
-    const rawPath = `/workspace/raw?cwd=${encodeURIComponent(state.cwd)}&path=${
+    const rawPath = `/workspace/raw?cwd=${encodeURIComponent(reqCwd)}&path=${
       encodeURIComponent(path)
     }`;
     openViewerDialog({
@@ -382,7 +409,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
     });
     const rawImg = $<HTMLImageElement>('rs-viewer-raw-img');
     if (rawImg) void loadAuthImageInto(rawImg, rawPath);
-    wireCommonFileViewerActions(path);
+    wireCommonFileViewerActions(path, reqCwd);
   } else if (data.is_binary) {
     const baseName = path.split('/').pop() || 'file';
     const dlIcon = lucideSvg('download', 14);
@@ -399,10 +426,11 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
           escapeHtml(baseName)
         }</span></button></div>`,
     });
-    wireCommonFileViewerActions(path);
+    wireCommonFileViewerActions(path, reqCwd);
   } else if (/\.(md|markdown|mdx)$/i.test(path)) {
     let rendered = true;
     const drawMd = (): void => {
+      if (seq !== viewerLoadSeq) return;
       const mdModeBtn = rendered
         ? viewerIconBtn('rs-md-mode-btn', 'code', 'View source')
         : viewerIconBtn(
@@ -419,7 +447,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
           ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>`
           : renderCodeCard('markdown', data.content || '', true, data.highlight ?? null, false),
       });
-      wireCommonFileViewerActions(path);
+      wireCommonFileViewerActions(path, reqCwd);
       const modeBtn = $('rs-md-mode-btn');
       if (modeBtn) modeBtn.onclick = () => ((rendered = !rendered), drawMd());
     };
@@ -434,7 +462,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
       actionsHtml: commonActions,
       bodyHtml: renderCodeCard(ext, data.content || '', true, data.highlight ?? null, isPatchFile),
     });
-    wireCommonFileViewerActions(path);
+    wireCommonFileViewerActions(path, reqCwd);
   }
 }
 

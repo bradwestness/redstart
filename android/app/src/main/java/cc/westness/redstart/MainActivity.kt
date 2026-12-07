@@ -472,6 +472,7 @@ fun RedstartApp(
     var showAboutSheet by remember { mutableStateOf(false) }
     var showAuthSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
+    var showAttentionSheet by remember { mutableStateOf(false) }
     LaunchedEffect(state.isDrivingMode) {
         if (state.isDrivingMode) {
             showAttachSheet = false
@@ -485,6 +486,7 @@ fun RedstartApp(
             showAboutSheet = false
             showAuthSheet = false
             showUsageSheet = false
+            showAttentionSheet = false
             if (drawerState.isOpen) drawerState.close()
         }
     }
@@ -1066,6 +1068,12 @@ fun RedstartApp(
                         }
                     },
                     actions = {
+                        if (state.isConnected || state.attentionInbox.counts.total > 0) {
+                            TopBarAttentionButton(
+                                counts = state.attentionInbox.counts,
+                                onClick = { vm.refreshAttentionInbox(); showAttentionSheet = true },
+                            )
+                        }
                         if (state.isConnected || state.usedTokens != null || state.sessionUsage != null) {
                             TopBarContextRingButton(
                                 usedTokens = state.usedTokens,
@@ -1226,32 +1234,18 @@ fun RedstartApp(
                     }
                 }
 
+                if (!state.isDrivingMode && state.attentionInbox.items.isNotEmpty()) {
+                    AttentionStripBanner(
+                        inbox = state.attentionInbox, activeSessionId = state.sessionId, busyIds = state.attentionBusyIds,
+                        onJump = vm::jumpToAttentionItem, onRespondPermission = vm::respondAttentionPermission,
+                        onRespondElicitation = vm::respondAttentionElicitation, onDismissUnread = vm::markAttentionSessionRead,
+                        onOpenInbox = { vm.refreshAttentionInbox(); showAttentionSheet = true },
+                    )
+                }
+
                 state.bannerMessage?.let { msg ->
                     val targetSid = state.bannerSessionId?.takeIf { it.isNotBlank() && it != state.sessionId }
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (targetSid != null) {
-                                    Modifier.clickable { vm.selectSessionById(targetSid) }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            TextButton(onClick = vm::dismissBanner) { Text("Dismiss") }
-                        }
-                    }
+                    ErrorBannerCard(msg, targetSid, vm::selectSessionById, vm::dismissBanner)
                 }
 
                 if (!state.isDrivingMode && state.showHostManager) {
@@ -1592,6 +1586,16 @@ fun RedstartApp(
                     )
                 }
 
+                if (showAttentionSheet) {
+                    AttentionInboxSheet(
+                        inbox = state.attentionInbox, busyIds = state.attentionBusyIds,
+                        feedback = state.attentionFeedback, onDismissFeedback = vm::dismissAttentionFeedback,
+                        onDismiss = { showAttentionSheet = false; vm.dismissAttentionFeedback() }, onMarkAllRead = vm::markAllAttentionRead,
+                        onJump = vm::jumpToAttentionItem, onRespondPermission = vm::respondAttentionPermission,
+                        onRespondElicitation = vm::respondAttentionElicitation, onDismissUnread = vm::markAttentionSessionRead,
+                    )
+                }
+
                 if (showUsageSheet) {
                     val usageSnapshot = state.sessionUsage ?: SessionUsageUi(
                         usedTokens = state.usedTokens,
@@ -1640,7 +1644,7 @@ fun RedstartApp(
                         files = state.workspaceFiles,
                         fileQuery = state.workspaceFileQuery,
                         hostStats = state.hostStats,
-                        activePreview = state.activeFilePreview,
+                        activePreview = state.activeFilePreview, loadingPreviewTitle = state.loadingFilePreviewTitle, previewError = state.filePreviewError,
                         isLoading = state.workspaceLoading,
                         initialTab = workspaceInitialTab,
                         onRefresh = vm::refreshWorkspace,

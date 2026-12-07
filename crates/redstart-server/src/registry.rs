@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tokio::sync::broadcast;
 
 use crate::agent::AgentHandle;
 pub use crate::agent_discovery::discover_local_agents;
@@ -123,6 +124,7 @@ pub struct AgentRegistry {
     handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
     last_discover: Arc<Mutex<Option<Instant>>>,
     indexer_tx: Arc<Mutex<Option<crate::indexer::IndexerHandle>>>,
+    phone_action_tx: Arc<Mutex<Option<broadcast::Sender<String>>>>,
 }
 
 impl AgentRegistry {
@@ -138,6 +140,7 @@ impl AgentRegistry {
             args: Vec::new(),
             cwd: None,
         };
+        handle.interactive().set_agent_id(id.clone());
         let mut map = HashMap::new();
         map.insert(id.clone(), handle);
         Self {
@@ -148,6 +151,7 @@ impl AgentRegistry {
             handles: Arc::new(Mutex::new(map)),
             last_discover: Arc::new(Mutex::new(None)),
             indexer_tx: Arc::new(Mutex::new(None)),
+            phone_action_tx: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -175,6 +179,9 @@ impl AgentRegistry {
             default_spec.args.clone(),
             default_spec.cwd.clone(),
         );
+        default_handle
+            .interactive()
+            .set_agent_id(default_id.clone());
         let mut map = HashMap::new();
         map.insert(default_id.clone(), default_handle);
         Self {
@@ -185,6 +192,7 @@ impl AgentRegistry {
             handles: Arc::new(Mutex::new(map)),
             last_discover: Arc::new(Mutex::new(Some(Instant::now()))),
             indexer_tx: Arc::new(Mutex::new(None)),
+            phone_action_tx: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -202,6 +210,68 @@ impl AgentRegistry {
         {
             handle.attach_indexer(tx.clone());
         }
+    }
+
+    /// Attaches the server's host-wide `redstart/phone_action` broadcast sender to all current and
+    /// future spawned agent handles so cross-agent attention updates reach every connected client.
+    pub fn attach_phone_action(&self, tx: &broadcast::Sender<String>) {
+        *self
+            .phone_action_tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx.clone());
+        for (id, handle) in self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            handle.interactive().set_agent_id(id.clone());
+            handle.interactive().set_phone_action_tx(tx.clone());
+        }
+    }
+
+    /// Returns an already-spawned handle for `id` without lazily starting a new subprocess.
+    #[must_use]
+    pub fn get_running(&self, id: &str) -> Option<AgentHandle> {
+        let key = id.to_ascii_lowercase();
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+    }
+
+    /// Returns `(agent_id, display_label, handle)` for every currently spawned agent handle.
+    #[must_use]
+    pub fn running_handles_with_labels(&self) -> Vec<(String, String, AgentHandle)> {
+        let labels: HashMap<String, String> = self
+            .specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|s| (s.id.clone(), s.label.clone()))
+            .collect();
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(id, handle)| {
+                let label = labels.get(id).cloned().unwrap_or_else(|| id.clone());
+                (id.clone(), label, handle.clone())
+            })
+            .collect()
+    }
+
+    /// Looks up the human-readable label for `agent_id` (falling back to `agent_id`).
+    #[must_use]
+    pub fn label_for_agent(&self, agent_id: &str) -> String {
+        let key = agent_id.to_ascii_lowercase();
+        self.specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|s| s.id == key)
+            .map_or_else(|| key.clone(), |s| s.label.clone())
     }
 
     fn refresh_discovered(&self, force: bool) {
@@ -277,6 +347,7 @@ impl AgentRegistry {
             return Some(existing.clone());
         }
         let handle = AgentHandle::spawn(spec.command, spec.args, spec.cwd);
+        handle.interactive().set_agent_id(key.clone());
         if let Some(tx) = self
             .indexer_tx
             .lock()
@@ -284,6 +355,14 @@ impl AgentRegistry {
             .as_ref()
         {
             handle.attach_indexer(tx.clone());
+        }
+        if let Some(tx) = self
+            .phone_action_tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            handle.interactive().set_phone_action_tx(tx.clone());
         }
         guard.insert(key, handle.clone());
         Some(handle)

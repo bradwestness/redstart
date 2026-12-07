@@ -75,6 +75,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val turnGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val hostManager = HostManagerCoordinator(prefs, viewModelScope, _state, searchIndex, connectionEpoch::get)
     private val workspaceInspector = WorkspaceInspectorCoordinator(viewModelScope, _state, connectionEpoch::get, hostManager::updateHostMeta)
+    private val attentionCoordinator = AttentionInboxCoordinator(
+        scope = viewModelScope, state = _state, connectionEpoch = connectionEpoch,
+        onJumpToAgentSession = ::selectAgentAndSession,
+        onActionError = { msg -> _state.update { it.copy(bannerMessage = msg, bannerSessionId = null) } },
+    )
     private val voiceCoordinator = VoiceSessionCoordinator(
         application = application,
         scope = viewModelScope,
@@ -379,6 +384,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         selectSessionJob?.cancel()
         silentSnapshotGate.cancelAndReset()
         workspaceInspector.cancelAll()
+        attentionCoordinator.clear()
         hostManager.cancelDiscovery()
         searchJob?.cancel()
         cancelIdleBackgroundIndexing()
@@ -692,6 +698,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             )
         } else if (s.url.isNotBlank() && s.isConnected && !pendingConnectActions.isConnectInFlight()) {
             syncActiveTurns()
+            if (!s.sessionId.isNullOrBlank()) attentionCoordinator.markRead(s.sessionId)
+            else attentionCoordinator.refresh()
             refreshCurrentSessionSnapshotSilently()
             voiceCoordinator.resumeDrivingModeListeningIfEligible()
         }
@@ -770,7 +778,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         selectSessionById(sessionId, prefillDraft)
     }
 
-    fun selectSessionById(sessionId: String, prefillDraft: String? = null) {
+    fun selectSessionById(sessionId: String, prefillDraft: String? = null, fallbackCwd: String? = null) {
         if (sessionId.isBlank()) return
         val hostId = _state.value.activeHostId
         if (!prefillDraft.isNullOrBlank()) {
@@ -779,7 +787,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         RedstartNotifications.clearSessionNotification(getApplication(), sessionId, hostId.ifBlank { null })
         _state.update { SessionHistoryReconciler.clearSessionAttention(it, sessionId) }
         val cur = _state.value
-        if (!ensureConnectedOrDefer(PendingPostConnectAction.SelectSession(sessionId), cur.cwd, sessionId)) {
+        val targetCwd = fallbackCwd?.takeIf { it.isNotBlank() } ?: cur.cwd
+        if (!ensureConnectedOrDefer(PendingPostConnectAction.SelectSession(sessionId), targetCwd, sessionId)) {
             return
         }
         if (cur.sessionId == sessionId) return
@@ -787,7 +796,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (existing != null) {
             selectSession(existing)
         } else {
-            selectSession(SessionInfo(id = sessionId, title = null, cwd = cur.cwd))
+            selectSession(SessionInfo(id = sessionId, title = null, cwd = targetCwd))
         }
     }
 
@@ -904,7 +913,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun teardownActiveHostScopedResourcesLocked() {
-        workspaceInspector.cancelAll(); hostManager.cancelDiscovery(); searchJob?.cancel()
+        workspaceInspector.cancelAll(); attentionCoordinator.clear(); hostManager.cancelDiscovery(); searchJob?.cancel()
         serverSelfUpdate.cancelForHostSwitch(); notifiedQuestionToolIds.clear()
         pendingPromptAfterConnect = null; promptQueueStore.clear(); cancelledPendingQueueIds.clear()
     }
@@ -1256,7 +1265,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             expectedHostId = connHostId,
         )
         if (epoch != connectionEpoch.get()) return
-        refreshAvailableAgents(expectedEpoch = epoch); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch)
+        refreshAvailableAgents(expectedEpoch = epoch); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch)
         refreshQueueForSession(activeSession, expectedEpoch = epoch); scheduleIdleBackgroundIndexing(expectedEpoch = epoch)
         if (lateAction != null) {
             dispatchPendingPostConnectAction(epoch, lateAction, activeSession)
@@ -1503,17 +1512,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun draftFor(sessionId: String?, hostId: String = _state.value.activeHostId): SessionDraft = draftStore.get(hostId, sessionId)
     private fun removeDraft(sessionId: String, hostId: String = _state.value.activeHostId) = draftStore.remove(hostId, sessionId)
 
-    fun selectAgent(agent: ServerAgentInfo) {
+    fun selectAgent(agent: ServerAgentInfo, targetSessionId: String? = null, targetCwd: String? = null) {
         val s = _state.value
         if (s.url.isBlank()) return
         stopActiveVoice()
         saveCurrentDraft(s)
         val nextUrl = ServerUrlResolver.buildAgentWsUrl(s.url, agent.wsPath)
-        val savedForAgent = hostManager.savedSessionForAgent(s.activeHostId, agent.id)
+        val desiredSid = targetSessionId?.takeIf { it.isNotBlank() } ?: hostManager.savedSessionForAgent(s.activeHostId, agent.id)
+        val effectiveCwd = targetCwd?.takeIf { it.isNotBlank() } ?: s.cwd
         s.activeAgentId?.let { curId ->
             s.sessionId?.let { sid -> hostManager.rememberAgentSession(s.activeHostId, curId, sid) }
         }
-        val restoredDraft = draftFor(savedForAgent, s.activeHostId)
+        val restoredDraft = draftFor(desiredSid, s.activeHostId)
         _state.update {
             it.clearUsage().copy(
                 activeAgentId = agent.id,
@@ -1525,7 +1535,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 composerDraft = restoredDraft.text,
                 pendingImages = restoredDraft.images,
                 pendingResources = restoredDraft.resources,
-                queuedPrompts = promptQueueStore.forSession(savedForAgent),
+                queuedPrompts = promptQueueStore.forSession(desiredSid),
                 authSupportsLogout = false,
                 authMethods = emptyList(),
                 pendingAuthPrompt = null,
@@ -1533,11 +1543,29 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
         connectParams(
             HostConnectParams(
-                url = nextUrl, cwd = s.cwd, token = s.token, hostName = s.hostName,
-                preferredSessionId = savedForAgent, targetHostId = s.activeHostId,
+                url = nextUrl, cwd = effectiveCwd, token = s.token, hostName = s.hostName,
+                preferredSessionId = desiredSid, explicitSessionTarget = !targetSessionId.isNullOrBlank(), targetHostId = s.activeHostId,
             ),
         )
     }
+
+    fun selectAgentAndSession(agentId: String?, sessionId: String, cwd: String? = null) {
+        val cleanAgent = agentId?.trim().orEmpty()
+        if (cleanAgent.isEmpty() || cleanAgent.equals(_state.value.activeAgentId, ignoreCase = true)) {
+            selectSessionById(sessionId, fallbackCwd = cwd); return
+        }
+        val matched = _state.value.availableAgents.firstOrNull { it.id.equals(cleanAgent, ignoreCase = true) }
+            ?: ServerAgentInfo(id = cleanAgent, label = cleanAgent, command = "", running = true, wsPath = "/acp/${ServerUrlResolver.encodePathSegment(cleanAgent)}")
+        selectAgent(matched, targetSessionId = sessionId, targetCwd = cwd)
+    }
+
+    fun refreshAttentionInbox() = attentionCoordinator.refresh()
+    fun jumpToAttentionItem(item: AttentionItemUi) = attentionCoordinator.jumpToItem(item)
+    fun respondAttentionPermission(item: AttentionItemUi, optionId: String?, cancelled: Boolean) = attentionCoordinator.respondPermission(item, optionId, cancelled)
+    fun respondAttentionElicitation(item: AttentionItemUi, action: String) = attentionCoordinator.respondElicitation(item, action)
+    fun markAttentionSessionRead(sessionId: String) = attentionCoordinator.markRead(sessionId)
+    fun markAllAttentionRead() = attentionCoordinator.markAllRead()
+    fun dismissAttentionFeedback() = attentionCoordinator.dismissFeedback()
 
     fun selectSession(session: SessionInfo) {
         val previousState = _state.value
@@ -2790,10 +2818,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (obj.optString("method") != "redstart/phone_action") return
         val params = obj.optJSONObject("params") ?: return
         when (params.optString("action")) {
-            "notify" -> handlePhoneNotifyAction(epoch, connHostId, params)
-            "turn_finished" -> onRemoteTurnFinished(epoch, params)
-            "active_turns_changed" -> handleActiveTurnsChanged(epoch, params)
-            "refresh_sessions" -> if (epoch == connectionEpoch.get()) { refreshSessions(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch) }
+            "attention_changed" -> if (epoch == connectionEpoch.get()) attentionCoordinator.refresh(expectedEpoch = epoch)
+            "notify" -> { handlePhoneNotifyAction(epoch, connHostId, params); attentionCoordinator.refresh(expectedEpoch = epoch) }
+            "turn_finished" -> { onRemoteTurnFinished(epoch, params); attentionCoordinator.markActiveSessionReadIfForeground(params.optString("sessionId"), expectedEpoch = epoch) }
+            "active_turns_changed" -> { handleActiveTurnsChanged(epoch, params); attentionCoordinator.refresh(expectedEpoch = epoch) }
+            "refresh_sessions" -> if (epoch == connectionEpoch.get()) { refreshSessions(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch) }
             "refresh_schedules" -> if (epoch == connectionEpoch.get()) workspaceInspector.refreshSchedules(expectedEpoch = epoch)
             "refresh_queue" -> if (epoch == connectionEpoch.get()) refreshQueueForSession(params.optString("sessionId").ifBlank { _state.value.sessionId }, expectedEpoch = epoch)
             "queued_dispatched" -> onQueuedPromptDispatched(epoch, params)

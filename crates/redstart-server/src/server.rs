@@ -131,6 +131,7 @@ fn init_router_state(
         Some(Arc::clone(&queue_wake)),
     );
     state.registry.attach_indexer(&indexer_tx);
+    state.registry.attach_phone_action(&phone_action_tx);
     let scheduler =
         SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
     let prompt_queue = PromptQueueHandle::spawn_with_wake(
@@ -265,6 +266,8 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::highlight_routes::routes())
         .merge(crate::self_update_routes::routes())
         .merge(crate::agent_quota_routes::routes())
+        .merge(crate::attention_routes::routes())
+        .merge(crate::web_attention::routes())
         .layer(axum::middleware::from_fn(csrf_origin_guard))
         .with_state(router_state)
 }
