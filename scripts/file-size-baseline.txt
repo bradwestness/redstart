@@ -6,7 +6,7 @@
 1417 android/app/src/main/java/cc/westness/redstart/MessageCards.kt
 3012 android/app/src/main/java/cc/westness/redstart/RedstartViewModel.kt
 1609 android/app/src/main/java/cc/westness/redstart/StatusStrip.kt
-606 android/app/src/main/java/cc/westness/redstart/SyntaxHighlighter.kt
+520 android/app/src/main/java/cc/westness/redstart/SyntaxHighlighter.kt
 508 android/app/src/main/java/cc/westness/redstart/ToolMediaPreview.kt
 910 android/app/src/main/java/cc/westness/redstart/WorkspaceClient.kt
 985 android/app/src/main/java/cc/westness/redstart/WorkspaceInspectorSheet.kt

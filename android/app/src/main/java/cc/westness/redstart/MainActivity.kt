@@ -1651,6 +1651,7 @@ fun RedstartApp(
                         onSearchFiles = vm::searchWorkspaceFiles,
                         onOpenDiff = vm::openGitDiff,
                         onOpenAllChanges = vm::openAllChangesDiff,
+                        onLoadDiffContext = vm::loadDiffContext,
                         onOpenFile = vm::openWorkspaceFile,
                         onOpenHistory = vm::openGitHistory,
                         onOpenCommit = vm::openCommitDiff,

@@ -4,8 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -31,14 +29,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -50,16 +46,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal const val MAX_INITIAL_FILE_JUMP_PILLS = 40
-
 /**
  * Stacked PR-style multi-file diff viewer shared by Android Commit Detail and Working-Tree /
- * Local Branch Compare reviews:
- * - Clickable file-jump pills with semantic icons and diffstats
- * - Collapsible per-file cards with Copy path, File History, and Viewed checkbox
- * - Dual old|new line-number gutter via [StructuredDiffTable]
+ * Local Branch Compare reviews.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StackedDiffReviewBody(
     scopeKey: String,
@@ -70,6 +60,8 @@ internal fun StackedDiffReviewBody(
     truncatedLabel: String,
     emptyLabel: String,
     headerContent: @Composable (viewedCount: Int, totalCount: Int) -> Unit,
+    expandTargetFor: ((DiffFileSection, CommitFileStatUi?) -> DiffExpandTarget)? = null,
+    onLoadDiffContext: DiffContextLoader? = null,
     onOpenFileHistory: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -127,10 +119,14 @@ internal fun StackedDiffReviewBody(
                 )
             }
         } else {
-            itemsIndexed(fileSections, key = { idx, s -> "diff:$idx:${s.path}" }) { _, section ->
+            itemsIndexed(fileSections, key = { idx, s -> "diff:$idx:${s.path}" }) { idx, section ->
                 val stat = statsByPath[section.path]
                 val isViewed = section.path in viewedPaths
                 val isCollapsed = section.path in collapsedPaths
+                val isLastTruncated = truncated && idx == fileSections.lastIndex
+                val expandTarget = expandTargetFor?.invoke(section, stat)?.let { target ->
+                    if (isLastTruncated) target.copy(disableBottomExpand = true) else target
+                }
                 CollapsibleDiffFileCard(
                     section = section,
                     stat = stat,
@@ -150,6 +146,8 @@ internal fun StackedDiffReviewBody(
                             collapsedPaths = collapsedPaths + section.path
                         }
                     },
+                    expandTarget = expandTarget,
+                    onLoadContext = onLoadDiffContext,
                     onCopyPath = { clipboard.setText(AnnotatedString(section.path)) },
                     onOpenHistory = onOpenFileHistory?.let { cb -> { cb(section.path) } },
                 )
@@ -169,133 +167,6 @@ internal fun StackedDiffReviewBody(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FileJumpPillsBar(
-    scopeKey: String,
-    files: List<CommitFileStatUi>,
-    availablePaths: Set<String>,
-    viewedPaths: Set<String>,
-    addColor: Color,
-    delColor: Color,
-    onSelectFile: (String) -> Unit,
-) {
-    var visibleLimit by remember(scopeKey) { mutableIntStateOf(MAX_INITIAL_FILE_JUMP_PILLS) }
-    val visibleFiles = if (files.size <= visibleLimit) files else files.take(visibleLimit)
-    val remaining = (files.size - visibleFiles.size).coerceAtLeast(0)
-
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        visibleFiles.forEach { file ->
-            FileJumpPill(
-                file = file,
-                isAvailable = file.path in availablePaths,
-                isViewed = file.path in viewedPaths,
-                addColor = addColor,
-                delColor = delColor,
-                onSelectFile = onSelectFile,
-            )
-        }
-        if (remaining > 0) {
-            val step = remaining.coerceAtMost(MAX_INITIAL_FILE_JUMP_PILLS)
-            val label = when {
-                remaining == 1 -> "Show 1 more file…"
-                remaining <= MAX_INITIAL_FILE_JUMP_PILLS -> "Show $remaining more files…"
-                else -> "Show $step more ($remaining remaining)…"
-            }
-            FileJumpTogglePill(label = label, onClick = { visibleLimit += step })
-        }
-        if (visibleLimit > MAX_INITIAL_FILE_JUMP_PILLS && files.size > MAX_INITIAL_FILE_JUMP_PILLS) {
-            FileJumpTogglePill(label = "Show fewer", onClick = { visibleLimit = MAX_INITIAL_FILE_JUMP_PILLS })
-        }
-    }
-}
-
-@Composable
-private fun FileJumpPill(
-    file: CommitFileStatUi,
-    isAvailable: Boolean,
-    isViewed: Boolean,
-    addColor: Color,
-    delColor: Color,
-    onSelectFile: (String) -> Unit,
-) {
-    val st = file.status ?: if (file.added > 0 && file.removed == 0) "A" else "M"
-    val leaf = splitLeadingPath(file.path).second
-    val pillAlpha = when {
-        !isAvailable -> 0.45f
-        isViewed -> 0.65f
-        else -> 1f
-    }
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .alpha(pillAlpha)
-            .clickable(enabled = isAvailable) { onSelectFile(file.path) },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GitFileStatusIcon(status = st, size = 13.dp)
-            Text(
-                text = leaf,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (file.binary) {
-                Text(
-                    text = "BIN",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                if (file.added > 0) {
-                    Text(
-                        text = "+${file.added}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = addColor,
-                    )
-                }
-                if (file.removed > 0) {
-                    Text(
-                        text = "-${file.removed}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = delColor,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FileJumpTogglePill(
-    label: String,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.clickable(onClick = onClick),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-    }
-}
-
 @Composable
 private fun CollapsibleDiffFileCard(
     section: DiffFileSection,
@@ -306,6 +177,8 @@ private fun CollapsibleDiffFileCard(
     delColor: Color,
     onToggleCollapse: () -> Unit,
     onToggleViewed: () -> Unit,
+    expandTarget: DiffExpandTarget? = null,
+    onLoadContext: DiffContextLoader? = null,
     onCopyPath: () -> Unit,
     onOpenHistory: (() -> Unit)?,
 ) {
@@ -338,6 +211,8 @@ private fun CollapsibleDiffFileCard(
                 StructuredDiffTable(
                     patch = section.patch,
                     highlight = section.highlight,
+                    expandTarget = expandTarget,
+                    onLoadContext = onLoadContext,
                 )
             }
         }
@@ -356,6 +231,8 @@ private fun DiffFileCardHeader(
     delColor: Color,
     onToggleCollapse: () -> Unit,
     onToggleViewed: () -> Unit,
+    expandTarget: DiffExpandTarget? = null,
+    onLoadContext: DiffContextLoader? = null,
     onCopyPath: () -> Unit,
     onOpenHistory: (() -> Unit)?,
 ) {

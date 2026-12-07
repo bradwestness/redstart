@@ -97,6 +97,7 @@ fun WorkspaceInspectorBottomSheet(
     onSearchFiles: (String) -> Unit,
     onOpenDiff: (String) -> Unit,
     onOpenAllChanges: (String) -> Unit = {},
+    onLoadDiffContext: DiffContextLoader? = null,
     onOpenFile: (String) -> Unit,
     onOpenHistory: (String?) -> Unit,
     onOpenCommit: (String) -> Unit,
@@ -145,6 +146,7 @@ fun WorkspaceInspectorBottomSheet(
                     onOpenFile = onOpenFile,
                     onOpenDiff = onOpenDiff,
                     onOpenAllChanges = onOpenAllChanges,
+                    onLoadDiffContext = onLoadDiffContext,
                     onOpenHistory = { path ->
                         selectedTab = 2
                         onOpenHistory(path)
@@ -346,6 +348,7 @@ internal fun FilePreviewPane(
     onOpenDiff: (() -> Unit)? = null,
     onNavigateDiff: ((String) -> Unit)? = null,
     onOpenAllChanges: ((String) -> Unit)? = null,
+    onLoadDiffContext: DiffContextLoader? = null,
     onOpenHistory: (() -> Unit)? = null,
     onOpenFileHistory: ((String) -> Unit)? = null,
     onOpenCommit: ((String) -> Unit)? = null,
@@ -397,6 +400,8 @@ internal fun FilePreviewPane(
                             onOpenCommit = onOpenCommit,
                         )
                     },
+                    expandTargetFor = { sec, st -> resolveCommitExpandTarget(sec, st, commit) },
+                    onLoadDiffContext = onLoadDiffContext,
                     onOpenFileHistory = onOpenFileHistory,
                     modifier = Modifier.weight(1f).padding(top = 10.dp),
                 )
@@ -422,6 +427,8 @@ internal fun FilePreviewPane(
                             onSelectMode = { mode -> onOpenAllChanges?.invoke(mode) },
                         )
                     },
+                    expandTargetFor = { sec, st -> resolveAllChangesExpandTarget(sec, st, allChanges) },
+                    onLoadDiffContext = onLoadDiffContext,
                     onOpenFileHistory = onOpenFileHistory,
                     modifier = Modifier.weight(1f).padding(top = 10.dp),
                 )
@@ -432,6 +439,7 @@ internal fun FilePreviewPane(
                     ext = ext,
                     isMarkdown = isMarkdown,
                     renderMarkdown = renderMarkdown,
+                    onLoadDiffContext = onLoadDiffContext,
                     onDownload = onDownload,
                 )
             }
@@ -445,6 +453,7 @@ private fun SingleFilePreviewBody(
     ext: String,
     isMarkdown: Boolean,
     renderMarkdown: Boolean,
+    onLoadDiffContext: DiffContextLoader?,
     onDownload: (() -> Unit)?,
 ) {
     Column(
@@ -472,7 +481,7 @@ private fun SingleFilePreviewBody(
                     )
                 }
             }
-            preview.isDiff -> SingleDiffPreviewCard(preview = preview)
+            preview.isDiff -> SingleDiffPreviewCard(preview = preview, onLoadDiffContext = onLoadDiffContext)
             else -> {
                 CodeBlockCard(
                     language = ext,
@@ -490,33 +499,6 @@ private fun SingleFilePreviewBody(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-@Composable
-private fun SingleDiffPreviewCard(preview: FilePreviewUi) {
-    val singleSections = remember(preview.content, preview.highlight) {
-        splitUnifiedDiffByFile(preview.content, preview.highlight)
-    }
-    if (singleSections.isNotEmpty()) {
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            StructuredDiffTable(
-                patch = singleSections.first().patch,
-                highlight = singleSections.first().highlight,
-            )
-        }
-    } else {
-        CodeBlockCard(
-            language = "diff",
-            code = preview.content.ifBlank { "(empty)" },
-            syntaxHint = preview.path,
-            precomputedHighlight = preview.highlight,
-            isDiff = true,
-        )
     }
 }
 

@@ -51,11 +51,14 @@ pub mod token_kind {
     pub const DIFF_META: u32 = 13;
 }
 
-/// Compact per-line semantic highlight payload using UTF-16 code-unit offsets `[start, len, kind]`.
+/// Compact per-line semantic highlight payload using UTF-16 code-unit offsets `[start, len, kind]`,
+/// plus optional per-line UTF-16 `[start, len]` intraline diff highlights for unified diffs.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SemanticHighlight {
     pub language: String,
     pub lines: Vec<Vec<[u32; 3]>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intraline: Vec<Vec<[u32; 2]>>,
 }
 
 pub(crate) static SYNTAX_SET: LazyLock<SyntaxSet> =
@@ -84,7 +87,12 @@ impl HighlightCache {
 
     fn approx_bytes(hl: &SemanticHighlight) -> usize {
         let span_count: usize = hl.lines.iter().map(Vec::len).sum();
-        hl.language.len() + hl.lines.len() * 24 + span_count * 12
+        let intraline_count: usize = hl.intraline.iter().map(Vec::len).sum();
+        hl.language.len()
+            + hl.lines.len() * 24
+            + span_count * 12
+            + hl.intraline.len() * 24
+            + intraline_count * 8
     }
 
     fn insert(&mut self, key: HighlightCacheKey, value: Arc<SemanticHighlight>) {
@@ -265,6 +273,7 @@ pub fn highlight_source(
     SemanticHighlight {
         language: resolved.display_name.to_owned(),
         lines,
+        intraline: Vec::new(),
     }
 }
 

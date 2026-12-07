@@ -8,6 +8,14 @@ import {
   renderStructuredDiffTable,
 } from '@rs/diff_table';
 import {
+  type DiffExpandMeta,
+  type DiffLayoutMode,
+  getPreferredDiffLayout,
+  renderDiffLayoutToggleHtml,
+  setPreferredDiffLayout,
+} from '@rs/diff_split';
+import { wireDiffExpandControls } from '@rs/diff_expand';
+import {
   renderDiffCountsHtml,
   renderDiffstatBlocksHtml,
   renderGitFileIconHtml,
@@ -203,13 +211,14 @@ export function wireStackedDiffInteractions(
     lbl.onclick = (ev) => ev.stopPropagation();
   });
   body.querySelectorAll<HTMLInputElement>('.rs-viewed-cb').forEach((cb) => {
+    const key = cb.dataset.viewedKey || '';
+    if (key && viewedFileKeys.has(key)) cb.checked = true;
     const card = cb.closest<HTMLDetailsElement>('.rs-diff-file');
     if (card && cb.checked) {
       card.open = false;
       card.classList.add('is-viewed');
     }
     cb.onchange = () => {
-      const key = cb.dataset.viewedKey || '';
       if (cb.checked) {
         if (key) viewedFileKeys.add(key);
         if (card) {
@@ -229,7 +238,27 @@ export function wireStackedDiffInteractions(
   syncProgress();
 }
 
-export function renderAllChangesReviewHtml(data: GitAllChangesResponse, scopeKey: string): string {
+export function wireDiffLayoutToggle(
+  root: HTMLElement,
+  onLayoutChange: (mode: DiffLayoutMode) => void,
+): void {
+  root.querySelectorAll<HTMLButtonElement>('button[data-diff-layout]').forEach((btn) => {
+    btn.onclick = (ev: MouseEvent) => {
+      ev.preventDefault();
+      const next: DiffLayoutMode = btn.dataset.diffLayout === 'split' ? 'split' : 'unified';
+      if (getPreferredDiffLayout() === next && btn.classList.contains('active')) return;
+      setPreferredDiffLayout(next);
+      onLayoutChange(next);
+    };
+  });
+}
+
+export function renderAllChangesReviewHtml(
+  data: GitAllChangesResponse,
+  scopeKey: string,
+  layout?: DiffLayoutMode,
+): string {
+  const activeLayout = layout ?? getPreferredDiffLayout();
   const statsList = Array.isArray(data.files) ? data.files : [];
   const totalAdded = statsList.reduce((acc, f) => acc + (f.added || 0), 0);
   const totalRemoved = statsList.reduce((acc, f) => acc + (f.removed || 0), 0);
@@ -243,6 +272,7 @@ export function renderAllChangesReviewHtml(data: GitAllChangesResponse, scopeKey
     `<button type="button" class="rs-chip${
       isBranch ? ' active' : ''
     }" data-review-mode="branch">Branch compare</button>` +
+    renderDiffLayoutToggleHtml(activeLayout) +
     `<span class="rs-muted rs-mono" id="rs-viewed-progress" style="margin-left:auto;font-size:0.74rem;"></span>` +
     `</div>`;
 
@@ -311,6 +341,14 @@ export function renderAllChangesReviewHtml(data: GitAllChangesResponse, scopeKey
         const countsHtml = renderDiffCountsHtml(added, removed, badge === 'binary');
         const ePath = escapeHtml(f.path);
         const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
+        const isDeleted = statusCode === 'D' || badge === 'deleted';
+        const expandMeta: DiffExpandMeta = {
+          path: f.path,
+          gitRef: isBranch ? 'HEAD' : null,
+          side: 'new',
+          disabled: badge === 'binary' || statusCode === 'A' || badge === 'added' || isDeleted,
+          disableBottomExpand: Boolean(data.truncated) && idx === parsedFiles.length - 1,
+        };
         return `<details open class="rs-diff-file" id="rs-diff-file-${idx}">
           <summary class="rs-diff-file-hdr">
             <span class="rs-diff-file-hdr-left" title="${escapeHtml(tip)}">${
@@ -325,7 +363,12 @@ export function renderAllChangesReviewHtml(data: GitAllChangesResponse, scopeKey
               ${renderViewedCheckboxHtml(scopeKey, f.path)}
             </span>
           </summary>
-          ${renderStructuredDiffTable(f.lines, data.highlight ?? null, f.lineIndices)}
+          ${
+          renderStructuredDiffTable(f.lines, data.highlight ?? null, f.lineIndices, {
+            layout: activeLayout,
+            expandMeta,
+          })
+        }
         </details>`;
       })
       .join('')
@@ -378,27 +421,34 @@ export async function loadAndRenderAllChangesReview(
     ? `${data.base_ref} → ${data.head_ref}`
     : (mode === 'branch' ? 'Branch compare' : 'Working tree');
   const scopeKey = `review:${reqCwd}:${mode}:${data.base_ref || ''}:${data.head_ref || ''}`;
-  const body = openDialog({
-    title,
-    subtitle,
-    bodyHtml: renderAllChangesReviewHtml(data, scopeKey),
-  });
-  if (!body) return;
-  wireStackedDiffInteractions(body, onOpenHistory);
-  body.querySelectorAll<HTMLButtonElement>('button[data-review-mode]').forEach((btn) => {
-    btn.onclick = () => {
-      const nextMode = btn.dataset.reviewMode === 'branch' ? 'branch' : 'working';
-      if (nextMode !== mode) {
-        void loadAndRenderAllChangesReview(
-          nextMode,
-          openDialog,
-          renderShimmer,
-          nextSeq,
-          isCurrentSeq,
-          onOpenHistory,
-        );
-      }
-    };
-  });
+
+  const renderReviewBody = (layout?: DiffLayoutMode): void => {
+    if (!isCurrentSeq(seq) || state.cwd !== reqCwd) return;
+    const body = openDialog({
+      title,
+      subtitle,
+      bodyHtml: renderAllChangesReviewHtml(data, scopeKey, layout),
+    });
+    if (!body) return;
+    wireStackedDiffInteractions(body, onOpenHistory);
+    wireDiffExpandControls(body, reqCwd);
+    wireDiffLayoutToggle(body, (nextLayout) => renderReviewBody(nextLayout));
+    body.querySelectorAll<HTMLButtonElement>('button[data-review-mode]').forEach((btn) => {
+      btn.onclick = () => {
+        const nextMode = btn.dataset.reviewMode === 'branch' ? 'branch' : 'working';
+        if (nextMode !== mode) {
+          void loadAndRenderAllChangesReview(
+            nextMode,
+            openDialog,
+            renderShimmer,
+            nextSeq,
+            isCurrentSeq,
+            onOpenHistory,
+          );
+        }
+      };
+    });
+  };
+  renderReviewBody();
   appHooks.syncTabStatus();
 }

@@ -1487,6 +1487,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     suspend fun browseDirectories(path: String): DirectoryListUi? = workspaceInspector.browseDirectories(path)
     fun openCommitDiff(hash: String) = workspaceInspector.openCommitDiff(hash)
     fun openAllChangesDiff(mode: String = "working") = workspaceInspector.openAllChangesDiff(mode)
+    internal suspend fun loadDiffContext(
+        path: String,
+        gitRef: String?,
+        startLine: Int,
+        endLine: Int,
+        repoRelative: Boolean = false,
+    ): DiffContextSliceUi? = workspaceInspector.loadDiffContext(path, gitRef, startLine, endLine, repoRelative)
     fun openGitDiff(path: String) = workspaceInspector.openGitDiff(path)
     fun openWorkspaceFile(path: String) = workspaceInspector.openWorkspaceFile(path)
     fun closeFilePreview() = workspaceInspector.closeFilePreview()

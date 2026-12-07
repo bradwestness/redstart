@@ -1,5 +1,16 @@
 package cc.westness.redstart
 
+internal data class SaveScheduleRequest(
+    val id: String?,
+    val name: String,
+    val prompt: String,
+    val cronExpr: String,
+    val agentId: String?,
+    val cwd: String,
+    val reuseSession: Boolean,
+    val enabled: Boolean,
+)
+
 internal enum class ScheduleFrequency(val label: String) {
     INTERVAL("Interval"),
     DAILY("Daily"),

@@ -441,3 +441,116 @@ fn web_assets_manifest_stays_in_sync_with_ts_dir_and_deno_json() {
         );
     }
 }
+
+fn css_rule_body<'a>(css: &'a str, marker: &str) -> &'a str {
+    let start = css
+        .find(marker)
+        .unwrap_or_else(|| panic!("web.css must contain rule {marker}"));
+    let rest = &css[start..];
+    let end = rest
+        .find('}')
+        .unwrap_or_else(|| panic!("closing brace for rule {marker}"));
+    &rest[..end]
+}
+
+#[test]
+fn split_diff_code_cells_soft_wrap_instead_of_invalid_table_cell_overflow() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
+    let rule_body = css_rule_body(&css, ".rs-diff-split td.rs-diff-code {");
+    assert!(
+        rule_body.contains("white-space: pre-wrap"),
+        "split code cells must soft-wrap to avoid bleeding across columns: {rule_body}"
+    );
+    assert!(
+        rule_body.contains("overflow-wrap: anywhere"),
+        "split code cells must break long tokens cleanly: {rule_body}"
+    );
+    assert!(
+        rule_body.contains("overflow: hidden"),
+        "split code cells must clip overflow cleanly: {rule_body}"
+    );
+    assert!(
+        !rule_body.contains("overflow-x: auto"),
+        "overflow-x: auto on display: table-cell is ignored by browsers: {rule_body}"
+    );
+}
+
+#[test]
+fn diff_table_cells_reset_pico_opaque_background_and_preserve_muted_cells() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
+
+    let table_rule = css_rule_body(&css, ".rs-diff-table {");
+    assert!(
+        table_rule.contains("color: inherit"),
+        "diff table must inherit container text color over Pico table default: {table_rule}"
+    );
+
+    let td_rule = css_rule_body(&css, ".rs-diff-table td {");
+    assert!(
+        td_rule.contains("background: transparent")
+            || td_rule.contains("background-color: transparent"),
+        "diff table cells must reset Pico's opaque td background so tr add/del/hunk/context tints show through: {td_rule}"
+    );
+    assert!(
+        td_rule.contains("color: inherit"),
+        "diff table cells must inherit tr text color over Pico's td color: {td_rule}"
+    );
+
+    let ln_rule = css_rule_body(&css, ".rs-diff-table td.rs-diff-ln {");
+    assert!(
+        ln_rule.contains("color: var(--rs-muted)"),
+        "line-number cells must keep muted color with higher specificity than .rs-diff-table td: {ln_rule}"
+    );
+
+    let muted_rule = css_rule_body(&css, ".rs-diff-table td.rs-muted {");
+    assert!(
+        muted_rule.contains("color: var(--rs-muted)"),
+        "no-newline meta cells must keep muted color with higher specificity than .rs-diff-table td: {muted_rule}"
+    );
+
+    let sign_rule = css_rule_body(&css, ".rs-diff-table td.rs-diff-sign {");
+    assert!(
+        !sign_rule.contains("!important"),
+        "unified sign cell padding must not use !important so split mode padding overrides cleanly: {sign_rule}"
+    );
+}
+
+#[test]
+fn split_diff_gutter_columns_fit_four_digit_line_numbers_without_overflow() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
+
+    let col_ln = css_rule_body(&css, ".rs-diff-split col.rs-split-col-ln {");
+    let col_sign = css_rule_body(&css, ".rs-diff-split col.rs-split-col-sign {");
+    let col_code = css_rule_body(&css, ".rs-diff-split col.rs-split-col-code {");
+    let td_ln = css_rule_body(&css, ".rs-diff-split td.rs-diff-ln {");
+    let td_sign = css_rule_body(&css, ".rs-diff-split td.rs-diff-sign {");
+    let td_code = css_rule_body(&css, ".rs-diff-split td.rs-diff-code {");
+
+    assert!(
+        col_ln.contains("width: 6ch")
+            && td_ln.contains("width: 6ch")
+            && td_ln.contains("min-width: 6ch"),
+        "split line-number column must allocate 6ch so 4-digit line numbers fit cleanly: col={col_ln} td={td_ln}"
+    );
+    assert!(
+        td_ln.contains("padding-left: 0.35rem") && td_ln.contains("padding-right: 0.35rem"),
+        "split line-number cell must use tighter horizontal padding without clobbering hunk vertical padding: {td_ln}"
+    );
+    assert!(
+        td_ln.contains("overflow: hidden"),
+        "split line-number cell must clip extreme 5+ digit numbers instead of colliding with sign column: {td_ln}"
+    );
+    assert!(
+        col_sign.contains("width: 2ch")
+            && td_sign.contains("padding-left: 0.15rem")
+            && td_sign.contains("padding-right: 0.15rem"),
+        "split sign column must stay 2ch with symmetrical horizontal padding: col={col_sign} td={td_sign}"
+    );
+    assert!(
+        col_code.contains("width: calc(50% - 8ch)") && td_code.contains("width: calc(50% - 8ch)"),
+        "split code columns must match 6ch + 2ch gutter widths cleanly: col={col_code} td={td_code}"
+    );
+}

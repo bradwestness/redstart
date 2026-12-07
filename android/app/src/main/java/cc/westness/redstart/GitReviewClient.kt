@@ -2,6 +2,7 @@ package cc.westness.redstart
 
 import cc.westness.redstart.WorkspaceClient.optNonBlankString
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URLEncoder
 
 /**
@@ -75,5 +76,63 @@ internal object GitReviewClient {
             ),
             highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
         )
+    }
+
+    internal fun parseDiffContextJson(json: JSONObject, fallbackPath: String): DiffContextSliceUi {
+        val arr = json.optJSONArray("lines")
+        val lines = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    add(arr.optString(i, ""))
+                }
+            }
+        }
+        return DiffContextSliceUi(
+            path = json.optNonBlankString("path") ?: fallbackPath,
+            startLine = json.optInt("start_line", 1),
+            endLine = json.optInt("end_line", 0),
+            totalLines = json.optInt("total_lines", 0),
+            lines = lines,
+            highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
+        )
+    }
+
+    internal fun buildDiffContextQueryString(
+        cwd: String,
+        path: String,
+        gitRef: String? = null,
+        startLine: Int,
+        endLine: Int,
+        repoRelative: Boolean = false,
+    ): String = buildString {
+        append("cwd=").append(enc(cwd))
+        append("&path=").append(enc(path))
+        append("&start=").append(startLine)
+        append("&end=").append(endLine)
+        if (!gitRef.isNullOrBlank()) {
+            append("&ref=").append(enc(gitRef))
+            if (repoRelative) append("&root_relative=1")
+        }
+    }
+
+    fun fetchDiffContext(
+        wsUrl: String,
+        token: String?,
+        cwd: String,
+        path: String,
+        gitRef: String? = null,
+        startLine: Int,
+        endLine: Int,
+        repoRelative: Boolean = false,
+    ): DiffContextSliceUi? {
+        val qs = buildDiffContextQueryString(cwd, path, gitRef, startLine, endLine, repoRelative)
+        val json = WorkspaceClient.getJson(
+            wsUrl = wsUrl,
+            token = token,
+            endpoint = "/workspace/diff-context",
+            queryString = qs,
+            readTimeoutMs = WorkspaceClient.PREVIEW_READ_TIMEOUT_MS,
+        ) ?: return null
+        return parseDiffContextJson(json, path)
     }
 }

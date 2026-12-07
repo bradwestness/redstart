@@ -30,6 +30,7 @@ export interface ParsedDiffFile {
 export interface SemanticHighlight {
   language: string;
   lines: number[][][];
+  intraline?: number[][][];
 }
 
 export interface AgentDescriptor {
