@@ -415,22 +415,22 @@ class DrivingModeV2RegressionTest {
     fun bargeInRearmsOnsetGraceOnThinkingToSpeakingAndDoesNotThrashOnHandoff() {
         val detector = DrivingBargeInDetector(BargeInConfig.HARDWARE_AEC)
         detector.reset(nowMs = 0L)
-        // Expire initial grace during quiet Thinking.
-        for (t in 0L..600L step 20L) {
+        // Expire initial 800ms grace during quiet Thinking.
+        for (t in 0L..900L step 20L) {
             assertFalse(detector.onRmsFrame(0.02f, t))
         }
-        // Re-arm grace when TTS starts speaking -> loud onset frames must be suppressed!
-        detector.rearmOnsetGrace(nowMs = 620L)
-        for (t in 620L..1_040L step 20L) {
+        // Re-arm grace when TTS starts speaking -> loud onset frames during 800ms grace must be suppressed!
+        detector.rearmOnsetGrace(nowMs = 920L)
+        for (t in 920L..1_700L step 20L) {
             assertFalse("Re-armed grace must suppress TTS onset at $t", detector.onRmsFrame(0.65f, t))
         }
-        // Once hardware AEC converges after onset, sustained human speech triggers barge-in cleanly.
-        for (t in 1_080L..1_400L step 20L) {
+        // Once hardware AEC converges after onset, sustained human speech (>= 520ms) triggers barge-in cleanly.
+        for (t in 1_740L..2_400L step 20L) {
             assertFalse(detector.onRmsFrame(0.04f, t))
         }
         var fired = false
-        for (t in 1_440L..1_760L step 20L) {
-            if (detector.onRmsFrame(0.45f, t)) {
+        for (t in 2_440L..3_100L step 20L) {
+            if (detector.onRmsFrame(0.65f, t)) {
                 fired = true
                 break
             }

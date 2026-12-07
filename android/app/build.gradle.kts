@@ -226,6 +226,12 @@ val generateOssLicenses by tasks.registering {
                 "url" to "",
             )
         }
+        androidEntries += mapOf(
+            "name" to "Google Material Design Sound Resources",
+            "version" to "CC-BY 4.0",
+            "license" to "CC-BY 4.0 (© Google — Driving Mode audio cues)",
+            "url" to "https://m2.material.io/design/sound/sound-resources.html",
+        )
         androidEntries.sortBy { it["name"]?.lowercase() }
 
         val payload = mapOf(

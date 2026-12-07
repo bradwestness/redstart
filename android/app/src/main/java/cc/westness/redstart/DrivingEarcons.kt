@@ -1,258 +1,423 @@
 package cc.westness.redstart
 
+import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
+import android.media.SoundPool
 import android.os.SystemClock
-import java.util.concurrent.ExecutorService
+import androidx.annotation.RawRes
+import java.util.EnumMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
-internal const val EARCON_SAMPLE_RATE_HZ = 24_000
 private const val EARCON_MIN_REPEAT_MS = 140L
-private const val TWO_PI = 2.0 * PI
+internal const val SENT_TO_THINKING_GAP_MS = 220L
+internal const val SENT_TO_THINKING_WINDOW_MS = 300L
+private const val OPTIMISTIC_THINKING_HOLD_MS = 350L
+internal const val THINKING_PULSE_INTERVAL_MS = 6_000L
 
 internal enum class DrivingEarcon {
     LISTENING,
     SENT,
     THINKING,
+    THINKING_PULSE,
+    PAUSED,
+    OFFLINE,
     INTERRUPTED,
     NEEDS_INPUT,
     CONFIRMED,
     SCREEN_ONLY,
 }
 
-internal interface DrivingEarconSink {
-    fun play(earcon: DrivingEarcon)
-    fun release()
-}
-
-internal data class EarconToneStep(
-    val frequencyHz: Double,
-    val durationMs: Int,
-    val gain: Double,
-    val gapAfterMs: Int = 0,
+internal data class DrivingEarconSpec(
+    @RawRes val rawResId: Int,
+    val volume: Float,
+    val bargeInGraceMs: Long,
 )
 
 /**
- * Pure PCM waveform synthesizer for subtle, non-startling Driving Mode audio cues.
- * Every tone uses a raised-cosine envelope so playback starts and ends at zero amplitude
- * without clicks or pops on car speakers or Bluetooth headsets.
+ * Maps Driving Mode cues to bundled Google Material Design Sound Resources (CC-BY 4.0, © Google)
+ * with per-cue playback gain and acoustic barge-in onset-grace durations covering Bluetooth tails.
  */
-internal object DrivingEarconSynthesizer {
-    fun stepsFor(earcon: DrivingEarcon): List<EarconToneStep> = when (earcon) {
-        DrivingEarcon.LISTENING -> listOf(
-            EarconToneStep(frequencyHz = 523.25, durationMs = 55, gain = 0.18, gapAfterMs = 18),
-            EarconToneStep(frequencyHz = 659.25, durationMs = 75, gain = 0.21),
-        )
-        DrivingEarcon.SENT -> listOf(
-            EarconToneStep(frequencyHz = 659.25, durationMs = 42, gain = 0.16, gapAfterMs = 14),
-            EarconToneStep(frequencyHz = 783.99, durationMs = 58, gain = 0.19),
-        )
-        DrivingEarcon.THINKING -> listOf(
-            EarconToneStep(frequencyHz = 329.63, durationMs = 68, gain = 0.13),
-        )
-        DrivingEarcon.INTERRUPTED -> listOf(
-            EarconToneStep(frequencyHz = 783.99, durationMs = 38, gain = 0.18, gapAfterMs = 14),
-            EarconToneStep(frequencyHz = 587.33, durationMs = 56, gain = 0.16),
-        )
-        DrivingEarcon.NEEDS_INPUT -> listOf(
-            EarconToneStep(frequencyHz = 698.46, durationMs = 65, gain = 0.21, gapAfterMs = 38),
-            EarconToneStep(frequencyHz = 880.00, durationMs = 85, gain = 0.22),
-        )
-        DrivingEarcon.CONFIRMED -> listOf(
-            EarconToneStep(frequencyHz = 783.99, durationMs = 45, gain = 0.18, gapAfterMs = 16),
-            EarconToneStep(frequencyHz = 987.77, durationMs = 72, gain = 0.20),
-        )
-        DrivingEarcon.SCREEN_ONLY -> listOf(
-            EarconToneStep(frequencyHz = 659.25, durationMs = 52, gain = 0.17, gapAfterMs = 18),
-            EarconToneStep(frequencyHz = 523.25, durationMs = 52, gain = 0.16, gapAfterMs = 18),
-            EarconToneStep(frequencyHz = 440.00, durationMs = 78, gain = 0.15),
-        )
+internal object DrivingEarconCatalog {
+    fun specFor(earcon: DrivingEarcon): DrivingEarconSpec = when (earcon) {
+        DrivingEarcon.LISTENING -> DrivingEarconSpec(R.raw.driving_listening, volume = 0.88f, bargeInGraceMs = 850L)
+        DrivingEarcon.SENT -> DrivingEarconSpec(R.raw.driving_sent, volume = 0.75f, bargeInGraceMs = 550L)
+        DrivingEarcon.THINKING -> DrivingEarconSpec(R.raw.driving_thinking, volume = 0.85f, bargeInGraceMs = 1_050L)
+        DrivingEarcon.THINKING_PULSE -> DrivingEarconSpec(R.raw.driving_thinking_pulse, volume = 0.42f, bargeInGraceMs = 700L)
+        DrivingEarcon.PAUSED -> DrivingEarconSpec(R.raw.driving_paused, volume = 0.85f, bargeInGraceMs = 950L)
+        DrivingEarcon.OFFLINE -> DrivingEarconSpec(R.raw.driving_offline, volume = 0.88f, bargeInGraceMs = 1_150L)
+        DrivingEarcon.INTERRUPTED -> DrivingEarconSpec(R.raw.driving_interrupted, volume = 0.85f, bargeInGraceMs = 650L)
+        DrivingEarcon.NEEDS_INPUT -> DrivingEarconSpec(R.raw.driving_needs_input, volume = 0.90f, bargeInGraceMs = 1_050L)
+        DrivingEarcon.CONFIRMED -> DrivingEarconSpec(R.raw.driving_confirmed, volume = 0.85f, bargeInGraceMs = 1_350L)
+        DrivingEarcon.SCREEN_ONLY -> DrivingEarconSpec(R.raw.driving_screen_only, volume = 0.85f, bargeInGraceMs = 850L)
     }
 
-    fun synthesize(earcon: DrivingEarcon, sampleRateHz: Int = EARCON_SAMPLE_RATE_HZ): ShortArray {
-        val steps = stepsFor(earcon)
-        val totalSamples = steps.sumOf { step ->
-            msToSamples(step.durationMs, sampleRateHz) + msToSamples(step.gapAfterMs, sampleRateHz)
-        }
-        if (totalSamples <= 0) return ShortArray(0)
-        val buffer = ShortArray(totalSamples)
-        var offset = 0
-        for (step in steps) {
-            val toneSamples = msToSamples(step.durationMs, sampleRateHz)
-            writeToneStep(buffer, offset, toneSamples, step.frequencyHz, step.gain, sampleRateHz)
-            offset += toneSamples + msToSamples(step.gapAfterMs, sampleRateHz)
-        }
-        return buffer
-    }
+    fun bargeInGraceMsFor(earcon: DrivingEarcon): Long = specFor(earcon).bargeInGraceMs
+}
 
-    private fun msToSamples(ms: Int, sampleRateHz: Int): Int =
-        ((ms.coerceAtLeast(0).toLong() * sampleRateHz.toLong()) / 1000L).toInt()
-
-    private fun writeToneStep(
-        buffer: ShortArray,
-        offset: Int,
-        toneSamples: Int,
-        frequencyHz: Double,
-        gain: Double,
-        sampleRateHz: Int,
-    ) {
-        if (toneSamples <= 1) return
-        val fadeSamples = (toneSamples / 5).coerceIn(1, (sampleRateHz * 0.012).toInt().coerceAtLeast(1))
-        val safeGain = gain.coerceIn(0.0, 0.35)
-        for (i in 0 until toneSamples) {
-            val env = raisedCosineEnvelope(i, toneSamples, fadeSamples)
-            val phase = TWO_PI * frequencyHz * i.toDouble() / sampleRateHz.toDouble()
-            // Subtle 2nd harmonic adds warmth without sounding harsh or piercing in a car cabin.
-            val wave = 0.88 * sin(phase) + 0.12 * sin(2.0 * phase)
-            val sample = (wave * env * safeGain * Short.MAX_VALUE).roundToInt()
-                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                .toShort()
-            buffer[offset + i] = sample
-        }
-    }
-
-    private fun raisedCosineEnvelope(index: Int, totalSamples: Int, fadeSamples: Int): Double = when {
-        index < fadeSamples -> 0.5 * (1.0 - cos(PI * index.toDouble() / fadeSamples.toDouble()))
-        index >= totalSamples - fadeSamples -> {
-            val remaining = (totalSamples - 1 - index).coerceAtLeast(0)
-            0.5 * (1.0 - cos(PI * remaining.toDouble() / fadeSamples.toDouble()))
-        }
-        else -> 1.0
+internal fun drivingPhaseTransitionEarcon(
+    previous: DrivingPhase?,
+    current: DrivingPhase,
+): DrivingEarcon? {
+    if (previous == current) return null
+    return when (current) {
+        DrivingPhase.THINKING -> DrivingEarcon.THINKING
+        DrivingPhase.PAUSED -> DrivingEarcon.PAUSED
+        DrivingPhase.DISCONNECTED -> if (previous != null) DrivingEarcon.OFFLINE else null
+        else -> null
     }
 }
 
 /**
- * Serialized background [AudioTrack] player for Driving Mode earcons.
- * Pre-renders small PCM buffers on demand and fails silently on headless/test devices.
+ * Pure transition tracker for Driving Mode status earcons.
+ * Debounces the brief optimistic gap between `onTurnStarted()` and `isGenerating = true`
+ * so `THINKING` plays cleanly once per turn without double-triggering.
  */
-internal class DrivingEarconPlayer : DrivingEarconSink {
+internal class DrivingPhaseEarconTracker {
+    private var lastPhase: DrivingPhase? = null
+    private var optimisticThinkingAtMs: Long = -1L
+
+    fun reset() {
+        lastPhase = null
+        optimisticThinkingAtMs = -1L
+    }
+
+    fun onTurnStarted(nowMs: Long): DrivingEarcon? {
+        val prev = lastPhase
+        lastPhase = DrivingPhase.THINKING
+        optimisticThinkingAtMs = nowMs
+        return if (prev == DrivingPhase.THINKING) null else DrivingEarcon.THINKING
+    }
+
+    fun onStateSynced(
+        state: RedstartUiState,
+        isAppInForeground: Boolean,
+        nowMs: Long,
+    ): Pair<DrivingPhase?, DrivingEarcon?> {
+        if (!state.isDrivingMode || !isAppInForeground) {
+            reset()
+            return null to null
+        }
+        val phase = resolveDrivingPhase(state)
+        if (phase == DrivingPhase.READY &&
+            lastPhase == DrivingPhase.THINKING &&
+            optimisticThinkingAtMs >= 0L &&
+            (nowMs - optimisticThinkingAtMs) < OPTIMISTIC_THINKING_HOLD_MS
+        ) {
+            return DrivingPhase.THINKING to null
+        }
+        if (phase != DrivingPhase.THINKING) {
+            optimisticThinkingAtMs = -1L
+        }
+        val earcon = drivingPhaseTransitionEarcon(lastPhase, phase)
+        lastPhase = phase
+        return phase to earcon
+    }
+}
+
+/**
+ * Tracks the monotonic acoustic onset-grace deadline for recently played Driving Mode earcons,
+ * including the `SENT -> THINKING` chaining gap so fresh `bargeIn.start()` calls inherit any
+ * still-active earcon grace window.
+ */
+internal class DrivingEarconGraceTracker {
+    private var graceUntilMs: Long = 0L
+    private var lastSentAtMs: Long = -1L
+
+    fun reset() {
+        graceUntilMs = 0L
+        lastSentAtMs = -1L
+    }
+
+    fun recordScheduled(earcon: DrivingEarcon, nowMs: Long): Long {
+        val extraDelayMs = if (
+            earcon == DrivingEarcon.THINKING &&
+            lastSentAtMs >= 0L &&
+            (nowMs - lastSentAtMs) < SENT_TO_THINKING_WINDOW_MS
+        ) {
+            SENT_TO_THINKING_GAP_MS
+        } else {
+            0L
+        }
+        if (earcon == DrivingEarcon.SENT) lastSentAtMs = nowMs
+        val graceMs = DrivingEarconCatalog.bargeInGraceMsFor(earcon) + extraDelayMs
+        graceUntilMs = maxOf(graceUntilMs, nowMs + graceMs)
+        return graceMs
+    }
+
+    fun recordPlaybackStarting(earcon: DrivingEarcon, nowMs: Long): Long {
+        val graceMs = DrivingEarconCatalog.bargeInGraceMsFor(earcon)
+        graceUntilMs = maxOf(graceUntilMs, nowMs + graceMs)
+        return graceMs
+    }
+
+    fun remainingGraceMs(nowMs: Long): Long? =
+        (graceUntilMs - nowMs).takeIf { it > 0L }
+}
+
+internal interface DrivingEarconSink {
+    fun play(earcon: DrivingEarcon)
+    fun setThinkingPulseActive(active: Boolean, onBeforePulse: (() -> Unit)? = null) {}
+    fun setOnBeforePlay(listener: ((DrivingEarcon) -> Unit)?) {}
+    fun release()
+}
+
+private data class PendingEarconPlayback(
+    val earcon: DrivingEarcon,
+    val soundId: Int,
+    val volume: Float,
+    val gen: Long,
+    val requiredPulseGen: Long? = null,
+)
+
+/**
+ * Low-latency [SoundPool] player for bundled Material Design Driving Mode chimes.
+ * Routes over [AudioAttributes.USAGE_MEDIA] so chimes match car Bluetooth/TTS volume,
+ * preloads all raw Ogg cues on demand, and schedules a soft periodic Thinking pulse.
+ */
+internal class DrivingEarconPlayer(
+    context: Context,
+    private val thinkingPulseIntervalMs: Long = THINKING_PULSE_INTERVAL_MS,
+) : DrivingEarconSink {
+    private val appContext = context.applicationContext
     private val released = AtomicBoolean(false)
     private val playGen = AtomicLong(0L)
-    private val trackLock = Any()
-    private val pcmCache = HashMap<DrivingEarcon, ShortArray>()
-    private var activeTrack: AudioTrack? = null
+    private val lock = Any()
+    private var soundPool: SoundPool? = null
+    private val soundIds = EnumMap<DrivingEarcon, Int>(DrivingEarcon::class.java)
+    private val loadedIds = HashSet<Int>()
+    private var pendingOnLoad: PendingEarconPlayback? = null
+    private var delayedPlayFuture: ScheduledFuture<*>? = null
+    private var activeStreamId: Int = 0
     private var lastEarcon: DrivingEarcon? = null
     private var lastPlayAtMs: Long = 0L
+    private var thinkingPulseFuture: ScheduledFuture<*>? = null
+    private var thinkingPulseActive: Boolean = false
+    private var thinkingPulseGen: Long = 0L
+    @Volatile private var onBeforePlayListener: ((DrivingEarcon) -> Unit)? = null
 
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "redstart-driving-earcon").apply { isDaemon = true }
+    }
+
+    override fun setOnBeforePlay(listener: ((DrivingEarcon) -> Unit)?) {
+        onBeforePlayListener = listener
     }
 
     override fun play(earcon: DrivingEarcon) {
         if (released.get()) return
         val now = SystemClock.uptimeMillis()
-        synchronized(trackLock) {
+        val delayMs: Long
+        val gen: Long
+        synchronized(lock) {
+            if (released.get()) return
             if (lastEarcon == earcon && now - lastPlayAtMs < EARCON_MIN_REPEAT_MS) return
+            val followSent = lastEarcon == DrivingEarcon.SENT &&
+                earcon == DrivingEarcon.THINKING &&
+                (now - lastPlayAtMs) < SENT_TO_THINKING_WINDOW_MS
             lastEarcon = earcon
             lastPlayAtMs = now
-        }
-        val gen = playGen.incrementAndGet()
-        stopActiveTrackLocked()
-        runCatching {
-            executor.execute {
-                if (released.get() || playGen.get() != gen) return@execute
-                playBlocking(earcon, gen)
+            delayedPlayFuture?.cancel(false)
+            delayedPlayFuture = null
+            pendingOnLoad = null
+            if (followSent) {
+                delayMs = SENT_TO_THINKING_GAP_MS
+                gen = playGen.get()
+            } else {
+                delayMs = 0L
+                gen = playGen.incrementAndGet()
+                stopActiveStreamLocked()
             }
         }
+        runCatching {
+            if (delayMs > 0L) {
+                val future = executor.schedule({ playNow(earcon, gen) }, delayMs, TimeUnit.MILLISECONDS)
+                synchronized(lock) {
+                    if (released.get() || playGen.get() != gen) future.cancel(false) else delayedPlayFuture = future
+                }
+            } else {
+                executor.execute { playNow(earcon, gen) }
+            }
+        }
+    }
+
+    override fun setThinkingPulseActive(active: Boolean, onBeforePulse: (() -> Unit)?) {
+        synchronized(lock) {
+            if (released.get() || thinkingPulseActive == active) return
+            thinkingPulseActive = active
+            val myPulseGen = ++thinkingPulseGen
+            thinkingPulseFuture?.cancel(false)
+            thinkingPulseFuture = null
+            if (!active) return
+            thinkingPulseFuture = runCatching {
+                executor.scheduleWithFixedDelay(
+                    { runThinkingPulseTick(myPulseGen, onBeforePulse) },
+                    thinkingPulseIntervalMs,
+                    thinkingPulseIntervalMs,
+                    TimeUnit.MILLISECONDS,
+                )
+            }.getOrNull()
+            if (thinkingPulseFuture == null) thinkingPulseActive = false
+        }
+    }
+
+    private fun runThinkingPulseTick(myPulseGen: Long, onBeforePulse: (() -> Unit)?) {
+        val expectedPlayGen = synchronized(lock) {
+            if (released.get() || !thinkingPulseActive || thinkingPulseGen != myPulseGen) return
+            playGen.get()
+        }
+        runCatching { onBeforePulse?.invoke() }
+        playNow(
+            earcon = DrivingEarcon.THINKING_PULSE,
+            gen = expectedPlayGen,
+            stopPrevious = false,
+            requiredPulseGen = myPulseGen,
+        )
     }
 
     override fun release() {
         if (!released.compareAndSet(false, true)) return
         playGen.incrementAndGet()
-        stopActiveTrackLocked()
+        onBeforePlayListener = null
+        val poolToRelease: SoundPool?
+        synchronized(lock) {
+            thinkingPulseActive = false
+            thinkingPulseGen += 1
+            thinkingPulseFuture?.cancel(false)
+            thinkingPulseFuture = null
+            delayedPlayFuture?.cancel(false)
+            delayedPlayFuture = null
+            pendingOnLoad = null
+            stopActiveStreamLocked()
+            soundIds.clear()
+            loadedIds.clear()
+            poolToRelease = soundPool
+            soundPool = null
+        }
+        runCatching { poolToRelease?.release() }
         runCatching { executor.shutdownNow() }
     }
 
-    private fun stopActiveTrackLocked() {
-        synchronized(trackLock) {
-            val track = activeTrack
-            activeTrack = null
-            if (track != null) {
-                runCatching { track.pause() }
-                runCatching { track.stop() }
-            }
-        }
-    }
+    internal fun pendingEarconForTest(): DrivingEarcon? = synchronized(lock) { pendingOnLoad?.earcon }
 
-    private fun isCurrent(gen: Long): Boolean = !released.get() && playGen.get() == gen
+    internal fun isThinkingPulseActiveForTest(): Boolean = synchronized(lock) { thinkingPulseActive }
 
-    private fun createStaticTrack(byteCount: Int): AudioTrack? {
-        val track = runCatching {
-            AudioTrack.Builder()
+    private fun isPlaybackCurrentLocked(gen: Long, requiredPulseGen: Long?): Boolean =
+        !released.get() &&
+            playGen.get() == gen &&
+            (requiredPulseGen == null || (thinkingPulseActive && thinkingPulseGen == requiredPulseGen))
+
+    private fun isPlaybackStillCurrent(gen: Long, requiredPulseGen: Long?): Boolean =
+        synchronized(lock) { isPlaybackCurrentLocked(gen, requiredPulseGen) }
+
+    private fun ensurePoolLocked(): SoundPool? {
+        soundPool?.let { return it }
+        if (released.get()) return null
+        val pool = runCatching {
+            SoundPool.Builder()
+                .setMaxStreams(2)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build(),
                 )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(EARCON_SAMPLE_RATE_HZ)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build(),
-                )
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(byteCount)
                 .build()
         }.getOrNull() ?: return null
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
-            runCatching { track.release() }
-            return null
+        pool.setOnLoadCompleteListener { completedPool, sampleId, status ->
+            handleSoundLoaded(completedPool, sampleId, status)
         }
-        return track
+        soundPool = pool
+        for (earcon in DrivingEarcon.entries) {
+            val id = runCatching { pool.load(appContext, DrivingEarconCatalog.specFor(earcon).rawResId, 1) }
+                .getOrDefault(0)
+            if (id > 0) soundIds[earcon] = id
+        }
+        return pool
     }
 
-    private fun waitForPlaybackEnd(durationMs: Long, gen: Long) {
-        val deadline = SystemClock.uptimeMillis() + durationMs
-        while (isCurrent(gen) && SystemClock.uptimeMillis() < deadline && !Thread.interrupted()) {
-            try {
-                Thread.sleep(15L)
-            } catch (_: InterruptedException) {
-                break
+    private fun handleSoundLoaded(completedPool: SoundPool, sampleId: Int, status: Int) {
+        if (status != 0 || released.get()) return
+        val pending = synchronized(lock) {
+            if (released.get() || soundPool !== completedPool) return
+            loadedIds.add(sampleId)
+            val candidate = pendingOnLoad
+            if (candidate != null &&
+                candidate.soundId == sampleId &&
+                isPlaybackCurrentLocked(candidate.gen, candidate.requiredPulseGen)
+            ) {
+                pendingOnLoad = null
+                candidate
+            } else {
+                null
+            }
+        } ?: return
+        playLoadedStream(
+            pool = completedPool,
+            earcon = pending.earcon,
+            soundId = pending.soundId,
+            volume = pending.volume,
+            gen = pending.gen,
+            requiredPulseGen = pending.requiredPulseGen,
+        )
+    }
+
+    private fun playNow(
+        earcon: DrivingEarcon,
+        gen: Long,
+        stopPrevious: Boolean = true,
+        requiredPulseGen: Long? = null,
+    ) {
+        if (released.get() || playGen.get() != gen) return
+        val spec = DrivingEarconCatalog.specFor(earcon)
+        val pool: SoundPool
+        val soundId: Int
+        synchronized(lock) {
+            if (!isPlaybackCurrentLocked(gen, requiredPulseGen)) return
+            pool = ensurePoolLocked() ?: return
+            soundId = soundIds[earcon] ?: return
+            if (stopPrevious) stopActiveStreamLocked()
+            if (soundId !in loadedIds) {
+                pendingOnLoad = PendingEarconPlayback(earcon, soundId, spec.volume, gen, requiredPulseGen)
+                return
+            }
+        }
+        playLoadedStream(pool, earcon, soundId, spec.volume, gen, requiredPulseGen)
+    }
+
+    private fun playLoadedStream(
+        pool: SoundPool,
+        earcon: DrivingEarcon,
+        soundId: Int,
+        volume: Float,
+        gen: Long,
+        requiredPulseGen: Long?,
+    ) {
+        if (!isPlaybackStillCurrent(gen, requiredPulseGen)) return
+        if (requiredPulseGen == null) {
+            runCatching { onBeforePlayListener?.invoke(earcon) }
+            if (!isPlaybackStillCurrent(gen, requiredPulseGen)) return
+        }
+        val streamId = runCatching { pool.play(soundId, volume, volume, 1, 0, 1.0f) }.getOrDefault(0)
+        if (streamId == 0) return
+        synchronized(lock) {
+            if (!isPlaybackCurrentLocked(gen, requiredPulseGen)) {
+                runCatching { pool.stop(streamId) }
+            } else {
+                activeStreamId = streamId
             }
         }
     }
 
-    private fun playBlocking(earcon: DrivingEarcon, gen: Long) {
-        val samples = synchronized(pcmCache) {
-            pcmCache.getOrPut(earcon) { DrivingEarconSynthesizer.synthesize(earcon) }
-        }
-        if (samples.isEmpty() || !isCurrent(gen)) return
-
-        val track = createStaticTrack(samples.size * 2) ?: return
-        try {
-            val written = track.write(samples, 0, samples.size)
-            if (written > 0) {
-                val started = synchronized(trackLock) {
-                    if (!isCurrent(gen)) {
-                        false
-                    } else {
-                        activeTrack = track
-                        track.play()
-                        true
-                    }
-                }
-                if (started) {
-                    val durationMs = ((samples.size * 1000L) / EARCON_SAMPLE_RATE_HZ) + 25L
-                    waitForPlaybackEnd(durationMs, gen)
-                }
-            }
-        } catch (_: Throwable) {
-            // Audio HAL or headless Robolectric environments can reject AudioTrack playback.
-        } finally {
-            synchronized(trackLock) {
-                if (activeTrack === track) activeTrack = null
-            }
-            runCatching { track.stop() }
-            runCatching { track.release() }
+    private fun stopActiveStreamLocked() {
+        val stream = activeStreamId
+        activeStreamId = 0
+        if (stream != 0) {
+            runCatching { soundPool?.stop(stream) }
         }
     }
 }
