@@ -62,6 +62,8 @@
 [data-theme="light"][data-agent="opencode"] { --rs-accent: #0891b2; --rs-accent-rgb: 8, 145, 178; }
 [data-agent="goose"] { --rs-accent: #eab308; --rs-accent-rgb: 234, 179, 8; }
 [data-theme="light"][data-agent="goose"] { --rs-accent: #ca8a04; --rs-accent-rgb: 202, 138, 4; }
+[data-agent="omp"] { --rs-accent: #ec4899; --rs-accent-rgb: 236, 72, 153; }
+[data-theme="light"][data-agent="omp"] { --rs-accent: #db2777; --rs-accent-rgb: 219, 39, 119; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { font-size: 14px !important; }
@@ -302,7 +304,7 @@ html, body {
   background: rgba(var(--rs-accent-rgb), 0.06);
   max-width: 76%;
 }
-.rs-shimmer-line, .rs-shimmer-pill, .rs-shimmer-card {
+.rs-shimmer-line, .rs-shimmer-pill, .rs-shimmer-card, .rs-quota-shimmer-track {
   border-radius: 0.4rem;
   background: linear-gradient(
     90deg,
@@ -322,8 +324,40 @@ html, body {
 }
 .rs-viewer-shimmer-row { display: flex; align-items: center; gap: 0.85rem; }
 .rs-viewer-shimmer-num { width: 1.85rem; height: 0.68rem; flex-shrink: 0; opacity: 0.55; }
+.rs-quota-shimmer {
+  display: flex; flex-direction: column; gap: 0.5rem; padding: 0.1rem 0;
+}
+.rs-quota-shimmer-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+}
+.rs-quota-shimmer-group {
+  display: flex; flex-direction: column; gap: 0.38rem; padding-top: 0.12rem;
+}
+.rs-quota-shimmer-bucket {
+  display: flex; flex-direction: column; gap: 0.28rem;
+}
+.rs-quota-shimmer-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+}
+.rs-quota-shimmer-track { height: 7px; width: 100%; border-radius: 999px; }
+.rs-usage-quota-host.is-quota-loading .rs-quota-agent {
+  position: relative; opacity: 0.52; overflow: hidden; border-radius: 0.45rem;
+  transition: opacity var(--rs-dur-fast) ease;
+}
+.rs-usage-quota-host.is-quota-loading .rs-quota-agent::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 15%,
+    rgba(148, 163, 184, 0.22) 50%,
+    transparent 85%
+  );
+  background-size: 200% 100%;
+  animation: rs-shimmer-sweep 1.35s ease-in-out infinite;
+}
 @media (prefers-reduced-motion: reduce) {
-  .rs-shimmer-line, .rs-shimmer-pill, .rs-shimmer-card { animation: none; }
+  .rs-shimmer-line, .rs-shimmer-pill, .rs-shimmer-card, .rs-quota-shimmer-track,
+  .rs-usage-quota-host.is-quota-loading .rs-quota-agent::after { animation: none; }
 }
 .rs-inspector-panel { display: flex; flex-direction: column; gap: 0.5rem; }
 .rs-jump-latest-btn {

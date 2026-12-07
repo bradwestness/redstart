@@ -325,10 +325,14 @@ export function scheduleRenderTimeline(): void {
 }
 
 const KNOWN_AGENT_BRANDS = ['qwen', 'claude', 'codex', 'gemini', 'opencode', 'goose'] as const;
+const OMP_BRAND_RE = /(?:^|[-_:\s])omp(?:$|[-_:\s])|oh-my-pi/;
 
 export function canonicalAgentBrand(agentId: string | null | undefined): string {
   const raw = String(agentId || '').trim().toLowerCase();
-  return KNOWN_AGENT_BRANDS.find((b) => raw.includes(b)) ?? 'agy';
+  const matched = KNOWN_AGENT_BRANDS.find((b) => raw.includes(b));
+  if (matched) return matched;
+  if (OMP_BRAND_RE.test(raw)) return 'omp';
+  return 'agy';
 }
 
 export function applyAgentAccentTheme(agentId: string | null | undefined): void {

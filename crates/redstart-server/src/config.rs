@@ -60,7 +60,7 @@ pub struct ServerConfig {
     #[arg(long = "agent")]
     pub agents: Vec<String>,
 
-    /// Arguments passed to the ACP command (defaults to `acp` when command is `agy` and omitted).
+    /// Arguments passed to the ACP command (defaults to the known CLI's ACP flag when omitted, e.g. `acp` or `--acp`).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
 }
@@ -237,15 +237,17 @@ impl ServerConfig {
     #[must_use]
     pub fn effective_args(&self) -> Vec<String> {
         if self.args.is_empty()
-            && self
+            && let Some(cmd) = self
                 .command
                 .as_deref()
-                .is_some_and(|cmd| normalized_command_stem(cmd) == "agy")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            && let Some(known) =
+                crate::agent_discovery::known_agent_for_stem(&normalized_command_stem(cmd))
         {
-            vec!["acp".to_owned()]
-        } else {
-            self.args.clone()
+            return known.args.iter().map(|a| (*a).to_owned()).collect();
         }
+        self.args.clone()
     }
 
     /// Returns the normalized bearer token, treating empty/whitespace-only values as unset.
@@ -269,5 +271,39 @@ mod tests {
         assert_eq!(normalized_command_stem("/usr/local/bin/agy"), "agy");
         assert_eq!(normalized_command_stem(r"C:\Tools\AGY.EXE"), "agy");
         assert_eq!(normalized_command_stem("qwen.cmd"), "qwen");
+        assert_eq!(normalized_command_stem("/home/u/.bun/bin/omp"), "omp");
+    }
+
+    #[test]
+    fn defaults_known_command_args_and_honors_explicit_overrides() {
+        for (cmd, expected) in [
+            ("agy", vec!["acp"]),
+            ("/usr/local/bin/agy", vec!["acp"]),
+            ("omp", vec!["acp"]),
+            ("/home/u/.bun/bin/omp", vec!["acp"]),
+            ("opencode", vec!["acp"]),
+            ("goose", vec!["acp"]),
+            ("qwen", vec!["--acp"]),
+            ("qwen.cmd", vec!["--acp"]),
+            ("gemini", vec!["--acp"]),
+            ("claude-agent-acp", Vec::<&str>::new()),
+            ("codex-acp", Vec::<&str>::new()),
+            ("custom-agent", Vec::<&str>::new()),
+        ] {
+            let cfg = ServerConfig::try_parse_from(["redstart-server", "--command", cmd])
+                .expect("parse command");
+            assert_eq!(cfg.effective_args(), expected, "command `{cmd}`");
+        }
+
+        let override_cfg = ServerConfig::try_parse_from([
+            "redstart-server",
+            "--command",
+            "qwen",
+            "--",
+            "--acp",
+            "--verbose",
+        ])
+        .expect("parse command with explicit args");
+        assert_eq!(override_cfg.effective_args(), vec!["--acp", "--verbose"]);
     }
 }

@@ -19,7 +19,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OnceCell, broadcast};
 use tracing::{debug, info, warn};
 
-use crate::agent::AgentHandle;
+use crate::agent::{AgentHandle, PromptSendError};
 use crate::agent_dialect::canonicalize_session_cwd;
 use crate::agent_elicitation::inject_client_elicitation_capability;
 use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
@@ -1339,10 +1339,36 @@ async fn handle_socket(
                                     }
                                     continue;
                                 }
-                                QueuePromptIntercept::ForwardLine(steer_line) => {
-                                    if let Err(err) = agent.send_line(steer_line).await {
-                                        warn!(error = %err, "Failed forwarding native steer to ACP agent");
-                                        break;
+                                QueuePromptIntercept::ForwardNativeSteer {
+                                    req_id,
+                                    session_id,
+                                    line: steer_line,
+                                    steer_guard,
+                                } => {
+                                    match agent
+                                        .send_native_steer(steer_line, &session_id, steer_guard)
+                                        .await
+                                    {
+                                        Ok(()) => {}
+                                        Err(PromptSendError::Preempted) => {
+                                            let cancelled = serde_json::json!({
+                                                "jsonrpc": "2.0",
+                                                "id": req_id,
+                                                "result": { "stopReason": "cancelled" }
+                                            })
+                                            .to_string();
+                                            if ws_tx
+                                                .send(Message::Text(cancelled.into()))
+                                                .await
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                        Err(PromptSendError::Transport(err)) => {
+                                            warn!(error = %err, "Failed forwarding native steer to ACP agent");
+                                            break;
+                                        }
                                     }
                                     continue;
                                 }

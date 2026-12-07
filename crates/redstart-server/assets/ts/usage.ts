@@ -229,11 +229,55 @@ export function toggleUsagePopover(forceRefresh = false): void {
   else openUsagePopover(forceRefresh);
 }
 
+function setQuotaHostLoading(quotaEl: HTMLElement | null, loading: boolean): void {
+  if (!quotaEl) return;
+  if (quotaEl.classList && typeof quotaEl.classList.toggle === 'function') {
+    quotaEl.classList.toggle('is-quota-loading', loading);
+  }
+  if (loading) {
+    if (typeof quotaEl.setAttribute === 'function') quotaEl.setAttribute('aria-busy', 'true');
+  } else if (typeof quotaEl.removeAttribute === 'function') {
+    quotaEl.removeAttribute('aria-busy');
+  }
+}
+
+export function renderQuotaLoadingShimmer(): string {
+  const buckets = [
+    { labelW: 44, metaW: 30 },
+    { labelW: 52, metaW: 26 },
+  ];
+  const bucketRows = buckets
+    .map(
+      ({ labelW, metaW }) =>
+        `<div class="rs-quota-shimmer-bucket">` +
+        `<div class="rs-quota-shimmer-meta">` +
+        `<span class="rs-shimmer-line" style="width:${labelW}%;height:0.62rem;"></span>` +
+        `<span class="rs-shimmer-line" style="width:${metaW}%;height:0.62rem;"></span>` +
+        `</div>` +
+        `<div class="rs-quota-shimmer-track"></div>` +
+        `</div>`,
+    )
+    .join('');
+  return (
+    `<div class="rs-quota-shimmer" role="status" aria-label="Checking account quota">` +
+    `<div class="rs-quota-shimmer-hdr">` +
+    `<span class="rs-usage-k">Account quota</span>` +
+    `<span class="rs-shimmer-pill" style="width:4.4rem;height:1.15rem;"></span>` +
+    `</div>` +
+    `<div class="rs-quota-shimmer-group">` +
+    `<span class="rs-shimmer-line" style="width:36%;height:0.68rem;"></span>` +
+    bucketRows +
+    `</div>` +
+    `</div>`
+  );
+}
+
 export function resetAgentQuotaState(): void {
   clearUsageOutsideClickSuppression();
   abortInFlightQuotaRequest();
   const host = $('rs-usage-quota-host');
   if (host) {
+    setQuotaHostLoading(host, false);
     host.dataset.loadedAgent = '';
     host.innerHTML = '';
   }
@@ -246,6 +290,7 @@ function bindQuotaHostHtmxGuards(quotaEl: HTMLElement): void {
     quotaRequestSeq += 1;
     detail.xhr._rsQuotaSeq = quotaRequestSeq;
     detail.xhr._rsQuotaAgent = state.activeAgentId || '';
+    setQuotaHostLoading(quotaEl, true);
     const prev = activeQuotaXhr;
     activeQuotaXhr = detail.xhr;
     if (prev && prev !== detail.xhr) {
@@ -271,6 +316,7 @@ function bindQuotaHostHtmxGuards(quotaEl: HTMLElement): void {
     if (!detail || detail.target !== quotaEl) return;
     if (!detail.xhr || detail.xhr._rsQuotaSeq === quotaRequestSeq) {
       activeQuotaXhr = null;
+      setQuotaHostLoading(quotaEl, false);
       quotaEl.dataset.loadedAgent = detail.xhr && detail.xhr._rsQuotaAgent != null
         ? detail.xhr._rsQuotaAgent
         : (state.activeAgentId || '');
@@ -281,6 +327,7 @@ function bindQuotaHostHtmxGuards(quotaEl: HTMLElement): void {
     if (detail && detail.target && detail.target !== quotaEl) return;
     if (detail && detail.xhr && detail.xhr._rsQuotaSeq !== quotaRequestSeq) return;
     if (!detail || !detail.xhr || activeQuotaXhr === detail.xhr) activeQuotaXhr = null;
+    setQuotaHostLoading(quotaEl, false);
     if (ev && ev.type === 'htmx:sendAbort') return;
     quotaEl.dataset.loadedAgent = '';
     quotaEl.innerHTML =
@@ -316,7 +363,8 @@ export function loadAgentQuotaPartial(forceRefresh = false): void {
   if (!forceRefresh && host.dataset.loadedAgent === agent && host.innerHTML.trim()) return;
   abortInFlightQuotaRequest();
   host.dataset.loadedAgent = '';
-  host.innerHTML = '<div class="rs-muted" style="font-size:0.74rem;">Checking account quota…</div>';
+  setQuotaHostLoading(host, true);
+  host.innerHTML = renderQuotaLoadingShimmer();
   const params = new URLSearchParams();
   if (agent) {
     params.set('agent', agent);

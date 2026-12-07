@@ -58,6 +58,9 @@ redstart-server --command gemini --cwd ~/source/repos -- --experimental-acp
 
 # OpenCode
 redstart-server --command opencode --cwd ~/source/repos -- acp
+
+# Oh My Pi (omp)
+redstart-server --command omp --cwd ~/source/repos
 ```
 
 ## Pairing Subcommand

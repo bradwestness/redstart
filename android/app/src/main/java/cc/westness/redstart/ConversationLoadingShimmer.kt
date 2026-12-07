@@ -303,3 +303,75 @@ internal fun FileViewerLoadingShimmer(modifier: Modifier = Modifier) {
         }
     }
 }
+
+@Composable
+internal fun AccountQuotaLoadingShimmer(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "accountQuotaShimmer")
+    val shift by transition.animateFloat(
+        initialValue = -350f,
+        targetValue = 1150f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1350, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "quotaShimmerShift",
+    )
+    val base = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.10f)
+    val highlight = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.24f)
+    val brush = Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(shift - 260f, 0f),
+        end = Offset(shift, 100f),
+    )
+    val bucketShapes = listOf(
+        Triple(0.44f, 0.26f, 0.30f),
+        Triple(0.52f, 0.22f, 0.26f),
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("accountQuotaLoadingShimmer")
+            .semantics { contentDescription = "Checking account quota" },
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ShimmerBar(
+            brush = brush,
+            modifier = Modifier
+                .fillMaxWidth(0.36f)
+                .height(11.dp),
+            radiusDp = 5,
+        )
+        bucketShapes.forEach { (labelWeight, gapWeight, metaWeight) ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ShimmerBar(
+                        brush = brush,
+                        modifier = Modifier
+                            .weight(labelWeight)
+                            .height(10.dp),
+                        radiusDp = 5,
+                    )
+                    Spacer(Modifier.weight(gapWeight))
+                    ShimmerBar(
+                        brush = brush,
+                        modifier = Modifier
+                            .weight(metaWeight)
+                            .height(10.dp),
+                        radiusDp = 5,
+                    )
+                }
+                ShimmerBar(
+                    brush = brush,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp),
+                    radiusDp = 999,
+                )
+            }
+        }
+    }
+}

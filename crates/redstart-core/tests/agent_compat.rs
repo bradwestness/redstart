@@ -20,7 +20,7 @@ impl RedstartEventListener for CollectingListener {
 }
 
 /// Parameterized mock ACP server reproducing real-world wire format differences across
-/// all discovered ACP agent dialects (`agy`, `qwen`, `claude`, `codex`, `gemini`, `opencode`, `goose`).
+/// all discovered ACP agent dialects (`agy`, `qwen`, `claude`, `codex`, `gemini`, `opencode`, `goose`, `omp`).
 const DIALECT_MOCK_SCRIPT: &str = r#"
 import sys, json
 
@@ -47,19 +47,23 @@ for line in sys.stdin:
             "loadSession": dialect not in ("opencode", "goose"),
             "sessionCapabilities": {
                 "list": {} if dialect not in ("opencode", "goose") else None,
-                "fork": {} if dialect == "claude" else None,
-                "resume": {} if dialect == "claude" else None,
+                "fork": {} if dialect in ("claude", "omp") else None,
+                "resume": {} if dialect in ("claude", "omp") else None,
             },
+            "mcpCapabilities": {"http": True, "sse": True} if dialect == "omp" else None,
             "promptCapabilities": {"image": True, "audio": dialect == "agy", "embeddedContext": True},
         }
+        result = {
+            "protocolVersion": 1,
+            "agentInfo": {"name": f"Mock-{dialect}", "version": "1.2.3"},
+            "agentCapabilities": caps,
+        }
+        if dialect == "omp":
+            result["_meta"] = {"steering": {"supported": True}}
         resp = {
             "jsonrpc": "2.0",
             "id": req_id,
-            "result": {
-                "protocolVersion": 1,
-                "agentInfo": {"name": f"Mock-{dialect}", "version": "1.2.3"},
-                "agentCapabilities": caps,
-            },
+            "result": result,
         }
         if dialect == "qwen":
             resp["error"] = None
@@ -122,6 +126,31 @@ for line in sys.stdin:
                     "options": [{"value": "claude-sonnet", "name": "Claude Sonnet"}],
                 }],
             }]
+        elif dialect == "omp":
+            result["configOptions"] = [
+                {
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "default",
+                    "options": [
+                        {"value": "default", "name": "Default"},
+                        {"value": "plan", "name": "Plan"},
+                    ],
+                },
+                {
+                    "id": "thinking",
+                    "name": "Thinking",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "off",
+                    "options": [
+                        {"value": "off", "name": "Off"},
+                        {"value": "auto", "name": "Auto"},
+                    ],
+                },
+            ]
         else:
             result["configOptions"] = [{
                 "id": "model",
@@ -189,6 +218,26 @@ for line in sys.stdin:
                 "params": {
                     "sessionId": sid,
                     "update": {"sessionUpdate": "usage_update", "used": 1200, "size": 128000}
+                }
+            })
+        if dialect == "omp":
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [{"name": "switch", "description": "Switch model for this session"}],
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "session_info_update", "title": "OMP Session"}
                 }
             })
         if dialect == "qwen":
@@ -490,6 +539,20 @@ async fn run_dialect_conformance(dialect: &str) {
                 RedstartEvent::TurnFinished { stop_reason: Some(r), .. } if r == "max_tokens"
             )));
         }
+        "omp" => {
+            assert!(
+                agent.supports_native_steering(),
+                "omp top-level _meta.steering.supported=true should enable native steering"
+            );
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::AvailableCommands { commands, .. } if commands.len() == 1 && commands[0].name == "/switch"
+            )));
+            assert!(captured.iter().any(|e| matches!(
+                e,
+                RedstartEvent::SessionInfoUpdated { title, .. } if title == "OMP Session"
+            )));
+        }
         _ => {}
     }
 
@@ -500,7 +563,7 @@ async fn run_dialect_conformance(dialect: &str) {
 #[tokio::test]
 async fn all_known_acp_agent_dialects_conform_end_to_end() {
     for dialect in [
-        "agy", "qwen", "claude", "codex", "gemini", "opencode", "goose",
+        "agy", "qwen", "claude", "codex", "gemini", "opencode", "goose", "omp",
     ] {
         run_dialect_conformance(dialect).await;
     }

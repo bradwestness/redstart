@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import java.net.InetAddress
@@ -147,6 +148,50 @@ class AgentQuotaClientTest {
         composeRule.onNodeWithContentDescription("Five Hour Limit Remaining: 87 percent remaining").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Refresh account quota").performClick()
         assertEquals(1, clicks.get())
+    }
+
+    @Test
+    fun accountQuotaSectionRendersShimmerDuringInitialLoadAndRefresh() {
+        val snapshot = AgentQuotaSnapshotUi(
+            fetchedAt = 1_796_600_000L,
+            agents = listOf(
+                AgentQuotaEntryUi(
+                    agentId = "omp",
+                    label = "Oh My Pi",
+                    status = "ok",
+                    source = "local",
+                    description = "Quota healthy",
+                ),
+            ),
+        )
+        var loading by mutableIntStateOf(1)
+        var currentSnap: AgentQuotaSnapshotUi? = null
+
+        composeRule.setContent {
+            val isLoading = loading == 1
+            AccountQuotaSection(
+                snapshot = currentSnap,
+                isLoading = isLoading,
+                loadFailed = false,
+                onRefresh = {},
+            )
+        }
+
+        composeRule.onNodeWithTag("accountQuotaLoadingShimmer").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Checking account quota").assertIsDisplayed()
+
+        // Loaded state replaces shimmer with quota content.
+        composeRule.runOnIdle {
+            currentSnap = snapshot
+            loading = 0
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Quota healthy").assertIsDisplayed()
+
+        // Subsequent manual refresh displays the loading shimmer again.
+        composeRule.runOnIdle { loading = 1 }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("accountQuotaLoadingShimmer").assertIsDisplayed()
     }
 
     @Test

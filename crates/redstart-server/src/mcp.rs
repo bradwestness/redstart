@@ -272,7 +272,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "delegate_prompt",
-            "description": "Starts a new session or sends a prompt to an existing session on any configured/discovered ACP agent (enabling cross-agent collaboration across agy, qwen, claude, codex, gemini, opencode, goose). Supports waiting for the reply (wait=true) or running asynchronously in the background (wait=false).",
+            "description": "Starts a new session or sends a prompt to an existing session on any configured/discovered ACP agent (enabling cross-agent collaboration across agy, qwen, claude, codex, gemini, opencode, goose, omp). Supports waiting for the reply (wait=true) or running asynchronously in the background (wait=false).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
