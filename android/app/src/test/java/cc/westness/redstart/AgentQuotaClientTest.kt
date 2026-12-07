@@ -296,6 +296,9 @@ class AgentQuotaClientTest {
         val serverThread = thread(start = true, isDaemon = true) {
             runCatching {
                 server.accept().use { client ->
+                    client.soTimeout = 5_000
+                    // Wait until HTTP request bytes arrive so HttpURLConnection has bound its live socket.
+                    runCatching { client.getInputStream().read() }
                     accepted.countDown()
                     // Hold the socket open without writing an HTTP response until test teardown.
                     releaseServer.await(15, TimeUnit.SECONDS)

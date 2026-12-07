@@ -3,9 +3,11 @@ package cc.westness.redstart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +56,8 @@ internal object AgentQuotaClient {
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 10_000
     private const val MAX_RESPONSE_BYTES = 256 * 1024
+    private const val DISCONNECT_RETRY_ATTEMPTS = 8
+    private const val DISCONNECT_RETRY_DELAY_MS = 25L
 
     suspend fun fetch(
         wsUrl: String,
@@ -99,9 +103,7 @@ internal object AgentQuotaClient {
             try {
                 awaitCancellation()
             } finally {
-                if (!finished.get()) {
-                    runCatching { conn.disconnect() }
-                }
+                disconnectUntilFinished(conn, finished)
             }
         }
         try {
@@ -116,6 +118,21 @@ internal object AgentQuotaClient {
             finished.set(true)
             cancelWatcher.cancel()
             runCatching { conn.disconnect() }
+        }
+    }
+
+    private suspend fun disconnectUntilFinished(
+        conn: HttpURLConnection,
+        finished: AtomicBoolean,
+    ) {
+        withContext(NonCancellable) {
+            repeat(DISCONNECT_RETRY_ATTEMPTS) { attempt ->
+                if (finished.get()) return@withContext
+                runCatching { conn.disconnect() }
+                if (attempt + 1 < DISCONNECT_RETRY_ATTEMPTS && !finished.get()) {
+                    delay(DISCONNECT_RETRY_DELAY_MS)
+                }
+            }
         }
     }
 
