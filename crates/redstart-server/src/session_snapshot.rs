@@ -410,6 +410,11 @@ async fn open_session_handler(
                 false,
             ))
         });
+    if let Some(db) = state.db().await {
+        let _ = db.record_session_agent(&session_id, &agent_id).await;
+        db.mark_session_read_and_broadcast(&state.phone_action_tx, &session_id, Some(&agent_id))
+            .await;
+    }
     match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),

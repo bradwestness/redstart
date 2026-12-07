@@ -14,6 +14,7 @@ export interface TabStatusSnapshot {
 export interface BrowserAttentionOptions {
   kind?: 'attention' | 'ready';
   force?: boolean;
+  agentId?: string | null;
 }
 
 export interface TabStatusState {
@@ -26,6 +27,8 @@ export interface TabStatusState {
   lastDocTitle: string;
   readySessions: Set<string>;
   needsInputSessions: Set<string>;
+  crossAgentBlockingCount: number;
+  crossAgentUnreadCount: number;
   lastTurnNotifiedAt: Map<string, number>;
   activeNotificationsBySession: Map<string, Notification>;
 }
@@ -47,6 +50,8 @@ function createInitialTabStatusState(): TabStatusState {
     lastDocTitle: '',
     readySessions: new Set(),
     needsInputSessions: new Set(),
+    crossAgentBlockingCount: 0,
+    crossAgentUnreadCount: 0,
     lastTurnNotifiedAt: new Map(),
     activeNotificationsBySession: new Map(),
   };
@@ -246,6 +251,21 @@ export function findFirstSessionNeedingInput(): string | null {
   return null;
 }
 
+export function clearLocalAgentTabStatus(): void {
+  tabStatusState.readySessions.clear();
+  tabStatusState.needsInputSessions.clear();
+}
+
+export function setCrossAgentAttentionCounts(
+  counts: { blocking: number; unread: number },
+): void {
+  tabStatusState.crossAgentBlockingCount = Math.max(0, Math.floor(counts.blocking || 0));
+  tabStatusState.crossAgentUnreadCount = Math.max(0, Math.floor(counts.unread || 0));
+  if (tabStatusState.crossAgentUnreadCount === 0) tabStatusState.readySessions.clear();
+  if (tabStatusState.crossAgentBlockingCount === 0) tabStatusState.needsInputSessions.clear();
+  syncTabStatus();
+}
+
 export function computeTabStatus(): TabStatusSnapshot {
   const hidden = typeof document !== 'undefined' && Boolean(document.hidden);
   const curSid = state.sessionId || null;
@@ -268,6 +288,13 @@ export function computeTabStatus(): TabStatusSnapshot {
     );
     return { status: 'attention', title: formatTabTitle('Action needed', targetTitle) };
   }
+  if (tabStatusState.crossAgentBlockingCount > 0) {
+    const n = tabStatusState.crossAgentBlockingCount;
+    return {
+      status: 'attention',
+      title: formatTabTitle(n > 1 ? `${n} actions needed` : 'Action needed', curTitle),
+    };
+  }
 
   // 2. Active turn on the current session
   if (curActivity) {
@@ -281,6 +308,13 @@ export function computeTabStatus(): TabStatusSnapshot {
   if (readySid) {
     const targetTitle = truncateTabText(getSessionDisplayTitle(readySid), 38);
     return { status: 'ready', title: formatTabTitle('Ready', targetTitle) };
+  }
+  if (hidden && tabStatusState.crossAgentUnreadCount > 0) {
+    const n = tabStatusState.crossAgentUnreadCount;
+    return {
+      status: 'ready',
+      title: formatTabTitle(n > 1 ? `${n} ready` : 'Ready', curTitle),
+    };
   }
 
   // 4. Hidden tab with a background session actively working
@@ -345,7 +379,8 @@ export function notifyBrowserAttention(
         if (sessionId) {
           const target: SessionRecord = state.sessions.find((s) => s.sessionId === sessionId) ??
             { sessionId };
-          void appHooks.selectSession(target);
+          if (opts.agentId) void appHooks.jumpToAgentSession(opts.agentId, target);
+          else void appHooks.selectSession(target);
         }
         n.close();
       };

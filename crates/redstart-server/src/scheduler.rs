@@ -212,6 +212,10 @@ impl SchedulerHandle {
             .unwrap_or_else(|| "default".to_owned());
         info!(task_id = %task_id, name = %task.name, agent = %agent_label, "Executing scheduled prompt");
 
+        let resolved_agent_id = match task.agent_id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => id.to_ascii_lowercase(),
+            _ => self.registry.default_id().to_owned(),
+        };
         let agent = match task.agent_id.as_deref().map(str::trim) {
             Some(id) if !id.is_empty() => self.registry.get_or_spawn(id),
             _ => Some(self.registry.default_agent()),
@@ -234,62 +238,136 @@ impl SchedulerHandle {
 
         match outcome {
             Ok((session_id, reply_preview)) => {
-                let clean_snippet = clean_preview_snippet(&reply_preview);
-                let _ = db
-                    .upsert_meta(
-                        &session_id,
-                        None,
-                        None,
-                        Some(&display_name),
-                        Some(&task.cwd),
-                    )
-                    .await;
-                if latest.is_some() {
-                    let _ = db
-                        .record_schedule_result(
-                            &task_id,
-                            "ok",
-                            None,
-                            Some(&session_id),
-                            Some(&clean_snippet),
-                            next_run,
-                        )
-                        .await;
-                }
-                let notify = json!({
-                    "jsonrpc": "2.0",
-                    "method": "redstart/phone_action",
-                    "params": {
-                        "action": "notify",
-                        "title": display_name,
-                        "body": clean_snippet,
-                        "sessionId": session_id,
-                        "scheduleId": task_id,
-                    }
-                });
-                let _ = self.phone_action_tx.send(notify.to_string());
-                info!(task_id = %task_id, session_id = %session_id, "Scheduled prompt completed");
+                self.record_schedule_success(
+                    &db,
+                    &task,
+                    &resolved_agent_id,
+                    &display_name,
+                    &session_id,
+                    &reply_preview,
+                    latest.is_some(),
+                    next_run,
+                )
+                .await;
             }
             Err(err) => {
-                warn!(task_id = %task_id, error = %err, "Scheduled prompt failed");
-                if latest.is_some() {
-                    let _ = db
-                        .record_schedule_result(&task_id, "error", Some(&err), None, None, next_run)
-                        .await;
-                }
-                let notify = json!({
-                    "jsonrpc": "2.0",
-                    "method": "redstart/phone_action",
-                    "params": {
-                        "action": "notify",
-                        "title": format!("{display_name} (failed)"),
-                        "body": err,
-                        "scheduleId": task_id,
-                    }
-                });
-                let _ = self.phone_action_tx.send(notify.to_string());
+                self.record_schedule_failure(
+                    &db,
+                    &task,
+                    &resolved_agent_id,
+                    &display_name,
+                    &err,
+                    latest.is_some(),
+                    next_run,
+                )
+                .await;
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_schedule_success(
+        &self,
+        db: &ServerDb,
+        task: &ScheduledTask,
+        resolved_agent_id: &str,
+        display_name: &str,
+        session_id: &str,
+        reply_preview: &str,
+        task_exists: bool,
+        next_run: Option<i64>,
+    ) {
+        let clean_snippet = clean_preview_snippet(reply_preview);
+        let _ = db
+            .upsert_meta(session_id, None, None, Some(display_name), Some(&task.cwd))
+            .await;
+        let _ = db
+            .record_turn_completed(
+                session_id,
+                Some(resolved_agent_id),
+                "ok",
+                Some(&clean_snippet),
+                crate::db_attention::now_epoch_millis(),
+            )
+            .await;
+        if task_exists {
+            let _ = db
+                .record_schedule_result(
+                    &task.id,
+                    "ok",
+                    None,
+                    Some(session_id),
+                    Some(&clean_snippet),
+                    next_run,
+                )
+                .await;
+        }
+        let notify = json!({
+            "jsonrpc": "2.0",
+            "method": "redstart/phone_action",
+            "params": {
+                "action": "notify",
+                "title": display_name,
+                "body": clean_snippet,
+                "agentId": resolved_agent_id,
+                "sessionId": session_id,
+                "scheduleId": task.id,
+            }
+        });
+        let _ = self.phone_action_tx.send(notify.to_string());
+        crate::indexer_state::broadcast_attention_changed(
+            &self.phone_action_tx,
+            Some(resolved_agent_id),
+            Some(session_id),
+        );
+        info!(task_id = %task.id, session_id = %session_id, "Scheduled prompt completed");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_schedule_failure(
+        &self,
+        db: &ServerDb,
+        task: &ScheduledTask,
+        resolved_agent_id: &str,
+        display_name: &str,
+        err: &str,
+        task_exists: bool,
+        next_run: Option<i64>,
+    ) {
+        warn!(task_id = %task.id, error = %err, "Scheduled prompt failed");
+        if let Some(ref sid) = task.last_session_id {
+            let _ = db
+                .record_turn_completed(
+                    sid,
+                    Some(resolved_agent_id),
+                    "error",
+                    Some(err),
+                    crate::db_attention::now_epoch_millis(),
+                )
+                .await;
+        }
+        if task_exists {
+            let _ = db
+                .record_schedule_result(&task.id, "error", Some(err), None, None, next_run)
+                .await;
+        }
+        let notify = json!({
+            "jsonrpc": "2.0",
+            "method": "redstart/phone_action",
+            "params": {
+                "action": "notify",
+                "title": format!("{display_name} (failed)"),
+                "body": err,
+                "agentId": resolved_agent_id,
+                "scheduleId": task.id,
+            }
+        });
+        let _ = self.phone_action_tx.send(notify.to_string());
+        crate::indexer_state::broadcast_attention_changed(
+            &self.phone_action_tx,
+            Some(resolved_agent_id),
+            task.last_session_id.as_deref(),
+        );
     }
 }
 

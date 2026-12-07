@@ -15,9 +15,9 @@ import {
   pickPreferredSession,
   state,
 } from '@rs/state';
-import { getSessionDisplayTitle, syncTabStatus } from '@rs/tab_status';
+import { clearLocalAgentTabStatus, getSessionDisplayTitle, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
-import type { AgentDescriptor, SavedClientState } from '@rs/types';
+import type { AgentDescriptor, SavedClientState, SessionRecord } from '@rs/types';
 import { renderUsagePill, resetAgentQuotaState } from '@rs/usage';
 import * as hs from '@rs/ws_handshake';
 import { handleWsMessage } from '@rs/ws_messages';
@@ -124,13 +124,16 @@ export function handleWsClosed(ws: WebSocket): void {
   setHidden('rs-continue-banner', false);
 }
 
-export function connectAgent(agentId: string | null): Promise<void> {
+export function connectAgent(
+  agentId: string | null,
+  targetSession: SessionRecord | null = null,
+): Promise<void> {
   if (appHooks.isPttActive()) appHooks.stopPtt({ cancel: true });
   plan.saveCurrentDraft();
   plan.saveSessionCache();
   appHooks.ttsStop();
   state.silentSnapshotPending = false;
-  ++state.loadSeq;
+  const connectLoadSeq = ++state.loadSeq;
   state.loadingSessions.clear();
   hs.resetReplayState();
   state.reconnectSendPromise = null;
@@ -159,6 +162,7 @@ export function connectAgent(agentId: string | null): Promise<void> {
   state.pendingPermissions.clear();
   state.pendingElicitations.clear();
   state.resolvedInteractiveIds.clear();
+  clearLocalAgentTabStatus();
   plan.renderPlanBar();
   plan.updateJumpLatestBtn();
   plan.restoreDraft(null);
@@ -170,7 +174,8 @@ export function connectAgent(agentId: string | null): Promise<void> {
   renderUsagePill();
   renderSessions();
   renderTimeline(true);
-  const expectedSid = (agentId && state.savedState.last_sessions_by_agent[agentId]) ||
+  const expectedSid = targetSession?.sessionId ||
+    (agentId && state.savedState.last_sessions_by_agent[agentId]) ||
     (state.savedState.active_agent_id === agentId ? state.savedState.active_session_id : null) ||
     null;
   const expectedCached = expectedSid ? state.sessionCache.get(expectedSid) ?? null : null;
@@ -202,16 +207,25 @@ export function connectAgent(agentId: string | null): Promise<void> {
       if (!await initializeWsHandshake(ws, true)) return;
       await Promise.all([refreshSessions(), plan.syncActiveTurns()]);
       if (state.ws !== ws) return;
-      const preferred = pickPreferredSession(agentId);
-      if (preferred) await selectSession(preferred, true);
-      else if (!await startNewSession() && state.ws === ws && !state.sessionId) {
-        const curTitle = $('rs-session-title');
-        if (curTitle && curTitle.textContent === 'Loading…') curTitle.textContent = 'New session';
-        renderTimeline();
+      if (state.loadSeq === connectLoadSeq) {
+        const preferred = targetSession
+          ? (state.sessions.find((s) => s.sessionId === targetSession.sessionId) ?? targetSession)
+          : pickPreferredSession(agentId);
+        if (preferred) await selectSession(preferred, true);
+        else if (
+          !await startNewSession() && state.ws === ws && state.loadSeq === connectLoadSeq &&
+          !state.sessionId
+        ) {
+          const curTitle = $('rs-session-title');
+          if (curTitle && curTitle.textContent === 'Loading…') curTitle.textContent = 'New session';
+          renderTimeline();
+        }
       }
+      if (state.ws !== ws) return;
+      appHooks.refreshAttentionInbox(true);
     } catch (e) {
       if (state.ws !== ws) return;
-      renderTimeline();
+      if (state.loadSeq === connectLoadSeq) renderTimeline();
       setText('rs-conn-status', `Error: ${getErrorMessage(e)}`);
     }
   };
@@ -352,6 +366,30 @@ export async function boot(): Promise<void> {
   void appHooks.refreshInspector();
 }
 
+export async function jumpToAgentSession(
+  agentId: string | null,
+  target: SessionRecord,
+): Promise<void> {
+  if (hs.isHardIncompatibleServer()) return;
+  const cleanAgent = (agentId || '').trim() || null;
+  if (!cleanAgent || cleanAgent === state.activeAgentId) {
+    const existing = state.sessions.find((s) => s.sessionId === target.sessionId) ?? target;
+    await selectSession(existing);
+    return;
+  }
+  const wrap = $('rs-agent-chips');
+  wrap?.querySelectorAll<HTMLElement>('.rs-chip').forEach((chip) =>
+    chip.classList.toggle('active', chip.dataset.agentId === cleanAgent)
+  );
+  persistClientState({
+    active_agent_id: cleanAgent,
+    active_session_id: target.sessionId,
+    ...(target.cwd ? { active_cwd: target.cwd } : {}),
+  });
+  await connectAgent(cleanAgent, target);
+}
+
 appHooks.boot = boot;
 appHooks.connectAgent = connectAgent;
+appHooks.jumpToAgentSession = jumpToAgentSession;
 appHooks.ensureSessionConnectedForSend = ensureSessionConnectedForSend;

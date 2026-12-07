@@ -144,6 +144,7 @@ class AgentQuotaClientTest {
         composeRule.onNodeWithText("Gemini Models").assertIsDisplayed()
         composeRule.onNodeWithText("Five Hour Limit Remaining").assertIsDisplayed()
         composeRule.onNodeWithText("87% left").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Five Hour Limit Remaining: 87 percent remaining").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Refresh account quota").performClick()
         assertEquals(1, clicks.get())
     }

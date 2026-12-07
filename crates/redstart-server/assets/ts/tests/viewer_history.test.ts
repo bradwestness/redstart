@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 import { ensureInspectorPanels, switchInspectorTab } from '@rs/inspector';
 import { state } from '@rs/state';
-import { previewDiff, previewWorkspaceFile } from '@rs/viewer';
+import { closeViewerDialog, previewCommit, previewDiff, previewWorkspaceFile } from '@rs/viewer';
 import { assertCompat as assert } from './assert.ts';
 import {
   makeMockDocument,
@@ -155,6 +155,107 @@ Deno.test('viewer File git history switches to history tab, unhides panel, and f
         );
       },
     );
+  } finally {
+    resetAllClientState();
+  }
+});
+
+Deno.test('viewer: closing or superseding an in-flight preview never reopens dialog or clobbers newer preview', async () => {
+  resetAllClientState({ basePrefix: '', defaultCwd: '/repo-a' });
+  const viewerDialog = makeMockEl('dialog', 'rs-viewer-dialog');
+  const viewerTitle = makeMockEl('div', 'rs-viewer-title');
+  const viewerSubtitle = makeMockEl('div', 'rs-viewer-subtitle');
+  const viewerExtra = makeMockEl('div', 'rs-viewer-extra-actions');
+  const viewerBody = makeMockEl('div', 'rs-viewer-body');
+  const mockDoc = makeMockDocument({
+    'rs-viewer-dialog': viewerDialog,
+    'rs-viewer-title': viewerTitle,
+    'rs-viewer-subtitle': viewerSubtitle,
+    'rs-viewer-extra-actions': viewerExtra,
+    'rs-viewer-body': viewerBody,
+  });
+
+  const pending = new Map<
+    string,
+    { resolve: (v: unknown) => void; reject: (err: unknown) => void }
+  >();
+
+  try {
+    await withBrowserEnv({ document: mockDoc }, async () => {
+      await withApiClient(
+        {
+          get: <T>(url: string) =>
+            new Promise<T>((resolve, reject) => {
+              pending.set(url, {
+                resolve: (v) => resolve(v as T),
+                reject,
+              });
+            }),
+        },
+        async () => {
+          state.cwd = '/repo-a';
+
+          // 1. Dismissing dialog while file fetch is in flight prevents both success and error
+          // completions from calling showModal() and reopening the closed dialog.
+          const pClosed = previewWorkspaceFile('slow.rs');
+          assert.strictEqual(viewerDialog.open, true);
+          closeViewerDialog();
+          assert.strictEqual(viewerDialog.open, false);
+
+          const slowUrl = '/workspace/file?cwd=%2Frepo-a&path=slow.rs';
+          pending.get(slowUrl)?.resolve({
+            path: 'slow.rs',
+            content: 'fn stale() {}\n',
+            line_count: 1,
+            is_binary: false,
+            mime_type: 'text/plain',
+            size_bytes: 14,
+          });
+          await pClosed;
+          assert.strictEqual(viewerDialog.open, false);
+          assert.strictEqual(viewerBody.innerHTML, '');
+
+          // Same for an error rejection after close (diff preview).
+          const pErrClosed = previewDiff('broken.rs');
+          assert.strictEqual(viewerDialog.open, true);
+          closeViewerDialog();
+          assert.strictEqual(viewerDialog.open, false);
+          pending.get('/workspace/diff?cwd=%2Frepo-a&path=broken.rs')?.reject(new Error('500'));
+          await pErrClosed;
+          assert.strictEqual(viewerDialog.open, false);
+
+          // 2. Slow preview A superseded by fast preview B: A resolving last must not overwrite B.
+          const pSlowA = previewCommit('aaaaaaa');
+          const pFastB = previewWorkspaceFile('fast.rs');
+          pending.get('/workspace/file?cwd=%2Frepo-a&path=fast.rs')?.resolve({
+            path: 'fast.rs',
+            content: 'fn fresh() {}\n',
+            line_count: 1,
+            is_binary: false,
+            mime_type: 'text/plain',
+            size_bytes: 14,
+          });
+          await pFastB;
+          assert.strictEqual(viewerTitle.textContent, 'fast.rs');
+
+          pending.get('/workspace/commit?cwd=%2Frepo-a&hash=aaaaaaa')?.resolve({
+            hash: 'aaaaaaa1234',
+            short_hash: 'aaaaaaa',
+            subject: 'Stale commit',
+            author: 'Dev',
+            author_email: 'dev@example.com',
+            timestamp: 1,
+            body: '',
+            parents: [],
+            files: [],
+            diff: '',
+          });
+          await pSlowA;
+          assert.strictEqual(viewerDialog.open, true);
+          assert.strictEqual(viewerTitle.textContent, 'fast.rs');
+        },
+      );
+    });
   } finally {
     resetAllClientState();
   }

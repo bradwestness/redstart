@@ -210,18 +210,27 @@ function handleRpcResponse(msg: Record<string, unknown>): void {
 
 function handlePhoneAction(params: Record<string, unknown>): void {
   const action = str(params.action);
+  if (action === 'attention_changed') {
+    appHooks.refreshAttentionInbox();
+    return;
+  }
   if (action === 'notify') {
     notifyBrowserAttention(
       str(params.title) || 'Redstart',
       str(params.body),
       str(params.sessionId) || null,
+      { agentId: str(params.agentId) || null },
     );
     void refreshSessions();
+    appHooks.refreshAttentionInbox();
     if ($<HTMLDialogElement>('rs-schedules-dialog')?.open) appHooks.refreshSchedules();
   } else if (action === 'turn_finished') {
-    plan.finishTurnForSession(str(params.sessionId) || null, str(params.stopReason) || undefined);
+    const finishedSid = str(params.sessionId) || null;
+    plan.finishTurnForSession(finishedSid, str(params.stopReason) || undefined);
+    appHooks.handleAttentionTurnFinished(finishedSid);
   } else if (action === 'active_turns_changed') {
     void plan.syncActiveTurns();
+    appHooks.refreshAttentionInbox();
     const targetSid = str(params.sessionId) || null;
     if (targetSid && targetSid === state.sessionId && !state.localPromptSessions.has(targetSid)) {
       void appHooks.refreshCurrentSessionSnapshotSilently();
@@ -229,6 +238,7 @@ function handlePhoneAction(params: Record<string, unknown>): void {
   } else if (action === 'refresh_sessions') {
     void refreshSessions();
     void plan.syncActiveTurns();
+    appHooks.refreshAttentionInbox();
   } else if (action === 'refresh_schedules') {
     if ($<HTMLDialogElement>('rs-schedules-dialog')?.open) appHooks.refreshSchedules();
   } else if (action === 'refresh_queue') {

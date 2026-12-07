@@ -407,13 +407,13 @@ private fun AgentQuotaGroupBlock(
 
 @Composable
 private fun QuotaBucketRow(bucket: AgentQuotaBucketUi) {
-    val usedPct = bucket.usedFraction?.let { (it * 100.0).roundToInt().coerceIn(0, 100) }
-    val leftPct = usedPct?.let { (100 - it).coerceIn(0, 100) }
+    val leftPct = (bucket.remainingFraction ?: bucket.usedFraction?.let { 1.0 - it })
+        ?.let { (it * 100.0).roundToInt().coerceIn(0, 100) }
     val tint = when {
-        usedPct == null -> MaterialTheme.colorScheme.primary
-        usedPct >= 95 -> Color(0xFFF87171)
-        usedPct >= 85 -> Color(0xFFFB923C)
-        usedPct >= 70 -> Color(0xFFF59E0B)
+        leftPct == null -> MaterialTheme.colorScheme.primary
+        leftPct <= 5 -> Color(0xFFF87171)
+        leftPct <= 15 -> Color(0xFFFB923C)
+        leftPct <= 30 -> Color(0xFFF59E0B)
         else -> Color(0xFF4ADE80)
     }
     val resetCountdown = bucket.resetTime?.let(::formatResetCountdown)
@@ -441,20 +441,21 @@ private fun QuotaBucketRow(bucket: AgentQuotaBucketUi) {
                 )
             }
         }
-        if (usedPct != null) {
-            val usedFrac = (usedPct / 100f).coerceIn(0f, 1f)
+        if (leftPct != null) {
+            val remainingFrac = (leftPct / 100f).coerceIn(0f, 1f)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    .semantics { contentDescription = "${bucket.label}: $leftPct percent remaining" },
             ) {
-                if (usedFrac > 0.001f) {
-                    Box(modifier = Modifier.weight(usedFrac).fillMaxHeight().background(tint))
+                if (remainingFrac > 0.001f) {
+                    Box(modifier = Modifier.weight(remainingFrac).fillMaxHeight().background(tint))
                 }
-                if (1f - usedFrac > 0.001f) {
-                    Box(modifier = Modifier.weight(1f - usedFrac).fillMaxHeight())
+                if (1f - remainingFrac > 0.001f) {
+                    Box(modifier = Modifier.weight(1f - remainingFrac).fillMaxHeight())
                 }
             }
         }

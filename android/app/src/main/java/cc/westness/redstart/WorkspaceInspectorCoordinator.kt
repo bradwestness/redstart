@@ -38,6 +38,7 @@ internal class WorkspaceInspectorCoordinator(
 ) {
     private val jobsLock = Any()
     private var cancelGen = 0L
+    private var previewSeq = 0L
     private var refreshJob: Job? = null
     private var fileSearchJob: Job? = null
     private var previewJob: Job? = null
@@ -47,6 +48,7 @@ internal class WorkspaceInspectorCoordinator(
     fun cancelAll() {
         val toCancel = synchronized(jobsLock) {
             cancelGen++
+            previewSeq++
             buildList {
                 refreshJob?.let(::add); refreshJob = null
                 fileSearchJob?.let(::add); fileSearchJob = null
@@ -60,6 +62,44 @@ internal class WorkspaceInspectorCoordinator(
     }
 
     private fun currentCancelGen(): Long = synchronized(jobsLock) { cancelGen }
+
+    private fun currentPreviewSeq(): Long = synchronized(jobsLock) { previewSeq }
+
+    private fun cancelPreviewJob() {
+        val prev = synchronized(jobsLock) {
+            previewSeq++
+            previewJob.also { previewJob = null }
+        }
+        prev?.cancel()
+    }
+
+    private fun createPreviewJob(
+        expectedGen: Long,
+        expectedEpoch: Long,
+        block: suspend CoroutineScope.(Long) -> Unit,
+    ): Pair<Job, Long>? {
+        var assignedSeq = 0L
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            block(assignedSeq)
+        }
+        val prev = synchronized(jobsLock) {
+            if (cancelGen != expectedGen || expectedEpoch != currentEpoch()) {
+                job.cancel()
+                return null
+            }
+            assignedSeq = ++previewSeq
+            previewJob.also { previewJob = job }
+        }
+        prev?.cancel()
+        return job to assignedSeq
+    }
+
+    private fun abandonPreviewJob(job: Job) {
+        synchronized(jobsLock) {
+            if (previewJob === job) previewJob = null
+        }
+        job.cancel()
+    }
 
     private fun launchSingleJob(
         expectedGen: Long,
@@ -204,101 +244,134 @@ internal class WorkspaceInspectorCoordinator(
         }
     }
 
-    fun openGitHistory(path: String? = null) {
+    private fun clearStrandedPreviewLoading(cur: RedstartUiState, reqHostId: String, reqUrl: String): RedstartUiState {
+        if (cur.activeHostId != reqHostId || !ServerUrlResolver.isSameHostTarget(cur.url, reqUrl)) return cur
+        if (cur.loadingFilePreviewTitle == null && !cur.workspaceLoading) return cur
+        val clearWorkspaceLoading = synchronized(jobsLock) { refreshJob?.isActive != true }
+        return cur.copy(
+            loadingFilePreviewTitle = null,
+            workspaceLoading = if (clearWorkspaceLoading) false else cur.workspaceLoading,
+        )
+    }
+
+    private fun <T> runPreviewTask(
+        beginState: (RedstartUiState) -> RedstartUiState,
+        fetch: (RedstartUiState) -> T,
+        applyResult: (RedstartUiState, T) -> RedstartUiState,
+    ) {
         val gen = currentCancelGen()
         val myEpoch = currentEpoch()
-        val cleanPath = path?.trim()?.takeIf { it.isNotEmpty() }
         val s = state.value
         val reqUrl = s.url.trim()
         val reqHostId = s.activeHostId
         val reqCwd = s.cwd
-        val reqToken = s.token
         if (reqUrl.isEmpty()) return
+        val (job, myPreviewSeq) = createPreviewJob(gen, myEpoch) { seq ->
+            val result = fetch(s)
+            if (!isActive) return@createPreviewJob
+            state.update { cur ->
+                when {
+                    currentPreviewSeq() != seq -> cur
+                    !isStateCurrent(cur, myEpoch, reqHostId, reqUrl) || cur.cwd != reqCwd ->
+                        clearStrandedPreviewLoading(cur, reqHostId, reqUrl)
+                    else -> applyResult(cur, result)
+                }
+            }
+        } ?: return
         var started = false
         state.update { cur ->
-            if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl) || currentCancelGen() != gen) {
+            if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl) ||
+                cur.cwd != reqCwd || currentCancelGen() != gen || currentPreviewSeq() != myPreviewSeq
+            ) {
                 started = false; cur
             } else {
-                started = true; cur.copy(gitHistoryPath = cleanPath, activeFilePreview = null, workspaceLoading = true)
+                started = true; beginState(cur)
             }
         }
-        if (!started) return
-        val launched = launchSingleJob(gen, myEpoch, { next -> previewJob.also { previewJob = next } }) {
-            val history = WorkspaceClient.fetchGitHistory(reqUrl, reqToken, reqCwd, cleanPath)
-            if (!isActive) return@launchSingleJob
-            state.update { cur ->
-                if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur
-                else cur.copy(gitHistory = history ?: cur.gitHistory, workspaceLoading = false)
-            }
+        if (!started) {
+            abandonPreviewJob(job)
+            return
         }
-        if (!launched) {
-            state.update { cur ->
-                if (isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur.copy(workspaceLoading = false) else cur
-            }
-        }
+        job.start()
+    }
+
+    fun openGitHistory(path: String? = null) {
+        val cleanPath = path?.trim()?.takeIf { it.isNotEmpty() }
+        runPreviewTask(
+            beginState = { cur ->
+                cur.copy(gitHistoryPath = cleanPath, activeFilePreview = null, loadingFilePreviewTitle = null, filePreviewError = null, workspaceLoading = true)
+            },
+            fetch = { s -> WorkspaceClient.fetchGitHistory(s.url.trim(), s.token, s.cwd, cleanPath) },
+            applyResult = { cur, history -> cur.copy(gitHistory = history ?: cur.gitHistory, workspaceLoading = false) },
+        )
     }
 
     suspend fun browseDirectories(path: String): DirectoryListUi? {
         val s = state.value
         if (s.url.isBlank()) return null
-        return withContext(Dispatchers.IO) {
-            WorkspaceClient.fetchDirectories(s.url, s.token, s.cwd, path)
-        }
+        return withContext(Dispatchers.IO) { WorkspaceClient.fetchDirectories(s.url, s.token, s.cwd, path) }
     }
 
-    private fun loadPreview(fetcher: (RedstartUiState) -> FilePreviewUi?) {
-        val gen = currentCancelGen()
-        val myEpoch = currentEpoch()
-        val s = state.value
-        val reqUrl = s.url.trim()
-        val reqHostId = s.activeHostId
-        if (reqUrl.isEmpty() || !setLoadingIfCurrent(gen, myEpoch, reqHostId, reqUrl)) return
-        val launched = launchSingleJob(gen, myEpoch, { next -> previewJob.also { previewJob = next } }) {
-            val preview = fetcher(s)
-            if (!isActive) return@launchSingleJob
-            state.update { cur ->
-                if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur
-                else cur.copy(activeFilePreview = preview, workspaceLoading = false)
-            }
-        }
-        if (!launched) {
-            state.update { cur ->
-                if (isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur.copy(workspaceLoading = false) else cur
-            }
-        }
+    private fun loadPreview(
+        title: String,
+        errorLabel: String,
+        fetcher: (RedstartUiState) -> FilePreviewUi?,
+    ) {
+        runPreviewTask(
+            beginState = { cur ->
+                cur.copy(activeFilePreview = null, filePreviewError = null, loadingFilePreviewTitle = title, workspaceLoading = true)
+            },
+            fetch = fetcher,
+            applyResult = { cur, preview ->
+                if (preview != null) {
+                    cur.copy(activeFilePreview = preview, filePreviewError = null, loadingFilePreviewTitle = null, workspaceLoading = false)
+                } else {
+                    val msg = "Failed to load $errorLabel: $title"
+                    cur.copy(
+                        activeFilePreview = null,
+                        loadingFilePreviewTitle = null,
+                        filePreviewError = FilePreviewErrorUi(title = title, message = msg),
+                        workspaceLoading = false,
+                    )
+                }
+            },
+        )
     }
 
-    fun openCommitDiff(hash: String) = loadPreview { s ->
+    fun openCommitDiff(hash: String) = loadPreview("Commit ${hash.take(7)}", "commit") { s ->
         WorkspaceClient.fetchCommitDiff(s.url, s.token, s.cwd, hash, s.gitHistoryPath)
     }
 
-    fun openGitDiff(path: String) = loadPreview { s ->
+    fun openGitDiff(path: String) = loadPreview(path, "diff") { s ->
         WorkspaceClient.fetchGitDiff(s.url, s.token, s.cwd, path)
     }
 
-    fun openWorkspaceFile(path: String) = loadPreview { s ->
+    fun openWorkspaceFile(path: String) = loadPreview(path, "file") { s ->
         WorkspaceClient.fetchFileContent(s.url, s.token, s.cwd, path)
     }
 
     fun closeFilePreview() {
-        state.update { it.copy(activeFilePreview = null) }
+        cancelPreviewJob()
+        state.update { it.copy(activeFilePreview = null, loadingFilePreviewTitle = null, filePreviewError = null, workspaceLoading = false) }
     }
 
     fun attachWorkspaceFileToPrompt(relPath: String) {
+        cancelPreviewJob()
         val cleanCwd = state.value.cwd.trimEnd('/')
         val fullPath = "$cleanCwd/$relPath"
         val uri = runCatching {
             java.net.URI("file", null, if (fullPath.startsWith("/")) fullPath else "/$fullPath", null).toASCIIString()
         }.getOrDefault("file://$fullPath")
-        val resource = PromptResourceAttachment(
-            uri = uri,
-            name = relPath,
-            mimeType = null,
-            text = null,
-        )
+        val resource = PromptResourceAttachment(uri = uri, name = relPath, mimeType = null, text = null)
         state.update { cur ->
             val deduped = (cur.pendingResources.filterNot { it.uri == uri } + resource).take(6)
-            cur.copy(pendingResources = deduped, activeFilePreview = null)
+            cur.copy(
+                pendingResources = deduped,
+                activeFilePreview = null,
+                loadingFilePreviewTitle = null,
+                filePreviewError = null,
+                workspaceLoading = false,
+            )
         }
     }
 

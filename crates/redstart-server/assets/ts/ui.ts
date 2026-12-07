@@ -1,6 +1,11 @@
 /** Web UI entry point: shell controls, dialogs, theme, resizer, phone bridge, and subsystem boot. */
 import * as api from '@rs/api';
 import { bindAttachmentEvents } from '@rs/attachments';
+import {
+  bindAttentionEvents,
+  markSessionReadAndRefresh,
+  refreshAttentionInbox,
+} from '@rs/attention';
 import { bindComposerEvents } from '@rs/composer';
 import * as cfgPop from '@rs/config_popover';
 import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
@@ -423,6 +428,8 @@ async function handleVisibilityChange(): Promise<void> {
       : '';
     if (sid && sid !== state.sessionId) show('Another device switched sessions.');
     void plan.syncActiveTurns();
+    if (state.sessionId) markSessionReadAndRefresh(state.sessionId);
+    else refreshAttentionInbox();
   } catch { /* ignore */ }
 }
 
@@ -449,6 +456,7 @@ export function initWebUi(): void {
   api.bindHtmxAuthHeaders();
   plan.bindPlanEvents();
   bindTabStatusEvents();
+  bindAttentionEvents();
   bindUsagePopoverControls();
   cfgPop.bindConfigPopoverDismiss();
   bindViewerEvents();

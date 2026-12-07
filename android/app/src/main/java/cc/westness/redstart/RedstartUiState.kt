@@ -10,6 +10,11 @@ import uniffi.redstart_core.ServerHandshakeEventInfo
 import uniffi.redstart_core.SessionInfo
 import uniffi.redstart_core.SlashCommandInfo
 
+data class FilePreviewErrorUi(
+    val title: String,
+    val message: String,
+)
+
 data class RedstartUiState(
     val activeHostId: String = "",
     val hostName: String = "Redstart",
@@ -52,6 +57,9 @@ data class RedstartUiState(
     val pinnedSessionIds: Set<String> = emptySet(),
     val archivedSessionIds: Set<String> = emptySet(),
     val sessionsAwaitingAttention: Set<String> = emptySet(),
+    val attentionInbox: AttentionInboxSnapshot = AttentionInboxSnapshot.EMPTY,
+    val attentionBusyIds: Set<String> = emptySet(),
+    val attentionFeedback: String? = null,
     val activeTurns: Map<String, ActiveTurnUi> = emptyMap(),
     val sessionFilter: SessionFilter = SessionFilter.RECENT,
     val sessionSearchQuery: String = "",
@@ -109,6 +117,8 @@ data class RedstartUiState(
     val workspaceFileQuery: String = "",
     val hostStats: HostStatsUi? = null,
     val activeFilePreview: FilePreviewUi? = null,
+    val loadingFilePreviewTitle: String? = null,
+    val filePreviewError: FilePreviewErrorUi? = null,
     val schedules: List<ScheduledTaskUi> = emptyList(),
     val scheduleError: String? = null,
     val workspaceLoading: Boolean = false,

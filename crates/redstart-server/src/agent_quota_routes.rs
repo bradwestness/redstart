@@ -149,30 +149,30 @@ pub(crate) fn format_reset_countdown_at(raw: &str, now_secs: i64) -> Option<Stri
     }
 }
 
-fn bucket_bar_color(used_pct: u32) -> &'static str {
-    if used_pct >= 95 {
+fn bucket_bar_color(remaining_pct: u32) -> &'static str {
+    if remaining_pct <= 5 {
         "#f87171"
-    } else if used_pct >= 85 {
+    } else if remaining_pct <= 15 {
         "#fb923c"
-    } else if used_pct >= 70 {
+    } else if remaining_pct <= 30 {
         "#f59e0b"
     } else {
         "#4ade80"
     }
 }
 
-fn bucket_used_pct(bucket: &AgentQuotaBucket) -> Option<u32> {
-    let used = bucket
-        .used_fraction
-        .or_else(|| bucket.remaining_fraction.map(|r| 1.0 - r))?;
-    let clamped = (used.clamp(0.0, 1.0) * 100.0).round();
+fn bucket_remaining_pct(bucket: &AgentQuotaBucket) -> Option<u32> {
+    let remaining = bucket
+        .remaining_fraction
+        .or_else(|| bucket.used_fraction.map(|u| 1.0 - u))?;
+    let clamped = (remaining.clamp(0.0, 1.0) * 100.0).round();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     Some((clamped as u32).min(100))
 }
 
 fn render_bucket_row(bucket: &AgentQuotaBucket, now_secs: i64) -> Markup {
-    let used_pct = bucket_used_pct(bucket);
-    let color = used_pct.map_or("var(--rs-accent)", bucket_bar_color);
+    let remaining_pct = bucket_remaining_pct(bucket);
+    let color = remaining_pct.map_or("var(--rs-accent)", bucket_bar_color);
     let reset = bucket
         .reset_time
         .as_deref()
@@ -182,8 +182,8 @@ fn render_bucket_row(bucket: &AgentQuotaBucket, now_secs: i64) -> Markup {
             div class="rs-usage-row" {
                 span class="rs-usage-k" { (bucket.label) }
                 span class="rs-mono" style=(format!("font-size:0.72rem;color:{color};")) {
-                    @if let Some(used) = used_pct {
-                        (format!("{}% left", 100u32.saturating_sub(used)))
+                    @if let Some(left) = remaining_pct {
+                        (format!("{left}% left"))
                         @if let Some(ref r) = reset {
                             (format!(" · resets {r}"))
                         }
@@ -192,9 +192,9 @@ fn render_bucket_row(bucket: &AgentQuotaBucket, now_secs: i64) -> Markup {
                     }
                 }
             }
-            @if let Some(used) = used_pct {
-                div class="rs-usage-track" {
-                    div style=(format!("width:{used}%;background:{color};height:100%;")) {}
+            @if let Some(left) = remaining_pct {
+                div class="rs-usage-track" data-remaining-pct=(left) {
+                    div style=(format!("width:{left}%;background:{color};height:100%;")) {}
                 }
             }
         }
@@ -384,6 +384,7 @@ mod tests {
         assert!(html.contains("Account Quota"));
         assert!(html.contains("Gemini Models"));
         assert!(html.contains("87% left"));
+        assert!(html.contains("width:87%;background:#4ade80;"));
         assert!(html.contains("All agents"));
         assert!(html.contains("hx-sync=\"#rs-usage-quota-host:replace\""));
         assert!(html.contains("/partials/agent-quota?agent=agy&amp;refresh=1&amp;active=agy"));
