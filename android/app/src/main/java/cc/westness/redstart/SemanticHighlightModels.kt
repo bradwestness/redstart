@@ -32,10 +32,24 @@ data class IntralineRange(
     val length: Int,
 )
 
+internal object SemanticFoldKind {
+    const val REGION = 0
+    const val COMMENT = 1
+    const val IMPORTS = 2
+    const val HUNK = 3
+}
+
+data class FoldRangeUi(
+    val start: Int,
+    val end: Int,
+    val kind: Int = SemanticFoldKind.REGION,
+)
+
 data class SemanticHighlightUi(
     val language: String,
     val lines: List<List<SemanticSpan>>,
     val intraline: List<List<IntralineRange>> = emptyList(),
+    val folds: List<FoldRangeUi> = emptyList(),
 )
 
 internal data class SyntaxPalette(
@@ -95,6 +109,7 @@ internal data class SyntaxPalette(
 
 private const val MAX_PARSED_LINES = 6_000
 private const val MAX_PARSED_SPANS_PER_LINE = 256
+private const val MAX_PARSED_FOLDS = 2_048
 
 internal fun parseSemanticHighlightJson(obj: JSONObject?): SemanticHighlightUi? {
     val linesArr = obj?.optJSONArray("lines") ?: return null
@@ -107,11 +122,30 @@ internal fun parseSemanticHighlightJson(obj: JSONObject?): SemanticHighlightUi? 
     } else {
         emptyList()
     }
+    val folds = parseFoldRangesArray(obj.optJSONArray("folds"))
     return SemanticHighlightUi(
         language = obj.optString("language", ""),
         lines = lines,
         intraline = intraline,
+        folds = folds,
     )
+}
+
+private fun parseFoldRangesArray(arr: JSONArray?): List<FoldRangeUi> {
+    if (arr == null || arr.length() == 0) return emptyList()
+    val count = arr.length().coerceAtMost(MAX_PARSED_FOLDS)
+    val out = ArrayList<FoldRangeUi>(count)
+    for (i in 0 until count) {
+        val tuple = arr.optJSONArray(i) ?: continue
+        if (tuple.length() < 2) continue
+        val start = tuple.optInt(0, -1)
+        val end = tuple.optInt(1, -1)
+        val kind = if (tuple.length() >= 3) tuple.optInt(2, SemanticFoldKind.REGION) else SemanticFoldKind.REGION
+        if (start >= 0 && end > start) {
+            out.add(FoldRangeUi(start, end, kind))
+        }
+    }
+    return out
 }
 
 private fun parseIntralineRow(rowArr: JSONArray?): List<IntralineRange> {

@@ -1,5 +1,6 @@
 /** Clickable expandable hunk context controls on Unified and Split Web UI diff tables. */
 import { apiGet } from '@rs/api';
+import { removeFoldableRowAndSync } from '@rs/code_fold';
 import { escapeHtml } from '@rs/dom';
 import { DIFF_EXPAND_STEP, type DiffLayoutMode, renderHunkExpandButtonsHtml } from '@rs/diff_split';
 import { renderSemanticLineHtml } from '@rs/highlight';
@@ -151,7 +152,7 @@ async function handleExpandClick(
     insertRowsRelative(row, html, 'beforebegin');
     const nextStart = resp.end_line + 1;
     if (resp.lines.length === 0 || nextStart > gapEnd) {
-      row.remove();
+      removeFoldableRowAndSync(row);
       return;
     }
     row.dataset.gapStart = String(nextStart);
@@ -160,7 +161,7 @@ async function handleExpandClick(
     insertRowsRelative(row, html, 'afterend');
     const nextEnd = resp.start_line - 1;
     if (resp.lines.length === 0 || nextEnd < gapStart) {
-      row.remove();
+      removeFoldableRowAndSync(row);
       return;
     }
     row.dataset.gapEnd = String(nextEnd);

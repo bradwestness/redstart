@@ -662,3 +662,100 @@ fn combined_diff_cc_and_triple_at_switches_grammars_across_files() {
         hl.lines[18]
     );
 }
+
+#[tokio::test]
+async fn workspace_file_diff_and_highlight_api_emit_semantic_folds() {
+    let dir = unique_temp_dir("redstart-folds-e2e");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.email", "t@example.com"]);
+    run_git(&["config", "user.name", "T"]);
+
+    let v1 = "pub fn alpha() {\n    let a = 1;\n    let b = 2;\n    let _ = a + b;\n}\n";
+    std::fs::write(dir.join("lib.rs"), v1).expect("write v1");
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "init"]);
+
+    let v2 = concat!(
+        "pub fn alpha() {\n",
+        "    let a = 1;\n",
+        "    let b = 2;\n",
+        "    let _ = a + b;\n",
+        "}\n",
+        "pub fn beta() {\n",
+        "    let x = 10;\n",
+        "    let y = 20;\n",
+        "    let _ = x + y;\n",
+        "}\n",
+    );
+    std::fs::write(dir.join("lib.rs"), v2).expect("write v2");
+
+    let file_resp = read_workspace_file(&dir, "lib.rs")
+        .await
+        .expect("read file");
+    let file_hl = file_resp.highlight.expect("file highlight");
+    assert!(
+        file_hl
+            .folds
+            .contains(&[0, 4, redstart_server::highlight::fold_kind::REGION])
+    );
+    assert!(
+        file_hl
+            .folds
+            .contains(&[5, 9, redstart_server::highlight::fold_kind::REGION])
+    );
+
+    let diff_resp = git_file_diff(&dir, "lib.rs").await.expect("git diff");
+    let diff_hl = diff_resp.highlight.expect("diff highlight");
+    assert!(
+        diff_hl
+            .folds
+            .iter()
+            .any(|f| f[2] == redstart_server::highlight::fold_kind::HUNK),
+        "expected HUNK fold in git_file_diff: {:?}",
+        diff_hl.folds
+    );
+    assert!(
+        diff_hl
+            .folds
+            .iter()
+            .any(|f| f[2] == redstart_server::highlight::fold_kind::REGION),
+        "expected REGION fold for added beta() in git_file_diff: {:?}",
+        diff_hl.folds
+    );
+
+    let app = test_router(None).await;
+    let body = serde_json::to_vec(&json!({
+        "code": v2,
+        "language": "rust",
+        "is_diff": false
+    }))
+    .expect("json");
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/highlight")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let raw = to_bytes(resp.into_body(), 256 * 1024).await.expect("bytes");
+    let parsed: Value = serde_json::from_slice(&raw).expect("parse json");
+    let folds = parsed["folds"].as_array().expect("folds array");
+    assert!(folds.len() >= 2, "expected at least 2 folds: {folds:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

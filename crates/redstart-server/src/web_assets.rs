@@ -26,6 +26,8 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "attachments",
     "attention",
     "changes_panel",
+    "code_fold",
+    "code_viewer",
     "commands",
     "composer",
     "composer_wrap",

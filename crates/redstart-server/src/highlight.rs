@@ -13,6 +13,7 @@ use crate::highlight_dialects::{
 };
 pub use crate::highlight_diff::highlight_unified_diff;
 use crate::highlight_diff::looks_like_unified_diff;
+use crate::highlight_folds::compute_source_folds;
 
 /// Maximum input source bytes accepted for semantic syntax highlighting (256 KiB).
 pub const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
@@ -51,14 +52,25 @@ pub mod token_kind {
     pub const DIFF_META: u32 = 13;
 }
 
+/// Stable semantic fold kind identifiers shared across host, Web UI, and Android.
+pub mod fold_kind {
+    pub const REGION: u32 = 0;
+    pub const COMMENT: u32 = 1;
+    pub const IMPORTS: u32 = 2;
+    pub const HUNK: u32 = 3;
+}
+
 /// Compact per-line semantic highlight payload using UTF-16 code-unit offsets `[start, len, kind]`,
-/// plus optional per-line UTF-16 `[start, len]` intraline diff highlights for unified diffs.
+/// optional per-line UTF-16 `[start, len]` intraline diff highlights, and optional sorted,
+/// well-nested 0-based inclusive fold ranges `[start_line, end_line, kind]`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SemanticHighlight {
     pub language: String,
     pub lines: Vec<Vec<[u32; 3]>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intraline: Vec<Vec<[u32; 2]>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folds: Vec<[u32; 3]>,
 }
 
 pub(crate) static SYNTAX_SET: LazyLock<SyntaxSet> =
@@ -93,6 +105,7 @@ impl HighlightCache {
             + span_count * 12
             + hl.intraline.len() * 24
             + intraline_count * 8
+            + hl.folds.len() * 12
     }
 
     fn insert(&mut self, key: HighlightCacheKey, value: Arc<SemanticHighlight>) {
@@ -264,16 +277,22 @@ pub fn highlight_source(
     let resolved = resolve_syntax(&SYNTAX_SET, language_hint, path_hint, code);
     let mut state = ParseState::new(resolved.syntax);
     let mut scope_stack = ScopeStack::new();
-    let mut lines = Vec::new();
-    for raw_line in code.split('\n').take(MAX_HIGHLIGHT_LINES) {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    let raw_lines: Vec<&str> = code
+        .split('\n')
+        .take(MAX_HIGHLIGHT_LINES)
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    let mut lines = Vec::with_capacity(raw_lines.len());
+    for &line in &raw_lines {
         let spans = tokenize_line_with_state(line, &mut state, &mut scope_stack, resolved.dialect);
         lines.push(spans);
     }
+    let folds = compute_source_folds(resolved.display_name, &raw_lines, &lines);
     SemanticHighlight {
         language: resolved.display_name.to_owned(),
         lines,
         intraline: Vec::new(),
+        folds,
     }
 }
 

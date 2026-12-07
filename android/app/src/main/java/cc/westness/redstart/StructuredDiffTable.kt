@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -26,16 +27,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private data class StructuredDiffTheme(
+    val isDark: Boolean,
     val palette: SyntaxPalette,
     val bgBase: Color,
     val addBg: Color,
@@ -52,6 +50,7 @@ private fun rememberStructuredDiffTheme(): StructuredDiffTheme {
     val gutterColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
     return remember(isDark, gutterColor) {
         StructuredDiffTheme(
+            isDark = isDark,
             palette = if (isDark) SyntaxPalette.Dark else SyntaxPalette.Light,
             bgBase = if (isDark) Color(0xFF09101D) else Color(0xFFFFFFFF),
             addBg = if (isDark) Color(0x2622C55E) else Color(0xFFE6FFEC),
@@ -64,52 +63,6 @@ private fun rememberStructuredDiffTheme(): StructuredDiffTheme {
     }
 }
 
-private fun spanStyleForKind(kind: Int, palette: SyntaxPalette): SpanStyle? = when (kind) {
-    SemanticTokenKind.KEYWORD -> SpanStyle(color = palette.keyword, fontWeight = FontWeight.Medium)
-    SemanticTokenKind.TYPE -> SpanStyle(color = palette.typeName)
-    SemanticTokenKind.STRING -> SpanStyle(color = palette.string)
-    SemanticTokenKind.COMMENT -> SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)
-    SemanticTokenKind.NUMBER -> SpanStyle(color = palette.number)
-    SemanticTokenKind.ANNOTATION -> SpanStyle(color = palette.annotation)
-    SemanticTokenKind.PROPERTY -> SpanStyle(color = palette.property)
-    SemanticTokenKind.FUNCTION -> SpanStyle(color = palette.function)
-    SemanticTokenKind.OPERATOR -> SpanStyle(color = palette.operator)
-    else -> null
-}
-
-private fun buildHighlightedCode(
-    text: String,
-    spans: List<SemanticSpan>,
-    intraline: List<IntralineRange>,
-    shift: Int,
-    palette: SyntaxPalette,
-    intralineBg: Color?,
-): AnnotatedString {
-    if (text.isEmpty() || (spans.isEmpty() && intraline.isEmpty())) {
-        return AnnotatedString(text.ifEmpty { " " })
-    }
-    return buildAnnotatedString {
-        append(text)
-        for (span in spans) {
-            val start = (span.start - shift).coerceIn(0, text.length)
-            val end = (span.start - shift + span.length).coerceIn(start, text.length)
-            if (end > start) {
-                spanStyleForKind(span.kind, palette)?.let { style ->
-                    addStyle(style, start, end)
-                }
-            }
-        }
-        if (intralineBg != null) {
-            val bgStyle = SpanStyle(background = intralineBg)
-            for (range in intraline) {
-                val start = (range.start - shift).coerceIn(0, text.length)
-                val end = (range.start - shift + range.length).coerceIn(start, text.length)
-                if (end > start) addStyle(bgStyle, start, end)
-            }
-        }
-    }
-}
-
 @Composable
 internal fun StructuredDiffTable(
     patch: String,
@@ -119,10 +72,15 @@ internal fun StructuredDiffTable(
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(patch, highlight) { parseStructuredDiffRows(patch, highlight) }
+    val folds = remember(rows.size, highlight) {
+        normalizeFoldRanges(highlight?.folds.orEmpty(), rows.size)
+    }
+    val foldByStart = remember(folds) { folds.associateBy { it.start } }
     val theme = rememberStructuredDiffTheme()
     val scope = rememberCoroutineScope()
     val activeTarget = expandTarget?.takeIf { !it.disabled && onLoadContext != null }
     var visibleLimit by remember(patch) { mutableIntStateOf(MAX_INITIAL_STRUCTURED_DIFF_ROWS) }
+    var collapsedStarts by remember(patch, highlight) { mutableStateOf(emptySet<Int>()) }
     val expandCtrl = remember(patch, activeTarget, onLoadContext) {
         DiffExpandController(
             initialGaps = if (activeTarget != null) buildInitialHunkGaps(rows, activeTarget.useOldSide) else emptyMap(),
@@ -150,8 +108,18 @@ internal fun StructuredDiffTable(
         return
     }
 
-    val visibleRows = if (rows.size <= visibleLimit) rows else rows.take(visibleLimit)
-    val remaining = (rows.size - visibleRows.size).coerceAtLeast(0)
+    val effectiveCollapsed = remember(collapsedStarts, expandCtrl.gapStates) {
+        activeCollapsedStarts(collapsedStarts, expandCtrl.gapStates)
+    }
+    val visibleIndices = remember(rows.size, foldByStart, effectiveCollapsed) {
+        computeVisibleFoldIndices(rows.size, foldByStart, effectiveCollapsed)
+    }
+    val displayedIndices = if (visibleIndices.size <= visibleLimit) {
+        visibleIndices
+    } else {
+        visibleIndices.take(visibleLimit)
+    }
+    val remaining = (visibleIndices.size - displayedIndices.size).coerceAtLeast(0)
 
     Column(
         modifier = modifier
@@ -165,17 +133,28 @@ internal fun StructuredDiffTable(
                 .horizontalScroll(rememberScrollState()),
         ) {
             StructuredDiffRowsContent(
-                visibleRows = visibleRows,
+                rows = rows,
+                visibleIndices = displayedIndices,
+                foldByStart = foldByStart,
+                collapsedStarts = effectiveCollapsed,
                 gapStates = expandCtrl.gapStates,
                 loadingKeys = expandCtrl.loadingKeys,
                 theme = theme,
                 onExpandGap = expandCtrl::expandGap,
+                onToggleFold = { idx ->
+                    collapsedStarts = if (idx in effectiveCollapsed) {
+                        effectiveCollapsed - idx
+                    } else {
+                        effectiveCollapsed + idx
+                    }
+                },
             )
             val footer = expandCtrl.bottomState
             if (remaining == 0 && footer != null) {
                 BottomExpandRowsSection(
                     footer = footer,
                     isLoading = "bottom" in expandCtrl.loadingKeys,
+                    hasAnyFolds = folds.isNotEmpty(),
                     theme = theme,
                     onExpandDown = expandCtrl::expandBottom,
                 )
@@ -184,10 +163,10 @@ internal fun StructuredDiffTable(
         if (remaining > 0) {
             DiffTruncationExpandFooter(
                 remaining = remaining,
-                totalRows = rows.size,
+                totalRows = visibleIndices.size,
                 theme = theme,
                 onExpandNext = { visibleLimit += remaining.coerceAtMost(MAX_INITIAL_STRUCTURED_DIFF_ROWS) },
-                onShowAll = { visibleLimit = rows.size },
+                onShowAll = { visibleLimit = visibleIndices.size },
             )
         }
     }
@@ -195,28 +174,51 @@ internal fun StructuredDiffTable(
 
 @Composable
 private fun StructuredDiffRowsContent(
-    visibleRows: List<StructuredDiffRow>,
+    rows: List<StructuredDiffRow>,
+    visibleIndices: List<Int>,
+    foldByStart: Map<Int, FoldRangeUi>,
+    collapsedStarts: Set<Int>,
     gapStates: Map<Int, HunkGapState>,
     loadingKeys: Set<String>,
     theme: StructuredDiffTheme,
     onExpandGap: (Int, DiffExpandDirection) -> Unit,
+    onToggleFold: (Int) -> Unit,
 ) {
-    visibleRows.forEachIndexed { idx, row ->
+    val hasAnyFolds = foldByStart.isNotEmpty()
+    for (idx in visibleIndices) {
+        val row = rows[idx]
+        val fold = foldByStart[idx]
+        val isCollapsed = fold != null && idx in collapsedStarts
         val gap = gapStates[idx]
         if (row.kind == StructuredDiffRowKind.HUNK && gap != null) {
-            gap.aboveRows.forEach { StructuredDiffRowItem(row = it, theme = theme) }
+            gap.aboveRows.forEach {
+                StructuredDiffRowItem(row = it, theme = theme, hasAnyFolds = hasAnyFolds)
+            }
             if (!gap.isFullyExpanded) {
                 HunkSeparatorRowItem(
                     label = row.code,
                     gap = gap,
                     isLoading = "gap:$idx" in loadingKeys,
+                    hasAnyFolds = hasAnyFolds,
+                    fold = fold,
+                    isCollapsed = isCollapsed,
                     theme = theme,
                     onExpand = { dir -> onExpandGap(idx, dir) },
+                    onToggleFold = { onToggleFold(idx) },
                 )
             }
-            gap.belowRows.forEach { StructuredDiffRowItem(row = it, theme = theme) }
+            gap.belowRows.forEach {
+                StructuredDiffRowItem(row = it, theme = theme, hasAnyFolds = hasAnyFolds)
+            }
         } else {
-            StructuredDiffRowItem(row = row, theme = theme)
+            StructuredDiffRowItem(
+                row = row,
+                theme = theme,
+                hasAnyFolds = hasAnyFolds,
+                fold = fold,
+                isCollapsed = isCollapsed,
+                onToggleFold = { onToggleFold(idx) },
+            )
         }
     }
 }
@@ -225,10 +227,13 @@ private fun StructuredDiffRowsContent(
 private fun BottomExpandRowsSection(
     footer: BottomExpandState,
     isLoading: Boolean,
+    hasAnyFolds: Boolean,
     theme: StructuredDiffTheme,
     onExpandDown: () -> Unit,
 ) {
-    footer.rows.forEach { StructuredDiffRowItem(row = it, theme = theme) }
+    footer.rows.forEach {
+        StructuredDiffRowItem(row = it, theme = theme, hasAnyFolds = hasAnyFolds)
+    }
     if (!footer.reachedEnd) {
         Row(
             modifier = Modifier
@@ -237,6 +242,9 @@ private fun BottomExpandRowsSection(
                 .padding(horizontal = 6.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (hasAnyFolds) {
+                FoldChevronCell(hasFold = false, isCollapsed = false, tint = theme.gutterColor, onToggle = {})
+            }
             DiffGutterCell(text = "…", color = theme.gutterColor)
             DiffGutterCell(text = "…", color = theme.gutterColor)
             BottomExpandPill(
@@ -253,8 +261,12 @@ private fun HunkSeparatorRowItem(
     label: String,
     gap: HunkGapState,
     isLoading: Boolean,
+    hasAnyFolds: Boolean,
+    fold: FoldRangeUi?,
+    isCollapsed: Boolean,
     theme: StructuredDiffTheme,
     onExpand: (DiffExpandDirection) -> Unit,
+    onToggleFold: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -264,6 +276,14 @@ private fun HunkSeparatorRowItem(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (hasAnyFolds) {
+            FoldChevronCell(
+                hasFold = fold != null,
+                isCollapsed = isCollapsed,
+                tint = theme.palette.diffHunk,
+                onToggle = onToggleFold,
+            )
+        }
         DiffGutterCell(text = "…", color = theme.gutterColor)
         DiffGutterCell(text = "…", color = theme.gutterColor)
         HunkExpandButtons(
@@ -281,6 +301,14 @@ private fun HunkSeparatorRowItem(
             softWrap = false,
             modifier = Modifier.padding(end = 10.dp),
         )
+        if (fold != null && isCollapsed) {
+            FoldSummaryPill(
+                hiddenCount = fold.end - fold.start,
+                kind = fold.kind,
+                accentColor = theme.palette.diffHunk,
+                onExpand = onToggleFold,
+            )
+        }
     }
 }
 
@@ -320,47 +348,64 @@ private fun DiffTruncationExpandFooter(
     }
 }
 
+private data class DiffRowVisuals(
+    val rowBg: Color,
+    val intraBg: Color?,
+    val signColor: Color,
+    val textColor: Color,
+)
+
+private fun resolveDiffRowVisuals(
+    kind: StructuredDiffRowKind,
+    theme: StructuredDiffTheme,
+): DiffRowVisuals = when (kind) {
+    StructuredDiffRowKind.ADD -> DiffRowVisuals(theme.addBg, theme.addIntraBg, theme.palette.diffAdd, theme.palette.defaultText)
+    StructuredDiffRowKind.DEL -> DiffRowVisuals(theme.delBg, theme.delIntraBg, theme.palette.diffDel, theme.palette.defaultText)
+    StructuredDiffRowKind.HUNK -> DiffRowVisuals(theme.hunkBg, null, theme.palette.diffHunk, theme.palette.diffHunk)
+    StructuredDiffRowKind.META -> DiffRowVisuals(Color.Transparent, null, theme.gutterColor, theme.gutterColor)
+    StructuredDiffRowKind.CONTEXT -> DiffRowVisuals(Color.Transparent, null, theme.gutterColor, theme.palette.defaultText)
+}
+
 @Composable
 private fun StructuredDiffRowItem(
     row: StructuredDiffRow,
     theme: StructuredDiffTheme,
+    hasAnyFolds: Boolean = false,
+    fold: FoldRangeUi? = null,
+    isCollapsed: Boolean = false,
+    onToggleFold: () -> Unit = {},
 ) {
-    val rowBg = when (row.kind) {
-        StructuredDiffRowKind.ADD -> theme.addBg
-        StructuredDiffRowKind.DEL -> theme.delBg
-        StructuredDiffRowKind.HUNK -> theme.hunkBg
-        else -> Color.Transparent
-    }
-    val intraBg = when (row.kind) {
-        StructuredDiffRowKind.ADD -> theme.addIntraBg
-        StructuredDiffRowKind.DEL -> theme.delIntraBg
-        else -> null
-    }
-    val signColor = when (row.kind) {
-        StructuredDiffRowKind.ADD -> theme.palette.diffAdd
-        StructuredDiffRowKind.DEL -> theme.palette.diffDel
-        StructuredDiffRowKind.HUNK -> theme.palette.diffHunk
-        else -> theme.gutterColor
-    }
+    val visuals = resolveDiffRowVisuals(row.kind, theme)
     val isHunk = row.kind == StructuredDiffRowKind.HUNK
-    val codeText = remember(row, theme.palette, intraBg) {
+    val codeText = remember(row, theme.isDark, visuals.intraBg) {
         if (isHunk || row.kind == StructuredDiffRowKind.META) {
             AnnotatedString(row.code)
         } else {
-            buildHighlightedCode(row.code, row.spans, row.intraline, row.spanShift, theme.palette, intraBg)
+            applySemanticHighlightLine(
+                line = row.code.ifEmpty { " " },
+                spans = row.spans,
+                isDark = theme.isDark,
+                shiftUtf16 = row.spanShift,
+                intraline = row.intraline,
+                intralineBg = visuals.intraBg,
+            )
         }
     }
-    val textColor = when (row.kind) {
-        StructuredDiffRowKind.HUNK -> theme.palette.diffHunk
-        StructuredDiffRowKind.META -> theme.gutterColor
-        else -> theme.palette.defaultText
-    }
     Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .background(rowBg)
+            .background(visuals.rowBg)
             .padding(horizontal = 6.dp, vertical = if (isHunk) 3.dp else 1.dp),
     ) {
+        if (hasAnyFolds) {
+            FoldChevronCell(
+                hasFold = fold != null,
+                isCollapsed = isCollapsed,
+                tint = if (isHunk) theme.palette.diffHunk else theme.gutterColor,
+                onToggle = onToggleFold,
+            )
+        }
         DiffGutterCell(text = if (isHunk) "…" else (row.oldLine?.toString() ?: ""), color = theme.gutterColor)
         DiffGutterCell(text = if (isHunk) "…" else (row.newLine?.toString() ?: ""), color = theme.gutterColor)
         Text(
@@ -368,7 +413,7 @@ private fun StructuredDiffRowItem(
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
             lineHeight = 16.sp,
-            color = signColor,
+            color = visuals.signColor,
             softWrap = false,
             modifier = Modifier.width(14.dp),
         )
@@ -377,10 +422,18 @@ private fun StructuredDiffRowItem(
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
             lineHeight = 16.sp,
-            color = textColor,
+            color = visuals.textColor,
             softWrap = false,
             modifier = Modifier.padding(end = 10.dp),
         )
+        if (fold != null && isCollapsed) {
+            FoldSummaryPill(
+                hiddenCount = fold.end - fold.start,
+                kind = fold.kind,
+                accentColor = theme.palette.diffHunk,
+                onExpand = onToggleFold,
+            )
+        }
     }
 }
 

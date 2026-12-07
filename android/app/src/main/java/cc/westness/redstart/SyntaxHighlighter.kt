@@ -281,7 +281,7 @@ internal object HostHighlightCache {
 
     private fun estimateHighlightKb(hl: SemanticHighlightUi): Int {
         val spanCount = hl.lines.sumOf { it.size }
-        val bytes = 128 + hl.language.length * 2 + hl.lines.size * 32 + spanCount * 24
+        val bytes = 128 + hl.language.length * 2 + hl.lines.size * 32 + spanCount * 24 + hl.folds.size * 16
         return ((bytes + 1023) / 1024).coerceAtLeast(1)
     }
 

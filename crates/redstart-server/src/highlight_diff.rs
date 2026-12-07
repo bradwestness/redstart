@@ -5,6 +5,7 @@ use crate::highlight::{
     tokenize_line_with_state, whole_line_span,
 };
 use crate::highlight_dialects::{DialectEnrichment, resolve_syntax};
+use crate::highlight_folds::compute_unified_diff_folds;
 use crate::highlight_intraline::compute_unified_diff_intraline;
 
 /// Highlights a unified diff (single- or multi-file), preserving diff prefixes (`+`, `-`, `@@`)
@@ -69,10 +70,12 @@ pub fn highlight_unified_diff(path_hint: Option<&str>, diff_text: &str) -> Seman
     }
 
     let intraline = compute_unified_diff_intraline(&raw_lines);
+    let folds = compute_unified_diff_folds(path_hint, &raw_lines, &lines);
     SemanticHighlight {
         language: seen_file_lang.unwrap_or("Diff").to_owned(),
         lines,
         intraline,
+        folds,
     }
 }
 
@@ -200,7 +203,7 @@ fn is_diff_meta_line(line: &str) -> bool {
         || line.starts_with("Binary files ")
 }
 
-fn extract_diff_header_path(line: &str) -> Option<&str> {
+pub(crate) fn extract_diff_header_path(line: &str) -> Option<&str> {
     if let Some(rest) = line.strip_prefix("+++ ") {
         let path = rest.split('\t').next()?.trim();
         return path

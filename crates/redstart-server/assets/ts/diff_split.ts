@@ -1,8 +1,18 @@
 /** Desktop Unified/Split diff layout preference, shared diff row model, and Split/Unified renderers. */
 import { escapeHtml, lucideSvg } from '@rs/dom';
-import { isDiffHunkHeader } from '@rs/diff_parse';
+import {
+  type FoldRange,
+  foldRowAttrs,
+  foldRowWidgets,
+  mapDiffFoldsToSplitRows,
+  mapDiffFoldsToUnifiedRows,
+  type SplitFoldMappedRow,
+} from '@rs/code_fold';
+import { type DiffModelRow, type DiffTableModel, parseDiffTableModel } from '@rs/diff_parse';
 import { renderSemanticLineHtml } from '@rs/highlight';
 import type { SemanticHighlight } from '@rs/types';
+
+export { type DiffModelRow, type DiffTableModel, parseDiffTableModel };
 
 export type DiffLayoutMode = 'unified' | 'split';
 
@@ -17,30 +27,6 @@ export interface DiffExpandMeta {
   disabled?: boolean;
   /** Set true when server diff truncation means the bottom of this file may omit later hunks. */
   disableBottomExpand?: boolean;
-}
-
-export interface DiffModelRow {
-  kind: 'hunk' | 'add' | 'del' | 'context' | 'meta';
-  oldLine: number | null;
-  newLine: number | null;
-  sign: string;
-  code: string;
-  origLineIdx: number | null;
-  shiftUtf16: number;
-  hunkOldStart?: number;
-  hunkOldCount?: number;
-  hunkNewStart?: number;
-  hunkNewCount?: number;
-  hunkLabel?: string;
-}
-
-export interface DiffTableModel {
-  rows: DiffModelRow[];
-  highlight: SemanticHighlight | null;
-  lastOldLine: number;
-  lastNewLine: number;
-  hasStandardHunks: boolean;
-  finalHunkIncomplete: boolean;
 }
 
 const LAYOUT_STORAGE_KEY = 'rs-diff-layout';
@@ -101,128 +87,6 @@ export function renderCodeCellHtml(
   return escapeHtml(text || ' ');
 }
 
-export function parseDiffTableModel(
-  lines: readonly string[],
-  highlight: SemanticHighlight | null,
-  lineIndices: readonly number[] | null,
-): DiffTableModel {
-  let oldLn = 0;
-  let newLn = 0;
-  let hunkOldRem = 0;
-  let hunkNewRem = 0;
-  let lastOldLine = 0;
-  let lastNewLine = 0;
-  let hasStandardHunks = false;
-  const rows: DiffModelRow[] = [];
-
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx] ?? '';
-    const origLineIdx = Array.isArray(lineIndices) ? (lineIndices[idx] ?? null) : null;
-    if (isDiffHunkHeader(line)) {
-      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(line);
-      if (m && m[1] !== undefined && m[3] !== undefined) {
-        hasStandardHunks = true;
-        oldLn = parseInt(m[1], 10);
-        const oldCount = m[2] !== undefined ? parseInt(m[2], 10) : 1;
-        newLn = parseInt(m[3], 10);
-        const newCount = m[4] !== undefined ? parseInt(m[4], 10) : 1;
-        hunkOldRem = oldCount;
-        hunkNewRem = newCount;
-        if (oldCount === 0) lastOldLine = Math.max(lastOldLine, oldLn);
-        if (newCount === 0) lastNewLine = Math.max(lastNewLine, newLn);
-        const ctx = (m[5] ?? '').trim();
-        const label = ctx ? `Lines ${oldLn} to ${newLn} · ${ctx}` : `Lines ${oldLn} to ${newLn}`;
-        rows.push({
-          kind: 'hunk',
-          oldLine: null,
-          newLine: null,
-          sign: '',
-          code: label,
-          origLineIdx,
-          shiftUtf16: 0,
-          hunkOldStart: oldLn,
-          hunkOldCount: oldCount,
-          hunkNewStart: newLn,
-          hunkNewCount: newCount,
-          hunkLabel: label,
-        });
-      } else {
-        hunkOldRem = 0;
-        hunkNewRem = 0;
-        rows.push({
-          kind: 'hunk',
-          oldLine: null,
-          newLine: null,
-          sign: '',
-          code: line,
-          origLineIdx,
-          shiftUtf16: 0,
-          hunkLabel: line,
-        });
-      }
-      continue;
-    }
-    if (line.startsWith('\\ No newline')) {
-      rows.push({
-        kind: 'meta',
-        oldLine: null,
-        newLine: null,
-        sign: '',
-        code: line,
-        origLineIdx,
-        shiftUtf16: 0,
-      });
-      continue;
-    }
-    if (line.startsWith('+')) {
-      if (hunkNewRem > 0) hunkNewRem--;
-      const curNew = newLn++;
-      lastNewLine = curNew;
-      rows.push({
-        kind: 'add',
-        oldLine: null,
-        newLine: curNew,
-        sign: '+',
-        code: line.slice(1),
-        origLineIdx,
-        shiftUtf16: 1,
-      });
-    } else if (line.startsWith('-')) {
-      if (hunkOldRem > 0) hunkOldRem--;
-      const curOld = oldLn++;
-      lastOldLine = curOld;
-      rows.push({
-        kind: 'del',
-        oldLine: curOld,
-        newLine: null,
-        sign: '-',
-        code: line.slice(1),
-        origLineIdx,
-        shiftUtf16: 1,
-      });
-    } else {
-      if (hunkOldRem > 0) hunkOldRem--;
-      if (hunkNewRem > 0) hunkNewRem--;
-      const hasSp = line.startsWith(' ');
-      const curOld = oldLn++;
-      const curNew = newLn++;
-      lastOldLine = curOld;
-      lastNewLine = curNew;
-      rows.push({
-        kind: 'context',
-        oldLine: curOld,
-        newLine: curNew,
-        sign: ' ',
-        code: hasSp ? line.slice(1) : line,
-        origLineIdx,
-        shiftUtf16: hasSp ? 1 : 0,
-      });
-    }
-  }
-  const finalHunkIncomplete = hasStandardHunks && (hunkOldRem > 0 || hunkNewRem > 0);
-  return { rows, highlight, lastOldLine, lastNewLine, hasStandardHunks, finalHunkIncomplete };
-}
-
 function buildHunkSeparatorAttrs(
   meta: DiffExpandMeta,
   mode: DiffLayoutMode,
@@ -270,6 +134,8 @@ function renderHunkRowHtml(
   prevOldEnd: number,
   prevNewEnd: number,
   isFirstHunk: boolean,
+  rowIdx: number,
+  fold: FoldRange | undefined,
 ): string {
   const label = escapeHtml(row.hunkLabel || row.code);
   const canExpand = Boolean(
@@ -292,13 +158,16 @@ function renderHunkRowHtml(
       btnsHtml = renderHunkExpandButtonsHtml(gapStart, gapEnd, isFirstHunk);
     }
   }
+  const { btn: foldBtn, pill: foldPill } = foldRowWidgets(rowIdx, fold);
+  const fAttrs = foldRowAttrs(rowIdx, fold);
+  const lnCell = foldBtn || '…';
   const inner = `<span class="rs-diff-hunk-bar">${
     btnsHtml ? `<span class="rs-diff-expand-group">${btnsHtml}</span>` : ''
-  }<span class="rs-diff-hunk-label">${label}</span></span>`;
+  }<span class="rs-diff-hunk-label">${label}</span>${foldPill}</span>`;
   if (mode === 'split') {
-    return `<tr class="rs-diff-tr hunk"${dataAttrs}><td class="rs-diff-ln">…</td><td class="rs-diff-hunk-cell" colspan="5">${inner}</td></tr>`;
+    return `<tr class="rs-diff-tr hunk"${dataAttrs}${fAttrs}><td class="rs-diff-ln">${lnCell}</td><td class="rs-diff-hunk-cell" colspan="5">${inner}</td></tr>`;
   }
-  return `<tr class="rs-diff-tr hunk"${dataAttrs}><td class="rs-diff-ln">…</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${inner}</td></tr>`;
+  return `<tr class="rs-diff-tr hunk"${dataAttrs}${fAttrs}><td class="rs-diff-ln">${lnCell}</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${inner}</td></tr>`;
 }
 
 function renderBottomExpandRowHtml(
@@ -335,14 +204,29 @@ export function renderUnifiedDiffTableFromModel(
   model: DiffTableModel,
   expandMeta: DiffExpandMeta | null = null,
 ): string {
+  const folds = mapDiffFoldsToUnifiedRows(model.rows, model.highlight?.folds);
+  const foldByStart = new Map(folds.map((f) => [f.start, f]));
   const out: string[] = [];
   let prevOldEnd = 0;
   let prevNewEnd = 0;
   let seenHunk = false;
 
-  for (const row of model.rows) {
+  for (let rowIdx = 0; rowIdx < model.rows.length; rowIdx++) {
+    const row = model.rows[rowIdx]!;
+    const fold = foldByStart.get(rowIdx);
     if (row.kind === 'hunk') {
-      out.push(renderHunkRowHtml(row, 'unified', expandMeta, prevOldEnd, prevNewEnd, !seenHunk));
+      out.push(
+        renderHunkRowHtml(
+          row,
+          'unified',
+          expandMeta,
+          prevOldEnd,
+          prevNewEnd,
+          !seenHunk,
+          rowIdx,
+          fold,
+        ),
+      );
       if (row.hunkOldStart != null && row.hunkOldCount === 0) {
         prevOldEnd = Math.max(prevOldEnd, row.hunkOldStart);
       }
@@ -354,43 +238,46 @@ export function renderUnifiedDiffTableFromModel(
     }
     if (row.oldLine != null) prevOldEnd = row.oldLine;
     if (row.newLine != null) prevNewEnd = row.newLine;
+    const fAttrs = foldRowAttrs(rowIdx, fold);
+    const { btn: foldBtn, pill: foldPill } = foldRowWidgets(rowIdx, fold);
     if (row.kind === 'meta') {
       out.push(
-        `<tr class="rs-diff-tr"><td class="rs-diff-ln"></td><td class="rs-diff-ln"></td><td class="rs-diff-sign"></td><td class="rs-diff-code rs-muted">${
+        `<tr class="rs-diff-tr"${fAttrs}><td class="rs-diff-ln">${foldBtn}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign"></td><td class="rs-diff-code rs-muted">${
           escapeHtml(row.code)
-        }</td></tr>`,
+        }${foldPill}</td></tr>`,
       );
     } else if (row.kind === 'add') {
       out.push(
-        `<tr class="rs-diff-tr add"><td class="rs-diff-ln"></td><td class="rs-diff-ln">${
+        `<tr class="rs-diff-tr add"${fAttrs}><td class="rs-diff-ln">${foldBtn}</td><td class="rs-diff-ln">${
           row.newLine ?? ''
         }</td><td class="rs-diff-sign">+</td><td class="rs-diff-code">${
           renderCodeCellHtml(row.code, model.highlight, row.origLineIdx, row.shiftUtf16)
-        }</td></tr>`,
+        }${foldPill}</td></tr>`,
       );
     } else if (row.kind === 'del') {
       out.push(
-        `<tr class="rs-diff-tr del"><td class="rs-diff-ln">${
+        `<tr class="rs-diff-tr del"${fAttrs}><td class="rs-diff-ln">${foldBtn}${
           row.oldLine ?? ''
         }</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">-</td><td class="rs-diff-code">${
           renderCodeCellHtml(row.code, model.highlight, row.origLineIdx, row.shiftUtf16)
-        }</td></tr>`,
+        }${foldPill}</td></tr>`,
       );
     } else {
       out.push(
-        `<tr class="rs-diff-tr"><td class="rs-diff-ln">${
+        `<tr class="rs-diff-tr"${fAttrs}><td class="rs-diff-ln">${foldBtn}${
           row.oldLine ?? ''
         }</td><td class="rs-diff-ln">${
           row.newLine ?? ''
         }</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${
           renderCodeCellHtml(row.code, model.highlight, row.origLineIdx, row.shiftUtf16)
-        }</td></tr>`,
+        }${foldPill}</td></tr>`,
       );
     }
   }
   const footer = renderBottomExpandRowHtml(model, 'unified', expandMeta);
   if (footer) out.push(footer);
-  return `<div class="rs-diff-table-wrap"><table class="rs-diff-table"><tbody>${
+  const foldCls = folds.length > 0 ? ' rs-fold-table rs-has-folds' : ' rs-fold-table';
+  return `<div class="rs-diff-table-wrap"><table class="rs-diff-table${foldCls}"><tbody>${
     out.join('')
   }</tbody></table></div>`;
 }
@@ -399,21 +286,26 @@ function renderSplitSideCells(
   row: DiffModelRow | null,
   side: 'old' | 'new',
   highlight: SemanticHighlight | null,
+  foldBtn = '',
+  foldPill = '',
 ): string {
   if (!row) {
-    return `<td class="rs-diff-ln rs-diff-empty"></td><td class="rs-diff-sign rs-diff-empty"></td><td class="rs-diff-code rs-diff-empty"></td>`;
+    return `<td class="rs-diff-ln rs-diff-empty">${foldBtn}</td><td class="rs-diff-sign rs-diff-empty"></td><td class="rs-diff-code rs-diff-empty">${foldPill}</td>`;
   }
   const cls = row.kind === 'add' ? ' add' : row.kind === 'del' ? ' del' : '';
   const ln = side === 'old' ? (row.oldLine ?? '') : (row.newLine ?? '');
   const code = renderCodeCellHtml(row.code, highlight, row.origLineIdx, row.shiftUtf16);
-  return `<td class="rs-diff-ln${cls}">${ln}</td><td class="rs-diff-sign${cls}">${row.sign}</td><td class="rs-diff-code${cls}">${code}</td>`;
+  return `<td class="rs-diff-ln${cls}">${foldBtn}${ln}</td><td class="rs-diff-sign${cls}">${row.sign}</td><td class="rs-diff-code${cls}">${code}${foldPill}</td>`;
 }
 
 export function renderSplitDiffTableFromModel(
   model: DiffTableModel,
   expandMeta: DiffExpandMeta | null = null,
 ): string {
-  const out: string[] = [];
+  type SplitRowBuilder = SplitFoldMappedRow & {
+    render: (rowIdx: number, fold: FoldRange | undefined) => string;
+  };
+  const entries: SplitRowBuilder[] = [];
   let prevOldEnd = 0;
   let prevNewEnd = 0;
   let seenHunk = false;
@@ -423,7 +315,15 @@ export function renderSplitDiffTableFromModel(
   while (i < rows.length) {
     const row = rows[i]!;
     if (row.kind === 'hunk') {
-      out.push(renderHunkRowHtml(row, 'split', expandMeta, prevOldEnd, prevNewEnd, !seenHunk));
+      const pOld = prevOldEnd;
+      const pNew = prevNewEnd;
+      const first = !seenHunk;
+      entries.push({
+        origIndices: row.origLineIdx != null ? [row.origLineIdx] : [],
+        isHunk: true,
+        render: (rIdx, fold) =>
+          renderHunkRowHtml(row, 'split', expandMeta, pOld, pNew, first, rIdx, fold),
+      });
       if (row.hunkOldStart != null && row.hunkOldCount === 0) {
         prevOldEnd = Math.max(prevOldEnd, row.hunkOldStart);
       }
@@ -451,41 +351,83 @@ export function renderSplitDiffTableFromModel(
       }
       const maxLen = Math.max(dels.length, adds.length);
       for (let k = 0; k < maxLen; k++) {
-        const leftHtml = renderSplitSideCells(dels[k] ?? null, 'old', model.highlight);
-        const rightHtml = renderSplitSideCells(adds[k] ?? null, 'new', model.highlight);
-        out.push(`<tr class="rs-diff-tr rs-diff-split-row">${leftHtml}${rightHtml}</tr>`);
+        const dRow = dels[k] ?? null;
+        const aRow = adds[k] ?? null;
+        const origIndices: number[] = [];
+        if (dRow?.origLineIdx != null) origIndices.push(dRow.origLineIdx);
+        if (aRow?.origLineIdx != null) origIndices.push(aRow.origLineIdx);
+        entries.push({
+          origIndices,
+          isHunk: false,
+          render: (rIdx, fold) => {
+            const { btn, pill } = foldRowWidgets(rIdx, fold);
+            const pillOnRight = dRow == null;
+            const leftHtml = renderSplitSideCells(
+              dRow,
+              'old',
+              model.highlight,
+              btn,
+              pillOnRight ? '' : pill,
+            );
+            const rightHtml = renderSplitSideCells(
+              aRow,
+              'new',
+              model.highlight,
+              '',
+              pillOnRight ? pill : '',
+            );
+            return `<tr class="rs-diff-tr rs-diff-split-row"${
+              foldRowAttrs(rIdx, fold)
+            }>${leftHtml}${rightHtml}</tr>`;
+          },
+        });
       }
       continue;
     }
     if (row.oldLine != null) prevOldEnd = row.oldLine;
     if (row.newLine != null) prevNewEnd = row.newLine;
+    const origIndices = row.origLineIdx != null ? [row.origLineIdx] : [];
     if (row.kind === 'meta') {
       const escaped = escapeHtml(row.code);
-      out.push(
-        `<tr class="rs-diff-tr"><td class="rs-diff-ln"></td><td class="rs-diff-sign"></td><td class="rs-diff-code rs-muted">${escaped}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign"></td><td class="rs-diff-code rs-muted">${escaped}</td></tr>`,
-      );
+      entries.push({
+        origIndices,
+        isHunk: false,
+        render: (rIdx, fold) =>
+          `<tr class="rs-diff-tr"${
+            foldRowAttrs(rIdx, fold)
+          }><td class="rs-diff-ln"></td><td class="rs-diff-sign"></td><td class="rs-diff-code rs-muted">${escaped}</td><td class="rs-diff-ln"></td><td class="rs-diff-sign"></td><td class="rs-diff-code rs-muted">${escaped}</td></tr>`,
+      });
     } else {
       const code = renderCodeCellHtml(row.code, model.highlight, row.origLineIdx, row.shiftUtf16);
-      out.push(
-        `<tr class="rs-diff-tr rs-diff-split-row">` +
-          `<td class="rs-diff-ln">${
-            row.oldLine ?? ''
-          }</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${code}</td>` +
-          `<td class="rs-diff-ln">${
-            row.newLine ?? ''
-          }</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${code}</td>` +
-          `</tr>`,
-      );
+      entries.push({
+        origIndices,
+        isHunk: false,
+        render: (rIdx, fold) => {
+          const { btn, pill } = foldRowWidgets(rIdx, fold);
+          return `<tr class="rs-diff-tr rs-diff-split-row"${foldRowAttrs(rIdx, fold)}>` +
+            `<td class="rs-diff-ln">${btn}${
+              row.oldLine ?? ''
+            }</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${code}${pill}</td>` +
+            `<td class="rs-diff-ln">${
+              row.newLine ?? ''
+            }</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${code}</td>` +
+            `</tr>`;
+        },
+      });
     }
     i++;
   }
+  const folds = mapDiffFoldsToSplitRows(entries, model.highlight?.folds);
+  const foldByStart = new Map(folds.map((f) => [f.start, f]));
+  const out = entries.map((entry, idx) => entry.render(idx, foldByStart.get(idx)));
   const footer = renderBottomExpandRowHtml(model, 'split', expandMeta);
   if (footer) out.push(footer);
   const colgroup = `<colgroup>` +
     `<col class="rs-split-col-ln"><col class="rs-split-col-sign"><col class="rs-split-col-code">` +
     `<col class="rs-split-col-ln"><col class="rs-split-col-sign"><col class="rs-split-col-code">` +
     `</colgroup>`;
-  return `<div class="rs-diff-table-wrap"><table class="rs-diff-table rs-diff-split">${colgroup}<tbody>${
+  const foldCls = folds.length > 0 ? ' rs-fold-table rs-has-folds' : ' rs-fold-table';
+  return `<div class="rs-diff-table-wrap"><table class="rs-diff-table rs-diff-split${foldCls}">${colgroup}<tbody>${
     out.join('')
   }</tbody></table></div>`;
 }

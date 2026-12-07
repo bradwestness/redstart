@@ -14,6 +14,7 @@ import {
   renderDiffLayoutToggleHtml,
   setPreferredDiffLayout,
 } from '@rs/diff_split';
+import { wireFoldableTables } from '@rs/code_fold';
 import { wireDiffExpandControls } from '@rs/diff_expand';
 import {
   renderDiffCountsHtml,
@@ -432,6 +433,7 @@ export async function loadAndRenderAllChangesReview(
     if (!body) return;
     wireStackedDiffInteractions(body, onOpenHistory);
     wireDiffExpandControls(body, reqCwd);
+    wireFoldableTables(body);
     wireDiffLayoutToggle(body, (nextLayout) => renderReviewBody(nextLayout));
     body.querySelectorAll<HTMLButtonElement>('button[data-review-mode]').forEach((btn) => {
       btn.onclick = () => {

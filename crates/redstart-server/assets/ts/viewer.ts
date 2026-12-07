@@ -13,6 +13,8 @@ import {
   wireSingleDiffNavButtons,
   wireStackedDiffInteractions,
 } from '@rs/diff_review';
+import { wireFoldableTables } from '@rs/code_fold';
+import { renderFoldableFileHtml } from '@rs/code_viewer';
 import { wireDiffExpandControls } from '@rs/diff_expand';
 import {
   type DiffLayoutMode,
@@ -224,6 +226,7 @@ export async function previewCommit(hash: string): Promise<void> {
     });
     wireStackedDiffInteractions(body, openFileHistoryFromViewer);
     wireDiffExpandControls(body, reqCwd);
+    wireFoldableTables(body);
     wireDiffLayoutToggle(body, (nextLayout) => renderCommitView(nextLayout));
   };
   renderCommitView();
@@ -299,7 +302,10 @@ export async function previewDiff(path: string): Promise<void> {
     if (actionsEl) {
       wireDiffLayoutToggle(actionsEl, (nextLayout) => renderSingleDiffView(nextLayout));
     }
-    if (body) wireDiffExpandControls(body, reqCwd);
+    if (body) {
+      wireDiffExpandControls(body, reqCwd);
+      wireFoldableTables(body);
+    }
     wireCopyPathButton($<HTMLButtonElement>('rs-viewer-copy-path'), path);
     const openBtn = $('rs-viewer-open-file');
     if (openBtn) openBtn.onclick = () => void previewWorkspaceFile(path);
@@ -421,14 +427,15 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
           'View rendered Markdown',
           'outline secondary active',
         );
-      openViewerDialog({
+      const body = openViewerDialog({
         title: path,
         subtitle: metaSub,
         actionsHtml: `${copyPathBtn}${diffBtn}${dlBtn}${histBtn}${mdModeBtn}${askBtn}`,
         bodyHtml: rendered
           ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>`
-          : renderCodeCard('markdown', data.content || '', true, data.highlight ?? null, false),
+          : renderFoldableFileHtml('markdown', data.content || '', data.highlight ?? null),
       });
+      if (!rendered) wireFoldableTables(body);
       wireCommonFileViewerActions(path, reqCwd);
       const modeBtn = $('rs-md-mode-btn');
       if (modeBtn) modeBtn.onclick = () => ((rendered = !rendered), drawMd());
@@ -438,12 +445,15 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
     const fileName = path.split(/[\\/]/).pop() || '';
     const ext = fileName.includes('.') ? (fileName.split('.').pop() || '').toLowerCase() : '';
     const isPatchFile = ext === 'diff' || ext === 'patch';
-    openViewerDialog({
+    const body = openViewerDialog({
       title: path,
       subtitle: metaSub,
       actionsHtml: commonActions,
-      bodyHtml: renderCodeCard(ext, data.content || '', true, data.highlight ?? null, isPatchFile),
+      bodyHtml: isPatchFile
+        ? renderCodeCard(ext, data.content || '', true, data.highlight ?? null, true)
+        : renderFoldableFileHtml(ext, data.content || '', data.highlight ?? null),
     });
+    if (!isPatchFile) wireFoldableTables(body);
     wireCommonFileViewerActions(path, reqCwd);
   }
 }
