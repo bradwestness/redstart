@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -15,6 +16,9 @@ import uniffi.redstart_core.SessionInfo
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Thread-safe holder for the active [RedstartClient] instance, preventing overlapping
@@ -75,7 +79,9 @@ internal open class EpochClientHolder<T : Any> {
 
     fun markEpochDisconnected(epoch: Long) {
         synchronized(lock) {
-            disconnectedEpoch = epoch
+            if (epoch >= disconnectedEpoch) {
+                disconnectedEpoch = epoch
+            }
         }
     }
 
@@ -200,6 +206,112 @@ internal class PendingConnectActionCoordinator {
     fun clearPending() {
         synchronized(lock) {
             pendingAction = null
+        }
+    }
+
+    fun resetForTeardown(newEpoch: Long) {
+        synchronized(lock) {
+            if (newEpoch > connectEpoch) {
+                connectEpoch = newEpoch
+            }
+            connectInFlight = false
+            pendingAction = null
+        }
+    }
+}
+
+/**
+ * Ensures connect-pipeline teardown (disconnecting detached clients, joining the superseded
+ * connect job, and clearing repointed FTS rows) runs exactly once even when a `LAZY` connect
+ * coroutine is cancelled before Dispatchers.IO enters its body.
+ */
+internal class ConnectCleanupGuard(
+    private val hasFallbackWork: Boolean,
+    private val cleanup: suspend () -> Unit,
+) {
+    private val claimed = AtomicBoolean(false)
+
+    suspend fun runInlineIfUnclaimed() {
+        if (claimed.compareAndSet(false, true)) {
+            cleanup()
+        }
+    }
+
+    fun dispatchFallbackIfUnclaimed(
+        scope: CoroutineScope,
+        registry: MutableSet<Job>? = null,
+    ): Job? {
+        if (!hasFallbackWork || !claimed.compareAndSet(false, true)) return null
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            runCatching { cleanup() }
+        }
+        if (registry != null) {
+            registry.add(job)
+            job.invokeOnCompletion { registry.remove(job) }
+        }
+        job.start()
+        return job
+    }
+}
+
+/**
+ * Tracks out-of-band detached client disconnects and repointed-host FTS clears so subsequent
+ * connect pipelines wait for them before indexing and `onCleared()` closes SQLite cleanly after
+ * any pending pre-dispatch fallback clear finishes.
+ */
+internal class DetachedCleanupTracker(
+    private val searchIndex: SessionSearchIndex,
+    private val fallbackDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private val pendingJobs = Collections.newSetFromMap(ConcurrentHashMap<Job, Boolean>())
+
+    fun launchDetached(detachedClient: RedstartClient?, clearSearchHostId: String?) {
+        if (detachedClient == null && clearSearchHostId.isNullOrBlank()) return
+        val job = CoroutineScope(fallbackDispatcher).launch(start = CoroutineStart.LAZY) {
+            disconnectNonCancellable(detachedClient)
+            if (!clearSearchHostId.isNullOrBlank()) {
+                withContext(NonCancellable) { runCatching { searchIndex.clearHost(clearSearchHostId) } }
+            }
+        }
+        pendingJobs.add(job)
+        job.invokeOnCompletion { pendingJobs.remove(job) }
+        job.start()
+    }
+
+    fun newConnectGuard(
+        extraDetachedClient: RedstartClient?,
+        detachedClient: RedstartClient?,
+        previousConnectJob: Job?,
+        clearSearchHostId: String?,
+    ): ConnectCleanupGuard = ConnectCleanupGuard(
+        hasFallbackWork = extraDetachedClient != null || detachedClient != null || !clearSearchHostId.isNullOrBlank(),
+    ) {
+        disconnectNonCancellable(extraDetachedClient)
+        disconnectNonCancellable(detachedClient)
+        try {
+            previousConnectJob?.cancelAndJoin()
+        } finally {
+            if (!clearSearchHostId.isNullOrBlank()) {
+                withContext(NonCancellable) { runCatching { searchIndex.clearHost(clearSearchHostId) } }
+            }
+        }
+    }
+
+    fun dispatchFallback(guard: ConnectCleanupGuard): Job? =
+        guard.dispatchFallbackIfUnclaimed(CoroutineScope(fallbackDispatcher), pendingJobs)
+
+    suspend fun joinPending() {
+        pendingJobs.toList().forEach { runCatching { it.join() } }
+    }
+
+    fun closeIndexAfterPending() {
+        val remaining = pendingJobs.toList()
+        if (remaining.isEmpty()) {
+            runCatching { searchIndex.close() }
+        } else {
+            CoroutineScope(fallbackDispatcher).launch {
+                try { remaining.forEach { runCatching { it.join() } } } finally { runCatching { searchIndex.close() } }
+            }
         }
     }
 }

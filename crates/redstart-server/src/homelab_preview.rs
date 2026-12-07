@@ -441,7 +441,7 @@ async fn run_tailscale_serve_bg(https_port: u16, local_port: u16) -> Result<(), 
     let https_arg = format!("--https={https_port}");
     let target_url = format!("http://127.0.0.1:{local_port}");
     run_cmd_timeout(
-        "tailscale",
+        crate::pairing::tailscale_bin(),
         &["serve", "--bg", &https_arg, &target_url],
         TAILSCALE_SERVE_TIMEOUT,
         TAILSCALE_SERVE_MAX_BYTES,
@@ -453,7 +453,7 @@ async fn run_tailscale_serve_bg(https_port: u16, local_port: u16) -> Result<(), 
 async fn run_tailscale_serve_off(https_port: u16) -> Result<(), String> {
     let flag = format!("--https={https_port}");
     run_cmd_timeout(
-        "tailscale",
+        crate::pairing::tailscale_bin(),
         &["serve", &flag, "off"],
         TAILSCALE_SERVE_TIMEOUT,
         TAILSCALE_SERVE_MAX_BYTES,
@@ -464,7 +464,7 @@ async fn run_tailscale_serve_off(https_port: u16) -> Result<(), String> {
 
 async fn detect_tailscale_dns_name() -> Result<String, String> {
     let stdout = run_cmd_timeout(
-        "tailscale",
+        crate::pairing::tailscale_bin(),
         &["status", "--self", "--json"],
         TAILSCALE_STATUS_TIMEOUT,
         TAILSCALE_STATUS_MAX_BYTES,

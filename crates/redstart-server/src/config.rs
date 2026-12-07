@@ -36,6 +36,10 @@ pub struct ServerConfig {
     #[arg(long, env = "REDSTART_TOKEN")]
     pub token: Option<String>,
 
+    /// Optional friendly display name for this host (defaults to Tailscale or OS hostname).
+    #[arg(long, env = "REDSTART_HOST_NAME")]
+    pub host_name: Option<String>,
+
     /// Explicit public WebSocket URL used for `/pair` and Web UI QR codes (e.g. `wss://host.ts.net:8444/acp`).
     #[arg(long, env = "REDSTART_PUBLIC_URL")]
     pub public_url: Option<String>,
@@ -187,6 +191,11 @@ impl ServerConfig {
         {
             self.public_url = Some(url.clone());
         }
+        if self.host_name.is_none()
+            && let Some(name) = values.get("REDSTART_HOST_NAME")
+        {
+            self.host_name = Some(name.clone());
+        }
         if self.bind.is_none()
             && let Some(bind_str) = values.get("REDSTART_BIND")
         {
@@ -206,6 +215,12 @@ impl ServerConfig {
     pub fn effective_bind(&self) -> SocketAddr {
         self.bind
             .unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9123))
+    }
+
+    /// Returns the normalized explicit host display name, if configured.
+    #[must_use]
+    pub fn effective_host_name(&self) -> Option<String> {
+        crate::host_identity::sanitize_host_name(self.host_name.as_deref())
     }
 
     /// Returns the normalized explicit public WebSocket URL, if configured.

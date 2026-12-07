@@ -3,6 +3,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use redstart_server::db::ScheduledTask;
+use redstart_server::host_peers::{
+    DiscoveredTailnetHost, HostsOverviewResponse, SavedHostBookmark, SelfHostOverview,
+};
+use redstart_server::host_routes::render_hosts_list_partial;
 use redstart_server::web::render_web_ui;
 use redstart_server::web_assets;
 use redstart_server::web_partials::{
@@ -63,6 +67,18 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
     assert!(
         apply_btn.value().attr("hidden").is_some(),
         "apply button must start hidden until update check confirms installable release"
+    );
+
+    // 3b. Host switcher button & HTMX dialog are present in the Web UI shell.
+    assert!(doc.select(&sel("#rs-host-switcher-btn")).next().is_some());
+    assert!(doc.select(&sel("#rs-hosts-dialog")).next().is_some());
+    let hosts_list = doc
+        .select(&sel("#rs-hosts-list"))
+        .next()
+        .expect("#rs-hosts-list");
+    assert_eq!(
+        hosts_list.value().attr("hx-get"),
+        Some("/acp/partials/hosts")
     );
 
     // 4. <script type="importmap"> is in <head>, valid JSON, and precedes <script type="module">.
@@ -255,6 +271,71 @@ fn maud_host_and_schedules_partials_render_expected_controls() {
     assert!(
         sched_doc
             .select(&sel(r#"[data-open-session="sess-1"]"#))
+            .next()
+            .is_some()
+    );
+}
+
+#[test]
+fn maud_multi_host_switcher_partial_renders_peers_and_bookmarks() {
+    let switcher_html = render_hosts_list_partial(
+        &HostsOverviewResponse {
+            self_host: SelfHostOverview {
+                host_id: "host-self-1".to_owned(),
+                host_name: "workstation".to_owned(),
+                tailnet_dns_name: Some("workstation.tail123.ts.net".to_owned()),
+                public_url: "wss://workstation.tail123.ts.net:8444/acp".to_owned(),
+                web_url: "https://workstation.tail123.ts.net:8444/".to_owned(),
+                host_os: "linux".to_owned(),
+                host_arch: "x86_64".to_owned(),
+                server_version: "0.2.0",
+                agent_count: 2,
+            },
+            discovered_peers: vec![DiscoveredTailnetHost {
+                host_name: "homelab".to_owned(),
+                dns_name: "homelab.tail123.ts.net".to_owned(),
+                os: "linux".to_owned(),
+                web_url: "https://homelab.tail123.ts.net:8444/".to_owned(),
+                ws_url: "wss://homelab.tail123.ts.net:8444/acp".to_owned(),
+                auth_required: true,
+                agent_running: true,
+                online: true,
+                relay: None,
+            }],
+            saved_hosts: vec![SavedHostBookmark {
+                id: "bm-1".to_owned(),
+                name: "Laptop".to_owned(),
+                web_url: "https://laptop.tail123.ts.net:8444/".to_owned(),
+                ws_url: "wss://laptop.tail123.ts.net:8444/acp".to_owned(),
+                host_id: None,
+                created_at: 1,
+                updated_at: 1,
+            }],
+            tailnet_name: Some("tail123.ts.net".to_owned()),
+            tailscale_available: true,
+        },
+        "/acp",
+        None,
+    )
+    .into_string();
+    let switcher_doc = Html::parse_fragment(&switcher_html);
+    assert!(
+        switcher_doc
+            .select(&sel(
+                r#"a.rs-host-card-link[href="https://homelab.tail123.ts.net:8444/"]"#
+            ))
+            .next()
+            .is_some()
+    );
+    assert!(
+        switcher_doc
+            .select(&sel(r#"button[hx-delete="/acp/partials/hosts/bm-1"]"#))
+            .next()
+            .is_some()
+    );
+    assert!(
+        switcher_doc
+            .select(&sel(r#"form[hx-post="/acp/partials/hosts"]"#))
             .next()
             .is_some()
     );

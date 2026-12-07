@@ -7,6 +7,7 @@ const MAX_PAIRING_URL_BYTES: usize = 2048;
 const MAX_PAIRING_NAME_BYTES: usize = 256;
 const MAX_PAIRING_CWD_BYTES: usize = 1024;
 const MAX_PAIRING_TOKEN_BYTES: usize = 1024;
+const MAX_PAIRING_HOST_ID_BYTES: usize = 128;
 
 /// Pairing payload encoded in `redstart://connect?...` QR codes and deep links.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +16,8 @@ pub struct PairingUri {
     pub name: Option<String>,
     pub cwd: Option<String>,
     pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
 }
 
 impl std::fmt::Debug for PairingUri {
@@ -24,6 +27,7 @@ impl std::fmt::Debug for PairingUri {
             .field("name", &self.name)
             .field("cwd", &self.cwd)
             .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("host_id", &self.host_id)
             .finish()
     }
 }
@@ -48,6 +52,11 @@ impl PairingUri {
         {
             params.push(format!("token={}", percent_encode(token)));
         }
+        if let Some(host_id) = &self.host_id
+            && is_valid_host_id(host_id)
+        {
+            params.push(format!("host_id={}", percent_encode(host_id)));
+        }
         format!("redstart://connect?{}", params.join("&"))
     }
 
@@ -64,6 +73,7 @@ impl PairingUri {
         let mut name = None;
         let mut cwd = None;
         let mut token = None;
+        let mut host_id = None;
 
         for pair in rest.split('&') {
             if pair.is_empty() {
@@ -81,6 +91,7 @@ impl PairingUri {
                 "name" => name = non_empty,
                 "cwd" => cwd = non_empty,
                 "token" => token = non_empty,
+                "host_id" => host_id = non_empty,
                 _ => {}
             }
         }
@@ -102,6 +113,11 @@ impl PairingUri {
         {
             return None;
         }
+        if let Some(id) = &host_id
+            && !is_valid_host_id(id)
+        {
+            return None;
+        }
 
         let has_token = token.is_some();
         let url = url.filter(|u| validate_pairing_ws_url(u, has_token))?;
@@ -110,8 +126,19 @@ impl PairingUri {
             name,
             cwd,
             token,
+            host_id,
         })
     }
+}
+
+/// Validates a stable server `host_id` token (ASCII identifier, 1..=128 bytes).
+#[must_use]
+pub fn is_valid_host_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_PAIRING_HOST_ID_BYTES
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn is_bidi_char(ch: char) -> bool {
@@ -411,5 +438,33 @@ mod tests {
             "x".repeat(MAX_PAIRING_URI_BYTES)
         );
         assert!(PairingUri::parse_uri(&huge_raw).is_none());
+    }
+
+    #[test]
+    fn round_trips_and_validates_host_id() {
+        let uri = PairingUri {
+            url: "wss://box.tail123.ts.net:8444/acp".to_owned(),
+            name: Some("workstation".to_owned()),
+            cwd: Some("/home/dev".to_owned()),
+            token: Some("tok-abc".to_owned()),
+            host_id: Some("rs-12345678-abcd-4ef0-9123-456789abcdef".to_owned()),
+        };
+        let encoded = uri.to_uri_string();
+        assert!(encoded.contains("&host_id=rs-12345678-abcd-4ef0-9123-456789abcdef"));
+        assert_eq!(PairingUri::parse_uri(&encoded), Some(uri));
+
+        // Rejects invalid host_id (control chars, spaces, slashes, oversized)
+        assert!(
+            PairingUri::parse_uri(
+                "redstart://connect?url=wss%3A%2F%2Fbox.ts.net%2Facp&host_id=bad%20id"
+            )
+            .is_none()
+        );
+        assert!(
+            PairingUri::parse_uri(
+                "redstart://connect?url=wss%3A%2F%2Fbox.ts.net%2Facp&host_id=bad%2Fid"
+            )
+            .is_none()
+        );
     }
 }

@@ -176,7 +176,9 @@ pub fn resolve_pairing_uri_with_port(
             format!("ws://127.0.0.1:{fallback_port}{normalized_path}")
         }
     });
-    let name = explicit_name.or_else(|| detected.map(|ts| ts.host_name));
+    let name = explicit_name
+        .or_else(|| detected.map(|ts| ts.host_name))
+        .or_else(|| Some(crate::host_identity::resolve_os_hostname()));
     let clean_token = token.filter(|t| !t.trim().is_empty());
 
     PairingUri {
@@ -184,6 +186,7 @@ pub fn resolve_pairing_uri_with_port(
         name,
         cwd,
         token: clean_token,
+        host_id: None,
     }
 }
 
@@ -356,6 +359,7 @@ mod tests {
             name: Some("my-host".to_owned()),
             cwd: Some("/home/dev/repos".to_owned()),
             token: None,
+            host_id: Some("rs-host-123".to_owned()),
         };
         let encoded = uri.to_uri_string();
 

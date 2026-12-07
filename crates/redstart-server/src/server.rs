@@ -62,24 +62,6 @@ pub struct AppState {
     pub pairing: Option<PairingUri>,
 }
 
-#[derive(Debug, Default, Serialize)]
-struct HealthResponse {
-    status: &'static str,
-    agent_running: bool,
-    connected_clients: usize,
-    agents: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    server_version: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_version: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    min_client_api_version: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    capabilities: Option<Vec<&'static str>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    host_os: Option<&'static str>,
-}
-
 #[derive(Clone)]
 pub(crate) struct RouterState {
     pub(crate) app: AppState,
@@ -200,7 +182,6 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .route("/acp/pair", get(pair_html_handler))
         .route("/acp/pair.svg", get(pair_svg_handler))
         .route("/acp/favicon.ico", get(favicon_handler))
-        .route("/acp/healthz", get(health_handler))
         .route("/acp/agents", get(agents_handler))
         .route(
             "/acp/api/meta",
@@ -271,12 +252,12 @@ fn build_router_inner(router_state: RouterState) -> Router {
         )
         .route("/workspace/download", get(workspace_download_handler))
         .route("/host/stats", get(host_stats_handler))
-        .route("/healthz", get(health_handler))
         .route("/pair", get(pair_html_handler))
         .route("/pair.svg", get(pair_svg_handler))
         .route("/favicon.ico", get(favicon_handler))
         .route("/{agent}", get(ws_named_handler))
         .merge(web_routes::routes())
+        .merge(crate::host_routes::routes())
         .merge(prompt_queue::routes())
         .merge(crate::session_catalog::routes())
         .merge(crate::session_snapshot::routes())
@@ -919,33 +900,6 @@ async fn host_stats_handler(
     let window = crate::web_host_partial::query_metric_window(&query);
     Json(crate::web_host_partial::collect_host_stats_with_charts(&state, &cwd, dark, window).await)
         .into_response()
-}
-
-async fn health_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> Json<HealthResponse> {
-    let agent_running = state.app.registry.is_default_running();
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return Json(HealthResponse {
-            status: "ok",
-            agent_running,
-            ..HealthResponse::default()
-        });
-    }
-    let catalog = state.app.registry.list_agents();
-    Json(HealthResponse {
-        status: "ok",
-        agent_running,
-        connected_clients: state.app.connected_clients.load(Ordering::Relaxed),
-        agents: catalog.agents.into_iter().map(|a| a.id).collect(),
-        server_version: Some(crate::SERVER_VERSION),
-        api_version: Some(redstart_protocol::CURRENT_SERVER_API_VERSION),
-        min_client_api_version: Some(redstart_protocol::CURRENT_MIN_CLIENT_API_VERSION),
-        capabilities: Some(crate::self_update_guard::advertised_server_capabilities()),
-        host_os: Some(std::env::consts::OS),
-    })
 }
 
 fn upgrade_default_agent(

@@ -315,7 +315,7 @@ internal fun ToolMediaPreviewCard(
     loadMediaBytes: (suspend (cwd: String, path: String) -> ByteArray?)?,
     modifier: Modifier = Modifier,
 ) {
-    val cacheKey = "${target.fetchCwd}/${target.fetchPath}"
+    val cacheKey = "${LocalWorkspaceMediaContext.current?.wsUrl?.let(ServerUrlResolver::canonicalHostBaseUrl).orEmpty()}\u0000${target.fetchCwd}/${target.fetchPath}"
     var decoded by remember(cacheKey) { mutableStateOf(ToolMediaBitmapCache.get(cacheKey)) }
     var loading by remember(cacheKey) { mutableStateOf(false) }
     var failed by remember(cacheKey) { mutableStateOf(false) }

@@ -17,6 +17,7 @@ data class DiscoveredLanHost(
     val name: String,
     val url: String,
     val cwd: String?,
+    val serverHostId: String? = null,
 )
 
 /**
@@ -268,6 +269,7 @@ class LanDiscovery(context: Context) {
             rawName = attrs["name"]?.toString(Charsets.UTF_8),
             fallbackServiceName = info.serviceName,
             rawCwd = attrs["cwd"]?.toString(Charsets.UTF_8),
+            rawHostId = attrs["host_id"]?.toString(Charsets.UTF_8),
         ) ?: return false
         _hosts.update { existing ->
             val filtered = existing.filterNot { it.url == host.url }
@@ -284,6 +286,7 @@ class LanDiscovery(context: Context) {
             rawName: String?,
             fallbackServiceName: String?,
             rawCwd: String?,
+            rawHostId: String? = null,
         ): DiscoveredLanHost? {
             val url = rawUrl?.trim().orEmpty()
             if (url.isBlank()) return null
@@ -297,7 +300,9 @@ class LanDiscovery(context: Context) {
                 ?: "Redstart"
             val cleanCwd = rawCwd?.trim()
                 ?.takeIf { it.isNotBlank() && !IntentSecurityHelper.containsForbiddenChars(it, allowNewlines = false) }
-            return DiscoveredLanHost(name = cleanName, url = url, cwd = cleanCwd)
+            val cleanHostId = rawHostId?.trim()
+                ?.takeIf { it.isNotBlank() && it.length <= 128 && it.all { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '_' || ch == '.' } }
+            return DiscoveredLanHost(name = cleanName, url = url, cwd = cleanCwd, serverHostId = cleanHostId)
         }
     }
 }

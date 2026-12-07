@@ -140,15 +140,16 @@ internal fun AccountQuotaPanel(
     hasMultipleAgents: Boolean,
     onFetchQuota: suspend (String?, Boolean) -> AgentQuotaSnapshotUi?,
 ) {
+    val hostKey = LocalWorkspaceMediaContext.current?.wsUrl?.let(ServerUrlResolver::canonicalHostBaseUrl).orEmpty()
     val latestFetchQuota by rememberUpdatedState(onFetchQuota)
-    var showAllAgents by remember(activeAgentId) { mutableStateOf(false) }
-    var refreshNonce by remember(activeAgentId) { mutableIntStateOf(0) }
-    var forceRefresh by remember(activeAgentId) { mutableStateOf(false) }
-    var quotaSnapshot by remember(activeAgentId) { mutableStateOf<AgentQuotaSnapshotUi?>(null) }
-    var quotaLoading by remember(activeAgentId) { mutableStateOf(true) }
-    var quotaFailed by remember(activeAgentId) { mutableStateOf(false) }
+    var showAllAgents by remember(hostKey, activeAgentId) { mutableStateOf(false) }
+    var refreshNonce by remember(hostKey, activeAgentId) { mutableIntStateOf(0) }
+    var forceRefresh by remember(hostKey, activeAgentId) { mutableStateOf(false) }
+    var quotaSnapshot by remember(hostKey, activeAgentId) { mutableStateOf<AgentQuotaSnapshotUi?>(null) }
+    var quotaLoading by remember(hostKey, activeAgentId) { mutableStateOf(true) }
+    var quotaFailed by remember(hostKey, activeAgentId) { mutableStateOf(false) }
 
-    LaunchedEffect(activeAgentId, showAllAgents, refreshNonce) {
+    LaunchedEffect(hostKey, activeAgentId, showAllAgents, refreshNonce) {
         val isManualRefresh = forceRefresh
         quotaLoading = true
         quotaFailed = false

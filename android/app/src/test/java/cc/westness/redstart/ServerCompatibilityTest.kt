@@ -57,6 +57,9 @@ class ServerCompatibilityTest {
             listOf("version_handshake", "prompt_queue")
         },
         hostOs = hostOs,
+        hostId = null,
+        hostName = null,
+        tailnetDnsName = null,
         legacyUnversioned = legacy,
         supportsSelfUpdate = supportsSelfUpdate,
         compatibility = compatibility,

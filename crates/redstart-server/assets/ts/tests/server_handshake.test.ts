@@ -74,13 +74,23 @@ Deno.test('server handshake: version drift banner, hard incompatibility, and BiD
               apiVersion: 1,
               minClientApiVersion: 1,
               hostOs: 'linux',
-              capabilities: ['version_handshake', 'prompt_queue'],
+              hostId: 'rs-host-42',
+              hostName: 'workstation',
+              tailnetDnsName: 'workstation.tail123.ts.net',
+              capabilities: ['version_handshake', 'prompt_queue', 'multi_host'],
             },
           },
         });
         assert.strictEqual(banner.hidden, true);
         assert.strictEqual(hasServerCapability('version_handshake'), true);
+        assert.strictEqual(hasServerCapability('multi_host'), true);
         assert.strictEqual(hasServerCapability('self_update'), false);
+        assert.strictEqual(state.serverHandshake?.hostId, 'rs-host-42');
+        assert.strictEqual(state.serverHandshake?.hostName, 'workstation');
+        assert.strictEqual(
+          state.serverHandshake?.tailnetDnsName,
+          'workstation.tail123.ts.net',
+        );
 
         applyServerHandshakeFromInit({
           _meta: {

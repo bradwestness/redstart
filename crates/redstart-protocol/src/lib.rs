@@ -16,9 +16,9 @@ pub use handshake::{
     CURRENT_SERVER_API_VERSION, SERVER_CAPABILITIES, ServerCompatibilityReport,
     ServerCompatibilityStatus, ServerHandshakeInfo, evaluate_server_compatibility,
     parse_healthz_handshake, parse_server_handshake, parse_server_handshake_value,
-    stamp_server_handshake_meta,
+    stamp_server_handshake_meta, stamp_server_host_identity,
 };
-pub use pairing::{PairingUri, has_embedded_token_query, has_url_userinfo};
+pub use pairing::{PairingUri, has_embedded_token_query, has_url_userinfo, is_valid_host_id};
 pub use phase2::{
     CompactionEvent, build_compact_session_request, build_new_session_request_with_system_prompt,
     parse_compaction_update, parse_inline_available_commands,
@@ -1427,6 +1427,7 @@ mod tests {
             name: Some("my-host dev".to_owned()),
             cwd: Some("/home/dev/repos".to_owned()),
             token: Some("tok+123/abc=".to_owned()),
+            host_id: Some("rs-host-abc".to_owned()),
         };
         let encoded = pairing.to_uri_string();
         assert!(encoded.starts_with("redstart://connect?url="));

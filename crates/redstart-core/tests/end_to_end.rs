@@ -454,6 +454,7 @@ async fn server_enforces_auth_on_pair_mcp_and_ws_origin() {
             name: Some("box".to_owned()),
             cwd: Some("/tmp".to_owned()),
             token: Some("top-secret".to_owned()),
+            host_id: Some("rs-box-test".to_owned()),
         }),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

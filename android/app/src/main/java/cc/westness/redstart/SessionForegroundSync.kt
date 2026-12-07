@@ -1,6 +1,7 @@
 package cc.westness.redstart
 
 import kotlinx.coroutines.Job
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Thread-safe single-flight coalescer for silent session snapshot refreshes across Main, IO, and
@@ -26,17 +27,8 @@ internal class SilentSnapshotGate {
         toCancel?.cancel()
     }
 
-    fun trigger(launchJob: (onFinally: () -> Boolean) -> Job?) {
-        val myGen = synchronized(lock) {
-            if (inFlight) {
-                pending = true
-                return
-            }
-            inFlight = true
-            pending = false
-            generation
-        }
-        val onFinally: () -> Boolean = {
+    private fun makeOnFinally(myGen: Long, finalized: AtomicBoolean): () -> Boolean = {
+        if (finalized.compareAndSet(false, true)) {
             synchronized(lock) {
                 if (generation != myGen) {
                     false
@@ -48,26 +40,62 @@ internal class SilentSnapshotGate {
                     rerun
                 }
             }
+        } else {
+            false
         }
+    }
+
+    private fun registerLaunchedJob(
+        myGen: Long,
+        finalized: AtomicBoolean,
+        launched: Job,
+        isStillCurrent: () -> Boolean,
+    ): Boolean = synchronized(lock) {
+        if (finalized.get()) {
+            false
+        } else if (generation == myGen && inFlight && isStillCurrent()) {
+            activeJob = launched
+            false
+        } else {
+            true
+        }
+    }
+
+    fun trigger(
+        isStillCurrent: () -> Boolean = { true },
+        onStalePending: (() -> Unit)? = null,
+        launchJob: (onFinally: () -> Boolean) -> Job?,
+    ): Boolean {
+        val myGen = synchronized(lock) {
+            if (!isStillCurrent()) return false
+            if (inFlight) {
+                pending = true
+                return false
+            }
+            inFlight = true
+            pending = false
+            generation
+        }
+        val finalized = AtomicBoolean(false)
+        val onFinally = makeOnFinally(myGen, finalized)
         val launched = try {
             launchJob(onFinally)
         } catch (err: Throwable) {
-            onFinally()
+            if (onFinally()) onStalePending?.invoke()
             throw err
         }
         if (launched == null) {
-            onFinally()
-            return
+            if (onFinally()) onStalePending?.invoke()
+            return false
         }
-        val stale = synchronized(lock) {
-            if (generation == myGen && inFlight) {
-                activeJob = launched
-                false
-            } else {
-                generation != myGen
-            }
+        if (registerLaunchedJob(myGen, finalized, launched, isStillCurrent)) {
+            launched.cancel()
+            if (onFinally()) onStalePending?.invoke()
+            return false
         }
-        if (stale) launched.cancel()
+        launched.invokeOnCompletion { if (onFinally()) onStalePending?.invoke() }
+        launched.start()
+        return true
     }
 }
 

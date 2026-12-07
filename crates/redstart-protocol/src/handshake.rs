@@ -28,11 +28,14 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "schedules",
     "mcp_bridge",
     "phone_bridge",
+    "multi_host",
 ];
 
 const MAX_CAPABILITIES: usize = 64;
 const MAX_CAPABILITY_LEN: usize = 64;
 const MAX_VERSION_LEN: usize = 64;
+const MAX_HOST_NAME_LEN: usize = 128;
+const MAX_DNS_NAME_LEN: usize = 253;
 
 /// Parsed Redstart server version & capability metadata from `initialize._meta.redstart`
 /// or authenticated `GET /healthz`.
@@ -44,6 +47,12 @@ pub struct ServerHandshakeInfo {
     pub capabilities: Vec<String>,
     pub host_os: Option<String>,
     pub legacy_unversioned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_dns_name: Option<String>,
 }
 
 /// Compatibility classification produced by comparing client and server handshake versions.
@@ -75,6 +84,12 @@ pub struct ServerCompatibilityReport {
     pub host_os: Option<String>,
     pub legacy_unversioned: bool,
     pub supports_self_update: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_dns_name: Option<String>,
 }
 
 impl ServerCompatibilityReport {
@@ -172,6 +187,24 @@ pub fn stamp_server_handshake_meta(
     rs_obj.insert("extensions".to_owned(), json!(SERVER_EXTENSIONS));
 }
 
+/// Stamps authoritative host identity fields onto `result._meta.redstart`.
+pub fn stamp_server_host_identity(
+    rs_obj: &mut Map<String, Value>,
+    host_id: &str,
+    host_name: &str,
+    tailnet_dns_name: Option<&str>,
+) {
+    if crate::pairing::is_valid_host_id(host_id) {
+        rs_obj.insert("hostId".to_owned(), Value::from(host_id));
+    }
+    if let Some(clean_name) = sanitize_bounded_token(host_name, MAX_HOST_NAME_LEN) {
+        rs_obj.insert("hostName".to_owned(), Value::from(clean_name));
+    }
+    if let Some(dns) = tailnet_dns_name.and_then(|s| sanitize_bounded_token(s, MAX_DNS_NAME_LEN)) {
+        rs_obj.insert("tailnetDnsName".to_owned(), Value::from(dns));
+    }
+}
+
 /// Parses Redstart host version & capability metadata from a pre-parsed ACP `initialize` response `Value`.
 #[must_use]
 pub fn parse_server_handshake_value(root: &Value) -> ServerHandshakeInfo {
@@ -188,6 +221,9 @@ pub fn parse_server_handshake_value(root: &Value) -> ServerHandshakeInfo {
             capabilities: Vec::new(),
             host_os: None,
             legacy_unversioned: true,
+            host_id: None,
+            host_name: None,
+            tailnet_dns_name: None,
         };
     };
 
@@ -202,6 +238,20 @@ pub fn parse_server_handshake_value(root: &Value) -> ServerHandshakeInfo {
         .and_then(|s| sanitize_bounded_token(s, MAX_VERSION_LEN));
     let capabilities = parse_capabilities_array(rs.get("capabilities").and_then(Value::as_array));
     let host_os = sanitize_host_os(rs.get("hostOs").and_then(Value::as_str));
+    let host_id = rs
+        .get("hostId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| crate::pairing::is_valid_host_id(s))
+        .map(ToOwned::to_owned);
+    let host_name = rs
+        .get("hostName")
+        .and_then(Value::as_str)
+        .and_then(|s| sanitize_bounded_token(s, MAX_HOST_NAME_LEN));
+    let tailnet_dns_name = rs
+        .get("tailnetDnsName")
+        .and_then(Value::as_str)
+        .and_then(|s| sanitize_bounded_token(s, MAX_DNS_NAME_LEN));
 
     ServerHandshakeInfo {
         server_version,
@@ -210,6 +260,9 @@ pub fn parse_server_handshake_value(root: &Value) -> ServerHandshakeInfo {
         capabilities,
         host_os,
         legacy_unversioned,
+        host_id,
+        host_name,
+        tailnet_dns_name,
     }
 }
 
@@ -227,6 +280,9 @@ pub fn parse_server_handshake(initialize_response_json: &str) -> ServerHandshake
             capabilities: Vec::new(),
             host_os: None,
             legacy_unversioned: true,
+            host_id: None,
+            host_name: None,
+            tailnet_dns_name: None,
         };
     };
     parse_server_handshake_value(&root)
@@ -260,6 +316,23 @@ pub fn parse_healthz_handshake(healthz_json: &str) -> Option<ServerHandshakeInfo
             .or_else(|| obj.get("hostOs"))
             .and_then(Value::as_str),
     );
+    let host_id = obj
+        .get("host_id")
+        .or_else(|| obj.get("hostId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| crate::pairing::is_valid_host_id(s))
+        .map(ToOwned::to_owned);
+    let host_name = obj
+        .get("host_name")
+        .or_else(|| obj.get("hostName"))
+        .and_then(Value::as_str)
+        .and_then(|s| sanitize_bounded_token(s, MAX_HOST_NAME_LEN));
+    let tailnet_dns_name = obj
+        .get("tailnet_dns_name")
+        .or_else(|| obj.get("tailnetDnsName"))
+        .and_then(Value::as_str)
+        .and_then(|s| sanitize_bounded_token(s, MAX_DNS_NAME_LEN));
 
     Some(ServerHandshakeInfo {
         server_version,
@@ -268,6 +341,9 @@ pub fn parse_healthz_handshake(healthz_json: &str) -> Option<ServerHandshakeInfo
         capabilities,
         host_os,
         legacy_unversioned,
+        host_id,
+        host_name,
+        tailnet_dns_name,
     })
 }
 
@@ -350,138 +426,12 @@ pub fn evaluate_server_compatibility(
         host_os: info.host_os.clone(),
         legacy_unversioned: info.legacy_unversioned,
         supports_self_update,
+        host_id: info.host_id.clone(),
+        host_name: info.host_name.clone(),
+        tailnet_dns_name: info.tailnet_dns_name.clone(),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn parses_full_initialize_handshake_and_evaluates_compatible() {
-        let resp = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {
-                "protocolVersion": 1,
-                "_meta": {
-                    "redstart": {
-                        "canonicalVersion": 1,
-                        "serverVersion": "0.1.0",
-                        "apiVersion": 1,
-                        "minClientApiVersion": 1,
-                        "hostOs": "linux",
-                        "capabilities": ["version_handshake", "prompt_queue", "prompt_queue", "self_update"]
-                    }
-                }
-            }
-        })
-        .to_string();
-
-        let info = parse_server_handshake(&resp);
-        assert!(!info.legacy_unversioned);
-        assert_eq!(info.server_version.as_deref(), Some("0.1.0"));
-        assert_eq!(info.api_version, 1);
-        assert_eq!(info.min_client_api_version, 1);
-        assert_eq!(info.host_os.as_deref(), Some("linux"));
-        assert_eq!(
-            info.capabilities,
-            vec!["version_handshake", "prompt_queue", "self_update"]
-        );
-
-        let report = evaluate_server_compatibility(&info, 1, 1);
-        assert_eq!(report.status, ServerCompatibilityStatus::Compatible);
-        assert!(!report.is_hard_incompatible());
-        assert!(report.supports_self_update);
-        assert!(report.message.is_none());
-    }
-
-    #[test]
-    fn classifies_legacy_server_soft_vs_hard_incompatibility() {
-        let legacy = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {
-                "protocolVersion": 1,
-                "_meta": { "redstart": { "canonicalVersion": 1 } }
-            }
-        })
-        .to_string();
-        let info = parse_server_handshake(&legacy);
-        assert!(info.legacy_unversioned);
-        assert_eq!(info.api_version, 0);
-
-        let soft = evaluate_server_compatibility(&info, 1, 1);
-        assert_eq!(
-            soft.status,
-            ServerCompatibilityStatus::ServerUpdateRecommended
-        );
-        assert!(!soft.is_hard_incompatible());
-
-        let hard = evaluate_server_compatibility(&info, 2, 2);
-        assert_eq!(hard.status, ServerCompatibilityStatus::ServerTooOld);
-        assert!(hard.is_hard_incompatible());
-    }
-
-    #[test]
-    fn classifies_server_too_old_client_too_old_and_soft_mismatches() {
-        let server_v1 = ServerHandshakeInfo {
-            server_version: Some("0.1.0".to_owned()),
-            api_version: 1,
-            min_client_api_version: 1,
-            capabilities: vec!["version_handshake".to_owned()],
-            host_os: Some("macos".to_owned()),
-            legacy_unversioned: false,
-        };
-        assert_eq!(
-            evaluate_server_compatibility(&server_v1, 2, 2).status,
-            ServerCompatibilityStatus::ServerTooOld
-        );
-        assert_eq!(
-            evaluate_server_compatibility(&server_v1, 2, 1).status,
-            ServerCompatibilityStatus::ServerUpdateRecommended
-        );
-
-        let server_v3_min2 = ServerHandshakeInfo {
-            server_version: Some("0.3.0".to_owned()),
-            api_version: 3,
-            min_client_api_version: 2,
-            capabilities: vec!["version_handshake".to_owned()],
-            host_os: Some("windows".to_owned()),
-            legacy_unversioned: false,
-        };
-        assert_eq!(
-            evaluate_server_compatibility(&server_v3_min2, 1, 1).status,
-            ServerCompatibilityStatus::ClientTooOld
-        );
-        assert_eq!(
-            evaluate_server_compatibility(&server_v3_min2, 2, 1).status,
-            ServerCompatibilityStatus::ClientUpdateRecommended
-        );
-    }
-
-    #[test]
-    fn parses_authenticated_healthz_and_sanitizes_control_chars_and_bounds() {
-        let healthz = json!({
-            "status": "ok",
-            "agent_running": true,
-            "connected_clients": 2,
-            "agents": ["agy"],
-            "server_version": "0.2.0",
-            "api_version": 2,
-            "min_client_api_version": 1,
-            "host_os": "Windows",
-            "capabilities": ["version_handshake", "bad\ncap", "\u{202E}spoof", "\u{200F}rlm", "\u{061C}alm", "host_charts"]
-        })
-        .to_string();
-
-        let info = parse_healthz_handshake(&healthz).expect("valid healthz");
-        assert_eq!(info.server_version.as_deref(), Some("0.2.0"));
-        assert_eq!(info.api_version, 2);
-        assert_eq!(info.host_os.as_deref(), Some("windows"));
-        assert_eq!(info.capabilities, vec!["version_handshake", "host_charts"]);
-
-        assert!(parse_healthz_handshake(r#"{"status":"error"}"#).is_none());
-    }
-}
+#[path = "handshake_tests.rs"]
+mod tests;

@@ -82,20 +82,27 @@ internal class ReplayBufferCoordinator {
         }
     }
 
-    fun clearBufferedPlanIfBuffering() {
+    fun clearBufferedPlanIfBuffering(isStillCurrent: () -> Boolean = { true }) {
         synchronized(lock) {
-            if (buffering) planSteps = emptyList()
+            if (isStillCurrent() && buffering) planSteps = emptyList()
         }
     }
 
-    fun bufferPlanIfReplaying(steps: List<PlanStep>): Boolean = synchronized(lock) {
-        if (!buffering) return false
+    fun bufferPlanIfReplaying(
+        steps: List<PlanStep>,
+        isStillCurrent: () -> Boolean = { true },
+    ): Boolean = synchronized(lock) {
+        if (!isStillCurrent() || !buffering) return false
         planSteps = steps
         true
     }
 
-    fun recordTurnFinishedIfBuffering(eventSessionId: String, stopReason: String?): Boolean = synchronized(lock) {
-        if (!buffering) return false
+    fun recordTurnFinishedIfBuffering(
+        eventSessionId: String,
+        stopReason: String?,
+        isStillCurrent: () -> Boolean = { true },
+    ): Boolean = synchronized(lock) {
+        if (!isStillCurrent() || !buffering) return false
         if (sessionId == null || eventSessionId.isBlank() || sessionId == eventSessionId) {
             hasBufferedTurnFinished = true
             bufferedTurnFinishedReason = stopReason
@@ -107,31 +114,35 @@ internal class ReplayBufferCoordinator {
         state: MutableStateFlow<RedstartUiState>,
         eventSessionId: String = "",
         clearsBufferedTurnFinished: Boolean = false,
+        isStillCurrent: () -> Boolean = { true },
         mutator: (MutableList<TimelineItem>) -> Unit,
         uiUpdater: (RedstartUiState, List<TimelineItem>) -> RedstartUiState = { cur, list ->
             cur.copy(items = list)
         },
-    ) {
-        synchronized(lock) {
-            if (buffering) {
-                if (sessionId == null || eventSessionId.isBlank() || sessionId == eventSessionId) {
-                    if (clearsBufferedTurnFinished) {
-                        hasBufferedTurnFinished = false
-                        bufferedTurnFinishedReason = null
-                    }
-                    mutator(items)
+    ): Boolean = synchronized(lock) {
+        if (!isStillCurrent()) return false
+        if (buffering) {
+            if (sessionId == null || eventSessionId.isBlank() || sessionId == eventSessionId) {
+                if (clearsBufferedTurnFinished) {
+                    hasBufferedTurnFinished = false
+                    bufferedTurnFinishedReason = null
                 }
-                return
+                mutator(items)
             }
-            state.update { current ->
-                if (eventSessionId.isNotBlank() && current.sessionId != eventSessionId) {
-                    return@update current
-                }
-                val list = current.items.toMutableList()
-                mutator(list)
-                uiUpdater(current, list)
-            }
+            return false
         }
+        var applied = false
+        state.update { current ->
+            if (!isStillCurrent() || (eventSessionId.isNotBlank() && current.sessionId != eventSessionId)) {
+                applied = false
+                return@update current
+            }
+            applied = true
+            val list = current.items.toMutableList()
+            mutator(list)
+            uiUpdater(current, list)
+        }
+        applied
     }
 
     fun recordInteractiveResolved(
@@ -139,51 +150,59 @@ internal class ReplayBufferCoordinator {
         eventSessionId: String,
         kind: String,
         requestIdJson: String,
-    ) {
-        synchronized(lock) {
-            if (buffering) {
-                if (sessionId == null || eventSessionId.isBlank() || sessionId == eventSessionId) {
-                    ElicitationReplyHelper.markInteractiveResolvedInList(items, kind, requestIdJson)
-                    resolvedInteractive.add(kind to requestIdJson)
-                }
-                return
+        isStillCurrent: () -> Boolean = { true },
+    ): Boolean = synchronized(lock) {
+        if (!isStillCurrent()) return false
+        if (buffering) {
+            if (sessionId == null || eventSessionId.isBlank() || sessionId == eventSessionId) {
+                ElicitationReplyHelper.markInteractiveResolvedInList(items, kind, requestIdJson)
+                resolvedInteractive.add(kind to requestIdJson)
             }
-            state.update { current ->
-                if (eventSessionId.isNotBlank() && current.sessionId != eventSessionId) {
-                    return@update current
-                }
-                val list = current.items.toMutableList()
-                if (ElicitationReplyHelper.markInteractiveResolvedInList(list, kind, requestIdJson)) {
-                    current.copy(items = list)
-                } else {
-                    current
-                }
+            return true
+        }
+        var applied = false
+        state.update { current ->
+            if (!isStillCurrent() || (eventSessionId.isNotBlank() && current.sessionId != eventSessionId)) {
+                applied = false
+                return@update current
+            }
+            applied = true
+            val list = current.items.toMutableList()
+            if (ElicitationReplyHelper.markInteractiveResolvedInList(list, kind, requestIdJson)) {
+                current.copy(items = list)
+            } else {
+                current
             }
         }
+        applied
     }
 
     fun recordElicitationCompleted(
         state: MutableStateFlow<RedstartUiState>,
         eventSessionId: String,
         elicitationId: String,
-    ) {
-        synchronized(lock) {
-            if (buffering) {
-                if (sessionId == null || eventSessionId.isBlank() || sessionId == eventSessionId) {
-                    ElicitationStateReducers.markElicitationCompletedInList(items, elicitationId)
-                    completedElicitationIds.add(elicitationId)
-                }
-                return
+        isStillCurrent: () -> Boolean = { true },
+    ): Boolean = synchronized(lock) {
+        if (!isStillCurrent()) return false
+        if (buffering) {
+            if (sessionId == null || eventSessionId.isBlank() || sessionId == eventSessionId) {
+                ElicitationStateReducers.markElicitationCompletedInList(items, elicitationId)
+                completedElicitationIds.add(elicitationId)
             }
-            state.update { current ->
-                if (eventSessionId.isNotBlank() && current.sessionId != eventSessionId) {
-                    return@update current
-                }
-                val list = current.items.toMutableList()
-                ElicitationStateReducers.markElicitationCompletedInList(list, elicitationId)
-                current.copy(items = list)
-            }
+            return true
         }
+        var applied = false
+        state.update { current ->
+            if (!isStillCurrent() || (eventSessionId.isNotBlank() && current.sessionId != eventSessionId)) {
+                applied = false
+                return@update current
+            }
+            applied = true
+            val list = current.items.toMutableList()
+            ElicitationStateReducers.markElicitationCompletedInList(list, elicitationId)
+            current.copy(items = list)
+        }
+        applied
     }
 
     fun commitSnapshot(
@@ -191,23 +210,32 @@ internal class ReplayBufferCoordinator {
         targetSessionId: String,
         snapshot: SessionSnapshotUi,
         isStillCurrent: () -> Boolean,
-    ): Boolean = synchronized(lock) {
-        if (!isStillCurrent()) return false
+    ): Boolean = commitSnapshotItems(state, targetSessionId, snapshot, isStillCurrent) != null
+
+    fun commitSnapshotItems(
+        state: MutableStateFlow<RedstartUiState>,
+        targetSessionId: String,
+        snapshot: SessionSnapshotUi,
+        isStillCurrent: () -> Boolean,
+    ): List<TimelineItem>? = synchronized(lock) {
+        if (!isStillCurrent()) return null
         val drained = if (buffering && sessionId == targetSessionId) {
             drainLocked()
         } else {
             DrainedReplay(emptyList(), emptyList(), emptyList(), emptySet())
         }
+        var committedItems: List<TimelineItem>? = null
         state.update { cur ->
-            if (cur.sessionId != targetSessionId) {
+            if (!isStillCurrent() || cur.sessionId != targetSessionId) {
+                committedItems = null
                 cur
             } else {
                 val applied = SessionHostApi.applySnapshotToState(cur, snapshot, drained.items, drained.plan)
                 val resolved = applyBufferedResolutions(applied, drained.resolvedInteractive, drained.completedElicitationIds)
-                applyBufferedTurnFinish(resolved, targetSessionId, drained)
+                applyBufferedTurnFinish(resolved, targetSessionId, drained).also { committedItems = it.items }
             }
         }
-        state.value.sessionId == targetSessionId
+        committedItems
     }
 
     fun commitReconciled(
@@ -241,10 +269,13 @@ internal class ReplayBufferCoordinator {
             persistedHistory?.planJson,
             persistedHistory?.activeTurn != null && !drained.hasTurnFinished,
         )
+        var committed = false
         state.update { cur ->
-            if (cur.sessionId != targetSessionId) {
+            if (!isStillCurrent() || cur.sessionId != targetSessionId) {
+                committed = false
                 cur
             } else {
+                committed = true
                 val base = cur.copy(
                     items = reconciled,
                     isLoadingSession = false,
@@ -256,7 +287,7 @@ internal class ReplayBufferCoordinator {
                 applyBufferedTurnFinish(base, targetSessionId, drained)
             }
         }
-        if (state.value.sessionId == targetSessionId) reconciled else null
+        if (committed) reconciled else null
     }
 
     fun rollbackSelection(
@@ -269,7 +300,10 @@ internal class ReplayBufferCoordinator {
         synchronized(lock) {
             if (!isStillCurrent()) return
             if (sessionId == targetSessionId) drainLocked()
-            state.update { SessionHistoryReconciler.rollbackSessionSelection(it, previousState, errorMessage) }
+            state.update { cur ->
+                if (!isStillCurrent()) cur
+                else SessionHistoryReconciler.rollbackSessionSelection(cur, previousState, errorMessage)
+            }
         }
     }
 

@@ -21,11 +21,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::StreamExt;
 use redstart_protocol::{
     CLIENT_API_VERSION, CLIENT_MIN_SERVER_API_VERSION, PairingUri, PromptAudio, PromptImage,
-    PromptResource, ServerCompatibilityReport, ServerCompatibilityStatus,
-    build_authenticate_request, build_cancel_notification, build_close_session_request,
-    build_compact_session_request, build_elicitation_response, build_fork_session_request,
-    build_initialize_request, build_list_sessions_request, build_list_sessions_request_for_cwd,
-    build_logout_request, build_new_session_request_with_system_prompt, build_permission_response,
+    PromptResource, ServerCompatibilityReport, build_authenticate_request,
+    build_cancel_notification, build_close_session_request, build_compact_session_request,
+    build_elicitation_response, build_fork_session_request, build_initialize_request,
+    build_list_sessions_request, build_list_sessions_request_for_cwd, build_logout_request,
+    build_new_session_request_with_system_prompt, build_permission_response,
     build_permission_response_raw_id, build_permission_response_raw_id_with_answers,
     build_permission_response_with_answers, build_ping_request,
     build_prompt_request_with_queue_mode_and_cwd, build_resume_session_request,
@@ -63,30 +63,7 @@ pub(crate) const MAX_FFI_RAW_NOTIFICATION_CHARS: usize = 65_536;
 uniffi::setup_scaffolding!();
 
 fn map_handshake_report(report: ServerCompatibilityReport) -> ServerHandshakeEventInfo {
-    let compatibility = match report.status {
-        ServerCompatibilityStatus::Compatible => ServerCompatibilityKind::Compatible,
-        ServerCompatibilityStatus::ServerUpdateRecommended => {
-            ServerCompatibilityKind::ServerUpdateRecommended
-        }
-        ServerCompatibilityStatus::ClientUpdateRecommended => {
-            ServerCompatibilityKind::ClientUpdateRecommended
-        }
-        ServerCompatibilityStatus::ServerTooOld => ServerCompatibilityKind::ServerTooOld,
-        ServerCompatibilityStatus::ClientTooOld => ServerCompatibilityKind::ClientTooOld,
-    };
-    ServerHandshakeEventInfo {
-        server_version: report.server_version,
-        server_api_version: report.server_api_version,
-        min_client_api_version: report.min_client_api_version,
-        client_api_version: report.client_api_version,
-        min_server_api_version: report.min_server_api_version,
-        capabilities: report.capabilities,
-        host_os: report.host_os,
-        legacy_unversioned: report.legacy_unversioned,
-        supports_self_update: report.supports_self_update,
-        compatibility,
-        message: report.message,
-    }
+    ServerHandshakeEventInfo::from(report)
 }
 
 /// Evaluates client ↔ server compatibility from an authenticated `GET /healthz` JSON payload.
@@ -124,6 +101,7 @@ pub fn parse_pairing_uri(raw: &str) -> Option<PairingConfig> {
         name: p.name,
         cwd: p.cwd,
         token: p.token,
+        host_id: p.host_id,
     })
 }
 
