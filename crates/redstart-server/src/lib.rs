@@ -37,6 +37,7 @@ pub mod db_types;
 pub mod env_file;
 pub mod git_graph;
 pub mod git_rail_layout;
+pub mod git_review;
 pub mod git_status;
 pub(crate) mod git_status_parse;
 pub mod highlight;

@@ -32,7 +32,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -57,10 +56,13 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,8 +77,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.text.DateFormat
-import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,6 +96,7 @@ fun WorkspaceInspectorBottomSheet(
     onRefresh: () -> Unit,
     onSearchFiles: (String) -> Unit,
     onOpenDiff: (String) -> Unit,
+    onOpenAllChanges: (String) -> Unit = {},
     onOpenFile: (String) -> Unit,
     onOpenHistory: (String?) -> Unit,
     onOpenCommit: (String) -> Unit,
@@ -108,6 +109,19 @@ fun WorkspaceInspectorBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var hostRefreshTick by remember { mutableIntStateOf(0) }
+    val changesTabState = rememberGitChangesTabState(cwd = cwd)
+    val currentOnClosePreview by rememberUpdatedState(onClosePreview)
+    var previousCwd by remember { mutableStateOf(cwd) }
+
+    LaunchedEffect(cwd) {
+        if (cwd != previousCwd) {
+            previousCwd = cwd
+            currentOnClosePreview()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnClosePreview() }
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -124,11 +138,13 @@ fun WorkspaceInspectorBottomSheet(
         ) {
             if (activePreview != null) {
                 ActiveFilePreviewHost(
+                    cwd = cwd,
                     preview = activePreview,
                     gitStatus = gitStatus,
                     onBack = onClosePreview,
                     onOpenFile = onOpenFile,
                     onOpenDiff = onOpenDiff,
+                    onOpenAllChanges = onOpenAllChanges,
                     onOpenHistory = { path ->
                         selectedTab = 2
                         onOpenHistory(path)
@@ -224,6 +240,8 @@ fun WorkspaceInspectorBottomSheet(
                     0 -> GitChangesTab(
                         gitStatus = gitStatus,
                         onOpenDiff = onOpenDiff,
+                        onOpenAllChanges = onOpenAllChanges,
+                        tabState = changesTabState,
                     )
                     1 -> WorkspaceFilesTab(
                         cwd = cwd,
@@ -311,49 +329,6 @@ private fun BinaryImagePreviewBody(
     }
 }
 
-@Composable
-private fun CommitPreviewBody(
-    commit: CommitDetailUi,
-    content: String,
-    highlight: SemanticHighlightUi?,
-    onCopyHash: () -> Unit,
-    onOpenCommit: ((String) -> Unit)?,
-) {
-    CommitDetailHeaderCard(
-        commit = commit,
-        onCopyHash = onCopyHash,
-        onOpenCommit = onOpenCommit,
-    )
-    val fileSections = remember(content, highlight) { splitUnifiedDiffByFile(content, highlight) }
-    if (fileSections.isEmpty()) {
-        Text(
-            text = "No diff hunks in this commit.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        return
-    }
-    val statsMap = remember(commit.files) { commit.files.associateBy { it.path } }
-    fileSections.forEach { section ->
-        val st = statsMap[section.path]
-        val label = buildString {
-            append(section.path)
-            if (st != null && !st.binary) {
-                append("  +${st.added} -${st.removed}")
-            } else if (st?.binary == true) {
-                append("  binary")
-            }
-        }
-        CodeBlockCard(
-            language = label,
-            code = section.patch.ifBlank { "(no text changes)" },
-            syntaxHint = section.path,
-            precomputedHighlight = section.highlight,
-            isDiff = true,
-        )
-    }
-}
-
 private fun isMarkdownPreviewable(preview: FilePreviewUi, ext: String): Boolean =
     !preview.isDiff && !preview.isBinary && ext in setOf("md", "markdown", "mdx")
 
@@ -364,10 +339,15 @@ private fun isPatchPreview(preview: FilePreviewUi, ext: String): Boolean =
 @Composable
 internal fun FilePreviewPane(
     preview: FilePreviewUi,
+    cwd: String = "",
+    diffNav: DiffNavUi? = null,
     onBack: () -> Unit,
     onOpenFullFile: (() -> Unit)? = null,
     onOpenDiff: (() -> Unit)? = null,
+    onNavigateDiff: ((String) -> Unit)? = null,
+    onOpenAllChanges: ((String) -> Unit)? = null,
     onOpenHistory: (() -> Unit)? = null,
+    onOpenFileHistory: ((String) -> Unit)? = null,
     onOpenCommit: ((String) -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onAttach: () -> Unit,
@@ -376,13 +356,18 @@ internal fun FilePreviewPane(
     val isMarkdown = isMarkdownPreviewable(preview, ext)
     var renderMarkdown by remember(preview.path) { mutableStateOf(true) }
     val commit = preview.commitDetail
+    val allChanges = preview.allChanges
+    val isSingleFile = commit == null && allChanges == null
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
     Column(modifier = Modifier.fillMaxWidth()) {
         FilePreviewHeaderBar(
             title = commit?.shortHash ?: preview.path,
-            showAsk = commit == null,
+            showAsk = isSingleFile,
+            copyablePath = if (isSingleFile) preview.path else null,
+            diffNav = diffNav,
+            onNavigateDiff = onNavigateDiff,
             markdownRendered = if (isMarkdown) renderMarkdown else null,
             onToggleMarkdownMode = if (isMarkdown) { { renderMarkdown = !renderMarkdown } } else null,
             onBack = onBack,
@@ -393,58 +378,145 @@ internal fun FilePreviewPane(
             onAttach = onAttach,
         )
         HorizontalDivider()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            when {
-                preview.isBinary && preview.rawBytes != null && preview.mimeType.startsWith("image/") -> {
-                    BinaryImagePreviewBody(preview, onDownload = onDownload)
-                }
-                preview.isBinary -> BinaryFileCard(preview, onDownload = onDownload)
-                isMarkdown && renderMarkdown -> {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        MarkdownText(
-                            markdown = preview.content.ifBlank { "(empty)" },
-                            modifier = Modifier.padding(14.dp),
+        when {
+            commit != null -> {
+                StackedDiffReviewBody(
+                    scopeKey = "commit:$cwd:${commit.hash}",
+                    files = commit.files,
+                    diffContent = preview.content,
+                    highlight = preview.highlight,
+                    truncated = preview.truncated,
+                    truncatedLabel = "Diff output was truncated at 128 KB.",
+                    emptyLabel = "No diff hunks in this commit.",
+                    headerContent = { viewedCount, totalCount ->
+                        CommitDetailHeaderCard(
+                            commit = commit,
+                            viewedCount = viewedCount,
+                            totalFileCount = totalCount,
+                            onCopyHash = { clipboard.setText(AnnotatedString(commit.hash)) },
+                            onOpenCommit = onOpenCommit,
                         )
-                    }
-                }
-                commit != null -> {
-                    CommitPreviewBody(
-                        commit = commit,
-                        content = preview.content,
-                        highlight = preview.highlight,
-                        onCopyHash = { clipboard.setText(AnnotatedString(commit.hash)) },
-                        onOpenCommit = onOpenCommit,
-                    )
-                }
-                else -> {
-                    CodeBlockCard(
-                        language = if (preview.isDiff) "diff" else ext,
-                        code = preview.content.ifBlank { "(empty)" },
-                        syntaxHint = preview.path,
-                        precomputedHighlight = preview.highlight,
-                        isDiff = isPatchPreview(preview, ext),
-                    )
-                }
+                    },
+                    onOpenFileHistory = onOpenFileHistory,
+                    modifier = Modifier.weight(1f).padding(top = 10.dp),
+                )
             }
-            if (preview.truncated) {
-                Text(
-                    text = "Preview truncated at 128 KB.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            allChanges != null -> {
+                StackedDiffReviewBody(
+                    scopeKey = "review:$cwd:${allChanges.mode}:${allChanges.baseRef.orEmpty()}:${allChanges.headRef.orEmpty()}",
+                    files = allChanges.files,
+                    diffContent = preview.content,
+                    highlight = preview.highlight,
+                    truncated = preview.truncated,
+                    truncatedLabel = "Diff output was truncated at 256 KB.",
+                    emptyLabel = if (allChanges.mode == "branch") {
+                        "No branch differences against base."
+                    } else {
+                        "Working tree clean."
+                    },
+                    headerContent = { viewedCount, totalCount ->
+                        AllChangesHeaderCard(
+                            allChanges = allChanges,
+                            viewedCount = viewedCount,
+                            totalCount = totalCount,
+                            onSelectMode = { mode -> onOpenAllChanges?.invoke(mode) },
+                        )
+                    },
+                    onOpenFileHistory = onOpenFileHistory,
+                    modifier = Modifier.weight(1f).padding(top = 10.dp),
+                )
+            }
+            else -> {
+                SingleFilePreviewBody(
+                    preview = preview,
+                    ext = ext,
+                    isMarkdown = isMarkdown,
+                    renderMarkdown = renderMarkdown,
+                    onDownload = onDownload,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SingleFilePreviewBody(
+    preview: FilePreviewUi,
+    ext: String,
+    isMarkdown: Boolean,
+    renderMarkdown: Boolean,
+    onDownload: (() -> Unit)?,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        when {
+            preview.isBinary && preview.rawBytes != null && preview.mimeType.startsWith("image/") -> {
+                BinaryImagePreviewBody(preview, onDownload = onDownload)
+            }
+            preview.isBinary -> BinaryFileCard(preview, onDownload = onDownload)
+            isMarkdown && renderMarkdown -> {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    MarkdownText(
+                        markdown = preview.content.ifBlank { "(empty)" },
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+            preview.isDiff -> SingleDiffPreviewCard(preview = preview)
+            else -> {
+                CodeBlockCard(
+                    language = ext,
+                    code = preview.content.ifBlank { "(empty)" },
+                    syntaxHint = preview.path,
+                    precomputedHighlight = preview.highlight,
+                    isDiff = isPatchPreview(preview, ext),
+                )
+            }
+        }
+        if (preview.truncated) {
+            Text(
+                text = "Preview truncated at 128 KB.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SingleDiffPreviewCard(preview: FilePreviewUi) {
+    val singleSections = remember(preview.content, preview.highlight) {
+        splitUnifiedDiffByFile(preview.content, preview.highlight)
+    }
+    if (singleSections.isNotEmpty()) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            StructuredDiffTable(
+                patch = singleSections.first().patch,
+                highlight = singleSections.first().highlight,
+            )
+        }
+    } else {
+        CodeBlockCard(
+            language = "diff",
+            code = preview.content.ifBlank { "(empty)" },
+            syntaxHint = preview.path,
+            precomputedHighlight = preview.highlight,
+            isDiff = true,
+        )
     }
 }
 
@@ -516,244 +588,6 @@ private fun formatFileSize(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
-}
-
-internal data class DiffFileSection(
-    val path: String,
-    val patch: String,
-    val highlight: SemanticHighlightUi? = null,
-)
-
-private fun isSkippedDiffHeaderLine(line: String): Boolean =
-    line.startsWith("index ") ||
-        line.startsWith("mode ") ||
-        line.startsWith("--- ") ||
-        line.startsWith("+++ ") ||
-        line.startsWith("old mode ") ||
-        line.startsWith("new mode ") ||
-        line.startsWith("similarity index ") ||
-        line.startsWith("dissimilarity index ") ||
-        line.startsWith("rename from ") ||
-        line.startsWith("copy from ")
-
-private fun extractDiffDestPathHeader(line: String): String? = when {
-    line.startsWith("rename to ") -> line.removePrefix("rename to ").ifEmpty { null }
-    line.startsWith("copy to ") -> line.removePrefix("copy to ").ifEmpty { null }
-    else -> null
-}
-
-internal fun splitUnifiedDiffByFile(
-    rawDiff: String,
-    highlight: SemanticHighlightUi? = null,
-): List<DiffFileSection> {
-    if (rawDiff.isBlank()) return emptyList()
-    val rawLines = rawDiff.split('\n').map { it.removeSuffix("\r") }
-    val sections = mutableListOf<DiffFileSection>()
-    var currentPath: String? = null
-    val currentLines = mutableListOf<String>()
-    val currentSpans = mutableListOf<List<SemanticSpan>>()
-    val tracker = DiffHunkTracker()
-    fun flush() {
-        val p = currentPath ?: return
-        val sectionHl = highlight?.let { SemanticHighlightUi(it.language, currentSpans.toList()) }
-        sections.add(DiffFileSection(p, currentLines.joinToString("\n"), sectionHl))
-        currentLines.clear()
-        currentSpans.clear()
-    }
-    rawLines.forEachIndexed { idx, line ->
-        tracker.prepareLine(rawLines, idx)
-        val destOverride = if (!tracker.inHunk) extractDiffDestPathHeader(line) else null
-        when {
-            isDiffFileBoundary(line) -> {
-                flush()
-                currentPath = parseDiffFileBoundaryPath(line)
-            }
-            destOverride != null -> currentPath = destOverride
-            !tracker.inHunk && isSkippedDiffHeaderLine(line) -> Unit
-            line.isEmpty() && idx == rawLines.lastIndex -> Unit
-            else -> {
-                if (currentPath == null) currentPath = "diff"
-                tracker.consume(line)
-                currentLines.add(line)
-                currentSpans.add(highlight?.lines?.getOrNull(idx).orEmpty())
-            }
-        }
-    }
-    flush()
-    return sections
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CommitDetailHeaderCard(
-    commit: CommitDetailUi,
-    onCopyHash: () -> Unit,
-    onOpenCommit: ((String) -> Unit)?,
-) {
-    val initials = remember(commit.author) {
-        val parts = commit.author.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        when {
-            parts.isEmpty() -> "?"
-            parts.size == 1 -> parts[0].take(2).uppercase()
-            else -> "${parts.first().first()}${parts.last().first()}".uppercase()
-        }
-    }
-    val formattedDate = remember(commit.timestamp) {
-        if (commit.timestamp > 0L) {
-            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-                .format(Date(commit.timestamp * 1000L))
-        } else {
-            ""
-        }
-    }
-    val totalAdded = remember(commit.files) { commit.files.sumOf { it.added } }
-    val totalRemoved = remember(commit.files) { commit.files.sumOf { it.removed } }
-
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = commit.subject.ifBlank { commit.shortHash },
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            )
-            if (commit.body.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = commit.body,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = initials,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = commit.author.ifBlank { "Unknown" },
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    )
-                    if (formattedDate.isNotBlank() || commit.authorEmail.isNotBlank()) {
-                        Text(
-                            text = listOf(commit.authorEmail, formattedDate).filter { it.isNotBlank() }.joinToString(" · "),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.clickable(onClick = onCopyHash),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = commit.shortHash,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        )
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "Copy commit hash",
-                            modifier = Modifier.size(13.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            if (commit.parents.isNotEmpty() || commit.files.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (commit.files.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "${commit.files.size} file${if (commit.files.size == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (totalAdded > 0) {
-                                    Text(
-                                        text = "+$totalAdded",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = Color(0xFF4ADE80),
-                                    )
-                                }
-                                if (totalRemoved > 0) {
-                                    Text(
-                                        text = "-$totalRemoved",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = Color(0xFFF87171),
-                                    )
-                                }
-                                DiffStatBlocks(added = totalAdded, removed = totalRemoved)
-                            }
-                        }
-                    }
-                    commit.parents.forEach { parentHash ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.clickable(enabled = onOpenCommit != null) {
-                                onOpenCommit?.invoke(parentHash)
-                            },
-                        ) {
-                            Text(
-                                text = "parent ${parentHash.take(7)}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

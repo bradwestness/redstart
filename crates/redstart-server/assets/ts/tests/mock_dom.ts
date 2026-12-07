@@ -47,6 +47,7 @@ export interface MockElement {
   clicked: number;
   children: MockElement[];
   parentNode: MockElement | null;
+  readonly parentElement: MockElement | null;
   readonly firstElementChild: MockElement | null;
   readonly lastElementChild: MockElement | null;
   readonly nextElementSibling: MockElement | null;
@@ -183,6 +184,9 @@ export function makeMockEl(tag = 'div', id = ''): MockElement {
     clicked: 0,
     children: [],
     parentNode: null,
+    get parentElement() {
+      return el.parentNode;
+    },
     get firstElementChild() {
       return el.children[0] ?? null;
     },

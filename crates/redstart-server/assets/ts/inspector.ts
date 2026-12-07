@@ -1,7 +1,18 @@
 /** Right-hand workspace inspector tabs, HTMX panel loader, and interactive file tree. */
 import { apiGet } from '@rs/api';
+import {
+  type ChangesInputFocusSnapshot,
+  enhanceChangesPanel,
+  resetChangesPanelState,
+} from '@rs/changes_panel';
 import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
-import { classifyGitStatus, renderGitFileIconHtml } from '@rs/git_visuals';
+import {
+  buildFileTree,
+  classifyGitStatus,
+  collectDirPaths,
+  renderGitFileIconHtml,
+  type TreeNode,
+} from '@rs/git_visuals';
 import {
   abortActiveHostXhr,
   bindHostPanelEvents,
@@ -12,7 +23,14 @@ import {
 } from '@rs/host_stats';
 import { renderSlashPopup } from '@rs/mentions';
 import { appHooks, state } from '@rs/state';
-import { downloadWorkspaceFile, previewCommit, previewDiff, previewFile } from '@rs/viewer';
+import {
+  closeViewerDialog,
+  downloadWorkspaceFile,
+  previewAllChanges,
+  previewCommit,
+  previewDiff,
+  previewFile,
+} from '@rs/viewer';
 
 export const RAIL_COLORS: readonly string[] =
   '#f05a28,#38bdf8,#4ade80,#c084fc,#fbbf24,#f472b6,#2dd4bf,#a3e635'.split(',');
@@ -29,22 +47,10 @@ type HtmxApi = {
   ) => Promise<unknown> | void;
 };
 
-type InspectorHtmxEvent = Event & {
-  detail?: {
-    target?: HTMLElement | null;
-    xhr?: (XMLHttpRequest & { _rsPanelSeq?: number }) | null;
-    shouldSwap?: boolean;
-  };
-};
+type PanelXhr = XMLHttpRequest & { _rsPanelSeq?: number; _rsPanelCwd?: string };
 
-type TreeFile = { name: string; path: string };
-type MutableDir = { name: string; path: string; dirs: Map<string, MutableDir>; files: TreeFile[] };
-type TreeNode = {
-  name: string;
-  path: string;
-  dirs: TreeNode[];
-  files: TreeFile[];
-  fileCount: number;
+type InspectorHtmxEvent = Event & {
+  detail?: { target?: HTMLElement | null; xhr?: PanelXhr | null; shouldSwap?: boolean };
 };
 
 const globalWithHtmx = globalThis as typeof globalThis & { htmx?: HtmxApi };
@@ -53,6 +59,13 @@ const inspectorPanelSeq: Record<'changes' | 'history', number> = { changes: 0, h
 let wsFilesSeq = 0;
 let wsFileSearchSeq = 0;
 let lastInspectorCwd: string | null = null;
+let pendingChangesInputFocus: ChangesInputFocusSnapshot | null = null;
+
+function isTypingInFilesPanel(filesPanel: HTMLElement | null | undefined): boolean {
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  return state.inspectorTab === 'files' &&
+    Boolean(filesPanel?.contains(activeEl) && activeEl?.tagName === 'INPUT');
+}
 
 const isInspectorTab = (tab: string): tab is InspectorTab =>
   tab === 'changes' || tab === 'files' || tab === 'history' || tab === 'host';
@@ -64,6 +77,13 @@ const panelTabForTarget = (t: HTMLElement | null | undefined): 'changes' | 'hist
     ? 'history'
     : null;
 
+const isStalePanelXhr = (tab: 'changes' | 'history', xhr: PanelXhr | null | undefined): boolean =>
+  Boolean(
+    xhr &&
+      (xhr._rsPanelSeq !== inspectorPanelSeq[tab] ||
+        (xhr._rsPanelCwd !== undefined && xhr._rsPanelCwd !== state.cwd)),
+  );
+
 const panelSig = (tab: string): string =>
   `${tab}:${state.cwd}:${tab === 'history' ? (state.historyPath || '') : ''}`;
 
@@ -71,49 +91,6 @@ const extractFilesArray = (res: unknown): string[] | null =>
   isRecord(res) && Array.isArray(res.files)
     ? res.files.filter((f): f is string => typeof f === 'string')
     : null;
-
-const byName = (a: { name: string }, b: { name: string }): number =>
-  a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-
-function buildFileTree(paths: readonly string[]): TreeNode {
-  const root: MutableDir = { name: '', path: '', dirs: new Map(), files: [] };
-  for (const rawPath of paths) {
-    const norm = String(rawPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-    const parts = norm.split('/').filter(Boolean);
-    const leaf = parts[parts.length - 1];
-    if (!norm || !leaf) continue;
-    let node = root;
-    for (const seg of parts.slice(0, -1)) {
-      let child = node.dirs.get(seg);
-      if (!child) {
-        const path = node.path ? `${node.path}/${seg}` : seg;
-        child = { name: seg, path, dirs: new Map(), files: [] };
-        node.dirs.set(seg, child);
-      }
-      node = child;
-    }
-    node.files.push({ name: leaf, path: norm });
-  }
-  const finalize = (d: MutableDir, isRoot: boolean): TreeNode => {
-    const dirs = [...d.dirs.values()].sort(byName).map((c) => finalize(c, false));
-    const files = d.files.slice().sort(byName);
-    const fileCount = files.length + dirs.reduce((acc, c) => acc + c.fileCount, 0);
-    const only = dirs[0];
-    if (!isRoot && !files.length && dirs.length === 1 && only) {
-      return { ...only, name: `${d.name}/${only.name}` };
-    }
-    return { name: d.name, path: d.path, dirs, files, fileCount };
-  };
-  return finalize(root, true);
-}
-
-function collectDirPaths(node: TreeNode, out: string[] = []): string[] {
-  for (const d of node.dirs) {
-    out.push(d.path);
-    collectDirPaths(d, out);
-  }
-  return out;
-}
 
 function buildGitFileMaps(): { gitMap: Map<string, string>; dirtyDirs: Set<string> } {
   const gitMap = new Map<string, string>();
@@ -167,6 +144,12 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
       const winBtn = target.closest<HTMLElement>('button[data-host-window]');
       if (winBtn) return selectHostWindow(winBtn.dataset.hostWindow);
       if (target.closest('[data-clear-history-path]')) return void (state.historyPath = null);
+      const allBtn = target.closest<HTMLElement>('button[data-preview-all-diff]');
+      if (allBtn?.dataset.previewAllDiff) {
+        return void previewAllChanges(
+          allBtn.dataset.previewAllDiff === 'branch' ? 'branch' : 'working',
+        );
+      }
       const diffRow = target.closest<HTMLElement>('.rs-file-row[data-preview-diff]');
       if (diffRow?.dataset.previewDiff) return void previewDiff(diffRow.dataset.previewDiff);
       const commitRow = target.closest<HTMLElement>('.rs-graph-row[data-commit-hash]');
@@ -175,37 +158,59 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
     body.addEventListener('htmx:beforeRequest', (ev: Event) => {
       const d = (ev as InspectorHtmxEvent).detail;
       const tab = panelTabForTarget(d?.target);
-      if (tab && d?.xhr) d.xhr._rsPanelSeq = inspectorPanelSeq[tab];
+      if (tab && d?.xhr) {
+        d.xhr._rsPanelSeq = inspectorPanelSeq[tab];
+        d.xhr._rsPanelCwd = state.cwd;
+      }
     });
     body.addEventListener('htmx:beforeSwap', (ev: Event) => {
       const d = (ev as InspectorHtmxEvent).detail;
       const tab = panelTabForTarget(d?.target);
-      if (tab && d?.xhr && d.xhr._rsPanelSeq !== inspectorPanelSeq[tab]) {
+      if (tab && d && isStalePanelXhr(tab, d.xhr)) {
         d.shouldSwap = false;
         ev.preventDefault();
+        return;
+      }
+      if (tab === 'changes' && d?.target) {
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        const inp = activeEl && d.target.contains(activeEl) && activeEl.tagName === 'INPUT'
+          ? (activeEl as HTMLInputElement)
+          : null;
+        pendingChangesInputFocus = inp && inp.dataset.changesCwd === state.cwd
+          ? {
+            selectionStart: typeof inp.selectionStart === 'number' ? inp.selectionStart : null,
+            selectionEnd: typeof inp.selectionEnd === 'number' ? inp.selectionEnd : null,
+          }
+          : null;
       }
     });
     body.addEventListener('htmx:afterSwap', (ev: Event) => {
       const d = (ev as InspectorHtmxEvent).detail;
-      if (
-        d?.target?.id === 'rs-inspector-panel-changes' &&
-        (!d.xhr || d.xhr._rsPanelSeq === inspectorPanelSeq.changes)
-      ) syncGitStatusFromChangesDom(d.target);
+      if (d?.target?.id === 'rs-inspector-panel-changes' && !isStalePanelXhr('changes', d.xhr)) {
+        syncGitStatusFromChangesDom(d.target);
+      }
     });
     bindHostPanelEvents(body);
   }
   return panels;
 }
 
+function maybeRenderFilesPanel(): void {
+  const panel = ensureInspectorPanels().files;
+  if (
+    state.inspectorTab === 'files' &&
+    filesPanelSignature() !== state.inspectorPanelSigs.files &&
+    !isTypingInFilesPanel(panel)
+  ) renderFilesPanel(panel);
+}
+
 export function syncGitStatusFromChangesDom(changesPanel: HTMLElement): void {
-  const files = Array.from(
-    changesPanel.querySelectorAll<HTMLElement>('.rs-file-row[data-preview-diff]'),
-    (row) => ({ path: row.dataset.previewDiff || '', status: row.dataset.gitStatus || 'M' }),
-  );
+  const restoreFocus = pendingChangesInputFocus;
+  pendingChangesInputFocus = null;
+  const items = enhanceChangesPanel(changesPanel, state.cwd, restoreFocus);
+  const files = items.map((f) => ({ path: f.path, status: f.status }));
   state.gitStatus = { is_repo: true, files };
-  if (state.inspectorTab === 'files' && filesPanelSignature() !== state.inspectorPanelSigs.files) {
-    renderFilesPanel(ensureInspectorPanels().files);
-  }
+  maybeRenderFilesPanel();
 }
 
 export function filesPanelSignature(): string {
@@ -244,18 +249,13 @@ export function openFileHistory(path: string): void {
   const shell = getShellEl();
   if (shell) {
     shell.classList.remove('hide-inspector');
-    if (
-      typeof globalThis.matchMedia === 'function' &&
-      globalThis.matchMedia('(max-width: 980px)').matches
-    ) {
+    if (globalThis.matchMedia?.('(max-width: 980px)').matches) {
       shell.classList.add('show-mobile-inspector');
     }
   }
   state.historyPath = path || null;
   const hist = ensureInspectorPanels().history;
-  if (hist) {
-    hist.innerHTML = '<div class="rs-muted">Loading git history…</div>';
-  }
+  if (hist) hist.innerHTML = '<div class="rs-muted">Loading git history…</div>';
   state.inspectorPanelSigs.history = '';
   switchInspectorTab('history');
 }
@@ -306,7 +306,14 @@ export function updateTopbarCwd(): void {
 }
 
 export async function refreshInspector(): Promise<void> {
-  if (lastInspectorCwd !== null && lastInspectorCwd !== state.cwd) state.historyPath = null;
+  if (lastInspectorCwd !== null && lastInspectorCwd !== state.cwd) {
+    state.historyPath = null;
+    state.gitStatus = null;
+    state.inspectorPanelSigs.files = '';
+    pendingChangesInputFocus = null;
+    resetChangesPanelState();
+    closeViewerDialog();
+  }
   lastInspectorCwd = state.cwd;
   updateTopbarCwd();
   ensureInspectorPanels();
@@ -330,24 +337,12 @@ export async function refreshInspector(): Promise<void> {
     }
     state.wsFiles = extractFilesArray(res) ?? [];
     renderSlashPopup();
-    const activePanel = ensureInspectorPanels().files;
-    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const typingInFiles = state.inspectorTab === 'files' &&
-      Boolean(activePanel?.contains(activeEl) && activeEl?.tagName === 'INPUT');
-    if (
-      state.inspectorTab === 'files' &&
-      filesPanelSignature() !== state.inspectorPanelSigs.files && !typingInFiles
-    ) renderFilesPanel(activePanel);
+    maybeRenderFilesPanel();
   } catch { /* ignore transient inspector refresh errors */ }
 }
 
-function makeTreeRow(cls: string, title: string, html: string): HTMLDivElement {
-  const row = document.createElement('div');
-  row.className = cls;
-  row.title = title;
-  row.innerHTML = html;
-  return row;
-}
+const makeTreeRow = (className: string, title: string, innerHTML: string): HTMLDivElement =>
+  Object.assign(document.createElement('div'), { className, title, innerHTML });
 
 export function renderFilesPanel(body: HTMLElement | null | undefined): void {
   if (!body) return;
@@ -484,6 +479,8 @@ export function resetInspectorForTest(): void {
   wsFilesSeq = 0;
   wsFileSearchSeq = 0;
   lastInspectorCwd = null;
+  pendingChangesInputFocus = null;
+  resetChangesPanelState();
   if (state.wsFileSearchTimer != null) clearTimeout(state.wsFileSearchTimer);
   state.wsFileSearchTimer = null;
 }

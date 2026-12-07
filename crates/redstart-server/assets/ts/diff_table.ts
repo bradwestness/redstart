@@ -324,14 +324,22 @@ export function renderCommitDetailHtml(
     }</span>`
     : '';
 
+  const parsedFiles = parseUnifiedDiffFiles(data.diff || '');
+  const parsedIdxByPath = new Map<string, number>();
+  parsedFiles.forEach((pf, idx) => {
+    if (!parsedIdxByPath.has(pf.path)) parsedIdxByPath.set(pf.path, idx);
+  });
+
   const filesSummaryHtml = statsList.length
     ? `<div class="rs-commit-files">${
       statsList
         .map(
-          (f, idx) => {
+          (f) => {
             const st = f.status || (f.added > 0 && f.removed === 0 ? 'A' : 'M');
             const tip = f.old_path ? `${f.old_path} → ${f.path}` : f.path;
-            return `<button type="button" class="rs-file-pill" data-file-idx="${idx}" title="${
+            const targetIdx = parsedIdxByPath.get(f.path);
+            const idxAttr = targetIdx !== undefined ? ` data-file-idx="${targetIdx}"` : ' disabled';
+            return `<button type="button" class="rs-file-pill"${idxAttr} title="${
               escapeHtml(tip)
             }">${renderGitFileIconHtml(st, 13)}${
               renderLeadingPathHtml(f.path)
@@ -367,11 +375,12 @@ export function renderCommitDetailHtml(
   } ${lucideSvg('copy', 12)}</button>
       ${parentsHtml}
       ${summaryStatsHtml}
+      <span class="rs-muted rs-mono" id="rs-viewed-progress" style="margin-left:auto;font-size:0.74rem;"></span>
     </div>
     ${filesSummaryHtml}
   </div>`;
 
-  const parsedFiles = parseUnifiedDiffFiles(data.diff || '');
+  const commitScope = `commit:${data.hash || fallbackHash}`;
   const diffsHtml = parsedFiles.length
     ? parsedFiles
       .map((f, idx) => {
@@ -395,7 +404,9 @@ export function renderCommitDetailHtml(
           : '';
         const countsHtml = renderDiffCountsHtml(added, removed, badge === 'binary');
         const histIcon = lucideSvg('history', 13);
+        const copyIcon = lucideSvg('copy', 13);
         const ePath = escapeHtml(f.path);
+        const viewedKey = escapeHtml(`${commitScope}:${f.path}`);
         const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
         return `<details open class="rs-diff-file" id="rs-diff-file-${idx}">
           <summary class="rs-diff-file-hdr">
@@ -404,7 +415,9 @@ export function renderCommitDetailHtml(
         }${renderLeadingPathHtml(f.path)}${renameNote}</span>
             <span class="rs-file-stats">
               ${countsHtml}
+              <button type="button" class="rs-mini-icon-btn rs-copy-path-btn" data-copy-path="${ePath}" aria-label="Copy path" title="Copy path">${copyIcon}</button>
               <button type="button" class="rs-mini-icon-btn rs-diff-file-hist" data-path="${ePath}" aria-label="File git history" title="File git history">${histIcon}</button>
+              <label class="rs-viewed-toggle" title="Mark file as viewed"><input type="checkbox" class="rs-viewed-cb" data-viewed-key="${viewedKey}"><span>Viewed</span></label>
             </span>
           </summary>
           ${renderStructuredDiffTable(f.lines, data.highlight ?? null, f.lineIndices)}

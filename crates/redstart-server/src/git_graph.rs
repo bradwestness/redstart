@@ -200,7 +200,10 @@ fn parse_commit_metadata(raw: &str, fallback_hash: &str) -> CommitMetadata {
     }
 }
 
-fn build_commit_file_stats(numstat_bytes: &[u8], name_status_bytes: &[u8]) -> Vec<CommitFileStat> {
+pub(crate) fn build_commit_file_stats(
+    numstat_bytes: &[u8],
+    name_status_bytes: &[u8],
+) -> Vec<CommitFileStat> {
     let mut statuses = parse_name_status_z(name_status_bytes);
     parse_numstat_z(numstat_bytes)
         .into_iter()
