@@ -1,7 +1,7 @@
 const LOCAL_SLASH_COMMANDS = [
   { name: '/clear', description: 'Archive current session and start a fresh one' },
   { name: '/new', description: 'Start a fresh session in this directory (or /new <path>)' },
-  { name: '/usage', description: 'Inspect context window, token breakdown, and cost' },
+  { name: '/usage', description: 'Inspect context window, token breakdown, and account quota' },
   { name: '/diff', description: 'Open workspace Git changes and diffs' },
   { name: '/status', description: 'Open host telemetry (CPU, RAM, disk, GPUs)' },
   { name: '/rename', description: 'Rename the current session (/rename <title>)' },
@@ -162,13 +162,15 @@ async function executeLocalSlashCommand(rawText) {
   }
 
   if (action === 'usage') {
-    if (!state.usage) {
-      showLocalCommandNote('No usage telemetry reported for this session yet.');
-      return true;
+    if (typeof openUsagePopover === 'function') {
+      openUsagePopover(false);
+    } else {
+      if (typeof closeConfigPopover === 'function') closeConfigPopover();
+      state.usagePopoverOpen = true;
+      if (typeof renderUsagePill === 'function') renderUsagePill();
+      if (typeof renderUsagePopover === 'function') renderUsagePopover();
+      if (typeof loadAgentQuotaPartial === 'function') loadAgentQuotaPartial(false);
     }
-    state.usagePopoverOpen = true;
-    if (typeof renderUsagePill === 'function') renderUsagePill();
-    if (typeof renderUsagePopover === 'function') renderUsagePopover();
     return true;
   }
 
@@ -201,8 +203,7 @@ async function executeLocalSlashCommand(rawText) {
   }
 
   if (action === 'export') {
-    const exportBtn = $('rs-export-btn');
-    if (exportBtn) exportBtn.click();
+    if (typeof exportCurrentTranscript === 'function') exportCurrentTranscript();
     return true;
   }
 

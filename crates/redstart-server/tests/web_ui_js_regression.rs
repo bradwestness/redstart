@@ -2404,3 +2404,323 @@ const SVG_EXPORT_POPOVER_JS: &str = r#"
 fn js_svg_card_export_popover_and_multi_format_download() {
     run_node_test(SVG_EXPORT_POPOVER_JS);
 }
+
+const USAGE_RING_AND_COMPOSER_WRAP_JS: &str = r##"
+(async () => {
+  const els = new Map();
+  const makeDomEl = () => {
+    const listeners = new Map();
+    return {
+      hidden: false, innerHTML: '', textContent: '', title: '', className: '',
+      dataset: {}, style: {}, attrs: {},
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, detail) {
+        const ev = { type, detail };
+        for (const fn of (listeners.get(type) || [])) fn(ev);
+        return ev;
+      },
+      contains() { return false; },
+    };
+  };
+  const getEl = (id) => {
+    if (!els.has(id)) els.set(id, makeDomEl());
+    return els.get(id);
+  };
+
+  // Word-wrapping layout simulator (20 chars per visual row, 20px per row):
+  // breaks on spaces first, breaking inside a word only when the word itself exceeds 20 chars.
+  function computeWordWrapLineTops(text, maxCols) {
+    const tops = new Array(text.length).fill(0);
+    let row = 0;
+    let col = 0;
+    let i = 0;
+    while (i < text.length) {
+      if (text[i] === '\n') {
+        tops[i] = row * 20;
+        row += 1;
+        col = 0;
+        i += 1;
+        continue;
+      }
+      if (text[i] === ' ') {
+        tops[i] = row * 20;
+        col += 1;
+        if (col > maxCols) { row += 1; col = 0; }
+        i += 1;
+        continue;
+      }
+      let end = i;
+      while (end < text.length && text[end] !== ' ' && text[end] !== '\n') end += 1;
+      const wordLen = end - i;
+      if (col > 0 && col + wordLen > maxCols) {
+        row += 1;
+        col = 0;
+      }
+      for (let k = i; k < end; k += 1) {
+        if (col >= maxCols) { row += 1; col = 0; }
+        tops[k] = row * 20;
+        col += 1;
+      }
+      i = end;
+    }
+    return tops;
+  }
+
+  let mirrorTextNode = null;
+  let injectedSpans = 0;
+  const fakeMirror = {
+    style: {},
+    setAttribute() {},
+    set textContent(_v) { mirrorTextNode = null; },
+    appendChild(node) {
+      if (node && node.kind === 'text') {
+        assert.ok(!node.text.includes('\u200b'), 'mirror must not inject U+200B break opportunities');
+        mirrorTextNode = node;
+      } else {
+        injectedSpans += 1;
+      }
+      return node;
+    },
+  };
+  const docListeners = new Map();
+  let mirrorCreated = false;
+  const htmxAjaxCalls = [];
+  const ctx = vm.createContext({
+    console, Date, Math, URLSearchParams, setTimeout, clearTimeout,
+    document: {
+      querySelector: () => ({ dataset: { basePrefix: '', defaultCwd: '/repo' } }),
+      getElementById: getEl,
+      addEventListener: (type, fn) => {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      body: { appendChild: () => {}, addEventListener: () => {} },
+      createElement: (tag) => {
+        if (tag === 'div' && !mirrorCreated) { mirrorCreated = true; return fakeMirror; }
+        return makeDomEl();
+      },
+      createTextNode: (text) => ({ kind: 'text', text }),
+      createRange: () => {
+        let start = 0;
+        let node = null;
+        return {
+          setStart(n, s) { node = n; start = s; },
+          setEnd() {},
+          getClientRects() {
+            const text = (node && node.text) || (mirrorTextNode && mirrorTextNode.text) || '';
+            const tops = computeWordWrapLineTops(text, 20);
+            const top = tops[Math.min(start, Math.max(0, tops.length - 1))] ?? 0;
+            return [{ top, height: 20, width: 8 }];
+          },
+        };
+      },
+    },
+    window: {
+      location: { search: '' },
+      htmx: {
+        trigger() {},
+        ajax(method, url, opts) { htmxAjaxCalls.push({ method, url, opts }); },
+      },
+      getComputedStyle: () => ({
+        font: '14px sans-serif', fontFamily: 'sans-serif', fontSize: '14px',
+        fontWeight: '400', letterSpacing: '0px', lineHeight: '20px',
+        paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px',
+        tabSize: '4',
+      }),
+    },
+  });
+  ctx.window.document = ctx.document;
+  loadMods(ctx, ['state.js', 'queue.js', 'usage.js', 'commands.js']);
+  const state = vm.runInContext('state', ctx);
+  state.sessionId = 'S1';
+  state.activeAgentId = 'agy';
+  state.items = [
+    { type: 'user', body: 'first older prompt' },
+    { type: 'user', body: 'second wrapped prompt that spans more than twenty chars' },
+  ];
+
+  // 1. Word-wrapped line 2: "hello world " on row 1, "supercalifragilistic" intact on row 2.
+  const wrappedDraft = 'hello world supercalifragilistic';
+  const input = {
+    value: wrappedDraft,
+    selectionStart: 'hello world super'.length,
+    selectionEnd: 'hello world super'.length,
+    clientWidth: 200,
+    setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+  };
+  let prevented = false;
+  const upEv = { key: 'ArrowUp', preventDefault() { prevented = true; } };
+  assert.strictEqual(ctx.handleComposerArrowKey(upEv, input), false, 'ArrowUp mid-wrapped-word on row 2 must NOT recall history');
+  assert.strictEqual(prevented, false);
+  assert.strictEqual(injectedSpans, 0, 'Range measurement must not inject mid-word spans');
+
+  // Column 0 of wrapped word ("hello world |supercalifragilistic") is also row 2.
+  input.selectionStart = 'hello world '.length;
+  input.selectionEnd = 'hello world '.length;
+  assert.strictEqual(ctx.handleComposerArrowKey(upEv, input), false, 'ArrowUp at col 0 of wrapped word must NOT recall history');
+
+  // Inside wrapped word on row 2 IS on the last line.
+  input.selectionStart = 'hello world super'.length;
+  input.selectionEnd = 'hello world super'.length;
+  assert.strictEqual(ctx.isCursorOnLastLine(input), true, 'caret inside wrapped word on row 2 must be detected as last line');
+
+  // 2. Caret on visual row 1 ("hello| world ..."): ArrowUp recalls newest history item.
+  input.selectionStart = 5;
+  input.selectionEnd = 5;
+  assert.strictEqual(ctx.handleComposerArrowKey(upEv, input), true, 'ArrowUp on visual row 1 must recall history');
+  assert.strictEqual(prevented, true);
+  assert.strictEqual(input.value, 'second wrapped prompt that spans more than twenty chars');
+
+  // 3. Consecutive ArrowUp immediately after recalling a wrapped message cycles cleanly to the older message.
+  prevented = false;
+  assert.strictEqual(ctx.handleComposerArrowKey(upEv, input), true, 'consecutive ArrowUp after history recall must cycle to older prompt');
+  assert.strictEqual(input.value, 'first older prompt');
+
+  // 4. used_percent <= 1 is scaled as percentage (1% -> 0.01, 0.5% -> 0.005), not 100x fraction.
+  const rl1 = ctx.parseWebRateLimitObj({ used_percent: 1 });
+  const rlHalf = ctx.parseWebRateLimitObj({ usedPercent: 0.5 });
+  assert.ok(Math.abs(rl1.utilization - 0.01) < 1e-6, 'used_percent: 1 must normalize to 0.01');
+  assert.ok(Math.abs(rlHalf.utilization - 0.005) < 1e-6, 'usedPercent: 0.5 must normalize to 0.005');
+
+  // 5. Top-bar circular context ring renders gauge when idle and percentage arc when usage arrives.
+  ctx.renderUsagePill();
+  const pill = getEl('rs-usage-pill');
+  assert.strictEqual(pill.hidden, false, 'top-bar ring must be visible when connected to an agent');
+  assert.ok(pill.innerHTML.includes('rs-context-ring-svg'), 'idle pill renders circular context ring');
+  state.usage = { used: 42000, max: 100000, hasUsed: true };
+  ctx.renderUsagePill();
+  assert.ok(pill.innerHTML.includes('>42<'), 'context ring renders rounded percentage inside ring');
+
+  // 6. RACE-04: Switching agents while Usage popover is open hides popover cleanly.
+  const pop = getEl('rs-usage-popover');
+  const quotaHost = getEl('rs-usage-quota-host');
+  const sessionBody = getEl('rs-usage-session-body');
+  const footerHost = getEl('rs-usage-footer-host');
+  assert.ok(sessionBody && footerHost);
+  state.usagePopoverOpen = true;
+  ctx.renderUsagePopover();
+  assert.strictEqual(pop.hidden, false);
+  // Simulate agent switch from agy -> codex (mirrors ws.js connectAgent).
+  state.activeAgentId = 'codex';
+  state.usage = null;
+  state.usagePopoverOpen = false;
+  ctx.resetAgentQuotaState();
+  ctx.renderUsagePill();
+  assert.strictEqual(pop.hidden, true, 'switching agents must hide open usage popover');
+
+  // 7. RACE-03: In-flight child-button XHR is aborted and stale beforeSwap is rejected on agent switch.
+  // Force ensureUsagePopoverShell to bind HTMX listeners on quotaHost.
+  els.delete('rs-usage-session-body');
+  els.delete('rs-usage-quota-host');
+  els.delete('rs-usage-footer-host');
+  const boundHost = getEl('rs-usage-quota-host');
+  const pop2 = getEl('rs-usage-popover');
+  // Manually trigger shell initialization by temporarily returning null for missing child ids once.
+  let shellCreated = false;
+  const origGetEl = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => {
+    if (!shellCreated && id === 'rs-usage-session-body') {
+      shellCreated = true;
+      return null;
+    }
+    return origGetEl(id);
+  };
+  state.activeAgentId = 'agy';
+  state.usagePopoverOpen = true;
+  ctx.ensureUsagePopoverShell(pop2);
+  ctx.document.getElementById = origGetEl;
+  assert.ok(pop2.innerHTML.includes('hx-sync="#rs-usage-quota-host:replace"'), 'quota host must declare hx-sync');
+
+  const xhr1 = { aborted: false, abort() { this.aborted = true; } };
+  boundHost.dispatch('htmx:beforeRequest', { target: boundHost, xhr: xhr1 });
+  state.activeAgentId = 'codex';
+  ctx.loadAgentQuotaPartial(false);
+  assert.strictEqual(xhr1.aborted, true, 'loadAgentQuotaPartial must abort in-flight child-button XHR');
+  assert.strictEqual(boundHost.dataset.loadedAgent, '', 'loadedAgent must stay empty until afterSwap succeeds');
+
+  const xhr2 = { aborted: false, abort() { this.aborted = true; } };
+  boundHost.dispatch('htmx:beforeRequest', { target: boundHost, xhr: xhr2 });
+  const swapOk = boundHost.dispatch('htmx:beforeSwap', { target: boundHost, xhr: xhr2, shouldSwap: true });
+  assert.strictEqual(swapOk.detail.shouldSwap, true, 'current sequence XHR should swap');
+  boundHost.dispatch('htmx:afterSwap', { target: boundHost, xhr: xhr2 });
+  assert.strictEqual(boundHost.dataset.loadedAgent, 'codex', 'afterSwap sets loadedAgent to active agent');
+
+  const swapStale = boundHost.dispatch('htmx:beforeSwap', { target: boundHost, xhr: xhr1, shouldSwap: true });
+  assert.strictEqual(swapStale.detail.shouldSwap, false, 'stale child-button XHR must be rejected in beforeSwap');
+
+  // Timeout on current XHR clears loadedAgent so reopening retries cleanly.
+  const xhr3 = { aborted: false, abort() { this.aborted = true; } };
+  boundHost.dispatch('htmx:beforeRequest', { target: boundHost, xhr: xhr3 });
+  boundHost.dispatch('htmx:timeout', { target: boundHost, xhr: xhr3 });
+  assert.strictEqual(boundHost.dataset.loadedAgent, '', 'htmx:timeout must clear loadedAgent');
+
+  // 8. RACE-WEB-01: hx-sync:replace triggers htmx:sendAbort on xhrA BEFORE btn2 fires htmx:beforeRequest.
+  //    htmx:sendAbort must NOT wipe boundHost.innerHTML or detach btn2, so xhrB is stamped & swapped and popover stays open.
+  state.activeAgentId = 'codex';
+  state.usagePopoverOpen = true;
+  boundHost.innerHTML = '<div class="rs-usage-quota"><button id="btn1">Refresh</button><button id="btn2">All agents</button></div>';
+  boundHost.dataset.loadedAgent = 'codex';
+  const btn2 = { id: 'btn2' };
+  pop2.contains = (node) => node === btn2 && boundHost.innerHTML.includes('id="btn2"');
+
+  const xhrA = { aborted: false, abort() { this.aborted = true; } };
+  boundHost.dispatch('htmx:beforeRequest', { target: boundHost, xhr: xhrA });
+  assert.strictEqual(typeof xhrA._rsQuotaSeq, 'number');
+
+  // Simulate HTMX hx-sync="#rs-usage-quota-host:replace" aborting xhrA synchronously before xhrB's beforeRequest.
+  boundHost.dispatch('htmx:sendAbort', { target: boundHost, xhr: xhrA });
+  assert.ok(boundHost.innerHTML.includes('id="btn2"'), 'htmx:sendAbort must NOT wipe quota host or detach replacement button');
+  assert.strictEqual(pop2.contains(btn2), true, 'replacement button must stay connected inside popover');
+
+  // Click on btn2 bubbles to document: popover must remain open because btn2 was not detached.
+  for (const fn of (docListeners.get('click') || [])) fn({ target: btn2 });
+  assert.strictEqual(state.usagePopoverOpen, true, 'popover must stay open when replacement button is clicked mid-flight');
+
+  // Replacement xhrB bubbles htmx:beforeRequest -> stamped -> htmx:beforeSwap allows swap -> afterSwap commits.
+  const xhrB = { aborted: false, abort() { this.aborted = true; } };
+  boundHost.dispatch('htmx:beforeRequest', { target: boundHost, xhr: xhrB });
+  assert.strictEqual(typeof xhrB._rsQuotaSeq, 'number', 'replacement xhrB must be tagged with sequence number');
+  assert.notStrictEqual(xhrB._rsQuotaSeq, xhrA._rsQuotaSeq);
+  const swapB = boundHost.dispatch('htmx:beforeSwap', { target: boundHost, xhr: xhrB, shouldSwap: true });
+  assert.strictEqual(swapB.detail.shouldSwap, true, 'replacement xhrB must be allowed to swap');
+  boundHost.dispatch('htmx:afterSwap', { target: boundHost, xhr: xhrB });
+  assert.strictEqual(boundHost.dataset.loadedAgent, 'codex');
+  const swapAbortedA = boundHost.dispatch('htmx:beforeSwap', { target: boundHost, xhr: xhrA, shouldSwap: true });
+  assert.strictEqual(swapAbortedA.detail.shouldSwap, false, 'aborted xhrA must still be rejected if it somehow reaches beforeSwap');
+
+  // 9. RACE-WEB-USAGE-SLASH-CLICK-DISMISS: Submitting /usage via Send button click must NOT dismiss
+  //    the popover when that same click bubbles to document, must close any open config popover,
+  //    and must still allow a subsequent outside click after the current turn to dismiss it.
+  let closedConfigCount = 0;
+  ctx.closeConfigPopover = () => { closedConfigCount += 1; };
+  state.activeAgentId = 'agy';
+  state.usagePopoverOpen = false;
+  pop2.hidden = true;
+  pop2.contains = () => false;
+  const sendBtn = makeDomEl();
+  const htmxCountBefore = htmxAjaxCalls.length;
+  const slashPromise = ctx.executeLocalSlashCommand('/usage');
+  // Same click event on #rs-send-btn bubbles synchronously to document right after requestSubmit().
+  for (const fn of (docListeners.get('click') || [])) fn({ target: sendBtn });
+  assert.strictEqual(closedConfigCount, 1, '/usage must close any open config popover');
+  assert.strictEqual(state.usagePopoverOpen, true, 'bubbling Send click must NOT immediately dismiss usage popover');
+  assert.strictEqual(pop2.hidden, false, 'usage popover must remain visible after Send button click bubbles');
+  assert.ok(htmxAjaxCalls.length > htmxCountBefore, '/usage must trigger quota partial load');
+  assert.strictEqual(await slashPromise, true);
+  // After the current event turn finishes, a genuine outside click must dismiss the popover.
+  await new Promise((r) => setTimeout(r, 0));
+  for (const fn of (docListeners.get('click') || [])) fn({ target: sendBtn });
+  assert.strictEqual(state.usagePopoverOpen, false, 'subsequent outside click must dismiss usage popover');
+  assert.strictEqual(pop2.hidden, true, 'usage popover must hide on subsequent outside click');
+})().catch((e) => { console.error(e); process.exit(1); });
+"##;
+
+#[test]
+fn js_usage_ring_and_wrapped_composer_arrow_nav() {
+    run_node_test(USAGE_RING_AND_COMPOSER_WRAP_JS);
+}

@@ -271,7 +271,7 @@ html, body {
 .rs-row-actions { display: flex; gap: 0.2rem; }
 .rs-mini-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.25rem; padding: 0.18rem 0.45rem; font-size: 0.76rem; font-weight: 500; margin: 0; width: auto; border-radius: 0.35rem; background: transparent; border: 1px solid var(--rs-border); color: var(--rs-muted); cursor: pointer; flex-shrink: 0; }
 .rs-mini-btn:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
-.rs-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100vh; height: 100dvh; overflow: hidden; }
+.rs-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100vh; height: 100dvh; overflow: hidden; }
 .rs-topbar-actions { display: flex; gap: 0.4rem; }
 .rs-sm-btn, .rs-icon-btn { padding: 0.32rem 0.65rem; font-size: 0.82rem; font-weight: 500; margin: 0; width: auto; }
 .rs-continue-banner {
@@ -693,18 +693,28 @@ html, body {
 .rs-activity-text.is-swapping {
   animation: rs-stream-block-in var(--rs-dur-fast) var(--rs-ease) both;
 }
-.rs-branch-pill, .rs-usage-pill { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.74rem; padding: 0.15rem 0.45rem; border-radius: 0.4rem; border: 1px solid var(--rs-border); background: transparent; color: var(--rs-muted); flex-shrink: 0; white-space: nowrap; margin: 0; width: auto; }
-button.rs-usage-pill { cursor: pointer; transition: border-color 140ms ease, color 140ms ease, background 140ms ease; }
-button.rs-usage-pill:hover, button.rs-usage-pill.active { border-color: var(--rs-accent); color: var(--rs-accent); background: rgba(var(--rs-accent-rgb), 0.12); }
-.rs-usage-pill.usage-warn { color: #f59e0b; border-color: rgba(245, 158, 11, 0.55); }
-.rs-usage-pill.usage-high { color: #fb923c; border-color: rgba(251, 146, 60, 0.6); }
-.rs-usage-pill.usage-crit { color: #f87171; border-color: rgba(248, 113, 113, 0.65); }
+.rs-branch-pill { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.74rem; padding: 0.15rem 0.45rem; border-radius: 0.4rem; border: 1px solid var(--rs-border); background: transparent; color: var(--rs-muted); flex-shrink: 0; white-space: nowrap; margin: 0; width: auto; }
+button.rs-usage-ring-btn {
+  position: relative; padding: 0; cursor: pointer; color: var(--rs-muted);
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+button.rs-usage-ring-btn[hidden] { display: none; }
+button.rs-usage-ring-btn:hover, button.rs-usage-ring-btn.active {
+  border-color: var(--rs-accent); color: var(--rs-accent); background: rgba(var(--rs-accent-rgb), 0.12);
+}
+button.rs-usage-ring-btn.usage-warn { color: #f59e0b; border-color: rgba(245, 158, 11, 0.55); }
+button.rs-usage-ring-btn.usage-high { color: #fb923c; border-color: rgba(251, 146, 60, 0.6); }
+button.rs-usage-ring-btn.usage-crit { color: #f87171; border-color: rgba(248, 113, 113, 0.65); }
+.rs-context-ring-svg { display: block; width: 24px; height: 24px; }
 .rs-usage-popover {
+  position: absolute; top: 3.35rem; right: 0.9rem; z-index: 40;
+  width: min(370px, calc(100% - 1.8rem)); max-height: calc(100% - 4.8rem); overflow-y: auto;
   border: 1px solid var(--rs-border); border-radius: 0.75rem; background: var(--rs-surface);
   padding: 0.75rem 0.85rem; display: flex; flex-direction: column; gap: 0.65rem;
-  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.35);
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.45);
   animation: rs-panel-in var(--rs-dur-med) var(--rs-ease) both;
 }
+.rs-usage-popover[hidden] { display: none; }
 .rs-usage-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .rs-usage-tier { font-size: 0.68rem; padding: 0.1rem 0.45rem; border-radius: 999px; background: rgba(var(--rs-accent-rgb), 0.16); color: var(--rs-accent); border: 1px solid rgba(var(--rs-accent-rgb), 0.4); }
 .rs-usage-meter, .rs-usage-rl { display: flex; flex-direction: column; gap: 0.32rem; }
@@ -716,6 +726,10 @@ button.rs-usage-pill:hover, button.rs-usage-pill.active { border-color: var(--rs
 .rs-usage-k { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--rs-muted); }
 .rs-usage-sub { font-size: 0.68rem; color: var(--rs-muted); }
 .rs-usage-rl { padding-top: 0.5rem; border-top: 1px solid var(--rs-border); }
+.rs-usage-quota-host:not(:empty) { padding-top: 0.5rem; border-top: 1px solid var(--rs-border); }
+.rs-usage-quota, .rs-quota-agent, .rs-quota-group, .rs-quota-bucket { display: flex; flex-direction: column; gap: 0.28rem; }
+.rs-quota-group { padding-top: 0.2rem; }
+.rs-quota-group-name { font-size: 0.74rem; font-weight: 600; color: var(--rs-fg); }
 .rs-config-chips { display: flex; gap: 0.35rem; flex-wrap: nowrap; flex-shrink: 0; align-items: center; }
 button.rs-config-chip {
   display: inline-flex; align-items: center; gap: 0.24rem;

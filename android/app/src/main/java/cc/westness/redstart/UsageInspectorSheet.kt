@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.DataUsage
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -81,6 +84,10 @@ data class SessionUsageUi(
 @Composable
 internal fun UsageInspectorBottomSheet(
     usage: SessionUsageUi,
+    activeAgentId: String? = null,
+    hasMultipleAgents: Boolean = false,
+    onFetchQuota: (suspend (String?, Boolean) -> AgentQuotaSnapshotUi?)? = null,
+    onExportTranscript: (() -> Unit)? = null,
     onCompactContext: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -88,6 +95,7 @@ internal fun UsageInspectorBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -107,28 +115,71 @@ internal fun UsageInspectorBottomSheet(
                 )
             }
 
-            ContextWindowMeterCard(usage)
-            UsageBreakdownGrid(usage)
+            val hasSessionUsage = usage.usedTokens != null ||
+                usage.rateLimitUtilization != null ||
+                usage.rateLimitStatus != null ||
+                usage.rateLimitResetsAt != null
+            if (hasSessionUsage) {
+                ContextWindowMeterCard(usage)
+                UsageBreakdownGrid(usage)
+            } else {
+                Text(
+                    text = "No session token telemetry reported yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             if (usage.rateLimitUtilization != null || usage.rateLimitStatus != null || usage.rateLimitResetsAt != null) {
                 HorizontalDivider()
                 RateLimitWindowCard(usage)
             }
-            if (onCompactContext != null) {
+            if (onFetchQuota != null) {
                 HorizontalDivider()
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onCompactContext()
-                    },
+                AccountQuotaPanel(
+                    activeAgentId = activeAgentId,
+                    hasMultipleAgents = hasMultipleAgents,
+                    onFetchQuota = onFetchQuota,
+                )
+            }
+            if (onExportTranscript != null || onCompactContext != null) {
+                HorizontalDivider()
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Compress,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(text = "Compact Context", modifier = Modifier.padding(start = 8.dp))
+                    if (onExportTranscript != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onExportTranscript()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(text = "Export", modifier = Modifier.padding(start = 8.dp))
+                        }
+                    }
+                    if (onCompactContext != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onCompactContext()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Compress,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(text = "Compact", modifier = Modifier.padding(start = 8.dp))
+                        }
+                    }
                 }
             }
         }

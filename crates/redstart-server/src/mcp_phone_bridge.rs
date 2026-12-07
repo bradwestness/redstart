@@ -6,6 +6,7 @@ use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tracing::info;
 
+use crate::agent_quota::collect_agent_quotas;
 use crate::homelab::is_safe_service_name;
 use crate::homelab_telemetry::{collect_gpu_processes, collect_tailnet_peers};
 use crate::mcp::McpContext;
@@ -82,6 +83,17 @@ pub fn extra_tool_definitions() -> Vec<Value> {
                 "required": ["text"]
             }
         }),
+        json!({
+            "name": "agent_quota",
+            "description": "Queries account quota and rolling rate-limit windows across configured ACP agents (`agy usage --json`, local Codex rollout rate limits, etc.) that ACP does not expose directly. Results are cached for 60 seconds unless `refresh=true`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string", "description": "Optional agent ID (e.g. 'agy', 'codex') to query a single agent; omit to query all configured agents." },
+                    "refresh": { "type": "boolean", "description": "If true, bypass the 60-second cache and probe live." }
+                }
+            }
+        }),
     ]
 }
 
@@ -102,6 +114,7 @@ pub async fn try_call_extra_tool(
         "send_file_to_phone" => Some(handle_send_file_to_phone(args, cwd, ctx).await),
         "speak_on_phone" => Some(handle_speak_on_phone(args, ctx)),
         "copy_to_phone_clipboard" => Some(handle_copy_to_phone_clipboard(args, ctx)),
+        "agent_quota" => Some(handle_agent_quota(args, ctx).await),
         _ => None,
     }
 }
@@ -118,6 +131,19 @@ async fn handle_tailnet_peers(args: &Value) -> Result<String, String> {
 
 async fn handle_gpu_processes() -> Result<String, String> {
     let snapshot = collect_gpu_processes().await?;
+    serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())
+}
+
+async fn handle_agent_quota(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    let Some(registry) = ctx.registry else {
+        return Err("agent registry unavailable".to_owned());
+    };
+    let agent_id = args.get("agent_id").and_then(Value::as_str);
+    let refresh = args
+        .get("refresh")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let snapshot = collect_agent_quotas(registry, agent_id, refresh).await;
     serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())
 }
 

@@ -280,7 +280,7 @@ if (themeMq.addEventListener) {
   });
 }
 applyThemePref(getStoredThemePref());
-$('rs-export-btn').onclick = () => {
+function exportCurrentTranscript() {
   const lines = [`# ${$('rs-session-title').textContent}\n`];
   for (const i of state.items) {
     if (i.type === 'user') lines.push(`## You\n\n${i.body}\n`);
@@ -292,7 +292,8 @@ $('rs-export-btn').onclick = () => {
   a.download = 'redstart-transcript.md';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-};
+}
+if ($('rs-export-btn')) $('rs-export-btn').onclick = exportCurrentTranscript;
 
 $('rs-filter-chips').querySelectorAll('.rs-chip').forEach((btn) => {
   btn.onclick = () => setSessionFilter(btn.dataset.filter);
