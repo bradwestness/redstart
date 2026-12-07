@@ -118,7 +118,7 @@
               <span class="install-copy-label">Copy</span>
             </button>
           </div>
-          <p class="install-note">100% user-level (no sudo/Admin) · Installs Rust if needed · Leaves no repo clone behind</p>
+          <p class="install-note">100% user-level (no sudo/Admin) · Prebuilt binary (no Rust required) · Leaves no repo clone behind</p>
         </div>
 
         <div class="cta-row">
@@ -526,23 +526,118 @@
       </div>
     </section>
 
-    <section class="section section-alt">
+    <section id="setup" class="section section-alt">
       <div class="container">
-        <h2>Run Redstart Server in 10 Seconds</h2>
-        <p class="section-lead">
-          Supervise a persistent ACP agent on your workstation, expose it privately on your Tailnet, and scan the
-          pairing QR code from the Android app.
-        </p>
-        <pre class="code-block"><code><span class="tok-cm"># Guided user-level setup (no sudo/Admin required):</span>
-<span class="tok-cm"># installs Rust if needed, generates a 256-bit token, configures Tailscale HTTPS + user service, and prints QR</span>
-./scripts/setup-server.sh      <span class="tok-cm"># Linux / macOS</span>
-.\scripts\setup-server.ps1     <span class="tok-cm"># Windows PowerShell</span>
+        <div class="setup-head">
+          <span class="spotlight-badge">Zero Relays &middot; Zero Accounts</span>
+          <h2>Set Up Redstart in 3 Easy Steps</h2>
+          <p class="section-lead">
+            From a fresh workstation to steering your local coding agents from your phone in under a minute.
+          </p>
+        </div>
 
-<span class="tok-cm"># Or run the wizard directly if redstart-server is already installed</span>
+        <div class="setup-steps-grid">
+          <article class="setup-step-card">
+            <div class="setup-step-top">
+              <span class="setup-step-num">1</span>
+              <h3>Run One Command</h3>
+            </div>
+            <div class="setup-visual setup-visual-term" aria-label="Terminal running setup-server.sh and printing a pairing QR code">
+              <div class="setup-term-chrome" aria-hidden="true">
+                <span class="browser-dot"></span>
+                <span class="browser-dot"></span>
+                <span class="browser-dot"></span>
+                <span class="setup-term-title">workstation &mdash; bash</span>
+              </div>
+              <div class="setup-term-body">
+                <div class="setup-term-cmd"><span class="setup-prompt">$</span> curl -fsSL &hellip;/setup-server.sh | bash</div>
+                <div class="setup-term-line"><svg class="setup-ok-icon" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>Installed <strong>redstart-server</strong></span></div>
+                <div class="setup-term-line"><svg class="setup-ok-icon" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>Tailscale HTTPS &rarr; <code>box.ts.net:8444</code></span></div>
+                <div class="setup-term-qr-row">
+                  <svg class="setup-qr-svg" viewBox="0 0 21 21" width="68" height="68" shape-rendering="crispEdges" role="img" aria-label="Illustrative pairing QR code">
+                    <rect width="21" height="21" rx="2" fill="#ffffff"/>
+                    <path fill="#0b1120" d="M2,2h5v5h-5zM3,3v3h3v-3zM4,4h1v1h-1z M14,2h5v5h-5zM15,3v3h3v-3zM16,4h1v1h-1z M2,14h5v5h-5zM3,15v3h3v-3zM4,16h1v1h-1z M9,2h1v2h-1zM11,2h2v1h-2zM9,5h2v1h-2zM12,4h1v3h-1z M2,9h2v1h-2zM5,9h2v2h-2zM8,8h3v1h-3zM12,8h2v2h-2zM15,9h2v1h-2zM18,9h1v3h-1z M2,11h1v2h-1zM4,12h2v1h-2zM8,10h1v3h-1zM10,11h2v2h-2zM14,11h3v1h-3z M9,14h2v1h-2zM12,13h2v2h-2zM15,13h2v2h-2zM18,14h1v2h-1z M9,16h1v3h-1zM11,16h2v1h-2zM14,16h1v2h-1zM16,17h3v2h-3zM11,18h2v1h-2z"/>
+                  </svg>
+                  <div class="setup-qr-meta">
+                    <span class="setup-qr-label">Scan to pair phone</span>
+                    <span class="setup-qr-sub">256-bit token &middot; auto-start</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p class="setup-step-desc">
+              Installs the prebuilt binary in user space on Linux, macOS, or Windows, configures private
+              <strong>Tailscale Serve</strong> HTTPS, starts the background service, and prints your QR code.
+            </p>
+          </article>
+
+          <article class="setup-step-card">
+            <div class="setup-step-top">
+              <span class="setup-step-num">2</span>
+              <h3>Scan the QR Code</h3>
+            </div>
+            <div class="setup-visual setup-visual-phone">
+              <div class="setup-mini-phone">
+                <img class="zoomable"
+                     src="assets/screenshots/android-chat.png"
+                     alt="Redstart Android app live and connected to a workstation agent immediately after scanning the QR code" />
+              </div>
+              <div class="setup-paired-pill">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></svg>
+                <span>Paired over Tailnet</span>
+              </div>
+            </div>
+            <p class="setup-step-desc">
+              Scan once in the Redstart Android app&mdash;or open your private <code>*.ts.net</code> URL in any
+              desktop or mobile browser. Your local ACP agents are live immediately.
+            </p>
+          </article>
+
+          <article class="setup-step-card setup-step-card-none">
+            <div class="setup-step-top">
+              <span class="setup-step-num setup-step-num-none" aria-hidden="true">3</span>
+              <h3>There Is No Step 3.</h3>
+            </div>
+            <div class="setup-visual setup-visual-empty">
+              <div class="setup-empty-emblem" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/></svg>
+              </div>
+              <p class="setup-empty-punchline">You&rsquo;re already connected.</p>
+              <ul class="setup-skip-pills" aria-label="Things you never have to configure">
+                <li>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+                  <span>Cloud relay</span>
+                </li>
+                <li>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+                  <span>Account signup</span>
+                </li>
+                <li>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+                  <span>Port forwarding</span>
+                </li>
+                <li>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+                  <span>Third-party bridge</span>
+                </li>
+              </ul>
+            </div>
+            <p class="setup-step-desc">
+              No hosted accounts, no firewall holes, no relay servers to trust, and no YAML sprawl to babysit.
+              Just your workstation and your phone over private WireGuard TLS.
+            </p>
+          </article>
+        </div>
+
+        <pre class="code-block setup-code-block"><code><span class="tok-cm"># Linux / macOS (user-level prebuilt binary — no sudo or Rust required):</span>
+curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash
+
+<span class="tok-cm"># Windows (PowerShell):</span>
+irm https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.ps1 | iex
+
+<span class="tok-cm"># Already installed? Re-run the wizard or print a fresh pairing QR anytime:</span>
 redstart-server setup
-
-<span class="tok-cm"># Manual run (auto-discovers agy, claude, codex, qwen, gemini, opencode, goose)</span>
-redstart-server --cwd ~/source/repos</code></pre>
+redstart-server pair</code></pre>
       </div>
     </section>
 
