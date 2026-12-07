@@ -301,6 +301,16 @@ impl AgentRegistry {
             .is_some_and(AgentHandle::is_running)
     }
 
+    /// Returns a snapshot of all configured and discovered agent specs.
+    #[must_use]
+    pub fn list_specs(&self) -> Vec<AgentSpec> {
+        self.refresh_discovered(false);
+        self.specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Returns metadata for all configured and discovered agents, suitable for `GET /agents`.
     #[must_use]
     pub fn list_agents(&self) -> AgentsResponse {

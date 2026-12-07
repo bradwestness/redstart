@@ -8,7 +8,7 @@ import uniffi.redstart_core.SlashCommandInfo
 internal val LOCAL_SLASH_COMMANDS: List<SlashCommandInfo> = listOf(
     SlashCommandInfo("/clear", "Archive current session and start a fresh one"),
     SlashCommandInfo("/new", "Start a fresh session in this directory (or /new <path>)"),
-    SlashCommandInfo("/usage", "Inspect context window, token breakdown, and cost"),
+    SlashCommandInfo("/usage", "Inspect context window, token breakdown, and account quota"),
     SlashCommandInfo("/diff", "Open workspace Git changes and diffs"),
     SlashCommandInfo("/status", "Open host telemetry (CPU, RAM, disk, GPUs)"),
     SlashCommandInfo("/rename", "Rename the current session (/rename <title>)"),
@@ -101,13 +101,7 @@ internal fun dispatchLocalSlashAction(
     when (action) {
         LocalSlashAction.Clear -> vm.clearCurrentSession()
         is LocalSlashAction.NewSession -> vm.startNewSessionInCwd(action.cwd ?: state.cwd)
-        LocalSlashAction.OpenUsage -> {
-            if (state.usedTokens != null || state.sessionUsage != null) {
-                callbacks.onOpenUsage()
-            } else {
-                vm.showBannerNotice("No usage telemetry reported for this session yet.")
-            }
-        }
+        LocalSlashAction.OpenUsage -> callbacks.onOpenUsage()
         LocalSlashAction.OpenDiff -> callbacks.onOpenWorkspaceTab(0)
         LocalSlashAction.OpenStatus -> callbacks.onOpenWorkspaceTab(3)
         is LocalSlashAction.Rename -> {

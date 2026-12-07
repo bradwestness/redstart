@@ -52,7 +52,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
@@ -1058,16 +1057,14 @@ fun RedstartApp(
                         }
                     },
                     actions = {
-                        if (state.items.isNotEmpty()) {
-                            IconButton(
-                                onClick = { shareSessionTranscript(context, state) },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Download,
-                                    contentDescription = "Export transcript",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                        if (state.isConnected || state.usedTokens != null || state.sessionUsage != null) {
+                            TopBarContextRingButton(
+                                usedTokens = state.usedTokens,
+                                maxTokens = state.maxTokens,
+                                rateLimitUtilization = state.sessionUsage?.rateLimitUtilization,
+                                isActive = showUsageSheet,
+                                onClick = { showUsageSheet = !showUsageSheet },
+                            )
                         }
                         IconButton(onClick = vm::toggleVoiceReplies) {
                             Icon(
@@ -1580,8 +1577,33 @@ fun RedstartApp(
                         costAmount = state.sessionCostAmount,
                         costCurrency = state.sessionCostCurrency,
                     )
+                    val quotaUrl = state.url.trim()
+                    val quotaToken = state.token
+                    val onFetchQuota: (suspend (String?, Boolean) -> AgentQuotaSnapshotUi?)? =
+                        remember(quotaUrl, quotaToken) {
+                            if (quotaUrl.isNotBlank()) {
+                                { agentId, forceRefresh ->
+                                    AgentQuotaClient.fetch(
+                                        wsUrl = quotaUrl,
+                                        token = quotaToken,
+                                        agentId = agentId,
+                                        forceRefresh = forceRefresh,
+                                    )
+                                }
+                            } else {
+                                null
+                            }
+                        }
                     UsageInspectorBottomSheet(
                         usage = usageSnapshot,
+                        activeAgentId = state.activeAgentId,
+                        hasMultipleAgents = state.availableAgents.size > 1,
+                        onFetchQuota = onFetchQuota,
+                        onExportTranscript = if (state.items.isNotEmpty()) {
+                            { shareSessionTranscript(context, state) }
+                        } else {
+                            null
+                        },
                         onCompactContext = if (state.sessionId != null && state.isConnected && !state.isGenerating) vm::compactCurrentSession else null,
                         onDismiss = { showUsageSheet = false },
                     )
@@ -1869,15 +1891,11 @@ fun RedstartApp(
                 } else {
                     null
                 }
-                val hasUsageTelemetry = state.usedTokens != null ||
-                    state.sessionUsage?.rateLimitUtilization != null ||
-                    state.sessionUsage?.rateLimitStatus != null
                 val activeDownloads by ActiveDownloadTracker.downloads.collectAsState()
                 val hasStatusStrip = statusActivity != null ||
                     activeDownloads.isNotEmpty() ||
                     planBadgeLabel != null ||
                     state.configOptions.isNotEmpty() ||
-                    hasUsageTelemetry ||
                     gitBranchChip != null
                 val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
 
@@ -2062,12 +2080,12 @@ fun RedstartApp(
                                     TuiStatusStrip(
                                         activityLabel = statusActivity,
                                         configOptions = state.configOptions,
-                                        usedTokens = state.usedTokens,
-                                        maxTokens = state.maxTokens,
-                                        hasRateLimitOnly = state.usedTokens == null && hasUsageTelemetry,
-                                        sessionCostAmount = state.sessionCostAmount,
-                                        sessionCostCurrency = state.sessionCostCurrency,
-                                        onOpenUsage = { showUsageSheet = true },
+                                        usedTokens = null,
+                                        maxTokens = null,
+                                        hasRateLimitOnly = false,
+                                        sessionCostAmount = null,
+                                        sessionCostCurrency = null,
+                                        onOpenUsage = null,
                                         onSelectConfig = { activeConfigSheet = it },
                                         gitBranchLabel = gitBranchChip,
                                         onOpenWorkspace = {

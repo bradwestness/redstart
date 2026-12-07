@@ -219,6 +219,7 @@ async function connectAgent(agentId) {
   state.usage = null;
   state.agentTier = null;
   state.usagePopoverOpen = false;
+  if (typeof resetAgentQuotaState === 'function') resetAgentQuotaState();
   setLiveActivity(null);
   renderConfigOptions();
   if (typeof renderUsagePill === 'function') renderUsagePill();
