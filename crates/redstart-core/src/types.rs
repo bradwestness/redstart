@@ -23,6 +23,7 @@ pub struct PairingConfig {
     pub name: Option<String>,
     pub cwd: Option<String>,
     pub token: Option<String>,
+    pub host_id: Option<String>,
 }
 
 impl std::fmt::Debug for PairingConfig {
@@ -32,6 +33,7 @@ impl std::fmt::Debug for PairingConfig {
             .field("name", &self.name)
             .field("cwd", &self.cwd)
             .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("host_id", &self.host_id)
             .finish()
     }
 }
@@ -202,10 +204,51 @@ pub struct ServerHandshakeEventInfo {
     pub min_server_api_version: u32,
     pub capabilities: Vec<String>,
     pub host_os: Option<String>,
+    pub host_id: Option<String>,
+    pub host_name: Option<String>,
+    pub tailnet_dns_name: Option<String>,
     pub legacy_unversioned: bool,
     pub supports_self_update: bool,
     pub compatibility: ServerCompatibilityKind,
     pub message: Option<String>,
+}
+
+impl From<redstart_protocol::ServerCompatibilityReport> for ServerHandshakeEventInfo {
+    fn from(report: redstart_protocol::ServerCompatibilityReport) -> Self {
+        let compatibility = match report.status {
+            redstart_protocol::ServerCompatibilityStatus::Compatible => {
+                ServerCompatibilityKind::Compatible
+            }
+            redstart_protocol::ServerCompatibilityStatus::ServerUpdateRecommended => {
+                ServerCompatibilityKind::ServerUpdateRecommended
+            }
+            redstart_protocol::ServerCompatibilityStatus::ClientUpdateRecommended => {
+                ServerCompatibilityKind::ClientUpdateRecommended
+            }
+            redstart_protocol::ServerCompatibilityStatus::ServerTooOld => {
+                ServerCompatibilityKind::ServerTooOld
+            }
+            redstart_protocol::ServerCompatibilityStatus::ClientTooOld => {
+                ServerCompatibilityKind::ClientTooOld
+            }
+        };
+        Self {
+            server_version: report.server_version,
+            server_api_version: report.server_api_version,
+            min_client_api_version: report.min_client_api_version,
+            client_api_version: report.client_api_version,
+            min_server_api_version: report.min_server_api_version,
+            capabilities: report.capabilities,
+            host_os: report.host_os,
+            host_id: report.host_id,
+            host_name: report.host_name,
+            tailnet_dns_name: report.tailnet_dns_name,
+            legacy_unversioned: report.legacy_unversioned,
+            supports_self_update: report.supports_self_update,
+            compatibility,
+            message: report.message,
+        }
+    }
 }
 
 /// High-level connection lifecycle state for UI binding.

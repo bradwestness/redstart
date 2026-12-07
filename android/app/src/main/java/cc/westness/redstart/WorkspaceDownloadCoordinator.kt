@@ -60,7 +60,8 @@ internal object WorkspaceDownloadCoordinator {
     fun enqueue(vm: RedstartViewModel, targetPath: String, overrideCwd: String? = null) {
         val snapshot = vm.state.value
         val effectiveCwd = overrideCwd?.takeIf { it.isNotBlank() } ?: snapshot.cwd
-        val key = "$effectiveCwd\u0000$targetPath"
+        val hostScope = snapshot.activeHostId.ifBlank { ServerUrlResolver.canonicalHostBaseUrl(snapshot.url) }
+        val key = "$hostScope\u0000$effectiveCwd\u0000$targetPath"
         val fileName = sanitizeAndroidFileName(targetPath.substringAfterLast('/').substringAfterLast('\\'))
         synchronized(lock) {
             if (key in inFlightKeys) {

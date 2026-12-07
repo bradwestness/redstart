@@ -36,6 +36,9 @@ impl MdnsAdvertiser {
         if let Some(cwd) = pairing.cwd.as_deref().filter(|s| !s.is_empty()) {
             props.push(("cwd", cwd));
         }
+        if let Some(host_id) = pairing.host_id.as_deref().filter(|s| !s.is_empty()) {
+            props.push(("host_id", host_id));
+        }
 
         let service_info = match ServiceInfo::new(
             SERVICE_TYPE,

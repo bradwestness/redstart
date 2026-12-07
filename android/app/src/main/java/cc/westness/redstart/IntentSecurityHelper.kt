@@ -124,9 +124,10 @@ object IntentSecurityHelper {
             val notifSessionId = intent.getStringExtra(RedstartNotifications.EXTRA_SESSION_ID)
             if (!notifSessionId.isNullOrBlank()) {
                 if (hasValidInternalNonce(activity, intent)) {
+                    val notifHostId = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)
                     val replyDraft = intent.getStringExtra(NotificationQuickReply.EXTRA_QUICK_REPLY_DRAFT)
                         ?.let(NotificationQuickReply::sanitizeReplyText)
-                    vm.selectSessionById(notifSessionId, replyDraft)
+                    vm.selectHostAndSession(notifHostId, notifSessionId, replyDraft)
                 }
                 return
             }

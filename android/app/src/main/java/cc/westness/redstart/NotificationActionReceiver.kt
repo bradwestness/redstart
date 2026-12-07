@@ -11,7 +11,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         try {
             when (intent.action) {
-                RedstartNotifications.ACTION_STOP_TURN -> handleStopTurn(context)
+                RedstartNotifications.ACTION_STOP_TURN -> handleStopTurn(context, intent)
                 NotificationQuickReply.ACTION_QUICK_REPLY -> {
                     NotificationQuickReply.handleReceiverBroadcast(this, context, intent)
                 }
@@ -23,8 +23,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun handleStopTurn(context: Context) {
+    private fun isHostMismatch(intent: Intent): Boolean {
+        val targetHost = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)?.trim().orEmpty()
+        if (targetHost.isEmpty()) return false
+        val activeHost = TurnActionBridge.activeHostIdProvider?.invoke()?.trim().orEmpty()
+        return activeHost.isEmpty() || targetHost != activeHost
+    }
+
+    private fun handleStopTurn(context: Context, intent: Intent) {
         if (IntentSecurityHelper.isActionBlockedByLockscreen(context)) return
+        if (isHostMismatch(intent)) return
+        val targetHost = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)?.trim()?.takeIf { it.isNotEmpty() }
         val stopFgsIfIdle = {
             RedstartTurnService.stopIf(context) {
                 !NotificationQuickReply.hasActiveBackgroundReplies() &&
@@ -32,8 +41,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
             }
             Unit
         }
+        val hostAsyncHandler = TurnActionBridge.onCancelTurnForHost
         val asyncHandler = TurnActionBridge.onCancelTurnAsync
-        if (asyncHandler == null) {
+        if (hostAsyncHandler == null && asyncHandler == null) {
             TurnActionBridge.onCancelTurn?.invoke()
             stopFgsIfIdle()
             return
@@ -42,28 +52,39 @@ class NotificationActionReceiver : BroadcastReceiver() {
             receiver = this,
             onTimeout = stopFgsIfIdle,
         ) { settleOnce ->
-            asyncHandler {
+            val onDone = {
                 stopFgsIfIdle()
                 settleOnce()
             }
+            if (hostAsyncHandler != null) hostAsyncHandler(targetHost, onDone) else asyncHandler?.invoke(onDone)
         }
     }
 
     private fun handlePermissionAction(context: Context, intent: Intent, approve: Boolean) {
         if (IntentSecurityHelper.isActionBlockedByLockscreen(context)) return
         if (!intent.hasExtra(RedstartNotifications.EXTRA_REQUEST_ID)) return
+        if (isHostMismatch(intent)) return
+        val targetHost = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)?.trim()?.takeIf { it.isNotEmpty() }
         val uId = intent.getLongExtra(RedstartNotifications.EXTRA_REQUEST_ID, 0L).toULong()
         val optionId = if (approve) intent.getStringExtra(RedstartNotifications.EXTRA_OPTION_ID) else null
+        val hostAsyncHandler = TurnActionBridge.onPermissionDecisionForHost
+        if (hostAsyncHandler != null) {
+            RedstartNotifications.dismissPermissionNotification(context, uId, targetHost)
+            runGoAsync(this) { settleOnce ->
+                hostAsyncHandler(targetHost, uId, optionId, settleOnce)
+            }
+            return
+        }
         val asyncHandler = TurnActionBridge.onPermissionDecisionAsync
         if (asyncHandler != null) {
-            RedstartNotifications.dismissPermissionNotification(context, uId)
+            RedstartNotifications.dismissPermissionNotification(context, uId, targetHost)
             runGoAsync(this) { settleOnce ->
                 asyncHandler(uId, optionId, settleOnce)
             }
             return
         }
         val legacyHandler = TurnActionBridge.onPermissionDecision ?: return
-        RedstartNotifications.dismissPermissionNotification(context, uId)
+        RedstartNotifications.dismissPermissionNotification(context, uId, targetHost)
         legacyHandler.invoke(uId, optionId)
     }
 

@@ -154,6 +154,7 @@ data class PairingConfirmationRequest(
     val name: String,
     val cwd: String,
     val token: String?,
+    val serverHostId: String? = null,
 )
 
 internal data class SessionDraft(

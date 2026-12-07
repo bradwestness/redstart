@@ -22,13 +22,14 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 /**
- * Parsed `redstart://trigger?cwd=...&prompt=...&agent=...&autoSend=true` deep-link / NFC tag payload.
+ * Parsed `redstart://trigger?host=...&cwd=...&prompt=...&agent=...&autoSend=true` deep-link / NFC tag payload.
  */
 data class RedstartTriggerPayload(
     val cwd: String? = null,
     val prompt: String? = null,
     val agent: String? = null,
     val autoSend: Boolean = false,
+    val host: String? = null,
 )
 
 object DeviceCaptureHelpers {
@@ -52,17 +53,20 @@ object DeviceCaptureHelpers {
         val cwd = validateTriggerField(params["cwd"], MAX_TRIGGER_FIELD_CHARS, allowNewlines = false) ?: return null
         val prompt = validateTriggerField(params["prompt"], MAX_TRIGGER_PROMPT_CHARS, allowNewlines = true) ?: return null
         val agent = validateTriggerField(params["agent"], MAX_TRIGGER_FIELD_CHARS, allowNewlines = false) ?: return null
+        val host = validateTriggerField(params["host"], MAX_TRIGGER_FIELD_CHARS, allowNewlines = false) ?: return null
         val autoSend = params["autosend"].equals("true", ignoreCase = true) || params["autosend"] == "1"
 
         val cleanCwd = cwd.takeIf { it.isNotEmpty() }
         val cleanPrompt = prompt.takeIf { it.isNotEmpty() }
         val cleanAgent = agent.takeIf { it.isNotEmpty() }
-        if (cleanCwd == null && cleanPrompt == null && cleanAgent == null) return null
+        val cleanHost = host.takeIf { it.isNotEmpty() }
+        if (cleanCwd == null && cleanPrompt == null && cleanAgent == null && cleanHost == null) return null
         return RedstartTriggerPayload(
             cwd = cleanCwd,
             prompt = cleanPrompt,
             agent = cleanAgent,
             autoSend = autoSend,
+            host = cleanHost,
         )
     }
 

@@ -15,6 +15,7 @@ internal data class QuickReplyBroadcast(
     val sessionId: String,
     val replyText: String,
     val notifId: Int,
+    val hostId: String = "",
     val onDispatchSettled: () -> Unit = {},
     val onClearNotification: () -> Unit = {},
 )
@@ -23,6 +24,7 @@ internal data class ActiveQuickReplyContext(
     val sessionId: String,
     val notifId: Int,
     val replyText: String,
+    val hostId: String = "",
     val onClearNotification: () -> Unit,
     val onDispatchSettled: () -> Unit,
 )
@@ -50,16 +52,25 @@ object TurnActionBridge {
     internal var onCancelTurnAsync: ((onSettled: () -> Unit) -> Unit)? = null
 
     @Volatile
+    internal var onCancelTurnForHost: ((hostId: String?, onSettled: () -> Unit) -> Unit)? = null
+
+    @Volatile
     var onPermissionDecision: ((requestId: ULong, optionId: String?) -> Unit)? = null
 
     @Volatile
     internal var onPermissionDecisionAsync: ((requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit)? = null
 
     @Volatile
+    internal var onPermissionDecisionForHost: ((hostId: String?, requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit)? = null
+
+    @Volatile
     internal var onQuickReply: ((QuickReplyBroadcast) -> Boolean)? = null
 
     @Volatile
     internal var isTurnGenerating: (() -> Boolean)? = null
+
+    @Volatile
+    internal var activeHostIdProvider: (() -> String)? = null
 
     fun onActivityStarted(token: Any) {
         synchronized(lock) {
@@ -122,8 +133,16 @@ object TurnActionBridge {
                 onCancelTurn()
                 settle()
             }
+            this.onCancelTurnForHost = { _, settle ->
+                onCancelTurn()
+                settle()
+            }
             this.onPermissionDecision = onPermissionDecision
             this.onPermissionDecisionAsync = { id, opt, settle ->
+                onPermissionDecision(id, opt)
+                settle()
+            }
+            this.onPermissionDecisionForHost = { _, id, opt, settle ->
                 onPermissionDecision(id, opt)
                 settle()
             }
@@ -138,15 +157,22 @@ object TurnActionBridge {
         onPermissionDecision: (requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit,
         onQuickReply: ((QuickReplyBroadcast) -> Boolean)?,
         isTurnGenerating: (() -> Boolean)? = null,
+        activeHostIdProvider: (() -> String)? = null,
+        onCancelTurnForHost: ((hostId: String?, onSettled: () -> Unit) -> Unit)? = null,
+        onPermissionDecisionForHost: ((hostId: String?, requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit)? = null,
     ) {
         synchronized(lock) {
             handlerOwner = owner
             this.onCancelTurn = { onCancelTurn {} }
             this.onCancelTurnAsync = onCancelTurn
+            this.onCancelTurnForHost = onCancelTurnForHost ?: { _, settle -> onCancelTurn(settle) }
             this.onPermissionDecision = { id, opt -> onPermissionDecision(id, opt) {} }
             this.onPermissionDecisionAsync = onPermissionDecision
+            this.onPermissionDecisionForHost = onPermissionDecisionForHost
+                ?: { _, id, opt, settle -> onPermissionDecision(id, opt, settle) }
             this.onQuickReply = onQuickReply
             this.isTurnGenerating = isTurnGenerating
+            this.activeHostIdProvider = activeHostIdProvider
         }
     }
 
@@ -159,10 +185,13 @@ object TurnActionBridge {
         handlerOwner = null
         onCancelTurn = null
         onCancelTurnAsync = null
+        onCancelTurnForHost = null
         onPermissionDecision = null
         onPermissionDecisionAsync = null
+        onPermissionDecisionForHost = null
         onQuickReply = null
         isTurnGenerating = null
+        activeHostIdProvider = null
         true
     }
 
@@ -173,10 +202,13 @@ object TurnActionBridge {
             handlerOwner = null
             onCancelTurn = null
             onCancelTurnAsync = null
+            onCancelTurnForHost = null
             onPermissionDecision = null
             onPermissionDecisionAsync = null
+            onPermissionDecisionForHost = null
             onQuickReply = null
             isTurnGenerating = null
+            activeHostIdProvider = null
         }
     }
 }

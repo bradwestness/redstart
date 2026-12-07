@@ -91,15 +91,8 @@ async fn main() -> Result<()> {
     let bound_addr = listener.local_addr().unwrap_or(effective_bind);
     redstart_server::agent_mcp_inject::set_local_mcp_port(bound_addr.port());
 
-    let cwd_string = config.cwd.as_ref().map(|p| p.display().to_string());
-    let pairing = resolve_pairing_uri_with_port(
-        config.effective_public_url(),
-        None,
-        cwd_string,
-        effective_token.clone(),
-        &config.public_path,
-        bound_addr.port(),
-    );
+    let pairing =
+        init_host_pairing_and_identity(&config, effective_token.clone(), bound_addr.port());
 
     let auto_discover = !config.no_auto_discover;
     let specs = build_agent_specs(&config, &effective_args, auto_discover);
@@ -138,6 +131,45 @@ async fn main() -> Result<()> {
 
     shutdown_server_resources(mdns, &registry).await;
     Ok(())
+}
+
+fn init_host_pairing_and_identity(
+    config: &ServerConfig,
+    effective_token: Option<String>,
+    bound_port: u16,
+) -> redstart_protocol::PairingUri {
+    let cwd_string = config.cwd.as_ref().map(|p| p.display().to_string());
+    let host_id =
+        redstart_server::host_identity::resolve_persistent_host_id(config.env_file.as_deref());
+    let mut pairing = resolve_pairing_uri_with_port(
+        config.effective_public_url(),
+        config.effective_host_name(),
+        cwd_string,
+        effective_token,
+        &config.public_path,
+        bound_port,
+    );
+    pairing.host_id = Some(host_id.clone());
+
+    let saved_web = read_saved_env_value("REDSTART_WEB_URL");
+    let web_url = derive_web_url(&pairing.url, saved_web.as_deref());
+    let tailnet_dns_name = redstart_server::pairing::detect_tailscale_host().map(|ts| ts.dns_name);
+    let host_name = pairing
+        .name
+        .clone()
+        .unwrap_or_else(redstart_server::host_identity::resolve_os_hostname);
+    redstart_server::host_identity::set_host_identity(
+        redstart_server::host_identity::HostIdentity {
+            host_id,
+            host_name,
+            tailnet_dns_name,
+            public_url: pairing.url.clone(),
+            web_url,
+            host_os: std::env::consts::OS.to_owned(),
+            host_arch: std::env::consts::ARCH.to_owned(),
+        },
+    );
+    pairing
 }
 
 async fn shutdown_server_resources(mdns: Option<MdnsAdvertiser>, registry: &AgentRegistry) {
@@ -332,8 +364,14 @@ fn run_pair(args: PairArgs) -> Result<()> {
     let fallback_port = read_saved_env_value("REDSTART_BIND")
         .and_then(|raw| raw.parse::<SocketAddr>().ok())
         .map_or(9123, |addr| addr.port());
-    let pairing =
-        resolve_pairing_uri_with_port(url, args.name, cwd, token, &args.path, fallback_port);
+    let name = args
+        .name
+        .or_else(|| read_saved_env_value("REDSTART_HOST_NAME"));
+    let mut pairing =
+        resolve_pairing_uri_with_port(url, name, cwd, token, &args.path, fallback_port);
+    pairing.host_id = Some(redstart_server::host_identity::resolve_persistent_host_id(
+        None,
+    ));
     let uri = pairing.to_uri_string();
 
     if let Some(svg_path) = args.svg {

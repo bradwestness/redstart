@@ -5,9 +5,13 @@ import type { ServerHandshake } from '@rs/types';
 
 const MAX_HANDSHAKE_U32 = 0xFFFFFFFF;
 const MAX_HANDSHAKE_TOKEN_LEN = 64;
+const MAX_HANDSHAKE_HOST_ID_LEN = 128;
+const MAX_HANDSHAKE_HOST_NAME_LEN = 128;
+const MAX_HANDSHAKE_DNS_LEN = 253;
 const MAX_HANDSHAKE_CAPABILITIES = 64;
 const SAFE_SERVER_VERSION_RE = /^[A-Za-z0-9._+-]+$/;
 const SAFE_CAPABILITY_RE = /^[A-Za-z0-9_./-]+$/;
+const SAFE_HOST_ID_RE = /^[A-Za-z0-9._-]+$/;
 const ALLOWED_HOST_OS: ReadonlySet<string> = new Set(['linux', 'macos', 'windows', 'freebsd']);
 
 interface BoundButtonElement extends HTMLButtonElement {
@@ -62,6 +66,17 @@ export function sanitizeHostOs(raw: unknown): string | null {
   return ALLOWED_HOST_OS.has(norm) ? norm : 'other';
 }
 
+function sanitizeBoundedText(raw: unknown, maxLen: number): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > maxLen) return null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  return trimmed;
+}
+
 export function parseServerHandshakeFromInit(init: unknown): ServerHandshake {
   const meta = isRecord(init) && isRecord(init._meta) ? init._meta : null;
   const rs = meta && isRecord(meta.redstart) ? meta.redstart : null;
@@ -70,12 +85,19 @@ export function parseServerHandshakeFromInit(init: unknown): ServerHandshake {
   const serverVersion = rs ? sanitizeServerVersion(rs.serverVersion) : null;
   const capabilities = rs ? sanitizeCapabilities(rs.capabilities) : [];
   const hostOs = rs ? sanitizeHostOs(rs.hostOs) : null;
+  const rawHostId = rs ? sanitizeBoundedText(rs.hostId, MAX_HANDSHAKE_HOST_ID_LEN) : null;
+  const hostId = rawHostId && SAFE_HOST_ID_RE.test(rawHostId) ? rawHostId : null;
+  const hostName = rs ? sanitizeBoundedText(rs.hostName, MAX_HANDSHAKE_HOST_NAME_LEN) : null;
+  const tailnetDnsName = rs ? sanitizeBoundedText(rs.tailnetDnsName, MAX_HANDSHAKE_DNS_LEN) : null;
   return {
     serverVersion,
     apiVersion: rawApi,
     minClientApiVersion: minClient,
     capabilities,
     hostOs,
+    hostId,
+    hostName,
+    tailnetDnsName,
     legacyUnversioned: rawApi === 0,
     hardIncompatible: false,
   };

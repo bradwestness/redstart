@@ -336,6 +336,9 @@ export interface ServerHandshake {
   softVersionDrift?: boolean;
   hardIncompatible: boolean;
   hostOs: string | null;
+  hostId?: string | null;
+  hostName?: string | null;
+  tailnetDnsName?: string | null;
   capabilities: string[];
 }
 

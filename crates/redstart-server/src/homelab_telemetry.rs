@@ -186,7 +186,7 @@ pub async fn collect_tailnet_peers(
     online_only: bool,
     filter: Option<&str>,
 ) -> Result<TailnetPeersSnapshot, String> {
-    let stdout = run_cli_stdout("tailscale", &["status", "--json"]).await?;
+    let stdout = run_cli_stdout(crate::pairing::tailscale_bin(), &["status", "--json"]).await?;
     parse_tailscale_status_json(&stdout, online_only, filter)
 }
 

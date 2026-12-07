@@ -424,10 +424,10 @@ fun RedstartApp(
     }
     var showAttachSheet by remember { mutableStateOf(false) }
 
-    var urlInput by remember(state.url) { mutableStateOf(state.url) }
-    var cwdInput by remember(state.cwd) { mutableStateOf(state.cwd) }
-    var additionalDirsInput by remember(state.additionalDirs) { mutableStateOf(state.additionalDirs) }
-    var mcpServersInput by remember(state.mcpServersRaw) { mutableStateOf(state.mcpServersRaw) }
+    var urlInput by remember(state.activeHostId, state.url) { mutableStateOf(state.url) }
+    var cwdInput by remember(state.activeHostId, state.cwd) { mutableStateOf(state.cwd) }
+    var additionalDirsInput by remember(state.activeHostId, state.additionalDirs) { mutableStateOf(state.additionalDirs) }
+    var mcpServersInput by remember(state.activeHostId, state.mcpServersRaw) { mutableStateOf(state.mcpServersRaw) }
     val promptInput = state.composerDraft
     LaunchedEffect(state.sharedDraftText) {
         val incoming = state.sharedDraftText
@@ -574,7 +574,7 @@ fun RedstartApp(
         val url = state.url
         val tok = state.token
         HostSvgProvider(
-            hostKey = url.trim(),
+            hostKey = ServerUrlResolver.canonicalHostBaseUrl(url),
             export = { kind, source, isDark, maxWidthDp, format, backdrop ->
                 HostSvgExportClient.exportDiagram(
                     url,
@@ -592,7 +592,7 @@ fun RedstartApp(
         val url = state.url
         val tok = state.token?.ifBlank { null }
         HostHighlightProvider(
-            hostKey = "$url|${tok.orEmpty().hashCode()}",
+            hostKey = "${ServerUrlResolver.canonicalHostBaseUrl(url)}|${tok.orEmpty().hashCode()}",
             fetch = { code, lang, path, isDiff ->
                 HostHighlightClient.fetchHighlight(url, tok, code, lang, path, isDiff)
             },
@@ -640,12 +640,21 @@ fun RedstartApp(
             ModalDrawerSheet {
                 DrawerHeaderBar(
                     hostName = state.hostName,
+                    activeHostId = state.activeHostId,
                     activeUrl = state.url,
                     savedHosts = state.savedHosts,
                     onClose = { scope.launch { drawerState.close() } },
                     onSelectHost = { host ->
-                        if (!host.url.equals(state.url, ignoreCase = true)) vm.selectHostProfile(host)
+                        if (host.id != state.activeHostId) vm.selectHostProfile(host)
                         scope.launch { drawerState.close() }
+                    },
+                    onManageHosts = {
+                        scope.launch { drawerState.close() }
+                        vm.openHostManager()
+                    },
+                    onScanQr = {
+                        scope.launch { drawerState.close() }
+                        onScanQr()
                     },
                     onNewSession = {
                         if (knownCwds.size > 1) {
@@ -951,7 +960,7 @@ fun RedstartApp(
                     },
                     onOpenConnectionSettings = {
                         scope.launch { drawerState.close() }
-                        vm.toggleConnectionEditor()
+                        if (state.savedHosts.isNotEmpty()) vm.openHostManager() else vm.toggleConnectionEditor()
                     },
                 )
             }
@@ -1182,7 +1191,7 @@ fun RedstartApp(
                                 preferredSessionId = state.sessionId,
                             )
                         },
-                        onOpenHostSettings = vm::toggleConnectionEditor,
+                        onOpenHostSettings = { vm.openHostManager() },
                         suppressDialogs = state.isDrivingMode,
                         isUpdatingServer = state.isUpdatingServer,
                         serverUpdateNotice = state.serverUpdateNotice,
@@ -1243,6 +1252,19 @@ fun RedstartApp(
                             TextButton(onClick = vm::dismissBanner) { Text("Dismiss") }
                         }
                     }
+                }
+
+                if (!state.isDrivingMode && state.showHostManager) {
+                    HostManagerBottomSheet(
+                        activeHostId = state.activeHostId, isConnected = state.isConnected,
+                        savedHosts = state.savedHosts, tailnetHosts = state.tailnetDiscoveredHosts,
+                        tailnetLoading = state.tailnetDiscoveryLoading, lanHosts = state.discoveredHosts,
+                        editingHostId = state.editingHostId, onSelectHost = vm::selectHostProfile,
+                        onEditHost = vm::startEditingHost, onSaveHost = vm::saveHostProfile,
+                        onDeleteHost = vm::deleteHostProfile, onSelectLanHost = vm::connectToDiscoveredHost,
+                        onRefreshTailnet = { vm.refreshTailnetHosts(forceRefresh = true) },
+                        onScanQr = onScanQr, onDismiss = vm::closeHostManager,
+                    )
                 }
 
                 if (!state.isDrivingMode && state.showConnectionEditor) {

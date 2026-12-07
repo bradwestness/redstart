@@ -293,7 +293,7 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
   });
   if (pairDlg && !storage('rs_pair_onboarded') && urlParams.get('nopair') !== '1') openPair();
   const aboutDlg = $<HTMLDialogElement>('rs-about-dialog');
-  onClicks(['rs-about-btn', 'rs-brand-about-btn'], () => {
+  onClick('rs-about-btn', () => {
     shell.classList.remove('show-mobile-sidebar');
     if (aboutDlg && !aboutDlg.open) aboutDlg.showModal();
   });
@@ -301,6 +301,19 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
   aboutDlg?.addEventListener(
     'click',
     (ev: MouseEvent) => ev.target === aboutDlg && aboutDlg.close(),
+  );
+  const hostsDlg = $<HTMLDialogElement>('rs-hosts-dialog');
+  onClick('rs-host-switcher-btn', () => {
+    shell.classList.remove('show-mobile-sidebar');
+    if (hostsDlg && !hostsDlg.open) {
+      hostsDlg.showModal();
+      document.body.dispatchEvent(new CustomEvent('rs:hosts-open'));
+    }
+  });
+  onClick('rs-hosts-close', () => hostsDlg?.close());
+  hostsDlg?.addEventListener(
+    'click',
+    (ev: MouseEvent) => ev.target === hostsDlg && hostsDlg.close(),
   );
 }
 

@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Schedule
@@ -47,10 +48,13 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun DrawerHeaderBar(
     hostName: String,
+    activeHostId: String,
     activeUrl: String,
-    savedHosts: List<HostProfile>,
+    savedHosts: List<SavedHostProfile>,
     onClose: () -> Unit,
-    onSelectHost: (HostProfile) -> Unit,
+    onSelectHost: (SavedHostProfile) -> Unit,
+    onManageHosts: () -> Unit,
+    onScanQr: () -> Unit,
     onNewSession: () -> Unit,
 ) {
     var hostMenuExpanded by remember { mutableStateOf(false) }
@@ -65,83 +69,96 @@ internal fun DrawerHeaderBar(
             Icon(Icons.Default.Close, contentDescription = "Close menu")
         }
         Box(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-            if (savedHosts.size > 1) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { hostMenuExpanded = true },
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { hostMenuExpanded = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = hostName.ifBlank { "Workstation" },
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Icon(
-                            imageVector = Icons.Default.ArrowDropDown,
-                            contentDescription = "Switch workstation",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    Text(
+                        text = hostName.ifBlank { "Workstation" },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Switch host",
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
-                DropdownMenu(
-                    expanded = hostMenuExpanded,
-                    onDismissRequest = { hostMenuExpanded = false },
-                ) {
-                    savedHosts.forEach { host ->
-                        val selected = host.url.equals(activeUrl, ignoreCase = true)
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(
-                                        text = host.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                    Text(
-                                        text = host.url.removePrefix("wss://").removePrefix("ws://"),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            },
-                            trailingIcon = if (selected) {
-                                {
-                                    Icon(
-                                        Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                hostMenuExpanded = false
-                                onSelectHost(host)
-                            },
-                        )
+            }
+            DropdownMenu(
+                expanded = hostMenuExpanded,
+                onDismissRequest = { hostMenuExpanded = false },
+            ) {
+                savedHosts.forEach { host ->
+                    val selected = if (activeHostId.isNotBlank()) {
+                        host.id == activeHostId
+                    } else {
+                        ServerUrlResolver.isSameHostTarget(host.baseUrl, activeUrl)
                     }
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    text = host.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                                Text(
+                                    text = ServerUrlResolver.displayHostAddress(host.baseUrl),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        },
+                        trailingIcon = if (selected) {
+                            {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            hostMenuExpanded = false
+                            onSelectHost(host)
+                        },
+                    )
                 }
-            } else {
-                Text(
-                    text = hostName.ifBlank { "Sessions" },
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 4.dp),
+                if (savedHosts.isNotEmpty()) {
+                    HorizontalDivider()
+                }
+                DropdownMenuItem(
+                    text = { Text("Manage hosts") },
+                    leadingIcon = { Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        hostMenuExpanded = false
+                        onManageHosts()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Pair new host (QR)") },
+                    leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        hostMenuExpanded = false
+                        onScanQr()
+                    },
                 )
             }
         }

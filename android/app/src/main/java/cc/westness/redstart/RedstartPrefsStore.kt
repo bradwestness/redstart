@@ -6,19 +6,18 @@ import uniffi.redstart_core.McpServerConfig
 
 /**
  * Pure SharedPreferences hydration and connection-setting parsers extracted from [RedstartViewModel].
+ *
+ * Device-global preferences (theme, voice, PTT, IME) stay in flat keys, while all per-host state
+ * is hydrated from and persisted into [HostProfileStore] (`hosts_schema_version = 2`).
  */
 internal object RedstartPrefsStore {
     fun loadInitialUiState(
         prefs: SharedPreferences,
         onMediaButtonEnabled: (Boolean) -> Unit,
     ): RedstartUiState {
-        val savedUrl = prefs.getString("url", "") ?: ""
-        val savedName = prefs.getString("host_name", "Redstart") ?: "Redstart"
-        val savedCwd = prefs.getString("cwd", ".") ?: "."
-        val savedAdditionalDirs = prefs.getString("additional_dirs", "") ?: ""
-        val savedMcpServers = prefs.getString("mcp_servers", "") ?: ""
-        val savedToken = TokenCipher.readAndMigrate(prefs, "token")
-        val savedSession = prefs.getString("session_id", null)
+        val registry = HostProfileStore.loadAndMigrate(prefs)
+        val active = registry.activeHost
+
         val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
         val savedVoiceReplies = prefs.getBoolean("voice_replies_enabled", false)
         val savedConciseMode = prefs.getBoolean("concise_mode_enabled", false)
@@ -28,27 +27,31 @@ internal object RedstartPrefsStore {
         val savedMediaButton = prefs.getBoolean("media_button_enabled", false)
         val savedPttAutoSend = prefs.getBoolean("ptt_auto_send", true)
         val savedEnterToSend = prefs.getBoolean("enter_to_send", true)
-        val savedBusySendMode = BusySendMode.fromWire(prefs.getString("busy_send_mode", null))
+        val globalBusyMode = BusySendMode.fromWire(prefs.getString("busy_send_mode", null))
+        val effectiveBusyMode = active?.busySendMode?.let(BusySendMode::fromWire) ?: globalBusyMode
         onMediaButtonEnabled(savedMediaButton)
         val savedVoiceName = prefs.getString("tts_voice_name", null)
         val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
         val savedSpeechPitch = prefs.getFloat("tts_speech_pitch", 1.0f)
-        val savedPinned = prefs.getStringSet("pinned_session_ids", emptySet())?.toSet() ?: emptySet()
-        val savedArchived = prefs.getStringSet("archived_session_ids", emptySet())?.toSet() ?: emptySet()
-        val savedHosts = loadSavedHostsFromPrefs(prefs)
-        val savedRecentCwds = loadRecentCwds(prefs, savedCwd)
+
+        val hostCwd = active?.defaultCwd ?: "."
+        val recentCwds = active?.let { HostProfileStore.mergeRecentCwds(it.defaultCwd, it.recentCwds) }
+            ?: emptyList()
+
         return RedstartUiState(
-            hostName = savedName,
-            url = savedUrl,
-            cwd = savedCwd,
-            additionalDirs = savedAdditionalDirs,
-            mcpServersRaw = savedMcpServers,
-            token = savedToken,
-            savedHosts = savedHosts,
-            recentCwds = savedRecentCwds,
-            sessionId = savedSession,
-            pinnedSessionIds = savedPinned,
-            archivedSessionIds = savedArchived,
+            activeHostId = active?.id.orEmpty(),
+            hostName = active?.name ?: "Redstart",
+            url = active?.url.orEmpty(),
+            cwd = hostCwd,
+            additionalDirs = active?.additionalDirs.orEmpty(),
+            mcpServersRaw = active?.mcpServersRaw.orEmpty(),
+            token = active?.token.orEmpty(),
+            savedHosts = registry.hosts,
+            recentCwds = recentCwds,
+            activeAgentId = active?.lastAgentId,
+            sessionId = active?.lastSessionId,
+            pinnedSessionIds = active?.pinnedSessionIds.orEmpty(),
+            archivedSessionIds = active?.archivedSessionIds.orEmpty(),
             themePreference = savedTheme,
             voiceRepliesEnabled = savedVoiceReplies,
             conciseModeEnabled = savedConciseMode,
@@ -58,25 +61,11 @@ internal object RedstartPrefsStore {
             mediaButtonEnabled = savedMediaButton,
             pttAutoSendEnabled = savedPttAutoSend,
             enterToSendEnabled = savedEnterToSend,
-            busySendMode = savedBusySendMode,
+            busySendMode = effectiveBusyMode,
             selectedVoiceName = savedVoiceName,
             speechRate = savedSpeechRate,
             speechPitch = savedSpeechPitch,
         )
-    }
-
-    fun loadRecentCwds(prefs: SharedPreferences, defaultCwd: String): List<String> {
-        val raw = prefs.getString("recent_cwds", null).orEmpty()
-        val parsed = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        return (listOf(defaultCwd) + parsed).distinct().take(12)
-    }
-
-    fun recordRecentCwd(prefs: SharedPreferences, existing: List<String>, cwd: String): List<String> {
-        val trimmed = cwd.trim()
-        if (trimmed.isEmpty()) return existing
-        val updated = (listOf(trimmed) + existing).distinct().take(12)
-        prefs.edit().putString("recent_cwds", updated.joinToString("\n")).apply()
-        return updated
     }
 
     fun parseAdditionalDirs(raw: String): List<String> =

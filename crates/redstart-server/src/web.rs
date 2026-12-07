@@ -40,6 +40,7 @@ pub(crate) const ICON_ARROW_UP: &str = r#"<path d="m5 12 7-7 7 7"/><path d="M12 
 pub(crate) const ICON_ARROW_DOWN: &str = r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#;
 const ICON_VOLUME_X: &str = r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#;
 const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
+const ICON_CHEVRONS_UP_DOWN: &str = r#"<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>"#;
 
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell with fingerprinted static assets.
 #[must_use]
@@ -71,11 +72,14 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     // Left Sidebar: Agents, Search, Filters, Sessions
                     aside class="rs-sidebar" {
                         div class="rs-brand" {
-                            button type="button" class="rs-brand-trigger" id="rs-brand-about-btn" title="About Redstart" aria-label="About Redstart" {
+                            button type="button" class="rs-brand-trigger" id="rs-host-switcher-btn" title="Switch Redstart host" aria-label="Switch Redstart host" {
                                 img src=(favicon_href) alt="Redstart" class="rs-logo";
-                                div style="min-width:0;text-align:left;" {
+                                div style="min-width:0;text-align:left;flex:1;" {
                                     strong { "Redstart" }
-                                    div class="rs-muted rs-mono" id="rs-host-label" { (host_name) }
+                                    div class="rs-muted rs-mono rs-brand-host-row" id="rs-host-label" {
+                                        span class="rs-host-label-text" { (host_name) }
+                                        (lucide(ICON_CHEVRONS_UP_DOWN, 12))
+                                    }
                                 }
                             }
                             button type="button" class="outline secondary rs-icon-btn" id="rs-new-session-btn" title="New session" aria-label="New session" { (lucide(ICON_PLUS, 18)) }
@@ -233,7 +237,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
                     }
                 }
-                (render_dialogs(&favicon_href, &schedules_post_url))
+                (render_dialogs(&favicon_href, &schedules_post_url, base_prefix))
                 script type="module" src=(assets.entry_module_js) {}
             }
         }
@@ -241,7 +245,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
 }
 
 #[allow(clippy::too_many_lines)]
-fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
+fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &str) -> Markup {
     html! {
         dialog id="rs-new-session-dialog" {
             article style="max-width: 560px; width: 92vw;" {
@@ -466,6 +470,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str) -> Markup {
             }
         }
         (render_schedules_dialog(schedules_post_url))
+        (crate::web_hosts_partial::render_hosts_dialog(base_prefix))
         dialog id="rs-viewer-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article" {
                 header class="rs-viewer-hdr" {

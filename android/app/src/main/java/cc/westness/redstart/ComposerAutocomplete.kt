@@ -215,8 +215,9 @@ internal fun ComposerAutocompletePopup(
     val dirtyMap = remember(gitStatus) {
         gitStatus?.files?.associate { it.path.replace('\\', '/') to it.status.trim() }.orEmpty()
     }
-    var remoteFiles by remember(cwd) { mutableStateOf<List<String>>(emptyList()) }
-    var remoteQuery by remember(cwd) { mutableStateOf("") }
+    val hostKey = remember(serverUrl) { ServerUrlResolver.canonicalHostBaseUrl(serverUrl) }
+    var remoteFiles by remember(hostKey, cwd) { mutableStateOf<List<String>>(emptyList()) }
+    var remoteQuery by remember(hostKey, cwd) { mutableStateOf("") }
 
     val localMatches = remember(activeMention?.query, workspaceFiles, dirtyMap, remoteFiles, remoteQuery) {
         val mention = activeMention ?: return@remember emptyList()

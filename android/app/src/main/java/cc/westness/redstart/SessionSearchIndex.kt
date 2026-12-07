@@ -6,12 +6,14 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /**
- * Lightweight on-device SQLite FTS4 full-text index of conversation turns.
- * Automatically populated whenever a session is loaded or receives live messages,
- * enabling instant offline search across message bodies with snippet previews.
+ * Lightweight on-device SQLite FTS4 full-text index of conversation turns, scoped by `host_id`
+ * so offline search results and indexing state never bleed across saved Redstart hosts.
  */
-class SessionSearchIndex(context: Context) :
-    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+class SessionSearchIndex(
+    context: Context,
+    private val legacyMigrationHostId: String = DEFAULT_HOST_ID,
+    private val onSchemaV3Ready: (() -> Unit)? = null,
+) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
     private val dbLock = Any()
 
@@ -19,24 +21,14 @@ class SessionSearchIndex(context: Context) :
     private var closed = false
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE VIRTUAL TABLE IF NOT EXISTS session_turns USING fts4(
-                session_id,
-                sender,
-                body,
-                tokenize=unicode61
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS indexed_sessions (
-                session_id TEXT PRIMARY KEY,
-                indexed_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
+        createSchemaV3(db)
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (db.version >= DB_VERSION) {
+            onSchemaV3Ready?.invoke()
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -50,6 +42,94 @@ class SessionSearchIndex(context: Context) :
                 """.trimIndent(),
             )
         }
+        if (oldVersion < 3) {
+            migrateToV3(db)
+        }
+    }
+
+    private fun createSchemaV3(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS session_turns USING fts4(
+                host_id,
+                session_id,
+                sender,
+                body,
+                tokenize=unicode61
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS indexed_sessions (
+                host_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                indexed_at INTEGER NOT NULL,
+                PRIMARY KEY (host_id, session_id)
+            )
+            """.trimIndent(),
+        )
+    }
+
+    private fun tableExists(db: SQLiteDatabase, tableName: String): Boolean =
+        db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            arrayOf(tableName),
+        ).use { cursor -> cursor.moveToFirst() }
+
+    private fun migrateToV3(db: SQLiteDatabase) {
+        val tagHostId = legacyMigrationHostId.trim().ifBlank { DEFAULT_HOST_ID }
+        // 1. Migrate indexed_sessions preserving existing markers under tagHostId.
+        val hadLegacyIndexed = tableExists(db, "indexed_sessions")
+        if (hadLegacyIndexed) {
+            db.execSQL("ALTER TABLE indexed_sessions RENAME TO indexed_sessions_v2")
+        }
+        db.execSQL(
+            """
+            CREATE TABLE indexed_sessions (
+                host_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                indexed_at INTEGER NOT NULL,
+                PRIMARY KEY (host_id, session_id)
+            )
+            """.trimIndent(),
+        )
+        if (hadLegacyIndexed) {
+            db.execSQL(
+                "INSERT OR IGNORE INTO indexed_sessions (host_id, session_id, indexed_at) " +
+                    "SELECT ?, session_id, indexed_at FROM indexed_sessions_v2",
+                arrayOf(tagHostId),
+            )
+            db.execSQL("DROP TABLE indexed_sessions_v2")
+        }
+
+        // 2. Rebuild session_turns FTS4 virtual table purely in SQLite inside onUpgrade's
+        //    transaction so any SQLite error propagates and rolls back atomically without data loss.
+        val hadLegacyTurns = tableExists(db, "session_turns")
+        if (hadLegacyTurns) {
+            db.execSQL("ALTER TABLE session_turns RENAME TO session_turns_v2")
+        }
+        db.execSQL(
+            """
+            CREATE VIRTUAL TABLE session_turns USING fts4(
+                host_id,
+                session_id,
+                sender,
+                body,
+                tokenize=unicode61
+            )
+            """.trimIndent(),
+        )
+        if (hadLegacyTurns) {
+            db.execSQL(
+                "INSERT INTO session_turns (host_id, session_id, sender, body) " +
+                    "SELECT ?, session_id, COALESCE(sender, ''), substr(body, 1, $MAX_BODY_CHARS) " +
+                    "FROM session_turns_v2 " +
+                    "WHERE session_id IS NOT NULL AND trim(COALESCE(body, '')) != ''",
+                arrayOf(tagHostId),
+            )
+            db.execSQL("DROP TABLE session_turns_v2")
+        }
     }
 
     override fun close() {
@@ -60,11 +140,15 @@ class SessionSearchIndex(context: Context) :
         }
     }
 
-    fun getIndexedSessionIds(): Set<String> = synchronized(dbLock) {
+    fun getIndexedSessionIds(hostId: String = DEFAULT_HOST_ID): Set<String> = synchronized(dbLock) {
         if (closed) return emptySet()
+        val scopedHost = normalizeHostKey(hostId)
         val out = HashSet<String>()
         runCatching {
-            readableDatabase.rawQuery("SELECT session_id FROM indexed_sessions", null).use { cursor ->
+            readableDatabase.rawQuery(
+                "SELECT session_id FROM indexed_sessions WHERE host_id = ?",
+                arrayOf(scopedHost),
+            ).use { cursor ->
                 while (cursor.moveToNext()) {
                     cursor.getString(0)?.let(out::add)
                 }
@@ -74,9 +158,13 @@ class SessionSearchIndex(context: Context) :
     }
 
     /**
-     * Replaces all indexed turns for [sessionId] in a single transaction.
+     * Replaces all indexed turns for ([hostId], [sessionId]) in a single transaction.
      */
-    fun indexSession(sessionId: String, items: List<TimelineItem>) {
+    fun indexSession(
+        sessionId: String,
+        items: List<TimelineItem>,
+        hostId: String = DEFAULT_HOST_ID,
+    ) {
         val pairs = items.mapNotNull { item ->
             if (item is TimelineItem.Chat && item.body.isNotBlank()) {
                 item.sender to item.body
@@ -84,24 +172,34 @@ class SessionSearchIndex(context: Context) :
                 null
             }
         }
-        indexSessionMessages(sessionId, pairs)
+        indexSessionMessages(sessionId, pairs, hostId)
     }
 
     /**
-     * Replaces all indexed `(sender, body)` pairs for [sessionId] and marks it as indexed.
+     * Replaces all indexed `(sender, body)` pairs for ([hostId], [sessionId]) and marks it indexed.
      */
-    fun indexSessionMessages(sessionId: String, messages: List<Pair<String, String>>) {
+    fun indexSessionMessages(
+        sessionId: String,
+        messages: List<Pair<String, String>>,
+        hostId: String = DEFAULT_HOST_ID,
+    ) {
         if (sessionId.isBlank()) return
+        val scopedHost = normalizeHostKey(hostId)
         synchronized(dbLock) {
             if (closed) return
             runCatching {
                 val db = writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete("session_turns", "session_id = ?", arrayOf(sessionId))
+                    db.delete(
+                        "session_turns",
+                        "host_id = ? AND session_id = ?",
+                        arrayOf(scopedHost, sessionId),
+                    )
                     messages.forEach { (sender, body) ->
                         if (body.isNotBlank()) {
                             val values = ContentValues().apply {
+                                put("host_id", scopedHost)
                                 put("session_id", sessionId)
                                 put("sender", sender)
                                 put("body", body.take(MAX_BODY_CHARS))
@@ -110,6 +208,7 @@ class SessionSearchIndex(context: Context) :
                         }
                     }
                     val marker = ContentValues().apply {
+                        put("host_id", scopedHost)
                         put("session_id", sessionId)
                         put("indexed_at", System.currentTimeMillis())
                     }
@@ -128,10 +227,15 @@ class SessionSearchIndex(context: Context) :
     }
 
     /**
-     * Searches indexed conversation bodies and returns a map of `sessionId -> snippet`.
+     * Searches indexed conversation bodies for [hostId] and returns `sessionId -> snippet`.
      */
-    fun search(rawQuery: String, limit: Int = 30): Map<String, String> {
+    fun search(
+        rawQuery: String,
+        limit: Int = 30,
+        hostId: String = DEFAULT_HOST_ID,
+    ): Map<String, String> {
         val ftsQuery = buildFtsQuery(rawQuery) ?: return emptyMap()
+        val scopedHost = normalizeHostKey(hostId)
         return synchronized(dbLock) {
             if (closed) return emptyMap()
             val results = LinkedHashMap<String, String>()
@@ -139,12 +243,12 @@ class SessionSearchIndex(context: Context) :
                 val db = readableDatabase
                 db.rawQuery(
                     """
-                    SELECT session_id, snippet(session_turns, '', '', '…', 2, 14)
+                    SELECT session_id, snippet(session_turns, '', '', '…', 3, 14)
                     FROM session_turns
-                    WHERE body MATCH ?
+                    WHERE host_id = ? AND body MATCH ?
                     LIMIT ?
                     """.trimIndent(),
-                    arrayOf(ftsQuery, (limit * 2).toString()),
+                    arrayOf(scopedHost, ftsQuery, (limit * 2).toString()),
                 ).use { cursor ->
                     while (cursor.moveToNext() && results.size < limit) {
                         val sid = cursor.getString(0) ?: continue
@@ -162,10 +266,34 @@ class SessionSearchIndex(context: Context) :
         }
     }
 
+    /**
+     * Removes all indexed conversation turns and markers belonging to [hostId] (called on host deletion).
+     */
+    fun clearHost(hostId: String) {
+        val scopedHost = normalizeHostKey(hostId)
+        synchronized(dbLock) {
+            if (closed) return
+            runCatching {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    db.delete("session_turns", "host_id = ?", arrayOf(scopedHost))
+                    db.delete("indexed_sessions", "host_id = ?", arrayOf(scopedHost))
+                    db.setTransactionSuccessful()
+                } finally {
+                    runCatching { db.endTransaction() }
+                }
+            }
+        }
+    }
+
+    private fun normalizeHostKey(raw: String): String = raw.trim().ifBlank { DEFAULT_HOST_ID }
+
     companion object {
         private const val DB_NAME = "redstart_search.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val MAX_BODY_CHARS = 8_000
+        const val DEFAULT_HOST_ID = "_default"
     }
 }
 

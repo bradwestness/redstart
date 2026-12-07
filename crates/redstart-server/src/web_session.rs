@@ -233,7 +233,7 @@ pub fn build_session_cookie(
         ""
     };
     format!(
-        "{SESSION_COOKIE_NAME}={signed}; Path={path}; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE_SECS}{secure}"
+        "{SESSION_COOKIE_NAME}={signed}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={SESSION_MAX_AGE_SECS}{secure}"
     )
 }
 
@@ -250,7 +250,7 @@ pub fn build_clear_cookie(
     } else {
         ""
     };
-    format!("{SESSION_COOKIE_NAME}=; Path={path}; HttpOnly; SameSite=Strict; Max-Age=0{secure}")
+    format!("{SESSION_COOKIE_NAME}=; Path={path}; HttpOnly; SameSite=Lax; Max-Age=0{secure}")
 }
 
 /// Checks failed login attempts against a sliding-window rate limiter.
@@ -393,7 +393,7 @@ mod tests {
         let root_cookie = build_session_cookie("tok", &ts_headers, "", None);
         assert!(root_cookie.contains("Path=/;"));
         assert!(root_cookie.contains("HttpOnly"));
-        assert!(root_cookie.contains("SameSite=Strict"));
+        assert!(root_cookie.contains("SameSite=Lax"));
         assert!(root_cookie.contains("; Secure"));
 
         let acp_cookie = build_session_cookie("tok", &ts_headers, "/acp", None);
