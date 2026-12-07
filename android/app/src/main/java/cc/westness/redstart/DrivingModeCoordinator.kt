@@ -1,5 +1,6 @@
 package cc.westness.redstart
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
@@ -9,6 +10,17 @@ internal data class PromptExecutionOutcome(
     val acceptedAsync: Boolean,
     val stopReason: String?,
 )
+
+internal fun resolvePromptExecutionOutcome(res: Result<String>, isStale: Boolean): PromptExecutionOutcome {
+    res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+    if (res.isSuccess) {
+        if (isStale) return PromptExecutionOutcome(null, false, null)
+        val stopReason = parsePromptStopReason(res.getOrNull().orEmpty())
+        val acceptedAsync = stopReason == "steered" || stopReason == "queued"
+        return PromptExecutionOutcome(null, acceptedAsync, stopReason)
+    }
+    return PromptExecutionOutcome(res.exceptionOrNull(), false, null)
+}
 
 internal fun parsePromptStopReason(rawJson: String): String? {
     if (rawJson.isBlank()) return null

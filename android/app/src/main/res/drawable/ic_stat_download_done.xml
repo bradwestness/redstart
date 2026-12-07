@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome completed download check and tray -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.55,15.55L5.2,11.2l1.41,-1.41l2.94,2.93l7.84,-7.83L18.8,6.3L9.55,15.55zM5,18h14v2H5v-2z" />
+</vector>

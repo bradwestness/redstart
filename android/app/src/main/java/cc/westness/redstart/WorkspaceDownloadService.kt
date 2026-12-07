@@ -1,7 +1,6 @@
 package cc.westness.redstart
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -71,8 +70,9 @@ class WorkspaceDownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         ensureDownloadChannel(this)
-        promoteForeground("Downloading file…", "Starting download…", null, 0)
+        promoteForeground("Downloading file…", "Starting download…", null, -1)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -80,15 +80,8 @@ class WorkspaceDownloadService : Service() {
         lastStartId = startId
         when (intent?.action) {
             ACTION_CANCEL -> {
-                val id = intent.getIntExtra(EXTRA_DOWNLOAD_ID, -1)
-                if (id > 0) {
-                    activeJobs.remove(id)?.cancel()
-                    activeLabels.remove(id)
-                    activeDedupKeys.remove(id)?.let(WorkspaceDownloadCoordinator::releaseKey)
-                } else {
-                    cancelAllDownloads()
-                }
-                refreshOrFinishOnMain()
+                if (IntentSecurityHelper.isActionBlockedByLockscreen(this)) return START_NOT_STICKY
+                cancelDownloadOnMain(intent.getIntExtra(EXTRA_DOWNLOAD_ID, -1))
             }
             ACTION_START -> {
                 val id = intent.getIntExtra(EXTRA_DOWNLOAD_ID, -1)
@@ -97,7 +90,7 @@ class WorkspaceDownloadService : Service() {
                     launchDownload(req)
                 } else {
                     if (activeJobs.isEmpty()) {
-                        promoteForeground("Downloading file…", "Starting download…", null, 0)
+                        promoteForeground("Downloading file…", "Starting download…", null, -1)
                     }
                     refreshOrFinishOnMain()
                 }
@@ -114,6 +107,7 @@ class WorkspaceDownloadService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         mainHandler.removeCallbacksAndMessages(null)
         cancelAllDownloads()
         if (!stoppedCleanly) {
@@ -124,12 +118,35 @@ class WorkspaceDownloadService : Service() {
         super.onDestroy()
     }
 
+    private fun cancelInProcess(downloadId: Int) {
+        val action = Runnable { cancelDownloadOnMain(downloadId) }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
+    private fun cancelDownloadOnMain(downloadId: Int) {
+        cancelPendingRequests(downloadId)
+        if (downloadId > 0) {
+            activeJobs.remove(downloadId)?.cancel()
+            activeLabels.remove(downloadId)
+            activeDedupKeys.remove(downloadId)?.let(WorkspaceDownloadCoordinator::releaseKey)
+            ActiveDownloadTracker.onFinished(downloadId)
+        } else {
+            cancelAllDownloads()
+        }
+        refreshOrFinishOnMain()
+    }
+
     private fun cancelAllDownloads() {
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
         activeLabels.clear()
         for (id in activeDedupKeys.keys.toList()) {
             activeDedupKeys.remove(id)?.let(WorkspaceDownloadCoordinator::releaseKey)
+            ActiveDownloadTracker.onFinished(id)
         }
     }
 
@@ -138,18 +155,22 @@ class WorkspaceDownloadService : Service() {
         for (id in ids) {
             val req = pendingRequests.remove(id) ?: continue
             WorkspaceDownloadCoordinator.releaseKey(req.dedupKey)
+            ActiveDownloadTracker.onFinished(req.id)
             req.onFinished(Result.failure(IllegalStateException(reason)))
         }
     }
 
     private fun launchDownload(req: DownloadTaskRequest) {
-        if (!promoteForeground("Downloading ${req.fileName}", "Starting download…", null, req.id)) {
+        val safeName = IntentSecurityHelper.sanitizeSingleLineDisplay(req.fileName).ifBlank { "file" }
+        if (!promoteForeground("Downloading $safeName", "Starting download…", null, req.id)) {
             WorkspaceDownloadCoordinator.releaseKey(req.dedupKey)
+            ActiveDownloadTracker.onFinished(req.id)
             req.onFinished(Result.failure(IllegalStateException("Could not start download foreground service")))
             refreshOrFinishOnMain()
             return
         }
-        activeLabels[req.id] = req.fileName to "Starting download…"
+        ActiveDownloadTracker.onStarted(req.id, safeName)
+        activeLabels[req.id] = safeName to "Starting download…"
         activeDedupKeys[req.id] = req.dedupKey
         val job = serviceScope.launch(start = CoroutineStart.LAZY) {
             var completedResult: Result<DownloadedFileResult>? = null
@@ -162,23 +183,24 @@ class WorkspaceDownloadService : Service() {
                     path = req.path,
                     onProgress = { read, total ->
                         if (!isActive || !activeJobs.containsKey(req.id)) return@downloadToDevice
+                        ActiveDownloadTracker.onProgress(req.id, safeName, read, total)
                         val text = formatDownloadProgressText(read, total)
                         val pct = computeDownloadPercent(read, total)
                         mainHandler.post {
                             if (stoppedCleanly || !activeJobs.containsKey(req.id)) return@post
-                            activeLabels[req.id] = req.fileName to text
+                            activeLabels[req.id] = safeName to text
                             val multi = activeLabels.size > 1
                             val title = if (multi) {
-                                "Downloading ${activeLabels.size} files (${req.fileName})"
+                                "Downloading ${activeLabels.size} files ($safeName)"
                             } else {
-                                "Downloading ${req.fileName}"
+                                "Downloading $safeName"
                             }
                             updateProgressNotification(title, text, pct, if (multi) -1 else req.id)
                         }
                     },
                 )
                 completedResult = result
-                postCompletionNotification(req.id, req.fileName, result)
+                postCompletionNotification(req.id, safeName, result)
             } catch (ce: CancellationException) {
                 completedResult = Result.failure(CancellationException("Download cancelled"))
                 throw ce
@@ -186,6 +208,7 @@ class WorkspaceDownloadService : Service() {
                 activeJobs.remove(req.id)
                 activeLabels.remove(req.id)
                 activeDedupKeys.remove(req.id)?.let(WorkspaceDownloadCoordinator::releaseKey)
+                ActiveDownloadTracker.onFinished(req.id)
                 completedResult?.let(req.onFinished)
                 mainHandler.post { refreshOrFinishOnMain() }
             }
@@ -245,8 +268,8 @@ class WorkspaceDownloadService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val cancelLabel = if (downloadId < 0) "Cancel all" else "Cancel"
-        val cancelReqCode = if (downloadId < 0) FOREGROUND_NOTIFICATION_ID + 1 else FOREGROUND_NOTIFICATION_ID + downloadId
+        val cancelLabel = if (downloadId <= 0) "Cancel all" else "Cancel"
+        val cancelReqCode = cancelRequestCode(downloadId)
         val cancelPending = PendingIntent.getService(
             this,
             cancelReqCode,
@@ -256,18 +279,25 @@ class WorkspaceDownloadService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_DOWNLOADS)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setProgress(100, percent ?: 0, percent == null)
-            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(openPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, cancelLabel, cancelPending)
-            .build()
+        return NotificationLiveUpdates.buildOngoingDownloadNotification(
+            context = this,
+            spec = OngoingDownloadNotificationSpec(
+                channelId = CHANNEL_DOWNLOADS,
+                title = title,
+                text = text,
+                percent = percent,
+                openPending = openPending,
+                cancelLabel = cancelLabel,
+                cancelPending = cancelPending,
+                publicVersion = RedstartNotifications.buildPublicAlert(
+                    this,
+                    CHANNEL_DOWNLOADS,
+                    "Redstart",
+                    "Downloading file",
+                    RedstartStatusBarState.ACTIVE_DOWNLOAD,
+                ),
+            ),
+        )
     }
 
     private fun postCompletionNotification(
@@ -277,12 +307,15 @@ class WorkspaceDownloadService : Service() {
     ) {
         if (!RedstartNotifications.hasNotificationPermission(this)) return
         ensureDownloadChannel(this)
-        val notifId = COMPLETION_NOTIFICATION_BASE + (downloadId % 1000)
+        val notifId = completionNotificationId(downloadId)
         val builder = NotificationCompat.Builder(this, CHANNEL_DOWNLOADS)
             .setAutoCancel(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
 
         result.onSuccess { saved ->
+            val safeDisplay = IntentSecurityHelper.sanitizeSingleLineDisplay(saved.displayName).ifBlank { "file" }
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(saved.uri, saved.mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -294,16 +327,19 @@ class WorkspaceDownloadService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             builder
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("Downloaded ${saved.displayName}")
+                .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.DOWNLOAD_DONE))
+                .setContentTitle("Downloaded $safeDisplay")
                 .setContentText("${formatDownloadSize(saved.sizeBytes)} · Saved to Downloads")
                 .setContentIntent(openPending)
         }.onFailure { err ->
             if (err is CancellationException) return
+            val safeName = IntentSecurityHelper.sanitizeSingleLineDisplay(fileName).ifBlank { "file" }
+            val safeErr = IntentSecurityHelper.sanitizeSingleLineDisplay(err.message.orEmpty())
+                .ifBlank { "Could not save file" }
             builder
-                .setSmallIcon(android.R.drawable.stat_notify_error)
-                .setContentTitle("Download failed: $fileName")
-                .setContentText(err.message ?: "Could not save file")
+                .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.AWAITING_INPUT))
+                .setContentTitle("Download failed: $safeName")
+                .setContentText(safeErr)
         }
 
         runCatching {
@@ -320,15 +356,17 @@ class WorkspaceDownloadService : Service() {
         }
         if (stopped) {
             stoppedCleanly = true
+            if (activeInstance === this) activeInstance = null
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             runCatching { NotificationManagerCompat.from(this).cancel(FOREGROUND_NOTIFICATION_ID) }
         }
     }
 
     companion object {
-        const val CHANNEL_DOWNLOADS = "redstart_downloads"
+        private const val LEGACY_CHANNEL_DOWNLOADS = "redstart_downloads"
+        const val CHANNEL_DOWNLOADS = "redstart_downloads_v2"
         private const val FOREGROUND_NOTIFICATION_ID = 1004
-        private const val COMPLETION_NOTIFICATION_BASE = 4000
+        private const val COMPLETION_NOTIFICATION_BASE = 300_000
         private const val ACTION_START = "cc.westness.redstart.DOWNLOAD_START"
         private const val ACTION_CANCEL = "cc.westness.redstart.DOWNLOAD_CANCEL"
         private const val EXTRA_DOWNLOAD_ID = "extra_download_id"
@@ -336,18 +374,56 @@ class WorkspaceDownloadService : Service() {
         private val nextId = AtomicInteger(1)
         private val pendingRequests = ConcurrentHashMap<Int, DownloadTaskRequest>()
 
+        @Volatile
+        private var activeInstance: WorkspaceDownloadService? = null
+
+        internal fun cancelRequestCode(downloadId: Int): Int =
+            if (downloadId <= 0) {
+                FOREGROUND_NOTIFICATION_ID + 1
+            } else {
+                FOREGROUND_NOTIFICATION_ID + 2 + ((downloadId - 1) and 0x7FFF)
+            }
+
+        internal fun completionNotificationId(downloadId: Int): Int =
+            COMPLETION_NOTIFICATION_BASE + ((downloadId and 0x7FFFFFFF) % 1000)
+
         fun ensureDownloadChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channel = NotificationChannel(
-                CHANNEL_DOWNLOADS,
-                "File Downloads",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Shows progress for workspace and APK file downloads."
-                setShowBadge(false)
+            NotificationLiveUpdates.createSilentOngoingChannel(
+                nm = nm,
+                channelId = CHANNEL_DOWNLOADS,
+                name = "File Downloads",
+                description = "Shows progress for workspace and APK file downloads without sound or vibration.",
+                legacyChannelId = LEGACY_CHANNEL_DOWNLOADS,
+            )
+        }
+
+        private fun finishCancelledPending(req: DownloadTaskRequest) {
+            WorkspaceDownloadCoordinator.releaseKey(req.dedupKey)
+            ActiveDownloadTracker.onFinished(req.id)
+            req.onFinished(Result.failure(CancellationException("Download cancelled")))
+        }
+
+        private fun cancelPendingRequests(downloadId: Int) {
+            if (downloadId > 0) {
+                pendingRequests.remove(downloadId)?.let(::finishCancelledPending)
+            } else {
+                for (id in pendingRequests.keys.toList()) {
+                    pendingRequests.remove(id)?.let(::finishCancelledPending)
+                }
             }
-            nm.createNotificationChannel(channel)
+        }
+
+        internal fun cancel(context: Context, downloadId: Int?) {
+            val targetId = downloadId ?: -1
+            cancelPendingRequests(targetId)
+            val running = activeInstance
+            if (running != null) {
+                running.cancelInProcess(targetId)
+            } else if (pendingRequests.isEmpty()) {
+                runCatching { NotificationManagerCompat.from(context).cancel(FOREGROUND_NOTIFICATION_ID) }
+            }
         }
 
         internal fun start(context: Context, request: DownloadTaskRequest): Boolean {

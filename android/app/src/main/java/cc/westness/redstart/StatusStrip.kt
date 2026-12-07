@@ -93,7 +93,9 @@ private fun hasStatusStripContent(
     hasRateLimitOnly: Boolean,
     gitBranchLabel: String?,
     planBadgeLabel: String?,
+    hasActiveDownloads: Boolean,
 ): Boolean = activityLabel != null ||
+    hasActiveDownloads ||
     configOptions.isNotEmpty() ||
     usedTokens != null ||
     hasRateLimitOnly ||
@@ -101,7 +103,7 @@ private fun hasStatusStripContent(
     planBadgeLabel != null
 
 @Composable
-fun TuiStatusStrip(
+internal fun TuiStatusStrip(
     activityLabel: String?,
     configOptions: List<ConfigOptionInfo>,
     usedTokens: ULong?,
@@ -118,8 +120,10 @@ fun TuiStatusStrip(
     planVisible: Boolean = false,
     planAllDone: Boolean = false,
     onTogglePlan: (() -> Unit)? = null,
+    activeDownloads: List<ActiveDownloadUi> = emptyList(),
+    onCancelDownload: ((Int?) -> Unit)? = null,
 ) {
-    if (!hasStatusStripContent(activityLabel, configOptions, usedTokens, hasRateLimitOnly, gitBranchLabel, planBadgeLabel)) {
+    if (!hasStatusStripContent(activityLabel, configOptions, usedTokens, hasRateLimitOnly, gitBranchLabel, planBadgeLabel, activeDownloads.isNotEmpty())) {
         return
     }
 
@@ -178,6 +182,9 @@ fun TuiStatusStrip(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (activeDownloads.isNotEmpty() && onCancelDownload != null) {
+                ActiveDownloadStatusChip(downloads = activeDownloads, onCancel = onCancelDownload)
+            }
             if (planBadgeLabel != null && onTogglePlan != null) {
                 PlanStatusChip(
                     label = planBadgeLabel,

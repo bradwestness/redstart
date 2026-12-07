@@ -1,6 +1,7 @@
 package cc.westness.redstart
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,8 @@ import android.os.Bundle
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Security validation helpers for exported Activity intents, shared URIs, and untrusted input text.
@@ -56,6 +59,30 @@ object IntentSecurityHelper {
         )
     }
 
+    internal fun hmacTag(context: Context, payload: String): String {
+        val keyBytes = internalNonce(context).toByteArray(Charsets.UTF_8)
+        val mac = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(keyBytes, "HmacSHA256"))
+        }
+        val digest = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    }
+
+    internal fun hasValidHmacTag(context: Context, payload: String, tag: String?): Boolean {
+        if (tag.isNullOrEmpty()) return false
+        val expected = hmacTag(context, payload)
+        return MessageDigest.isEqual(
+            tag.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8),
+        )
+    }
+
+    internal fun isActionBlockedByLockscreen(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return false
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        return km.isDeviceLocked
+    }
+
     fun publishDynamicShortcuts(context: Context) {
         val manager = context.getSystemService(ShortcutManager::class.java) ?: return
         val voiceIntent = stampInternalIntent(
@@ -96,7 +123,11 @@ object IntentSecurityHelper {
         try {
             val notifSessionId = intent.getStringExtra(RedstartNotifications.EXTRA_SESSION_ID)
             if (!notifSessionId.isNullOrBlank()) {
-                if (hasValidInternalNonce(activity, intent)) vm.selectSessionById(notifSessionId)
+                if (hasValidInternalNonce(activity, intent)) {
+                    val replyDraft = intent.getStringExtra(NotificationQuickReply.EXTRA_QUICK_REPLY_DRAFT)
+                        ?.let(NotificationQuickReply::sanitizeReplyText)
+                    vm.selectSessionById(notifSessionId, replyDraft)
+                }
                 return
             }
             val data = intent.dataString
@@ -175,6 +206,12 @@ object IntentSecurityHelper {
 
     fun sanitizeSingleLineDisplay(text: String): String =
         text.filterNot { isForbiddenChar(it, allowNewlines = false) }.trim()
+
+    fun sanitizeMultiLineDisplay(text: String): String =
+        text.filterNot { isForbiddenChar(it, allowNewlines = true) }.trim()
+
+    fun sanitizeNotificationLine(text: String): String =
+        sanitizeSingleLineDisplay(text.replace(Regex("""\s+"""), " "))
 
     private fun isForbiddenChar(ch: Char, allowNewlines: Boolean): Boolean {
         val code = ch.code

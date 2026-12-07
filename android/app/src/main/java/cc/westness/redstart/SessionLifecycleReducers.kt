@@ -288,4 +288,61 @@ internal object SessionLifecycleReducers {
             sessionUsage = merged,
         )
     }
+
+    fun applyQueuedPrompt(
+        current: RedstartUiState,
+        sessionId: String,
+        nextQueue: List<QueuedFollowUp>,
+        clearComposerDraft: Boolean,
+    ): RedstartUiState {
+        if (current.sessionId != sessionId) return current
+        return if (clearComposerDraft) {
+            current.copy(
+                composerDraft = "",
+                pendingImages = emptyList(),
+                pendingResources = emptyList(),
+                queuedPrompts = nextQueue,
+            )
+        } else {
+            current.copy(queuedPrompts = nextQueue)
+        }
+    }
+
+    fun applyEnqueuePromptFailed(
+        current: RedstartUiState,
+        sessionId: String,
+        remainingQueue: List<QueuedFollowUp>,
+        trimmed: String,
+        imagesToSend: List<PendingImageAttachment>,
+        resourcesToSend: List<PromptResourceAttachment>,
+    ): RedstartUiState = if (current.sessionId != sessionId) {
+        current
+    } else {
+        current.copy(
+            queuedPrompts = remainingQueue,
+            composerDraft = current.composerDraft.ifBlank { trimmed },
+            pendingImages = current.pendingImages.ifEmpty { imagesToSend },
+            pendingResources = current.pendingResources.ifEmpty { resourcesToSend },
+            bannerMessage = "Couldn't queue follow-up — check connection and retry",
+            bannerSessionId = null,
+        )
+    }
+
+    fun applyOptimisticPromptTurn(
+        current: RedstartUiState,
+        label: String,
+        msgId: String,
+        displayBody: String,
+        imageCount: Int,
+        clearComposerDraft: Boolean,
+    ): RedstartUiState = current.copy(
+        isGenerating = true,
+        activityLabel = label,
+        planSteps = emptyList(),
+        speakingItemId = null,
+        composerDraft = if (clearComposerDraft) "" else current.composerDraft,
+        pendingImages = if (clearComposerDraft) emptyList() else current.pendingImages,
+        pendingResources = if (clearComposerDraft) emptyList() else current.pendingResources,
+        items = current.items + TimelineItem.Chat(id = msgId, sender = "You", body = displayBody, imageCount = imageCount),
+    )
 }

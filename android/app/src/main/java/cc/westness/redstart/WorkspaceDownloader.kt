@@ -1,6 +1,5 @@
 package cc.westness.redstart
 
-import android.app.Application
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -10,7 +9,6 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.compose.runtime.compositionLocalOf
 import androidx.core.content.FileProvider
-import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -30,7 +28,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 internal val LocalWorkspaceFileHandler = compositionLocalOf<((String) -> Unit)?> { null }
@@ -62,7 +59,6 @@ private const val READ_TIMEOUT_MS = 120_000
 private const val OPENJDK_READ_SLICE_MS = 1_500
 private const val MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L
 private const val MAX_ERROR_BODY_BYTES = 4096
-private const val MAX_CONCURRENT_DOWNLOADS = 3
 private const val LEGACY_CACHE_MAX_FILES = 10
 private const val LEGACY_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
 private const val MAX_FILENAME_CHARS = 160
@@ -83,7 +79,7 @@ internal fun resolveWorkspaceFileHref(fileHref: String, cwd: String): ResolvedWo
     if (trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length >= 2) {
         trimmed = trimmed.substring(1, trimmed.length - 1).trim()
     }
-    if (trimmed.any { it.isISOControl() || it == '<' || it == '>' }) return null
+    if (trimmed.any { it == '<' || it == '>' } || IntentSecurityHelper.containsForbiddenChars(trimmed)) return null
     if (!trimmed.startsWith("file://", ignoreCase = true)) return null
     val rawPath = trimmed
         .substring(7)
@@ -93,7 +89,9 @@ internal fun resolveWorkspaceFileHref(fileHref: String, cwd: String): ResolvedWo
     val decoded = runCatching {
         URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8")
     }.getOrDefault(rawPath)
-    if (decoded.isBlank()) return null
+    if (decoded.isBlank() || decoded.any { it == '<' || it == '>' } || IntentSecurityHelper.containsForbiddenChars(decoded)) {
+        return null
+    }
     val isArtifact = isDownloadableArtifactPath(decoded)
     val normCwd = normalizeHomeAlias(cwd)
     val normTarget = normalizeHomeAlias(decoded)
@@ -117,9 +115,7 @@ internal fun extractDispositionFilename(headerValue: String?, fallbackPath: Stri
 
 internal fun sanitizeAndroidFileName(raw: String): String {
     val forbidden = setOf('/', '\\', '"', ':', '*', '?', '<', '>', '|')
-    val cleaned = raw.filter { ch ->
-        !ch.isISOControl() && ch !in forbidden
-    }.trim().trim('.')
+    val cleaned = IntentSecurityHelper.sanitizeSingleLineDisplay(raw).filterNot { it in forbidden }.trim().trim('.')
     if (cleaned.isBlank()) return "download.bin"
     if (cleaned.length <= MAX_FILENAME_CHARS) return cleaned
     val dotIdx = cleaned.lastIndexOf('.')
@@ -157,84 +153,6 @@ internal fun inferDownloadMimeType(filename: String): String = when (
     "mp3" -> "audio/mpeg"
     "mp4" -> "video/mp4"
     else -> "application/octet-stream"
-}
-
-internal object WorkspaceDownloadCoordinator {
-    private val lock = Any()
-    private val inFlightKeys = LinkedHashSet<String>()
-
-    fun releaseKey(key: String) {
-        synchronized(lock) { inFlightKeys.remove(key) }
-    }
-
-    fun enqueue(vm: RedstartViewModel, targetPath: String, overrideCwd: String? = null) {
-        val snapshot = vm.state.value
-        val effectiveCwd = overrideCwd?.takeIf { it.isNotBlank() } ?: snapshot.cwd
-        val key = "$effectiveCwd\u0000$targetPath"
-        val fileName = targetPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
-        synchronized(lock) {
-            if (key in inFlightKeys) {
-                vm.showBannerNotice("Already downloading $fileName…")
-                return
-            }
-            if (inFlightKeys.size >= MAX_CONCURRENT_DOWNLOADS) {
-                vm.showBannerNotice("Too many downloads in progress; wait for one to finish")
-                return
-            }
-            inFlightKeys.add(key)
-        }
-        val appContext = vm.getApplication<Application>().applicationContext
-        val hasNotif = RedstartNotifications.hasNotificationPermission(appContext)
-        if (!hasNotif) vm.showBannerNotice("Downloading $fileName…")
-        val req = DownloadTaskRequest(
-            id = WorkspaceDownloadService.allocateId(),
-            dedupKey = key,
-            fileName = fileName,
-            wsUrl = snapshot.url,
-            token = snapshot.token,
-            cwd = effectiveCwd,
-            path = targetPath,
-            onFinished = { res ->
-                vm.viewModelScope.launch(Dispatchers.Main) {
-                    res.onSuccess { saved ->
-                        if (!hasNotif) {
-                            vm.showBannerNotice(
-                                "Saved ${saved.displayName} (${formatDownloadSize(saved.sizeBytes)}) to Downloads",
-                            )
-                        }
-                    }.onFailure { err ->
-                        if (err !is CancellationException) {
-                            vm.showBannerNotice("Download failed: ${err.message ?: "unknown error"}")
-                        }
-                    }
-                }
-            },
-        )
-        if (WorkspaceDownloadService.start(appContext, req)) return
-        // Fallback in-process download if the OS rejects starting a foreground service.
-        vm.viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val res = WorkspaceDownloader.downloadToDevice(
-                    context = appContext,
-                    wsUrl = snapshot.url,
-                    token = snapshot.token,
-                    cwd = effectiveCwd,
-                    path = targetPath,
-                )
-                withContext(Dispatchers.Main) {
-                    res.onSuccess { saved ->
-                        vm.showBannerNotice(
-                            "Saved ${saved.displayName} (${formatDownloadSize(saved.sizeBytes)}) to Downloads",
-                        )
-                    }.onFailure { err ->
-                        vm.showBannerNotice("Download failed: ${err.message ?: "unknown error"}")
-                    }
-                }
-            } finally {
-                releaseKey(key)
-            }
-        }
-    }
 }
 
 internal object WorkspaceDownloader {
