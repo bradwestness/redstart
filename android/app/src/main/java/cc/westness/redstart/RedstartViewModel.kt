@@ -81,9 +81,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             currentTurnGen = turnGeneration::get,
             onSendPrompt = ::sendPrompt,
             onUpdateDraft = ::updateComposerDraft,
-            onCancelActiveTurn = ::cancelActiveTurn,
-            onResolvePermission = ::respondToPermission,
-            onResolveElicitation = ::respondToElicitation,
+            onCancelActiveTurn = { cancelActiveTurn() },
+            onResolvePermission = { reqId, opt, ans -> respondToPermission(reqId, opt, ans) },
+            onResolveElicitation = { reqId, act, content -> respondToElicitation(reqId, act, content) },
         ),
     )
     private var searchJob: Job? = null
@@ -107,18 +107,20 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val turnThoughtChars = java.util.concurrent.atomic.AtomicInteger(0)
     private val turnOutputChars = java.util.concurrent.atomic.AtomicInteger(0)
     private val thoughtStartedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
-    private var activePromptJob: Job? = null
+    @Volatile private var activePromptJob: Job? = null
     private val activePromptOwner = java.util.concurrent.atomic.AtomicReference<ActivePromptOwner?>(null)
 
     private fun hasActiveLocalPromptFor(sessionId: String?): Boolean =
-        sessionId != null && activePromptJob?.isActive == true && activePromptOwner.get()?.sessionId == sessionId
+        sessionId != null && activePromptJob?.let { !it.isCompleted && !it.isCancelled } == true && activePromptOwner.get()?.sessionId == sessionId
 
     init {
         RedstartNotifications.ensureChannels(application)
-        TurnActionBridge.registerHandlers(
+        TurnActionBridge.registerNotificationHandlers(
             owner = this,
-            onCancelTurn = { cancelActiveTurn() },
-            onPermissionDecision = { reqId, optId -> respondToPermissionById(reqId, optId) },
+            onCancelTurn = { settle -> cancelActiveTurn(settle) },
+            onPermissionDecision = { reqId, optId, settle -> respondToPermissionById(reqId, optId, settle) },
+            onQuickReply = ::handleNotificationQuickReply,
+            isTurnGenerating = { val s = _state.value; s.isConnected && s.isGenerating },
         )
         val initial = _state.value
         voice.configureTts(
@@ -334,7 +336,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         turnGeneration.incrementAndGet()
         selectSessionGen.incrementAndGet()
         val activeClient = clientHolder.markCleared()
-        activePromptJob?.cancel()
+        activePromptJob?.cancel(CancellationException("Session closed"))
         activePromptOwner.set(null)
         reconnectCoordinator.release()
         connectJob?.cancel()
@@ -636,8 +638,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             ?: s.hostName
     }
 
-    private fun startTurnService(status: String) {
-        if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status)) {
+    private fun startTurnService(status: String, allowFromNotificationAction: Boolean = false) {
+        if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, allowFromNotificationAction = allowFromNotificationAction)) {
             lastServiceStatus = status
         }
     }
@@ -649,14 +651,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun stopTurnService() {
-        lastServiceStatus = null
-        RedstartTurnService.stop(getApplication())
+    private fun stopTurnService() { lastServiceStatus = null; RedstartTurnService.stop(getApplication()) }
+
+    private fun stopTurnServiceIf(shouldStop: () -> Boolean) {
+        if (RedstartTurnService.stopIf(getApplication(), shouldStop)) lastServiceStatus = null
     }
 
-    private fun stopTurnServiceIfIdle() {
-        val s = _state.value
-        if (!s.isConnected || !s.isGenerating) stopTurnService()
+    private fun stopTurnServiceIfIdle() = stopTurnServiceIf {
+        val s = _state.value; !s.isConnected || (!s.isGenerating && !NotificationQuickReply.hasActiveBackgroundReplies())
     }
 
     fun reconnectNow() {
@@ -684,7 +686,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         voiceCoordinator.onAppLifecycleChanged(paused = false)
         val s = _state.value
         if (s.showConnectionEditor) lanDiscovery.start()
-        if (!s.isGenerating) stopTurnService()
+        stopTurnServiceIf { val cur = _state.value; !cur.isGenerating && !NotificationQuickReply.hasActiveBackgroundReplies() }
         s.sessionId?.let { activeSid ->
             RedstartNotifications.clearSessionNotification(getApplication(), activeSid)
             _state.update { SessionHistoryReconciler.clearSessionAttention(it, activeSid) }
@@ -759,9 +761,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun onAppPausing() {
         voiceCoordinator.onAppLifecycleChanged(paused = true, backgrounded = false)
         val s = _state.value
-        if (s.isConnected && s.isGenerating) {
-            val status = s.activityLabel ?: "Thinking…"
-            if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, showStopAction = true)) lastServiceStatus = status
+        if (s.isConnected && (s.isGenerating || NotificationQuickReply.hasActiveBackgroundReplies())) {
+            val status = if (s.isGenerating) (s.activityLabel ?: "Thinking…") else "Thinking…"
+            if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, showStopAction = s.isGenerating)) lastServiceStatus = status
         }
     }
 
@@ -798,8 +800,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun selectSessionById(sessionId: String) {
+    fun selectSessionById(sessionId: String, prefillDraft: String? = null) {
         if (sessionId.isBlank()) return
+        if (!prefillDraft.isNullOrBlank()) {
+            NotificationQuickReply.stageFallbackDraft(draftsBySession, _state, sessionId, prefillDraft)
+        }
         RedstartNotifications.clearSessionNotification(getApplication(), sessionId)
         _state.update { SessionHistoryReconciler.clearSessionAttention(it, sessionId) }
         val cur = _state.value
@@ -1040,7 +1045,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             discardReplayBuffer()
             turnGeneration.incrementAndGet()
             activePromptOwner.set(null)
-            activePromptJob?.cancel()
+            activePromptJob?.cancel(CancellationException("Connection interrupted"))
             if (switchingTarget) stopTurnService()
             if (switchingHost) {
                 serverSelfUpdate.cancelForHostSwitch()
@@ -1198,7 +1203,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             activeCwd = _state.value.cwd,
                         )
                         checkConnectStillActive(epoch, mySelectGen)
-                        if (!commitConnectSuccess(epoch, mySelectGen, nextClient, activeSession, updatedSessions, preferredSessionId)) {
+                        if (!commitConnectSuccess(epoch, mySelectGen, nextClient, activeSession, updatedSessions)) {
                             return@launch
                         }
                         RedstartNotifications.clearSessionNotification(getApplication(), activeSession)
@@ -1250,33 +1255,29 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun beginConnectReplayForSession(tid: String, epoch: Long, mySelectGen: Long) {
+        val prev = _state.value
+        val nextDraft = if (prev.sessionId != null && prev.sessionId != tid) { saveCurrentDraft(prev); draftFor(tid) } else null
         val began = replayBuffer.beginIfCurrent(
             targetSessionId = tid,
             state = _state,
             isStillCurrent = { isSelectionCurrent(mySelectGen, epoch) },
         ) {
             it.clearUsage().copy(
-                sessionId = tid,
-                isLoadingSession = true,
+                sessionId = tid, isLoadingSession = true,
                 items = if (it.sessionId == tid) it.items else emptyList(),
                 planSteps = if (it.sessionId == tid) it.planSteps else emptyList(),
+                composerDraft = nextDraft?.text ?: it.composerDraft,
+                pendingImages = nextDraft?.images ?: it.pendingImages,
+                pendingResources = nextDraft?.resources ?: it.pendingResources,
             )
         }
-        if (!began) {
-            checkConnectStillActive(epoch, mySelectGen)
-            throw SessionSwitchSupersededException()
-        }
+        if (!began) { checkConnectStillActive(epoch, mySelectGen); throw SessionSwitchSupersededException() }
     }
 
     private suspend fun commitConnectSuccess(
-        epoch: Long,
-        mySelectGen: Long,
-        nextClient: RedstartClient,
-        activeSession: String,
-        updatedSessions: List<SessionInfo>,
-        preferredSessionId: String?,
+        epoch: Long, mySelectGen: Long, nextClient: RedstartClient, activeSession: String, updatedSessions: List<SessionInfo>,
     ): Boolean {
-        val restoredDraft = if (activeSession != preferredSessionId) draftFor(activeSession) else null
+        val restoredDraft = draftFor(activeSession)
         var committed = false
         _state.update { cur ->
             if (!isSelectionCurrent(mySelectGen, epoch) || !clientHolder.isEpochLive(epoch, connectionEpoch::get)) {
@@ -1599,7 +1600,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
         cancelIdleBackgroundIndexing()
         stopActiveVoice()
-        stopTurnService()
+        stopTurnServiceIf { !NotificationQuickReply.hasActiveBackgroundReplies() }
         RedstartNotifications.clearSessionNotification(getApplication(), session.id)
         beginReplayBuffer(session.id)
         _state.update {
@@ -1980,7 +1981,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val myEpoch = connectionEpoch.get()
             turnGeneration.incrementAndGet()
             activePromptOwner.set(null)
-            activePromptJob?.cancel()
+            activePromptJob?.cancel(SupersededPromptCancellationException())
             _state.update { cur -> if (cur.sessionId == sid) cur.copy(isGenerating = true, activityLabel = "Steering…") else cur }
             viewModelScope.launch(Dispatchers.IO) {
                 if (!PromptQueueApi.sendQueuedPromptNow(s.url, s.token, id)) {
@@ -2006,127 +2007,137 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun isReadyForPromptDispatch(state: RedstartUiState): Boolean =
         client != null && state.isConnected && state.sessionId != null && !pendingConnectActions.isConnectInFlight()
 
+    @Suppress("LongParameterList")
     private fun tryEnqueueActivePrompt(
-        trimmed: String,
-        imagesToSend: List<PendingImageAttachment>,
-        resourcesToSend: List<PromptResourceAttachment>,
-        audioClip: RecordedAudioClip?,
-        interrupt: Boolean,
+        trimmed: String, imagesToSend: List<PendingImageAttachment>, resourcesToSend: List<PromptResourceAttachment>,
+        audioClip: RecordedAudioClip?, interrupt: Boolean, clearComposerDraft: Boolean = true, quickReply: ActiveQuickReplyContext? = null,
     ): Boolean {
         val s = _state.value
         val sid = s.sessionId ?: return false
         val isBusy = s.isGenerating || s.activeTurns.containsKey(sid)
         if (interrupt || !isBusy || !isReadyForPromptDispatch(s) || s.isLoadingSession) return false
+        quickReply?.onClearNotification?.invoke()
         val (entry, nextQueue) = promptQueueStore.enqueue(sid, trimmed, imagesToSend, resourcesToSend, audioClip)
-        draftsBySession.remove(sid)
-        _state.update { cur ->
-            if (cur.sessionId != sid) cur
-            else cur.copy(composerDraft = "", pendingImages = emptyList(), pendingResources = emptyList(), queuedPrompts = nextQueue)
-        }
-        if (s.url.isNotBlank()) {
-            val myEpoch = connectionEpoch.get()
-            val req = EnqueuePromptPayload(sid, s.activeAgentId, s.cwd, trimmed, imagesToSend, resourcesToSend, audioClip)
-            viewModelScope.launch(Dispatchers.IO) {
-                val createdId = PromptQueueApi.enqueuePrompt(s.url, s.token, req)
-                val wasCancelledLocally = cancelledPendingQueueIds.remove(entry.id)
-                if (myEpoch != connectionEpoch.get()) return@launch
-                if (wasCancelledLocally) {
-                    if (!createdId.isNullOrBlank()) {
-                        PromptQueueApi.deleteQueuedPrompt(s.url, s.token, createdId)
-                    }
-                    refreshQueueForSession(sid)
-                } else if (createdId != null) {
-                    refreshQueueForSession(sid)
-                } else {
-                    val (_, rem) = promptQueueStore.takeById(sid, entry.id)
-                    _state.update { cur ->
-                        if (cur.sessionId != sid) cur
-                        else cur.copy(
-                            queuedPrompts = rem,
-                            composerDraft = cur.composerDraft.ifBlank { trimmed },
-                            pendingImages = cur.pendingImages.ifEmpty { imagesToSend },
-                            pendingResources = cur.pendingResources.ifEmpty { resourcesToSend },
-                            bannerMessage = "Couldn't queue follow-up — check connection and retry",
-                            bannerSessionId = null,
-                        )
-                    }
-                }
-            }
-        }
+        if (clearComposerDraft) draftsBySession.remove(sid)
+        _state.update { SessionLifecycleReducers.applyQueuedPrompt(it, sid, nextQueue, clearComposerDraft) }
+        if (s.url.isNotBlank()) persistEnqueuedPromptAsync(s, sid, entry.id, trimmed, imagesToSend, resourcesToSend, audioClip, quickReply)
+        else quickReply?.onDispatchSettled?.invoke()
         return true
     }
 
-    fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null) =
-        dispatchPromptInternal(text, audioClip, interruptOverride = false, overrideImages = null, overrideResources = null)
+    @Suppress("LongParameterList")
+    private fun persistEnqueuedPromptAsync(
+        s: RedstartUiState, sid: String, entryId: String, trimmed: String,
+        imagesToSend: List<PendingImageAttachment>, resourcesToSend: List<PromptResourceAttachment>,
+        audioClip: RecordedAudioClip?, quickReply: ActiveQuickReplyContext?,
+    ) {
+        val myEpoch = connectionEpoch.get()
+        val req = EnqueuePromptPayload(sid, s.activeAgentId, s.cwd, trimmed, imagesToSend, resourcesToSend, audioClip)
+        val qrTracker = quickReply?.let { ActiveQuickReplyTracker(getApplication(), it) }
+        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val createdId = PromptQueueApi.enqueuePrompt(s.url, s.token, req)
+            val wasCancelledLocally = cancelledPendingQueueIds.remove(entryId)
+            if (createdId == null && !wasCancelledLocally) qrTracker?.reportFailure(IllegalStateException("Couldn't queue follow-up")) else qrTracker?.markSucceeded()
+            if (myEpoch != connectionEpoch.get()) return@launch
+            when {
+                wasCancelledLocally -> {
+                    if (!createdId.isNullOrBlank()) PromptQueueApi.deleteQueuedPrompt(s.url, s.token, createdId)
+                    refreshQueueForSession(sid)
+                }
+                createdId != null -> refreshQueueForSession(sid)
+                else -> {
+                    val (_, rem) = promptQueueStore.takeById(sid, entryId)
+                    _state.update { SessionLifecycleReducers.applyEnqueuePromptFailed(it, sid, rem, trimmed, imagesToSend, resourcesToSend) }
+                }
+            }
+        }
+        qrTracker?.let { t -> job.invokeOnCompletion { t.onJobCompleted(it) } }
+        job.start()
+    }
+
+    fun sendPrompt(text: String, audioClip: RecordedAudioClip? = null) { dispatchPromptInternal(text, audioClip, false, null, null) }
+
+    private fun handleNotificationQuickReply(req: QuickReplyBroadcast): Boolean = NotificationQuickReply.dispatchFromViewModel(
+        NotificationQuickReply.QuickReplyDispatchEnv(
+            getApplication(), _state.value, viewModelScope,
+            client?.let { c -> { sid, text, cwd -> c.sendPromptWithQueueModeAndCwd(sid, text, emptyList(), emptyList(), emptyList(), null, cwd) } },
+            { reply, ctx -> dispatchPromptInternal(reply, null, false, emptyList(), emptyList(), clearComposerDraft = false, quickReply = ctx) },
+            { sid -> _state.update { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention - sid) } },
+            ::showBannerNotice, ::stopTurnServiceIfIdle,
+        ),
+        req,
+    )
 
     private fun isStaleTurn(myTurnGen: Long, myEpoch: Long): Boolean =
         myTurnGen != turnGeneration.get() || myEpoch != connectionEpoch.get()
 
+    @Suppress("LongParameterList")
     private fun dispatchPromptInternal(
-        text: String,
-        audioClip: RecordedAudioClip?,
-        interruptOverride: Boolean,
-        overrideImages: List<PendingImageAttachment>?,
-        overrideResources: List<PromptResourceAttachment>?,
-    ) {
+        text: String, audioClip: RecordedAudioClip?, interruptOverride: Boolean,
+        overrideImages: List<PendingImageAttachment>?, overrideResources: List<PromptResourceAttachment>?,
+        clearComposerDraft: Boolean = true, quickReply: ActiveQuickReplyContext? = null,
+    ): Boolean {
         val currentState = _state.value
         val interrupt = interruptOverride || currentState.busySendMode == BusySendMode.INTERRUPT
         val trimmed = text.trim()
         val imagesToSend = overrideImages ?: currentState.pendingImages
         val resourcesToSend = overrideResources ?: currentState.pendingResources
-        if (!SessionLifecycleReducers.canDispatchPrompt(currentState, trimmed, imagesToSend, resourcesToSend, audioClip)) return
+        if (!SessionLifecycleReducers.canDispatchPrompt(currentState, trimmed, imagesToSend, resourcesToSend, audioClip)) return false
         ElicitationReplyHelper.resolveComposerReply(currentState.items, trimmed, imagesToSend, resourcesToSend, audioClip)?.let { reply ->
-            handleComposerElicitationReply(currentState.sessionId, reply); return
+            return handleComposerElicitationReply(currentState.sessionId, reply, clearComposerDraft, quickReply)
         }
-        if (tryEnqueueActivePrompt(trimmed, imagesToSend, resourcesToSend, audioClip, interrupt)) return
+        if (tryEnqueueActivePrompt(trimmed, imagesToSend, resourcesToSend, audioClip, interrupt, clearComposerDraft, quickReply)) return true
 
-        val activeClient = client
-        val sessionId = currentState.sessionId
-        if (!isReadyForPromptDispatch(currentState) || activeClient == null || sessionId == null) {
-            stagePromptForReconnect(currentState, text, audioClip)
-            return
-        }
-        if (currentState.isLoadingSession) {
-            showBannerNotice("Session is still loading — try sending again in a moment.")
-            return
-        }
+        val (activeClient, sessionId) = resolveReadyPromptTarget(currentState, text, audioClip, clearComposerDraft) ?: return false
+        quickReply?.onClearNotification?.invoke()
         val wasGenerating = interrupt && (currentState.isGenerating || currentState.activeTurns.containsKey(sessionId))
         val myTurnGen = turnGeneration.incrementAndGet()
-        if (wasGenerating) {
-            activePromptOwner.set(null)
-            activePromptJob?.cancel()
-        }
-        val owner = ActivePromptOwner(myTurnGen, sessionId)
-        activePromptOwner.set(owner)
+        if (wasGenerating) { activePromptOwner.set(null); activePromptJob?.cancel(SupersededPromptCancellationException()) }
+        val owner = ActivePromptOwner(myTurnGen, sessionId).also { activePromptOwner.set(it) }
         val msgId = "u-${nextLocalId.getAndIncrement()}"
-        prepareOptimisticPromptTurn(sessionId, msgId, trimmed, audioClip, imagesToSend, resourcesToSend, wasGenerating)
-        activePromptJob = launchPromptTurn(activeClient, owner, currentState.cwd, msgId, trimmed, imagesToSend, audioClip, resourcesToSend, wasGenerating)
+        val job = createPromptTurnJob(activeClient, owner, currentState.cwd, msgId, trimmed, imagesToSend, audioClip, resourcesToSend, wasGenerating, quickReply)
+        activePromptJob = job
+        prepareOptimisticPromptTurn(sessionId, msgId, trimmed, audioClip, imagesToSend, resourcesToSend, wasGenerating, clearComposerDraft)
+        job.start()
+        return true
+    }
+
+    private fun resolveReadyPromptTarget(
+        state: RedstartUiState, text: String, audioClip: RecordedAudioClip?, clearComposerDraft: Boolean,
+    ): Pair<RedstartClient, String>? {
+        val activeClient = client
+        val sessionId = state.sessionId
+        if (!isReadyForPromptDispatch(state) || activeClient == null || sessionId == null) {
+            if (clearComposerDraft) stagePromptForReconnect(state, text, audioClip)
+            return null
+        }
+        if (state.isLoadingSession) {
+            if (clearComposerDraft) showBannerNotice("Session is still loading — try sending again in a moment.")
+            return null
+        }
+        return activeClient to sessionId
     }
 
     @Suppress("LongParameterList")
-    private fun launchPromptTurn(
-        activeClient: RedstartClient,
-        owner: ActivePromptOwner,
-        sessionCwd: String,
-        msgId: String,
-        trimmed: String,
-        imagesToSend: List<PendingImageAttachment>,
-        audioClip: RecordedAudioClip?,
-        resourcesToSend: List<PromptResourceAttachment>,
-        wasGenerating: Boolean,
+    private fun createPromptTurnJob(
+        activeClient: RedstartClient, owner: ActivePromptOwner, sessionCwd: String, msgId: String, trimmed: String,
+        imagesToSend: List<PendingImageAttachment>, audioClip: RecordedAudioClip?, resourcesToSend: List<PromptResourceAttachment>,
+        wasGenerating: Boolean, quickReply: ActiveQuickReplyContext? = null,
     ): Job {
-        val myEpoch = connectionEpoch.get()
-        val myTurnGen = owner.turnGen
-        val sessionId = owner.sessionId
-        return viewModelScope.launch(Dispatchers.IO) {
+        val myEpoch = connectionEpoch.get(); val myTurnGen = owner.turnGen; val sessionId = owner.sessionId
+        val qrTracker = quickReply?.let { ActiveQuickReplyTracker(getApplication(), it) }
+        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val queueMode = if (wasGenerating) "steer" else null
             val outcome = executePromptWithRetries(
                 activeClient, sessionId, sessionCwd, trimmed, imagesToSend, audioClip, resourcesToSend, myTurnGen, myEpoch, queueMode,
             )
+            if (outcome.error != null) qrTracker?.reportFailure(outcome.error) else qrTracker?.markSucceeded()
             if (isStaleTurn(myTurnGen, myEpoch) || outcome.acceptedAsync) return@launch
             val succeeded = handlePromptErrorIfAny(outcome.error, sessionId, msgId, trimmed, imagesToSend, resourcesToSend, myTurnGen, myEpoch)
             finalizePromptTurn(activeClient, owner, succeeded, outcome.stopReason, myEpoch)
         }
+        qrTracker?.let { t -> job.invokeOnCompletion { t.onJobCompleted(it) } }
+        return job
     }
 
     private fun stagePromptForReconnect(currentState: RedstartUiState, text: String, audioClip: RecordedAudioClip?) {
@@ -2147,6 +2158,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         imagesToSend: List<PendingImageAttachment>,
         resourcesToSend: List<PromptResourceAttachment>,
         wasGenerating: Boolean,
+        clearComposerDraft: Boolean = true,
     ) {
         cancelIdleBackgroundIndexing()
         voiceCoordinator.onTurnStarted()
@@ -2158,16 +2170,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         turnOutputChars.set(0)
         thoughtStartedAtMs.set(0L)
         val label = if (wasGenerating) "Steering…" else "Thinking…"
-        startTurnService(label)
         val displayBody = SessionHistoryReconciler.buildPromptDisplayBody(trimmed, audioClip, imagesToSend, resourcesToSend)
-        draftsBySession.remove(sessionId)
-        _state.update {
-            it.copy(
-                isGenerating = true, activityLabel = label, planSteps = emptyList(), speakingItemId = null,
-                composerDraft = "", pendingImages = emptyList(), pendingResources = emptyList(),
-                items = it.items + TimelineItem.Chat(id = msgId, sender = "You", body = displayBody, imageCount = imagesToSend.size),
-            )
-        }
+        if (clearComposerDraft) draftsBySession.remove(sessionId)
+        _state.update { SessionLifecycleReducers.applyOptimisticPromptTurn(it, label, msgId, displayBody, imagesToSend.size, clearComposerDraft) }
+        startTurnService(label, allowFromNotificationAction = !clearComposerDraft)
         voiceCoordinator.syncDrivingModeState()
     }
 
@@ -2191,14 +2197,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 sessionId, trimmed, wireImages, wireAudio, resourcesToSend, queueMode, sessionCwd.takeIf { it.isNotBlank() },
             )
         }
-        res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-        if (isStaleTurn(myTurnGen, myEpoch)) return PromptExecutionOutcome(null, false, null)
-        if (res.isSuccess) {
-            val stopReason = parsePromptStopReason(res.getOrNull().orEmpty())
-            val acceptedAsync = stopReason == "steered" || stopReason == "queued"
-            return PromptExecutionOutcome(null, acceptedAsync, stopReason)
-        }
-        return PromptExecutionOutcome(res.exceptionOrNull(), false, null)
+        return resolvePromptExecutionOutcome(res, isStaleTurn(myTurnGen, myEpoch))
     }
 
     @Suppress("LongParameterList")
@@ -2289,7 +2288,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = completedNormally)
         }
         stopTurnServiceIfIdle()
-        if (completedNormally) notifyCompletedTurn(sessionId, wasStillActive)
+        if (completedNormally) RedstartNotifications.notifyCompletedTurnFromTimeline(getApplication(), sessionTitleFor(sessionId), _state.value.items, sessionId, wasStillActive)
         refreshAfterTurnFinished(activeClient, sessionId, succeeded, myEpoch)
     }
 
@@ -2304,17 +2303,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             _state.update { cur -> cur.copy(sessions = mergeSessionsPreservingActive(refreshed, cur.sessions, cur.sessionId, cur.cwd)) }
         }
         if (succeeded && _state.value.sessionId == sessionId) refreshQueueForSession(sessionId)
-    }
-
-    private fun notifyCompletedTurn(sessionId: String, wasStillActive: Boolean) {
-        val replyText = if (wasStillActive) {
-            (_state.value.items.lastOrNull() as? TimelineItem.Chat)?.takeIf { it.sender == "Agent" }?.body.orEmpty()
-        } else {
-            "Agent finished its turn."
-        }
-        if (replyText.isNotBlank()) {
-            RedstartNotifications.notifyTurnCompleted(getApplication(), sessionTitleFor(sessionId), replyText, sessionId, wasStillActive)
-        }
     }
 
     fun setConfigOption(configId: String, value: String) {
@@ -2339,44 +2327,50 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun cancelActiveTurn() {
+    fun cancelActiveTurn(onSettled: (() -> Unit)? = null) {
         voiceCoordinator.stopSpeaking()
-        stopTurnService()
-        val activeClient = client ?: return
-        val sessionId = _state.value.sessionId ?: return
-        val myEpoch = connectionEpoch.get()
-        val myTurnGen = turnGeneration.get()
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { activeClient.cancelTurn(sessionId) }
-                .onFailure { if (it is CancellationException) throw it }
+        val activeClient = client
+        val sessionId = _state.value.sessionId
+        if (activeClient == null || sessionId == null) {
+            stopTurnServiceIf { !NotificationQuickReply.hasActiveBackgroundReplies() }
+            onSettled?.invoke()
+            return
+        }
+        if (onSettled == null) stopTurnServiceIf { !NotificationQuickReply.hasActiveBackgroundReplies() }
+        val myEpoch = connectionEpoch.get(); val myTurnGen = turnGeneration.get()
+        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            runCatching { activeClient.cancelTurn(sessionId) }.onFailure { if (it is CancellationException) throw it }
             if (isStaleTurn(myTurnGen, myEpoch)) return@launch
             _state.update { cur ->
-                if (isStaleTurn(myTurnGen, myEpoch)) {
-                    cur
-                } else if (cur.sessionId != sessionId) {
-                    cur.copy(activeTurns = cur.activeTurns - sessionId)
-                } else {
-                    cur.copy(
-                        isGenerating = false,
-                        activityLabel = null,
-                        activeTurns = cur.activeTurns - sessionId,
-                        planSteps = SessionHistoryReconciler.finalizePlanSteps(cur.planSteps, "cancelled"),
-                    )
-                }
+                if (isStaleTurn(myTurnGen, myEpoch)) cur
+                else if (cur.sessionId != sessionId) cur.copy(activeTurns = cur.activeTurns - sessionId)
+                else cur.copy(
+                    isGenerating = false, activityLabel = null, activeTurns = cur.activeTurns - sessionId,
+                    planSteps = SessionHistoryReconciler.finalizePlanSteps(cur.planSteps, "cancelled"),
+                )
             }
             voiceCoordinator.syncDrivingModeState()
             stopTurnServiceIfIdle()
         }
+        if (onSettled != null) job.invokeOnCompletion { stopTurnServiceIfIdle(); onSettled() }
+        job.start()
     }
 
     private fun sameSessionContext(epoch: Long, selectGen: Long, sessionId: String?): Boolean =
         epoch == connectionEpoch.get() && selectGen == selectSessionGen.get() && _state.value.sessionId == sessionId
 
-    private fun launchInteractiveResponse(rpc: suspend () -> Unit, revert: (RedstartUiState, Throwable) -> RedstartUiState) {
+    private fun launchInteractiveResponse(
+        rpc: suspend () -> Unit,
+        onSettled: (() -> Unit)? = null,
+        onFailure: ((Throwable) -> Unit)? = null,
+        revert: (RedstartUiState, Throwable) -> RedstartUiState,
+    ) {
         val myEpoch = connectionEpoch.get(); val mySelectGen = selectSessionGen.get(); val targetSid = _state.value.sessionId
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { rpc() }.onFailure { err ->
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            runCatching { rpc() }.onSuccess { settled.set(true) }.onFailure { err ->
                 if (err is CancellationException) throw err
+                settled.set(true); onFailure?.invoke(err)
                 var reverted = false
                 _state.update { cur ->
                     val same = myEpoch == connectionEpoch.get() && mySelectGen == selectSessionGen.get() && cur.sessionId == targetSid
@@ -2388,51 +2382,56 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+        if (onSettled != null || onFailure != null) job.invokeOnCompletion { c -> if (c is CancellationException && !settled.get()) onFailure?.invoke(c); onSettled?.invoke() }
+        job.start()
     }
 
-    fun respondToElicitation(requestIdJson: String, action: String, contentJson: String?) {
-        val activeClient = client ?: return
+    fun respondToElicitation(
+        requestIdJson: String, action: String, contentJson: String?,
+        onSettled: (() -> Unit)? = null, onFailure: ((Throwable) -> Unit)? = null,
+    ) {
+        val activeClient = client ?: run { onFailure?.invoke(IllegalStateException("Not connected")); onSettled?.invoke(); return }
         _state.update { ElicitationStateReducers.resolveElicitation(it, requestIdJson, action) }
         voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
-        launchInteractiveResponse({ activeClient.respondElicitation(requestIdJson, action, contentJson) }) { cur, err ->
+        launchInteractiveResponse({ activeClient.respondElicitation(requestIdJson, action, contentJson) }, onSettled, onFailure) { cur, err ->
             ElicitationStateReducers.revertElicitationResolution(cur, requestIdJson, "Failed sending response: ${formatError(err)}")
         }
     }
 
-    private fun submitPermissionResponse(requestId: ULong, rpc: suspend () -> Unit) = launchInteractiveResponse(rpc) { cur, err ->
-        ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatError(err)}")
-    }
+    private fun submitPermissionResponse(requestId: ULong, rpc: suspend () -> Unit) =
+        launchInteractiveResponse(rpc) { cur, err ->
+            ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatError(err)}")
+        }
 
     fun respondToPermission(
-        requestId: ULong,
-        option: PermissionOption?,
-        answers: Map<String, String> = emptyMap(),
+        requestId: ULong, option: PermissionOption?, answers: Map<String, String> = emptyMap(),
+        onSettled: (() -> Unit)? = null, onFailure: ((Throwable) -> Unit)? = null,
     ) {
         RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
-        val activeClient = client ?: return
+        val activeClient = client ?: run { onFailure?.invoke(IllegalStateException("Not connected")); onSettled?.invoke(); return }
         _state.update { ElicitationStateReducers.resolvePermission(it, requestId, option, answers) }
         voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
-        submitPermissionResponse(requestId) {
-            if (answers.isNotEmpty()) {
-                activeClient.respondPermissionWithAnswers(requestId, option?.optionId, answers)
-            } else {
-                activeClient.respondPermission(requestId, option?.optionId)
-            }
-        }
+        launchInteractiveResponse(
+            rpc = {
+                if (answers.isNotEmpty()) activeClient.respondPermissionWithAnswers(requestId, option?.optionId, answers)
+                else activeClient.respondPermission(requestId, option?.optionId)
+            },
+            onSettled = onSettled,
+            onFailure = onFailure,
+        ) { cur, err -> ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatError(err)}") }
     }
 
-    fun respondToPermissionById(requestId: ULong, optionId: String?) {
+    fun respondToPermissionById(requestId: ULong, optionId: String?, onSettled: (() -> Unit)? = null) {
         val existing = _state.value.items.filterIsInstance<TimelineItem.Permission>().firstOrNull { it.requestId == requestId }
         val matchedOption = optionId?.let { id -> existing?.options?.firstOrNull { it.optionId == id } }
-        if (matchedOption != null || optionId == null) {
-            respondToPermission(requestId, matchedOption)
-            return
-        }
+        if (matchedOption != null || optionId == null) { respondToPermission(requestId, matchedOption, onSettled = onSettled); return }
         RedstartNotifications.dismissPermissionNotification(getApplication(), requestId)
-        val activeClient = client ?: return
+        val activeClient = client ?: run { onSettled?.invoke(); return }
         _state.update { ElicitationStateReducers.markPermissionApproved(it, requestId) }
         voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
-        submitPermissionResponse(requestId) { activeClient.respondPermission(requestId, optionId) }
+        launchInteractiveResponse({ activeClient.respondPermission(requestId, optionId) }, onSettled) { cur, err ->
+            ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatError(err)}")
+        }
     }
 
     private fun beginReplayBuffer(sessionId: String? = null) = replayBuffer.begin(sessionId)
@@ -2646,14 +2645,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         val parsedQuestion = parseAskQuestionDetail(event.detail)?.firstOrNull()?.question
                         val preview = parsedQuestion ?: "Agent is waiting for your answer."
                         val titleForSession = sessionTitleFor(event.sessionId)
-                        RedstartNotifications.notifyAwaitingResponse(
-                            context = getApplication(),
-                            sessionId = event.sessionId,
-                            sessionTitle = titleForSession,
-                            messagePreview = preview,
-                            isQuestion = true,
-                            isActiveSession = isActive,
-                        )
+                        RedstartNotifications.notifyAwaitingResponse(getApplication(), event.sessionId, titleForSession, preview, true, isActive, allowQuickReply = isActive)
                         if (!isActive) {
                             _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, titleForSession, "needs your answer", "", showBgBanner()) }
                         } else if (_state.value.isGenerating) {
@@ -2963,7 +2955,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val isActive = event.sessionId.isBlank() || matchesActiveSession(event.sessionId)
         val sid = event.sessionId.ifBlank { _state.value.sessionId.orEmpty() }
         val title = sid.takeIf { it.isNotBlank() }?.let(::sessionTitleFor) ?: "Redstart"
-        if (sid.isNotBlank()) RedstartNotifications.notifyAwaitingResponse(getApplication(), sid, title, event.message, true, isActive)
+        if (sid.isNotBlank()) RedstartNotifications.notifyAwaitingResponse(getApplication(), sid, title, event.message, true, isActive, allowQuickReply = isActive)
         if (!isActive && event.sessionId.isNotBlank()) {
             _state.update { ElicitationStateReducers.applyBackgroundAttention(it, event.sessionId, title, "needs input", event.message, showBgBanner()) }
             return
@@ -2985,22 +2977,31 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update { cur -> if (cur.sessionId == event.sessionId) cur.copy(queuedPrompts = replaced) else cur }
     }
 
-    private fun handleComposerElicitationReply(sessionId: String?, reply: ComposerQuestionReply) {
+    private fun handleComposerElicitationReply(
+        sessionId: String?, reply: ComposerQuestionReply, clearComposerDraft: Boolean = true, quickReply: ActiveQuickReplyContext? = null,
+    ): Boolean {
         if (reply is ComposerQuestionReply.Blocked) {
-            showBannerNotice("Agent is waiting for the input card above — submit or decline it first.")
-            return
+            if (clearComposerDraft) showBannerNotice("Agent is waiting for the input card above — submit or decline it first.")
+            return false
         }
         if (client == null || !_state.value.isConnected) {
-            showBannerNotice("Not connected — reconnect before sending response.")
-            return
+            if (clearComposerDraft) showBannerNotice("Not connected — reconnect before sending response.")
+            return false
         }
-        sessionId?.let { draftsBySession.remove(it) }
-        _state.update { it.copy(composerDraft = "") }
+        quickReply?.onClearNotification?.invoke()
+        if (clearComposerDraft) {
+            sessionId?.let { draftsBySession.remove(it) }
+            _state.update { it.copy(composerDraft = "") }
+        }
+        val qrTracker = quickReply?.let { ActiveQuickReplyTracker(getApplication(), it) }
+        val onFail: ((Throwable) -> Unit)? = qrTracker?.let { t -> { err -> t.reportFailure(err) } }
+        val onDone: (() -> Unit)? = qrTracker?.let { t -> { t.onJobCompleted(null) } }
         when (reply) {
-            is ComposerQuestionReply.ElicitationAnswer -> respondToElicitation(reply.requestIdJson, "accept", reply.contentJson)
-            is ComposerQuestionReply.PermissionAnswer -> respondToPermission(reply.requestId, reply.option, reply.answers)
+            is ComposerQuestionReply.ElicitationAnswer -> respondToElicitation(reply.requestIdJson, "accept", reply.contentJson, onDone, onFail)
+            is ComposerQuestionReply.PermissionAnswer -> respondToPermission(reply.requestId, reply.option, reply.answers, onDone, onFail)
             ComposerQuestionReply.Blocked -> Unit
         }
+        return true
     }
 
     internal fun isLanDiscoveringForTest(): Boolean = lanDiscovery.isDiscoveringForTest()

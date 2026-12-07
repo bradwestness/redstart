@@ -11,6 +11,22 @@ import java.util.IdentityHashMap
  * [RedstartViewModel] (e.g. Back-and-relaunch) cannot clobber a newer instance's foreground flag,
  * notification action handlers, or active foreground turn service.
  */
+internal data class QuickReplyBroadcast(
+    val sessionId: String,
+    val replyText: String,
+    val notifId: Int,
+    val onDispatchSettled: () -> Unit = {},
+    val onClearNotification: () -> Unit = {},
+)
+
+internal data class ActiveQuickReplyContext(
+    val sessionId: String,
+    val notifId: Int,
+    val replyText: String,
+    val onClearNotification: () -> Unit,
+    val onDispatchSettled: () -> Unit,
+)
+
 object TurnActionBridge {
     private val lock = Any()
     private val startedActivities = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
@@ -31,7 +47,19 @@ object TurnActionBridge {
     var onCancelTurn: (() -> Unit)? = null
 
     @Volatile
+    internal var onCancelTurnAsync: ((onSettled: () -> Unit) -> Unit)? = null
+
+    @Volatile
     var onPermissionDecision: ((requestId: ULong, optionId: String?) -> Unit)? = null
+
+    @Volatile
+    internal var onPermissionDecisionAsync: ((requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit)? = null
+
+    @Volatile
+    internal var onQuickReply: ((QuickReplyBroadcast) -> Boolean)? = null
+
+    @Volatile
+    internal var isTurnGenerating: (() -> Boolean)? = null
 
     fun onActivityStarted(token: Any) {
         synchronized(lock) {
@@ -62,10 +90,63 @@ object TurnActionBridge {
         onCancelTurn: () -> Unit,
         onPermissionDecision: (requestId: ULong, optionId: String?) -> Unit,
     ) {
+        registerQuickReplyHandler(owner, onCancelTurn, onPermissionDecision, onQuickReply = null)
+    }
+
+    fun registerHandlers(
+        owner: Any,
+        onCancelTurn: () -> Unit,
+        onPermissionDecision: (requestId: ULong, optionId: String?) -> Unit,
+        onQuickReply: ((sessionId: String, replyText: String) -> Boolean)?,
+    ) {
+        registerQuickReplyHandler(
+            owner = owner,
+            onCancelTurn = onCancelTurn,
+            onPermissionDecision = onPermissionDecision,
+            onQuickReply = onQuickReply?.let { fn ->
+                { req -> fn(req.sessionId, req.replyText).also { req.onDispatchSettled() } }
+            },
+        )
+    }
+
+    internal fun registerQuickReplyHandler(
+        owner: Any,
+        onCancelTurn: () -> Unit,
+        onPermissionDecision: (requestId: ULong, optionId: String?) -> Unit,
+        onQuickReply: ((QuickReplyBroadcast) -> Boolean)?,
+    ) {
         synchronized(lock) {
             handlerOwner = owner
             this.onCancelTurn = onCancelTurn
+            this.onCancelTurnAsync = { settle ->
+                onCancelTurn()
+                settle()
+            }
             this.onPermissionDecision = onPermissionDecision
+            this.onPermissionDecisionAsync = { id, opt, settle ->
+                onPermissionDecision(id, opt)
+                settle()
+            }
+            this.onQuickReply = onQuickReply
+            this.isTurnGenerating = null
+        }
+    }
+
+    internal fun registerNotificationHandlers(
+        owner: Any,
+        onCancelTurn: (onSettled: () -> Unit) -> Unit,
+        onPermissionDecision: (requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit,
+        onQuickReply: ((QuickReplyBroadcast) -> Boolean)?,
+        isTurnGenerating: (() -> Boolean)? = null,
+    ) {
+        synchronized(lock) {
+            handlerOwner = owner
+            this.onCancelTurn = { onCancelTurn {} }
+            this.onCancelTurnAsync = onCancelTurn
+            this.onPermissionDecision = { id, opt -> onPermissionDecision(id, opt) {} }
+            this.onPermissionDecisionAsync = onPermissionDecision
+            this.onQuickReply = onQuickReply
+            this.isTurnGenerating = isTurnGenerating
         }
     }
 
@@ -77,7 +158,11 @@ object TurnActionBridge {
         if (handlerOwner !== owner) return false
         handlerOwner = null
         onCancelTurn = null
+        onCancelTurnAsync = null
         onPermissionDecision = null
+        onPermissionDecisionAsync = null
+        onQuickReply = null
+        isTurnGenerating = null
         true
     }
 
@@ -87,7 +172,11 @@ object TurnActionBridge {
             foregroundOverride = defaultForeground
             handlerOwner = null
             onCancelTurn = null
+            onCancelTurnAsync = null
             onPermissionDecision = null
+            onPermissionDecisionAsync = null
+            onQuickReply = null
+            isTurnGenerating = null
         }
     }
 }

@@ -17,6 +17,8 @@ import androidx.core.content.ContextCompat
  * without exhausting Android 15/16's 6-hour rolling `dataSync` FGS quota while idle.
  */
 class RedstartTurnService : Service() {
+    private var lastStartId: Int = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -36,20 +38,25 @@ class RedstartTurnService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Redstart"
         val status = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() } ?: "Thinking…"
         val showStop = intent?.getBooleanExtra(EXTRA_SHOW_STOP, true) ?: true
         val promoted = promoteToForeground(title, status, showStopAction = showStop)
         val stayRunning = synchronized(stateLock) {
-            if (promoted) {
+            val keep = promoted && shouldStayRunning && intent?.action != ACTION_STOP
+            if (keep) {
                 isRunning = true
                 activeInstance = this
+            } else if (activeInstance === this) {
+                activeInstance = null
+                isRunning = false
             }
-            promoted && shouldStayRunning && intent?.action != ACTION_STOP
+            keep
         }
 
         if (!stayRunning) {
-            stopForegroundAndSelf(startId)
+            finishStopForegroundAndSelf(startId)
             return START_NOT_STICKY
         }
         return START_NOT_STICKY
@@ -63,7 +70,7 @@ class RedstartTurnService : Service() {
         }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         cancelOngoingNotification(applicationContext)
-        stopSelf(startId)
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -80,16 +87,10 @@ class RedstartTurnService : Service() {
         super.onDestroy()
     }
 
-    private fun stopForegroundAndSelf(startId: Int?) {
-        synchronized(stateLock) {
-            if (activeInstance === this) {
-                activeInstance = null
-                isRunning = false
-            }
-        }
+    private fun finishStopForegroundAndSelf(startId: Int?) {
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         cancelOngoingNotification(applicationContext)
-        if (startId != null) stopSelf(startId) else stopSelf()
+        if (startId != null && startId > 0) stopSelf(startId) else stopSelf()
     }
 
     private fun promoteToForeground(title: String, status: String, showStopAction: Boolean): Boolean {
@@ -142,6 +143,40 @@ class RedstartTurnService : Service() {
 
         fun isActive(): Boolean = synchronized(stateLock) {
             isRunning || shouldStayRunning
+        }
+
+        internal fun isWanted(): Boolean = synchronized(stateLock) {
+            shouldStayRunning
+        }
+
+        private enum class StartDecision {
+            ALREADY_WANTED,
+            UPDATE_RUNNING,
+            BLOCKED,
+            START_NEW,
+        }
+
+        private fun startForegroundServiceIntent(
+            appContext: Context,
+            title: String,
+            status: String,
+            showStopAction: Boolean,
+        ): Boolean {
+            val intent = Intent(appContext, RedstartTurnService::class.java).apply {
+                action = ACTION_UPDATE
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_STATUS, status)
+                putExtra(EXTRA_SHOW_STOP, showStopAction)
+            }
+            return runCatching {
+                ContextCompat.startForegroundService(appContext, intent)
+                true
+            }.getOrElse {
+                synchronized(stateLock) {
+                    if (!isRunning && activeInstance == null) shouldStayRunning = false
+                }
+                false
+            }
         }
 
         private fun postToMain(runnable: Runnable) {
@@ -216,45 +251,89 @@ class RedstartTurnService : Service() {
             title: String,
             status: String,
             showStopAction: Boolean = true,
+            allowFromNotificationAction: Boolean = false,
         ): Boolean {
             val appContext = context.applicationContext
-            val alreadyRunning = synchronized(stateLock) {
-                if (isRunning && activeInstance != null) {
-                    shouldStayRunning = true
-                    true
-                } else {
-                    false
+            val decision = synchronized(stateLock) {
+                when {
+                    isRunning && activeInstance != null -> {
+                        shouldStayRunning = true
+                        StartDecision.UPDATE_RUNNING
+                    }
+                    !TurnActionBridge.isAppInForeground && !allowFromNotificationAction -> {
+                        StartDecision.BLOCKED
+                    }
+                    else -> {
+                        shouldStayRunning = true
+                        StartDecision.START_NEW
+                    }
                 }
             }
-            if (alreadyRunning) {
-                postNotificationUpdateIfRunning(appContext, title, status, showStopAction)
-                return true
+            return when (decision) {
+                StartDecision.ALREADY_WANTED -> true
+                StartDecision.UPDATE_RUNNING -> {
+                    postNotificationUpdateIfRunning(appContext, title, status, showStopAction)
+                    true
+                }
+                StartDecision.BLOCKED -> false
+                StartDecision.START_NEW -> startForegroundServiceIntent(appContext, title, status, showStopAction)
             }
+        }
 
-            // Never call startForegroundService() from background state on Android 12-16.
-            if (!TurnActionBridge.isAppInForeground) {
-                return false
+        /**
+         * Ensures the foreground service is running if not already wanted (`shouldStayRunning`),
+         * without overwriting an actively wanted turn's notification. Atomically revives a
+         * mid-stop service (`isRunning && !shouldStayRunning`) under [stateLock] so a pending
+         * [stop] runnable on Main cannot kill the service out from under a new caller.
+         */
+        fun ensureStartedIfNotWanted(
+            context: Context,
+            title: String,
+            status: String,
+            showStopAction: Boolean = true,
+            allowFromNotificationAction: Boolean = false,
+        ): Boolean {
+            val appContext = context.applicationContext
+            val decision = synchronized(stateLock) {
+                when {
+                    shouldStayRunning -> StartDecision.ALREADY_WANTED
+                    isRunning && activeInstance != null -> {
+                        shouldStayRunning = true
+                        StartDecision.UPDATE_RUNNING
+                    }
+                    !TurnActionBridge.isAppInForeground && !allowFromNotificationAction -> {
+                        StartDecision.BLOCKED
+                    }
+                    else -> {
+                        shouldStayRunning = true
+                        StartDecision.START_NEW
+                    }
+                }
             }
-
-            synchronized(stateLock) { shouldStayRunning = true }
-            val intent = Intent(appContext, RedstartTurnService::class.java).apply {
-                action = ACTION_UPDATE
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_STATUS, status)
-                putExtra(EXTRA_SHOW_STOP, showStopAction)
-            }
-            return runCatching {
-                ContextCompat.startForegroundService(appContext, intent)
-                true
-            }.getOrElse {
-                synchronized(stateLock) { shouldStayRunning = false }
-                false
+            return when (decision) {
+                StartDecision.ALREADY_WANTED -> true
+                StartDecision.UPDATE_RUNNING -> {
+                    postNotificationUpdateIfRunning(appContext, title, status, showStopAction)
+                    true
+                }
+                StartDecision.BLOCKED -> false
+                StartDecision.START_NEW -> startForegroundServiceIntent(appContext, title, status, showStopAction)
             }
         }
 
         fun stop(context: Context) {
+            stopIf(context) { true }
+        }
+
+        /**
+         * Atomically evaluates [shouldStop] under [stateLock] and, when true, clears
+         * `shouldStayRunning` and schedules service teardown on Main. Returns `true` if a stop
+         * was initiated, or `false` if [shouldStop] returned `false`.
+         */
+        fun stopIf(context: Context, shouldStop: () -> Boolean): Boolean {
             val appContext = context.applicationContext
             val runningService = synchronized(stateLock) {
+                if (!shouldStop()) return false
                 shouldStayRunning = false
                 activeInstance
             }
@@ -270,22 +349,28 @@ class RedstartTurnService : Service() {
                         if (shouldCancel) cancelOngoingNotification(appContext)
                     },
                 )
-                return
+                return true
             }
             val stopRunnable = Runnable {
-                val shouldStop = synchronized(stateLock) {
-                    !shouldStayRunning && activeInstance === runningService
-                }
-                if (shouldStop) {
-                    runningService.stopForegroundAndSelf(startId = null)
-                } else {
-                    val shouldCancel = synchronized(stateLock) {
-                        !shouldStayRunning && activeInstance == null
+                var shouldActuallyStop = false
+                var shouldCancel = false
+                synchronized(stateLock) {
+                    if (!shouldStayRunning && activeInstance === runningService) {
+                        activeInstance = null
+                        isRunning = false
+                        shouldActuallyStop = true
+                    } else if (!shouldStayRunning && activeInstance == null) {
+                        shouldCancel = true
                     }
-                    if (shouldCancel) cancelOngoingNotification(appContext)
+                }
+                if (shouldActuallyStop) {
+                    runningService.finishStopForegroundAndSelf(startId = runningService.lastStartId.takeIf { it > 0 })
+                } else if (shouldCancel) {
+                    cancelOngoingNotification(appContext)
                 }
             }
             postToMain(stopRunnable)
+            return true
         }
     }
 }

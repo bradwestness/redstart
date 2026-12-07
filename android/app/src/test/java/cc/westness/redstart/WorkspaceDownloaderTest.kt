@@ -80,6 +80,41 @@ class WorkspaceDownloaderTest {
     }
 
     @Test
+    fun rejectsPercentEncodedControlAndBidiCharsAndStripsBidiFromFilenames() {
+        // SEC-02: percent-encoded Unicode RLO (U+202E) or C0 control chars must be rejected after decode.
+        assertNull(
+            resolveWorkspaceFileHref(
+                fileHref = "file:///home/brad/repo/report_%E2%80%AEfdp.apk",
+                cwd = "/home/brad/repo",
+            ),
+        )
+        assertNull(
+            resolveWorkspaceFileHref(
+                fileHref = "file:///home/brad/repo/report_%0A.apk",
+                cwd = "/home/brad/repo",
+            ),
+        )
+        assertNull(
+            resolveWorkspaceFileHref(
+                fileHref = "file:///home/brad/repo/report_%3Cbad%3E.apk",
+                cwd = "/home/brad/repo",
+            ),
+        )
+        assertEquals(
+            "report_fdp.apk",
+            sanitizeAndroidFileName("report_\u202Efdp.apk"),
+        )
+        assertEquals(
+            "report_fdp.apk",
+            extractDispositionFilename("attachment; filename=\"report_\u202Efdp.apk\"", "fallback.bin"),
+        )
+        assertEquals(
+            "report_fdp.apk",
+            abbreviateDownloadFileName("report_\u202Efdp.apk"),
+        )
+    }
+
+    @Test
     fun formatsDownloadSizesCleanly() {
         assertEquals("512 B", formatDownloadSize(512))
         assertEquals("1.5 KB", formatDownloadSize(1536))

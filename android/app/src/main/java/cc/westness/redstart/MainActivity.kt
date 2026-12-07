@@ -1872,7 +1872,9 @@ fun RedstartApp(
                 val hasUsageTelemetry = state.usedTokens != null ||
                     state.sessionUsage?.rateLimitUtilization != null ||
                     state.sessionUsage?.rateLimitStatus != null
+                val activeDownloads by ActiveDownloadTracker.downloads.collectAsState()
                 val hasStatusStrip = statusActivity != null ||
+                    activeDownloads.isNotEmpty() ||
                     planBadgeLabel != null ||
                     state.configOptions.isNotEmpty() ||
                     hasUsageTelemetry ||
@@ -2077,6 +2079,8 @@ fun RedstartApp(
                                         planVisible = showPlanCard,
                                         planAllDone = planAllDone,
                                         onTogglePlan = { planVisibleOverride = !showPlanCard },
+                                        activeDownloads = activeDownloads,
+                                        onCancelDownload = { dlId -> WorkspaceDownloadCoordinator.cancelDownload(context, dlId) },
                                     )
                                     HorizontalDivider(
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),

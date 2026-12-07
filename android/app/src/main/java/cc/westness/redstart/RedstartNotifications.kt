@@ -5,95 +5,25 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Tactile system haptics for agent attention events (works both in-app and when backgrounded).
- */
-object RedstartHaptics {
-    private val ATTENTION_TIMINGS = longArrayOf(0L, 28L, 70L, 40L)
-    private val ATTENTION_AMPLITUDES = intArrayOf(0, 185, 0, 230)
-
-    fun vibrateAttention(context: Context) {
-        vibrateWaveform(context, ATTENTION_TIMINGS, ATTENTION_AMPLITUDES, fallbackDurationMs = 45L)
-    }
-
-    fun vibrateSoftComplete(context: Context) {
-        vibrateOneShot(context, durationMs = 24L, amplitude = 140)
-    }
-
-    private fun resolveVibrator(context: Context): Vibrator? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            vm?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        }
-    }.getOrNull()
-
-    private fun vibrateWaveform(
-        context: Context,
-        timings: LongArray,
-        amplitudes: IntArray,
-        fallbackDurationMs: Long,
-    ) {
-        runCatching {
-            val vibrator = resolveVibrator(context) ?: return
-            if (!vibrator.hasVibrator()) return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = if (vibrator.hasAmplitudeControl()) {
-                    VibrationEffect.createWaveform(timings, amplitudes, -1)
-                } else {
-                    VibrationEffect.createWaveform(timings, -1)
-                }
-                vibrator.vibrate(effect)
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(fallbackDurationMs)
-            }
-        }
-    }
-
-    private fun vibrateOneShot(context: Context, durationMs: Long, amplitude: Int) {
-        runCatching {
-            val vibrator = resolveVibrator(context) ?: return
-            if (!vibrator.hasVibrator()) return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = if (vibrator.hasAmplitudeControl()) {
-                    VibrationEffect.createOneShot(durationMs, amplitude)
-                } else {
-                    VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
-                }
-                vibrator.vibrate(effect)
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(durationMs)
-            }
-        }
-    }
-}
-
 object RedstartNotifications {
-    const val CHANNEL_ACTIVE_TURN = "redstart_active_turn"
+    private const val LEGACY_CHANNEL_ACTIVE_TURN = "redstart_active_turn"
+    const val CHANNEL_ACTIVE_TURN = "redstart_active_turn_v2"
     const val CHANNEL_ALERTS = "redstart_alerts"
 
     const val ONGOING_NOTIFICATION_ID = 1001
     private const val COMPLETION_NOTIFICATION_ID = 1002
-    private const val PERMISSION_NOTIFICATION_BASE = 2000
-    private const val WAITING_NOTIFICATION_BASE = 3000
+    private const val PERMISSION_NOTIFICATION_BASE = 100_000
+    private const val WAITING_NOTIFICATION_BASE = 200_000
     private val sessionNotificationIds = ConcurrentHashMap<String, MutableSet<Int>>()
 
     const val ACTION_STOP_TURN = "cc.westness.redstart.ACTION_STOP_TURN"
@@ -107,14 +37,13 @@ object RedstartNotifications {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
-        val activeChannel = NotificationChannel(
-            CHANNEL_ACTIVE_TURN,
-            "Active Agent Turns",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "Keeps your ACP connection alive in the background for live alerts."
-            setShowBadge(false)
-        }
+        NotificationLiveUpdates.createSilentOngoingChannel(
+            nm = nm,
+            channelId = CHANNEL_ACTIVE_TURN,
+            name = "Active Agent Turns",
+            description = "Shows active agent turns in the status bar without sound or vibration.",
+            legacyChannelId = LEGACY_CHANNEL_ACTIVE_TURN,
+        )
 
         val alertsChannel = NotificationChannel(
             CHANNEL_ALERTS,
@@ -128,7 +57,6 @@ object RedstartNotifications {
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
-        nm.createNotificationChannel(activeChannel)
         nm.createNotificationChannel(alertsChannel)
     }
 
@@ -169,40 +97,50 @@ object RedstartNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ACTIVE_TURN)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(sessionTitle)
-            .setContentText(statusText)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(openPending)
-            .setCategory(if (showStopAction) NotificationCompat.CATEGORY_PROGRESS else NotificationCompat.CATEGORY_SERVICE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(buildPublicAlert(context, CHANNEL_ACTIVE_TURN, "Redstart", "Active agent turn"))
-
-        if (showStopAction) {
+        val stopPending = if (showStopAction) {
             val stopIntent = Intent(context, NotificationActionReceiver::class.java).apply {
                 action = ACTION_STOP_TURN
             }
-            val stopPending = PendingIntent.getBroadcast(
+            PendingIntent.getBroadcast(
                 context,
                 1,
                 stopIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.addAction(buildSecureAction(android.R.drawable.ic_media_pause, "Stop", stopPending))
+        } else {
+            null
         }
 
-        return builder.build()
+        return NotificationLiveUpdates.buildOngoingTurnNotification(
+            context = context,
+            spec = OngoingTurnNotificationSpec(
+                channelId = CHANNEL_ACTIVE_TURN,
+                sessionTitle = sessionTitle,
+                statusText = statusText,
+                openPending = openPending,
+                stopPending = stopPending,
+                publicVersion = buildPublicAlert(
+                    context,
+                    CHANNEL_ACTIVE_TURN,
+                    "Redstart",
+                    "Active agent turn",
+                    RedstartStatusBarState.ACTIVE_TURN,
+                ),
+            ),
+        )
     }
 
-    private fun buildPublicAlert(context: Context, channelId: String, title: String, text: String): Notification =
-        NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(text)
-            .build()
+    internal fun buildPublicAlert(
+        context: Context,
+        channelId: String,
+        title: String,
+        text: String,
+        state: RedstartStatusBarState = RedstartStatusBarState.ACTIVE_TURN,
+    ): Notification = NotificationCompat.Builder(context, channelId)
+        .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(state))
+        .setContentTitle(title)
+        .setContentText(text)
+        .build()
 
     private fun buildSecureAction(icon: Int, label: CharSequence, pendingIntent: PendingIntent): NotificationCompat.Action =
         NotificationCompat.Action.Builder(icon, label, pendingIntent)
@@ -223,6 +161,23 @@ object RedstartNotifications {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+    }
+
+    fun notifyCompletedTurnFromTimeline(
+        context: Context,
+        sessionTitle: String,
+        items: List<TimelineItem>,
+        sessionId: String,
+        wasStillActive: Boolean,
+    ) {
+        val replyText = if (wasStillActive) {
+            (items.lastOrNull() as? TimelineItem.Chat)?.takeIf { it.sender == "Agent" }?.body.orEmpty()
+        } else {
+            "Agent finished its turn."
+        }
+        if (replyText.isNotBlank()) {
+            notifyTurnCompleted(context, sessionTitle, replyText, sessionId, wasStillActive)
+        }
     }
 
     fun notifyTurnCompleted(
@@ -248,16 +203,14 @@ object RedstartNotifications {
         }
         val openPending = openSessionPendingIntent(context, notifId, sessionId)
 
-        val cleanSnippet = replyPreview
-            .replace(Regex("""```[\s\S]*?```"""), "[code]")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-            .ifBlank { "Waiting for your response." }
-            .take(180)
+        val safeSessionTitle = IntentSecurityHelper.sanitizeNotificationLine(sessionTitle).ifBlank { "Redstart" }
+        val cleanSnippet = IntentSecurityHelper.sanitizeNotificationLine(
+            replyPreview.replace(Regex("""```[\s\S]*?```"""), "[code]"),
+        ).ifBlank { "Waiting for your response." }.take(180)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("$sessionTitle · Ready")
+            .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.TURN_READY))
+            .setContentTitle("$safeSessionTitle · Ready")
             .setContentText(cleanSnippet)
             .setStyle(NotificationCompat.BigTextStyle().bigText(cleanSnippet))
             .setAutoCancel(true)
@@ -268,9 +221,12 @@ object RedstartNotifications {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Agent reply ready"))
+            .setPublicVersion(
+                buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Agent reply ready", RedstartStatusBarState.TURN_READY),
+            )
             .apply {
                 if (!sessionId.isNullOrBlank()) {
+                    addAction(NotificationQuickReply.buildQuickReplyAction(context, notifId, sessionId))
                     addExtras(Bundle().apply { putString(EXTRA_SESSION_ID, sessionId) })
                 }
             }
@@ -290,6 +246,7 @@ object RedstartNotifications {
         isQuestion: Boolean,
         isActiveSession: Boolean,
         badgeCount: Int = 1,
+        allowQuickReply: Boolean = true,
     ) {
         RedstartHaptics.vibrateAttention(context)
         val shouldNotify = !TurnActionBridge.isAppInForeground || !isActiveSession
@@ -299,16 +256,15 @@ object RedstartNotifications {
         val notifId = waitingNotificationId(sessionId)
         val openPending = openSessionPendingIntent(context, notifId, sessionId)
 
+        val safeSessionTitle = IntentSecurityHelper.sanitizeNotificationLine(sessionTitle).ifBlank { "Redstart" }
         val titleSuffix = if (isQuestion) "Needs your answer" else "Waiting for response"
-        val cleanPreview = messagePreview
-            .replace(Regex("""\s+"""), " ")
-            .trim()
+        val cleanPreview = IntentSecurityHelper.sanitizeNotificationLine(messagePreview)
             .ifBlank { if (isQuestion) "Agent asked a question." else "Agent is ready for your reply." }
             .take(180)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("$sessionTitle · $titleSuffix")
+            .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.AWAITING_INPUT))
+            .setContentTitle("$safeSessionTitle · $titleSuffix")
             .setContentText(cleanPreview)
             .setStyle(NotificationCompat.BigTextStyle().bigText(cleanPreview))
             .setAutoCancel(true)
@@ -319,7 +275,28 @@ object RedstartNotifications {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Agent is waiting for input"))
+            .setPublicVersion(
+                buildPublicAlert(
+                    context,
+                    CHANNEL_ALERTS,
+                    "Redstart",
+                    "Agent is waiting for input",
+                    RedstartStatusBarState.AWAITING_INPUT,
+                ),
+            )
+            .apply {
+                if (allowQuickReply) {
+                    addAction(
+                        NotificationQuickReply.buildQuickReplyAction(
+                            context = context,
+                            notifId = notifId,
+                            sessionId = sessionId,
+                            replyLabel = if (isQuestion) "Answer" else "Reply",
+                            replyHint = if (isQuestion) "Type your answer…" else "Reply to agent…",
+                        ),
+                    )
+                }
+            }
             .addExtras(Bundle().apply { putString(EXTRA_SESSION_ID, sessionId) })
             .build()
 
@@ -348,16 +325,23 @@ object RedstartNotifications {
         val notifId = permissionNotificationId(requestId)
         val openPending = openSessionPendingIntent(context, notifId, sessionId)
 
-        val notifTitle = if (!sessionTitle.isNullOrBlank()) {
-            "$sessionTitle · Permission requested"
+        val safeSessionTitle = sessionTitle
+            ?.let(IntentSecurityHelper::sanitizeNotificationLine)
+            ?.takeIf { it.isNotBlank() }
+        val safeTitleLine = IntentSecurityHelper.sanitizeNotificationLine(title).ifBlank { "Permission requested" }
+        val safeBigText = IntentSecurityHelper.sanitizeMultiLineDisplay(title).ifBlank { "Permission requested" }
+        val safeApproveLabel = IntentSecurityHelper.sanitizeNotificationLine(approveLabel).ifBlank { "Approve" }
+
+        val notifTitle = if (safeSessionTitle != null) {
+            "$safeSessionTitle · Permission requested"
         } else {
             "Permission requested"
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.AWAITING_INPUT))
             .setContentTitle(notifTitle)
-            .setContentText(title)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(title))
+            .setContentText(safeTitleLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(safeBigText))
             .setAutoCancel(true)
             .setNumber(badgeCount.coerceAtLeast(1))
             .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
@@ -366,7 +350,15 @@ object RedstartNotifications {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Permission requested"))
+            .setPublicVersion(
+                buildPublicAlert(
+                    context,
+                    CHANNEL_ALERTS,
+                    "Redstart",
+                    "Permission requested",
+                    RedstartStatusBarState.AWAITING_INPUT,
+                ),
+            )
 
         if (approveOptionId != null) {
             val approveIntent = Intent(context, NotificationActionReceiver::class.java).apply {
@@ -380,7 +372,7 @@ object RedstartNotifications {
                 approveIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.addAction(buildSecureAction(android.R.drawable.ic_input_add, approveLabel, approvePending))
+            builder.addAction(buildSecureAction(android.R.drawable.ic_input_add, safeApproveLabel, approvePending))
         }
 
         val denyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
@@ -440,41 +432,9 @@ object RedstartNotifications {
         }
     }
 
-    private fun permissionNotificationId(requestId: ULong): Int =
+    internal fun permissionNotificationId(requestId: ULong): Int =
         PERMISSION_NOTIFICATION_BASE + (requestId.toInt() and 0x7FFF)
 
-    private fun waitingNotificationId(sessionId: String): Int =
+    internal fun waitingNotificationId(sessionId: String): Int =
         WAITING_NOTIFICATION_BASE + (sessionId.hashCode() and 0x7FFF)
-}
-
-class NotificationActionReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        when (intent.action) {
-            RedstartNotifications.ACTION_STOP_TURN -> {
-                TurnActionBridge.onCancelTurn?.invoke()
-                RedstartTurnService.stop(context)
-            }
-            RedstartNotifications.ACTION_PERMISSION_APPROVE -> {
-                if (intent.hasExtra(RedstartNotifications.EXTRA_REQUEST_ID)) {
-                    val uId = intent.getLongExtra(RedstartNotifications.EXTRA_REQUEST_ID, 0L).toULong()
-                    val optionId = intent.getStringExtra(RedstartNotifications.EXTRA_OPTION_ID)
-                    val handler = TurnActionBridge.onPermissionDecision
-                    if (handler != null) {
-                        RedstartNotifications.dismissPermissionNotification(context, uId)
-                        handler.invoke(uId, optionId)
-                    }
-                }
-            }
-            RedstartNotifications.ACTION_PERMISSION_DENY -> {
-                if (intent.hasExtra(RedstartNotifications.EXTRA_REQUEST_ID)) {
-                    val uId = intent.getLongExtra(RedstartNotifications.EXTRA_REQUEST_ID, 0L).toULong()
-                    val handler = TurnActionBridge.onPermissionDecision
-                    if (handler != null) {
-                        RedstartNotifications.dismissPermissionNotification(context, uId)
-                        handler.invoke(uId, null)
-                    }
-                }
-            }
-        }
-    }
 }
