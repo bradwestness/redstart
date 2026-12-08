@@ -21,10 +21,12 @@ Each round:
    - Verified false positives are passed to subsequent rounds so reviewers do not repeatedly report intentional invariants (unless they provide new contradicting evidence).
    - Summaries of fixes applied in prior rounds are passed forward so the next round explicitly audits newly introduced code for regressions.
    - Stops immediately when:
-     - 0 significant findings remain (`CONVERGED`),
+     - 0 significant findings remain (`CONVERGED`, or `CONVERGED_PARTIAL` if a reviewer angle timed out/failed after retrying),
      - all remaining findings were verified false positives (`CONVERGED_AFTER_TRIAGE`),
-     - a fix round fails verification gates (`STOPPED_GATES_FAILED`), or
+     - all reviewers fail in a round (`STOPPED_REVIEWERS_FAILED`),
+     - a fix round times out (`STOPPED_FIXER_TIMEOUT`) or fails verification gates (`STOPPED_GATES_FAILED`), or
      - `max_rounds` is reached (`MAX_ROUNDS_REACHED`).
+   - **Fault & stall isolation:** Each parallel reviewer runs inside an isolated `asyncio.wait_for(..., timeout=reviewer_timeout_secs)` wrapper (default `300s`, 1 automatic retry) so a single stalled or failing reviewer never blocks the loop indefinitely or cancels sibling reviewers that already succeeded.
 
 ## Invocation
 
@@ -35,9 +37,13 @@ First read the `run-workflow` skill if you have not already, then invoke `run_wo
 - `Args`:
   - `scope` (**required**, `string` or `list[string]`): Focused files, directories, or subsystem to audit. Keep scopes targeted (typically 2–15 files or one cohesive subsystem) for highest signal.
   - `focus` (optional, `string`): Extra symptoms, invariants, or edge cases to emphasize.
-  - `angles` (optional, `list[string]`): Custom review angles (omit to use the 4 defaults, or narrow to 2–3 when auditing a single-layer module such as pure Rust protocol code).
+  - `angles` (optional, `list[string]`): Custom review angles (omit to use the 4 defaults, or narrow to **2–3 focused angles** on small single-layer PRs—e.g., skip UI/Cross-Platform Parity on pure Rust backend diffs).
   - `min_severity` (optional, `"critical" | "high" | "medium"`, default `"high"`): Lowest severity that triggers another fix round.
   - `max_rounds` (optional, `int`, default `4`, range `1..8`): Hard cap on rounds.
+  - `reviewer_timeout_secs` (optional, `int`, default `300`, range `30..1800`): Per-reviewer timeout before retrying/isolating a stalled reviewer.
+  - `fixer_timeout_secs` (optional, `int`, default `900`, range `60..3600`): Timeout for each Fix & Verify turn.
+  - `reviewer_retries` (optional, `int`, default `1`, range `0..2`): Number of fresh-agent retries for a timed-out or errored reviewer.
+  - `reviewer_model` (optional, `"inherit" | "flash" | "flash_lite" | "pro"`, default `"inherit"`): Model tier for read-only reviewers (use `"flash"` for rapid small-diff audits).
   - `gates` (optional, `list[string]`): Custom verification commands to run after each fix round (defaults to the Redstart gates in `AGENTS.md` matching touched files).
   - `dry_run` (optional, `bool`, default `false`): Run 1 review round only and print findings without editing files.
 
