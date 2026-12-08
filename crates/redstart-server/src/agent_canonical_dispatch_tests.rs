@@ -182,3 +182,59 @@ fn subagent_detection_avoids_false_positives_and_hides_duplicate_tool_card() {
     );
     assert!(sidecar.contains("_redstart_subagent_update"));
 }
+
+#[test]
+fn translates_omp_compaction_end_to_canonical_compaction_update_and_skips_aborted() {
+    let tracker = CanonicalSessionTracker::new("omp", None);
+
+    let ok_line = json!({
+        "jsonrpc": "2.0",
+        "method": "_omp/compaction/end",
+        "params": {
+            "sessionId": "s-omp-1",
+            "action": "compact",
+            "aborted": false,
+            "skipped": false,
+            "tokensBefore": 94200
+        }
+    })
+    .to_string();
+    let CanonicalStdoutAction::ForwardWithSidecar(_, sidecar) =
+        tracker.process_stdout_line(ok_line, false)
+    else {
+        panic!("expected canonical compaction sidecar for _omp/compaction/end");
+    };
+    let sv: Value = serde_json::from_str(&sidecar).expect("sidecar json");
+    assert_eq!(sv["method"], "session/update");
+    assert_eq!(sv["params"]["sessionId"], "s-omp-1");
+    assert_eq!(
+        sv["params"]["update"]["sessionUpdate"],
+        "_redstart_compaction_update"
+    );
+    assert_eq!(
+        sv["params"]["update"]["summary"],
+        "Context compacted (was 94200 tokens)"
+    );
+
+    // Aborted / skipped / errored compaction notifications must NOT emit a divider.
+    for extra in [
+        json!({"aborted": true}),
+        json!({"skipped": true}),
+        json!({"errorMessage": "rate limited"}),
+    ] {
+        let mut params = json!({"sessionId": "s-omp-1", "tokensBefore": 50000});
+        for (k, v) in extra.as_object().expect("obj") {
+            params[k] = v.clone();
+        }
+        let line = json!({
+            "jsonrpc": "2.0",
+            "method": "_omp/compaction/end",
+            "params": params
+        })
+        .to_string();
+        assert!(matches!(
+            tracker.process_stdout_line(line, false),
+            CanonicalStdoutAction::Forward(_)
+        ));
+    }
+}

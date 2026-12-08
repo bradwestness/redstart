@@ -55,6 +55,7 @@ async fn main() -> Result<()> {
         .init();
 
     config.apply_env_file_fallbacks()?;
+    redstart_server::agent_env::set_config_dir_from_env_file(config.env_file.as_deref());
 
     if let Some(epoch_path) =
         redstart_server::web_session::default_session_epoch_path(config.env_file.as_deref())
@@ -214,6 +215,21 @@ fn run_discover(cwd: Option<&std::path::PathBuf>) {
             spec.label,
             spec.command_summary()
         );
+    }
+    let ids: Vec<String> = found.iter().map(|s| s.id.clone()).collect();
+    let wrappers = redstart_server::agent_env::detect_shell_rc_wrappers(&ids);
+    if !wrappers.is_empty() {
+        println!("\nNote: detected shell wrapper(s) bypassed by background services:");
+        for hint in &wrappers {
+            println!(
+                "  • `{}` {} in {}:{} — mirror any env vars it sets in ~/.config/redstart/agent.{}.env (or agent.env)",
+                hint.agent_id,
+                hint.kind,
+                hint.file_path.display(),
+                hint.line_number,
+                hint.agent_id
+            );
+        }
     }
     println!(
         "\n`redstart-server` auto-discovers these live by default (expose via /agents and /acp/<id>)."

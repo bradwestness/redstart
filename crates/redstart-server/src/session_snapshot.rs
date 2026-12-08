@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent::AgentHandle;
-use crate::agent_dialect::canonicalize_session_cwd;
 use crate::agent_load_tracker::MAX_RPC_SESSION_ID_BYTES;
 use crate::plan_store::{
     CanonicalPlanStep, is_terminal_plan_status, parse_plan_json, reconcile_plan_steps,
@@ -20,6 +20,7 @@ use crate::plan_store::{
 use crate::registry::AgentActiveTurn;
 use crate::server::{RouterState, is_authorized};
 use crate::session_catalog::{ensure_agent_initialized, next_catalog_seq};
+use crate::session_cwd::fallback_existing_dir;
 use crate::session_reconcile::{
     SnapshotItem, is_terminal_tool_status, persisted_event_to_snapshot_item,
     reconcile_timeline_items,
@@ -44,6 +45,8 @@ struct OpenSessionRequest {
 pub struct SessionSnapshotResponse {
     pub session_id: String,
     pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub loaded_from_agent: bool,
     pub short_circuited: bool,
     pub replay_seq: u64,
@@ -167,7 +170,7 @@ async fn run_agent_session_load(
     let mut acc = ReplayAccumulator::default();
     let seq = next_catalog_seq();
     let req_id = format!("rs-open-load-{seq}");
-    let load_req = canonicalize_session_cwd(
+    let load_req = agent.rewrite_session_cwd(
         json!({
             "jsonrpc": "2.0",
             "id": req_id,
@@ -325,10 +328,14 @@ async fn build_snapshot_response(
 
     let (pending_elicitations, pending_permissions) =
         agent.interactive().pending_for_session(&session_id);
+    let resolved_cwd = agent
+        .session_cwd(&session_id)
+        .filter(|c| Path::new(c).is_dir());
 
     Ok(SessionSnapshotResponse {
         session_id,
         agent_id,
+        cwd: resolved_cwd,
         loaded_from_agent: outcome.loaded_from_agent,
         short_circuited: outcome.short_circuited,
         replay_seq,
@@ -383,15 +390,23 @@ async fn open_session_handler(
     let Some((agent_id, agent)) = resolve_agent(&state, requested_agent) else {
         return (StatusCode::NOT_FOUND, "Unknown ACP agent").into_response();
     };
-    let cwd = req
+    let default_cwd = agent.default_cwd();
+    let req_cwd = req
         .cwd
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| agent.default_cwd())
+        .map(str::to_owned);
+    let known_cwd = agent
+        .session_cwd(&session_id)
+        .filter(|c| Path::new(c).is_dir());
+    let cwd = known_cwd
+        .or_else(|| req_cwd.clone().filter(|c| Path::new(c).is_dir()))
+        .or_else(|| fallback_existing_dir(default_cwd.as_deref()))
+        .or(req_cwd)
         .unwrap_or_else(|| ".".to_owned());
 
+    let open_guard = agent.begin_session_open(&session_id);
     let load_state = state.clone();
     let load_agent = agent.clone();
     let load_sid = session_id.clone();
@@ -410,11 +425,17 @@ async fn open_session_handler(
                 false,
             ))
         });
-    if let Some(db) = state.db().await {
+    let db_opt = state.db().await;
+    if let Some(db) = db_opt {
         let _ = db.record_session_agent(&session_id, &agent_id).await;
         db.mark_session_read_and_broadcast(&state.phone_action_tx, &session_id, Some(&agent_id))
             .await;
     }
+    agent.finish_session_open(
+        open_guard,
+        outcome.loaded_from_agent || outcome.short_circuited,
+        db_opt.cloned(),
+    );
     match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),

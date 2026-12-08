@@ -29,6 +29,12 @@ pub(crate) struct EventRingBuffer {
 }
 
 impl EventRingBuffer {
+    fn lock(&self) -> std::sync::MutexGuard<'_, RingState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn record_if_session_update(&self, line: &str) -> Option<u64> {
         if !frame_has_json_escapes(line) && !line.contains("\"session/update\"") {
             return None;
@@ -48,10 +54,7 @@ impl EventRingBuffer {
         {
             return None;
         }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         guard.next_seq += 1;
         let seq = guard.next_seq;
         // Skip storing individual frames larger than the ring byte cap, but keep monotonic seq.
@@ -71,11 +74,7 @@ impl EventRingBuffer {
     }
 
     pub(crate) fn replay_since(&self, after_seq: u64) -> Vec<(u64, String)> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
+        self.lock()
             .events
             .iter()
             .filter(|(seq, _)| *seq > after_seq)
@@ -84,10 +83,7 @@ impl EventRingBuffer {
     }
 
     pub(crate) fn latest_seq(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .next_seq
+        self.lock().next_seq
     }
 }
 
@@ -309,6 +305,7 @@ impl LiveEmptySessionCache {
     pub(crate) fn observe_stdin_line(&self, line: &str) {
         if !line.contains("\"session/new\"")
             && !line.contains("\"session/prompt\"")
+            && !line.contains("\"session/close\"")
             && !line.contains("\"session/set_config_option\"")
         {
             return;
@@ -329,7 +326,7 @@ impl LiveEmptySessionCache {
                     guard.pending_new_ids.push(id);
                 }
             }
-            "session/prompt" => {
+            "session/prompt" | "session/close" => {
                 if let Some(sid) = value
                     .get("params")
                     .and_then(|p| p.get("sessionId"))
@@ -385,12 +382,10 @@ impl LiveEmptySessionCache {
             {
                 let sid_owned = sid.to_owned();
                 if !guard.empty_sessions.contains_key(&sid_owned) {
-                    while guard.empty_sessions.len() >= MAX_LIVE_EMPTY_SESSIONS {
-                        if let Some(evicted) = guard.insertion_order.pop_front() {
-                            guard.empty_sessions.remove(&evicted);
-                        } else {
-                            break;
-                        }
+                    while guard.empty_sessions.len() >= MAX_LIVE_EMPTY_SESSIONS
+                        && let Some(evicted) = guard.insertion_order.pop_front()
+                    {
+                        guard.empty_sessions.remove(&evicted);
                     }
                     guard.insertion_order.push_back(sid_owned.clone());
                 }
@@ -457,11 +452,7 @@ impl LiveEmptySessionCache {
     }
 
     pub(crate) fn reset(&self) {
-        let mut guard = self.lock();
-        guard.pending_new_ids.clear();
-        guard.pending_config_ids.clear();
-        guard.empty_sessions.clear();
-        guard.insertion_order.clear();
+        *self.lock() = LiveEmptyState::default();
     }
 }
 

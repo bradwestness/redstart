@@ -213,14 +213,28 @@ pub(crate) fn extract_error_detail(err: &Value) -> String {
             d.as_str()
                 .or_else(|| d.get("details").and_then(Value::as_str))
                 .or_else(|| d.get("message").and_then(Value::as_str))
+                .or_else(|| d.get("reason").and_then(Value::as_str))
         })
         .unwrap_or("");
-    if data.is_empty() {
+    let base = if data.is_empty() {
         msg.to_owned()
     } else if msg.is_empty() {
         data.to_owned()
     } else {
         format!("{msg} ({data})")
+    };
+    if err.get("code").and_then(Value::as_i64) == Some(-32003) && !is_transient_busy_error(&base) {
+        if base.is_empty() {
+            "session_busy".to_owned()
+        } else if data.is_empty() {
+            format!("{msg} (session_busy)")
+        } else if msg.is_empty() {
+            format!("{data}; session_busy")
+        } else {
+            format!("{msg} ({data}; session_busy)")
+        }
+    } else {
+        base
     }
 }
 
@@ -240,6 +254,8 @@ pub fn is_transient_busy_error(raw_message: &str) -> bool {
         || low.contains("turn in progress")
         || low.contains("request in progress")
         || low.contains("session is busy")
+        || low.contains("session busy")
+        || low.contains("session_busy")
         || low.contains("agent is busy")
         || low.contains("currently busy")
         || low.contains("active turn")
@@ -270,6 +286,7 @@ pub fn is_session_not_found_error(raw_message: &str) -> bool {
     low.contains("session not found")
         || low.contains("unknown session")
         || low.contains("not loaded")
+        || low.contains("resource not found")
 }
 
 /// Reads a single newline-delimited line from `reader` without exceeding `max_bytes` in memory.
@@ -422,79 +439,5 @@ pub(crate) fn compute_update_activity_label(update: &Value, current_label: &str)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preempt_tracker_is_monotonic_across_pruning_and_pins_subscribers() {
-        let tracker = SessionPreemptTracker::default();
-        let (hot_gen, hot_rx) = tracker.preempt_and_subscribe("s-hot");
-        assert!(hot_gen >= 1);
-
-        // Exceed MAX_PREEMPT_ENTRIES with unsubscribed sessions to force pruning.
-        for i in 0..300 {
-            let _ = tracker.preempt(&format!("s-cold-{i}"));
-        }
-        // Active subscriber must NEVER be evicted, and its generation stays intact.
-        assert_eq!(*hot_rx.borrow(), hot_gen);
-        assert_eq!(tracker.current_gen("s-hot"), hot_gen);
-
-        // Even after a session is dropped and pruned, recreating it must NEVER reuse its old gen.
-        drop(hot_rx);
-        for i in 300..600 {
-            let _ = tracker.preempt(&format!("s-cold-{i}"));
-        }
-        let next_gen = tracker.preempt("s-hot");
-        assert!(next_gen > hot_gen);
-        let mut ran = false;
-        assert!(!tracker.run_if_gen("s-hot", hot_gen, || ran = true));
-        assert!(!ran);
-        assert!(tracker.run_if_gen("s-hot", next_gen, || ran = true));
-        assert!(ran);
-        let big_sid = "s".repeat(MAX_RPC_SESSION_ID_BYTES + 1);
-        let cancel =
-            json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":big_sid}})
-                .to_string();
-        assert!(extract_cancel_session_id(&cancel).is_none());
-    }
-
-    #[test]
-    fn pending_rpc_map_prunes_closed_waiters_and_enforces_bound() {
-        let map = PendingRpcMap::default();
-        for i in 0..600 {
-            let rx = map.register(&format!("closed-{i}"));
-            drop(rx);
-        }
-        let mut live_rx = map.register("live-1");
-        let len = map
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
-        assert!(len <= MAX_PENDING_RPCS);
-
-        map.try_resolve(r#"{"jsonrpc":"2.0","id":"live-1","result":{"ok":true}}"#);
-        let resolved = live_rx.try_recv().expect("live waiter should resolve");
-        assert_eq!(resolved["result"]["ok"], true);
-    }
-
-    #[test]
-    fn retryable_busy_classifier_respects_elapsed_window() {
-        assert!(is_retryable_busy_error(
-            "Turn is being cancelled",
-            Duration::from_millis(100)
-        ));
-        assert!(!is_retryable_busy_error(
-            "Turn is being cancelled",
-            Duration::from_secs(4)
-        ));
-        assert!(is_retryable_busy_error(
-            "Session is busy",
-            Duration::from_secs(1)
-        ));
-        assert!(!is_retryable_busy_error(
-            "Session is busy",
-            Duration::from_secs(10)
-        ));
-    }
-}
+#[path = "agent_rpc_waiter_tests.rs"]
+mod tests;

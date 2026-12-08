@@ -249,4 +249,63 @@ class SessionHostApiTest {
         assertEquals("staging", elicit.fields[0].options[0].label)
         assertEquals("Production", elicit.fields[0].options[1].label)
     }
+
+    @Test
+    fun parseSnapshotAndApplyStateAdoptsAuthoritativeCwd() {
+        val raw = JSONObject(
+            """
+            {
+              "session_id": "s-omp-cwd",
+              "cwd": "/Users/dev/work-repo",
+              "loaded_from_agent": true,
+              "short_circuited": false,
+              "replay_seq": 7,
+              "items": [],
+              "plan": [],
+              "config_options": [],
+              "available_commands": []
+            }
+            """.trimIndent(),
+        )
+        val snap = SessionHostApi.parseSnapshotJson(raw, "s-omp-cwd")
+        assertEquals("/Users/dev/work-repo", snap.cwd)
+
+        val current = RedstartUiState(
+            sessionId = "s-omp-cwd",
+            cwd = "/private/tmp/stale-dir",
+            isLoadingSession = true,
+        )
+        val updated = SessionHostApi.applySnapshotToState(current, snap, emptyList(), emptyList())
+        assertEquals("/Users/dev/work-repo", updated.cwd)
+        assertEquals(false, updated.isLoadingSession)
+    }
+
+    @Test
+    fun sanitizeSessionTitleStripsLeadingPrivateUseGlyphsAndPreservesEmoji() {
+        assertEquals(
+            "DALLIN: Summarize stories",
+            SessionHostApi.sanitizeSessionTitle("\uE702 DALLIN: Summarize stories"),
+        )
+        assertEquals(
+            "SKILL: Work backlog",
+            SessionHostApi.sanitizeSessionTitle("\uDB80\uDE4B SKILL: Work backlog"),
+        )
+        assertEquals("🚀 Deploy v0.2.0", SessionHostApi.sanitizeSessionTitle("🚀 Deploy v0.2.0"))
+        assertEquals(null, SessionHostApi.sanitizeSessionTitle("   "))
+
+        val catalog = SessionHostApi.parseCatalogJson(
+            JSONObject(
+                """
+                {
+                  "agent_id": "omp",
+                  "sessions": [
+                    { "session_id": "s-1", "title": "\uE702 GANTT: Plan inputs", "cwd": "/tmp" }
+                  ],
+                  "active_turns": []
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals("GANTT: Plan inputs", catalog.sessions.single().title)
+    }
 }

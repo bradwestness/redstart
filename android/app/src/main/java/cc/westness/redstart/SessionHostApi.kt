@@ -20,6 +20,7 @@ data class SessionCatalogUi(
 
 data class SessionSnapshotUi(
     val sessionId: String,
+    val cwd: String? = null,
     val loadedFromAgent: Boolean,
     val shortCircuited: Boolean,
     val replaySeq: Long,
@@ -124,6 +125,24 @@ object SessionHostApi {
         )
     }
 
+    fun sanitizeSessionTitle(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || !isPrivateUseCodePoint(trimmed.codePointAt(0))) {
+            return trimmed.ifEmpty { null }
+        }
+        var idx = 0
+        while (idx < trimmed.length) {
+            val cp = trimmed.codePointAt(idx)
+            val skip = isPrivateUseCodePoint(cp) || cp in 0xFE00..0xFE0F || cp == 0x200D || Character.isWhitespace(cp)
+            if (!skip) break
+            idx += Character.charCount(cp)
+        }
+        return trimmed.substring(idx).trim().ifEmpty { trimmed }
+    }
+
+    private fun isPrivateUseCodePoint(cp: Int): Boolean =
+        cp in 0xE000..0xF8FF || cp in 0xF0000..0xFFFFD || cp in 0x100000..0x10FFFD
+
     private fun parseCatalogSessions(
         arr: JSONArray?,
         pinned: MutableSet<String>,
@@ -138,7 +157,8 @@ object SessionHostApi {
                 if (row.optBoolean("pinned", false)) pinned.add(sid)
                 if (row.optBoolean("archived", false)) archived.add(sid)
                 row.optJSONObject("active_turn")?.let { t -> parseActiveTurn(t, sid)?.let { turns[sid] = it } }
-                add(SessionInfo(id = sid, title = row.optCleanString("title"), cwd = row.optCleanString("cwd")))
+                val title = sanitizeSessionTitle(row.optCleanString("title"))
+                add(SessionInfo(id = sid, title = title, cwd = row.optCleanString("cwd")))
             }
         }
     }
@@ -164,6 +184,7 @@ object SessionHostApi {
         val usage = obj.optJSONObject("usage")?.let(::parseSnapshotUsage)
         return SessionSnapshotUi(
             sessionId = sessionId,
+            cwd = obj.optCleanString("cwd"),
             loadedFromAgent = obj.optBoolean("loaded_from_agent", false),
             shortCircuited = obj.optBoolean("short_circuited", false),
             replaySeq = obj.optLong("replay_seq", 0L),
@@ -358,6 +379,7 @@ object SessionHostApi {
         val items = appendLiveDeltas(snapshot.items, liveDeltas)
         val nextUsage = current.sessionUsage ?: snapshot.usage
         return current.copy(
+            cwd = snapshot.cwd?.takeIf { it.isNotBlank() } ?: current.cwd,
             items = items,
             isLoadingSession = false,
             planSteps = if (livePlan.isNotEmpty()) livePlan else snapshot.plan,

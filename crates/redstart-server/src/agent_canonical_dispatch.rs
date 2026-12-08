@@ -50,6 +50,10 @@ pub(crate) fn handle_stdout_response(
         }
     }
 
+    if let Some(result) = value.get("result") {
+        guard.session_cwds.observe_session_list_result(result);
+    }
+
     if let Some(action) =
         handle_session_lifecycle_response(guard, resp_id, &line, value, is_auth_rpc)
     {
@@ -108,6 +112,55 @@ pub(crate) fn handle_stdout_response(
         maybe_with_auth_sidecar(guard, line, value, is_auth_rpc),
         None,
     )
+}
+
+pub(crate) fn handle_stdout_method(
+    guard: &mut CanonicalState,
+    method: &str,
+    line: String,
+    value: &mut Value,
+    is_loading: bool,
+) -> CanonicalStdoutAction {
+    if method == "session/update" {
+        return handle_session_update(guard, line, value, is_loading);
+    }
+    if method == "_omp/compaction/end"
+        && !is_loading
+        && let Some(sidecar) = translate_omp_compaction_end(guard, value)
+    {
+        return CanonicalStdoutAction::ForwardWithSidecar(line, sidecar);
+    }
+    CanonicalStdoutAction::Forward(line)
+}
+
+fn translate_omp_compaction_end(guard: &mut CanonicalState, value: &Value) -> Option<String> {
+    let params = value.get("params")?;
+    let sid = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if params.get("aborted").and_then(Value::as_bool) == Some(true)
+        || params.get("skipped").and_then(Value::as_bool) == Some(true)
+        || params
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        return None;
+    }
+    guard.phase2.observe_native_compaction(sid);
+    let summary = params
+        .get("tokensBefore")
+        .and_then(Value::as_u64)
+        .filter(|&t| t > 0)
+        .map_or_else(
+            || "Context compacted".to_owned(),
+            |t| format!("Context compacted (was {t} tokens)"),
+        );
+    Some(crate::agent_phase2::build_compaction_update_frame(
+        sid, &summary, None,
+    ))
 }
 
 pub(crate) fn handle_session_update(
@@ -224,6 +277,11 @@ fn apply_init_response(
             guard.fast_model.observe_agent_name(name);
         }
         guard.supports_native_steering = crate::agent_elicitation::detect_native_steering(result);
+        guard.supports_session_close = result
+            .get("agentCapabilities")
+            .and_then(|c| c.get("sessionCapabilities"))
+            .and_then(|sc| sc.get("close"))
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
         guard.mcp_transport = crate::agent_mcp_inject::detect_mcp_transport(result);
         guard.phase2.observe_init_result(result);
         strip_untrusted_redstart_meta(result);
@@ -269,6 +327,9 @@ fn handle_session_lifecycle_response(
             .map(str::to_owned);
         let mut changed = guard.phase2.augment_session_response(value, false);
         if let Some(sid) = sid {
+            if let Some(ref cwd) = req_cwd {
+                guard.session_cwds.record(&sid, cwd);
+            }
             guard.fast_model.record_session_cwd(&sid, req_cwd);
             guard.phase2.bind_new_session_id(resp_id, &sid);
             changed |= augment_result_config_options(guard, &sid, value);
@@ -288,6 +349,12 @@ fn handle_session_lifecycle_response(
         .position(|(p, _, _)| rpc_ids_equal(p, resp_id))
     {
         let (_, sid, req_cwd) = guard.pending_load_ids.remove(pos);
+        if value.get("error").is_none_or(Value::is_null)
+            && guard.session_cwds.get(&sid).is_none()
+            && let Some(ref cwd) = req_cwd
+        {
+            guard.session_cwds.record(&sid, cwd);
+        }
         guard.fast_model.record_session_cwd(&sid, req_cwd);
         let mut changed = guard.phase2.augment_session_response(value, true);
         changed |= augment_result_config_options(guard, &sid, value);

@@ -74,6 +74,27 @@ fn rejects_reserved_internal_rpc_ids_with_or_without_method() {
     assert!(
         reject_reserved_client_rpc_id(r#"{"jsonrpc":"2.0","id":"perm-1","result":{}}"#).is_none()
     );
+
+    // Internal `rs-autoclose-*` RPC IDs must be rejected inbound and suppressed outbound.
+    let autoclose_req = r#"{"jsonrpc":"2.0","id":"rs-autoclose-1","method":"session/close","params":{"sessionId":"s-1"}}"#;
+    assert!(validate_client_rpc_metadata(autoclose_req).is_some());
+    assert!(reject_reserved_client_rpc_id(autoclose_req).is_some());
+    let autoclose_ok = r#"{"jsonrpc":"2.0","id":"rs-autoclose-1","result":{}}"#;
+    let autoclose_err =
+        r#"{"jsonrpc":"2.0","id":"rs-autoclose-2","error":{"code":-32601,"message":"not found"}}"#;
+    assert!(is_internal_host_rpc_frame(autoclose_ok));
+    assert!(is_internal_host_rpc_frame(autoclose_err));
+    let mut tracker = ClientLoadTracker::default();
+    for line in [autoclose_ok, autoclose_err] {
+        let frame = OutboundFrame {
+            seq: None,
+            line: line.to_owned(),
+            finished_session_id: None,
+            is_loading: false,
+            loading_session_id: None,
+        };
+        assert!(tracker.transform_outbound(&frame).is_none());
+    }
 }
 
 #[test]
