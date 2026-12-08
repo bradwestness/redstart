@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -6,6 +6,14 @@ use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use tokio::io::{AsyncReadExt, Take};
 use tokio::sync::{Semaphore, SemaphorePermit};
+
+pub use crate::workspace_paths::resolve_contained_download_path;
+#[cfg(test)]
+use crate::workspace_paths::{
+    is_blocked_artifact_subpath, normalize_windows_file_uri_path,
+    resolve_contained_download_path_with_roots, windows_strip_prefix_str,
+};
+pub(crate) use crate::workspace_paths::{path_strip_prefix_compat, strip_windows_verbatim_prefix};
 
 /// Maximum file size permitted for streaming host-to-client downloads (512 MiB).
 pub const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
@@ -58,7 +66,7 @@ pub fn sanitize_download_filename(raw: &str) -> String {
     trimmed[..160].trim_end_matches([' ', '.']).to_owned()
 }
 
-/// Validates browser Fetch Metadata headers on `GET /workspace/download`:
+/// Validates browser Fetch Metadata headers on `GET`/`HEAD /workspace/download`:
 /// - When `Sec-Fetch-Dest` is present, allows only top-level navigations (`document`) or
 ///   programmatic fetches (`empty`), blocking subresource and frame embeds (`<img>`, `<iframe>`,
 ///   `<frame>`, `<fencedframe>`, `<script>`, etc.).
@@ -85,75 +93,6 @@ pub fn is_download_fetch_allowed(headers: &HeaderMap) -> bool {
         }
     }
     true
-}
-
-fn strip_var_home_alias(p: &Path) -> Option<&Path> {
-    p.strip_prefix("/var/home")
-        .or_else(|_| p.strip_prefix("/home"))
-        .ok()
-}
-
-fn lexically_may_be_under_workspace(req: &Path, raw_cwd: &Path, canonical_cwd: &Path) -> bool {
-    if req.components().any(|c| matches!(c, Component::ParentDir)) {
-        return false;
-    }
-    if req.starts_with(canonical_cwd) || req.starts_with(raw_cwd) {
-        return true;
-    }
-    if let Some(req_tail) = strip_var_home_alias(req) {
-        if strip_var_home_alias(canonical_cwd).is_some_and(|c| req_tail.starts_with(c)) {
-            return true;
-        }
-        if strip_var_home_alias(raw_cwd).is_some_and(|c| req_tail.starts_with(c)) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Resolves a requested path (relative to `cwd`, or an absolute path contained inside `cwd`)
-/// after canonicalization, rejecting NUL bytes, `..` traversal, and symlink escapes without
-/// leaking host file existence outside `cwd`.
-///
-/// # Errors
-/// Returns a sanitized error message if `cwd` or `raw_path` is invalid, missing, or escapes `cwd`.
-pub async fn resolve_contained_download_path(
-    cwd: &Path,
-    raw_path: &str,
-) -> Result<PathBuf, String> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err("invalid file path".to_owned());
-    }
-    let canonical_cwd = tokio::fs::canonicalize(cwd)
-        .await
-        .map_err(|_| "invalid workspace directory".to_owned())?;
-
-    let req = Path::new(trimmed);
-    let candidate = if req.is_absolute() {
-        if !lexically_may_be_under_workspace(req, cwd, &canonical_cwd) {
-            return Err("file not available in workspace".to_owned());
-        }
-        req.to_path_buf()
-    } else {
-        for comp in req.components() {
-            if matches!(
-                comp,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            ) {
-                return Err("file not available in workspace".to_owned());
-            }
-        }
-        canonical_cwd.join(req)
-    };
-
-    let canonical_target = tokio::fs::canonicalize(&candidate)
-        .await
-        .map_err(|_| "file not available in workspace".to_owned())?;
-    if !canonical_target.starts_with(&canonical_cwd) {
-        return Err("file not available in workspace".to_owned());
-    }
-    Ok(canonical_target)
 }
 
 /// Opens a canonicalized path strictly as a regular file: checks `symlink_metadata` before
@@ -188,12 +127,12 @@ pub(crate) async fn open_regular_file_hardened(
     Ok((file, meta))
 }
 
-/// Opens a regular file strictly contained within `cwd` for streaming download, enforcing a
-/// concurrency semaphore, `O_NONBLOCK | O_NOFOLLOW` on Unix (preventing FIFO blocking and
-/// symlink TOCTOU), regular-file metadata checks, and [`MAX_DOWNLOAD_BYTES`].
+/// Opens a regular file strictly contained within `cwd` (or allowlisted agent artifact roots)
+/// for streaming download, enforcing a concurrency semaphore, `O_NONBLOCK | O_NOFOLLOW` on Unix,
+/// regular-file metadata checks, and [`MAX_DOWNLOAD_BYTES`].
 ///
 /// # Errors
-/// Returns a `(StatusCode, &'static str)` error if saturated, invalid, non-regular, or too large.
+/// Returns a `(StatusCode, String)` error if saturated, invalid, non-regular, or too large.
 pub async fn open_workspace_download(
     cwd: &Path,
     raw_path: &str,
@@ -242,6 +181,12 @@ struct DownloadStreamState {
 /// Converts an [`OpenedWorkspaceDownload`] into a hardened, length-bounded streaming Axum response.
 #[must_use]
 pub fn into_download_response(opened: OpenedWorkspaceDownload) -> Response {
+    into_download_response_ex(opened, false)
+}
+
+/// Converts an [`OpenedWorkspaceDownload`] into a hardened `GET` or `HEAD` Axum response.
+#[must_use]
+pub fn into_download_response_ex(opened: OpenedWorkspaceDownload, head_only: bool) -> Response {
     let OpenedWorkspaceDownload {
         file,
         size_bytes,
@@ -250,26 +195,32 @@ pub fn into_download_response(opened: OpenedWorkspaceDownload) -> Response {
     } = opened;
 
     let bounded_len = size_bytes.min(MAX_DOWNLOAD_BYTES);
-    let initial_state = Some(DownloadStreamState {
-        reader: file.take(bounded_len),
-        _permit: permit,
-    });
-
-    let chunk_stream = stream::unfold(initial_state, |maybe_state| async move {
-        let mut st = maybe_state?;
-        let mut buf = vec![0_u8; STREAM_CHUNK_BYTES];
-        match st.reader.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok::<Vec<u8>, std::io::Error>(buf), Some(st)))
+    let body = if head_only {
+        drop(file);
+        drop(permit);
+        Body::empty()
+    } else {
+        let initial_state = Some(DownloadStreamState {
+            reader: file.take(bounded_len),
+            _permit: permit,
+        });
+        let chunk_stream = stream::unfold(initial_state, |maybe_state| async move {
+            let mut st = maybe_state?;
+            let mut buf = vec![0_u8; STREAM_CHUNK_BYTES];
+            match st.reader.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok::<Vec<u8>, std::io::Error>(buf), Some(st)))
+                }
+                Err(err) => Some((Err(err), None)),
             }
-            Err(err) => Some((Err(err), None)),
-        }
-    });
+        });
+        Body::from_stream(chunk_stream)
+    };
 
     let disposition = format!("attachment; filename=\"{filename}\"");
-    let mut resp = Response::new(Body::from_stream(chunk_stream));
+    let mut resp = Response::new(body);
     *resp.status_mut() = StatusCode::OK;
     let headers = resp.headers_mut();
     headers.insert(
@@ -296,142 +247,47 @@ pub fn into_download_response(opened: OpenedWorkspaceDownload) -> Response {
 
 /// Builds an HTTP response for `GET /workspace/download`.
 pub async fn handle_workspace_download(cwd: &Path, raw_path: &str) -> Response {
+    handle_workspace_download_ex(cwd, raw_path, false).await
+}
+
+/// Builds an HTTP response for `GET` or `HEAD /workspace/download`.
+pub async fn handle_workspace_download_ex(cwd: &Path, raw_path: &str, head_only: bool) -> Response {
     match open_workspace_download(cwd, raw_path).await {
-        Ok(opened) => into_download_response(opened),
-        Err((status, msg)) => (status, msg).into_response(),
+        Ok(opened) => into_download_response_ex(opened, head_only),
+        Err((status, msg)) => {
+            if head_only {
+                let mut resp = status.into_response();
+                if let Ok(val) = HeaderValue::from_str(&msg) {
+                    resp.headers_mut().insert("x-redstart-error", val);
+                }
+                resp
+            } else {
+                (status, msg).into_response()
+            }
+        }
     }
+}
+
+/// Validates Fetch Metadata & query params and serves `GET`/`HEAD /workspace/download`.
+pub async fn serve_workspace_download(
+    method: &axum::http::Method,
+    headers: &HeaderMap,
+    cwd: &Path,
+    path: Option<&str>,
+) -> Response {
+    if !is_download_fetch_allowed(headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            "cross-origin or subresource download blocked",
+        )
+            .into_response();
+    }
+    let Some(path) = path else {
+        return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
+    };
+    handle_workspace_download_ex(cwd, path, *method == axum::http::Method::HEAD).await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sanitizes_download_filenames_and_preserves_extensions() {
-        assert_eq!(
-            sanitize_download_filename("app-release.aab"),
-            "app-release.aab"
-        );
-        assert_eq!(
-            sanitize_download_filename("bad\"\r\nSet-Cookie: x.txt"),
-            "badSet-Cookie x.txt"
-        );
-        assert_eq!(sanitize_download_filename("../../.."), "download.bin");
-        assert_eq!(sanitize_download_filename(""), "download.bin");
-        let long_name = format!("{}.aab", "a".repeat(200));
-        let sanitized = sanitize_download_filename(&long_name);
-        assert!(sanitized.len() <= 160);
-        assert!(
-            Path::new(&sanitized)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("aab"))
-        );
-    }
-
-    #[test]
-    fn fetch_metadata_blocks_subresource_frame_and_non_same_origin_downloads() {
-        let mut img_hdrs = HeaderMap::new();
-        img_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("image"));
-        assert!(!is_download_fetch_allowed(&img_hdrs));
-
-        let mut frame_hdrs = HeaderMap::new();
-        frame_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("frame"));
-        assert!(!is_download_fetch_allowed(&frame_hdrs));
-
-        let mut fenced_hdrs = HeaderMap::new();
-        fenced_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("fencedframe"));
-        assert!(!is_download_fetch_allowed(&fenced_hdrs));
-
-        let mut same_site_hdrs = HeaderMap::new();
-        same_site_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("document"));
-        same_site_hdrs.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
-        assert!(!is_download_fetch_allowed(&same_site_hdrs));
-
-        let mut cross_site_hdrs = HeaderMap::new();
-        cross_site_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("document"));
-        cross_site_hdrs.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
-        assert!(!is_download_fetch_allowed(&cross_site_hdrs));
-
-        let mut same_origin_hdrs = HeaderMap::new();
-        same_origin_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("document"));
-        same_origin_hdrs.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-        assert!(is_download_fetch_allowed(&same_origin_hdrs));
-
-        let mut direct_nav_hdrs = HeaderMap::new();
-        direct_nav_hdrs.insert("sec-fetch-dest", HeaderValue::from_static("empty"));
-        direct_nav_hdrs.insert("sec-fetch-site", HeaderValue::from_static("none"));
-        assert!(is_download_fetch_allowed(&direct_nav_hdrs));
-
-        // Native clients omit Fetch Metadata headers entirely.
-        assert!(is_download_fetch_allowed(&HeaderMap::new()));
-    }
-
-    #[tokio::test]
-    async fn streams_contained_file_and_rejects_escape_and_non_regular() {
-        let dir = std::env::temp_dir().join(format!(
-            "redstart-dl-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        let nested = dir.join("build/out");
-        tokio::fs::create_dir_all(&nested).await.expect("mkdir");
-        let artifact = nested.join("app-release.aab");
-        let payload = b"PK\x03\x04demo-android-bundle-bytes";
-        tokio::fs::write(&artifact, payload)
-            .await
-            .expect("write artifact");
-
-        // Relative path works.
-        let opened_rel = open_workspace_download(&dir, "build/out/app-release.aab")
-            .await
-            .expect("relative download");
-        assert_eq!(opened_rel.filename, "app-release.aab");
-        assert_eq!(opened_rel.size_bytes, payload.len() as u64);
-
-        // Contained absolute path works too (e.g. file:// links).
-        let abs_str = artifact.to_string_lossy().into_owned();
-        let opened_abs = open_workspace_download(&dir, &abs_str)
-            .await
-            .expect("absolute contained download");
-        assert_eq!(opened_abs.filename, "app-release.aab");
-        drop(opened_abs);
-
-        // Escape attempts return uniform sanitized error without existence oracle.
-        let err_existing = open_workspace_download(&dir, "/etc/passwd")
-            .await
-            .err()
-            .expect("reject /etc/passwd");
-        let err_missing = open_workspace_download(&dir, "/etc/does-not-exist-redstart")
-            .await
-            .err()
-            .expect("reject missing outside");
-        assert_eq!(err_existing, err_missing);
-        assert!(
-            open_workspace_download(&dir, "../etc/passwd")
-                .await
-                .is_err()
-        );
-
-        // Directories are rejected.
-        assert!(open_workspace_download(&dir, "build/out").await.is_err());
-
-        // Response headers are hardened.
-        let resp = into_download_response(opened_rel);
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers()
-                .get(header::CONTENT_DISPOSITION)
-                .and_then(|v| v.to_str().ok()),
-            Some("attachment; filename=\"app-release.aab\"")
-        );
-        assert_eq!(
-            resp.headers()
-                .get(header::X_CONTENT_TYPE_OPTIONS)
-                .and_then(|v| v.to_str().ok()),
-            Some("nosniff")
-        );
-
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-    }
-}
+#[path = "workspace_download_tests.rs"]
+mod tests;

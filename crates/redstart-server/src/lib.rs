@@ -188,6 +188,7 @@ pub mod workspace;
 pub mod workspace_cmd;
 pub mod workspace_download;
 pub mod workspace_media;
+pub(crate) mod workspace_paths;
 
 /// Compiled server version string, honoring an optional `REDSTART_VERSION` CI release override
 /// and falling back to `CARGO_PKG_VERSION`.

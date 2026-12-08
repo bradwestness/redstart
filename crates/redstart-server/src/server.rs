@@ -221,7 +221,7 @@ fn workspace_routes(prefix: &str) -> Router<RouterState> {
         )
         .route(
             &format!("{prefix}/workspace/download"),
-            get(workspace_download_handler),
+            get(workspace_download_handler).head(workspace_download_handler),
         )
 }
 
@@ -902,24 +902,21 @@ async fn workspace_raw_handler(
 
 async fn workspace_download_handler(
     State(state): State<RouterState>,
+    method: axum::http::Method,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if !is_authorized(state.app.token.as_deref(), &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if !crate::workspace_download::is_download_fetch_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin or subresource download blocked",
-        )
-            .into_response();
-    }
     let cwd = resolve_query_cwd(&query);
-    let Some(path) = query.get("path").map(String::as_str) else {
-        return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
-    };
-    crate::workspace_download::handle_workspace_download(&cwd, path).await
+    crate::workspace_download::serve_workspace_download(
+        &method,
+        &headers,
+        &cwd,
+        query.get("path").map(String::as_str),
+    )
+    .await
 }
 
 async fn host_stats_handler(

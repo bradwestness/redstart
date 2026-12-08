@@ -12,8 +12,8 @@ use crate::homelab_telemetry::{collect_gpu_processes, collect_tailnet_peers};
 use crate::mcp::McpContext;
 use crate::workspace_cmd::run_command_stdout_bounded;
 use crate::workspace_download::{
-    MAX_DOWNLOAD_BYTES, open_regular_file_hardened, resolve_contained_download_path,
-    sanitize_download_filename,
+    MAX_DOWNLOAD_BYTES, open_regular_file_hardened, path_strip_prefix_compat,
+    resolve_contained_download_path, sanitize_download_filename, strip_windows_verbatim_prefix,
 };
 
 const TAILDROP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -147,6 +147,18 @@ async fn handle_agent_quota(args: &Value, ctx: &McpContext<'_>) -> Result<String
     serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())
 }
 
+fn format_receive_file_cwd_and_path(
+    canonical_cwd: &Path,
+    canonical_file: &Path,
+) -> (String, String) {
+    let rel_path = path_strip_prefix_compat(canonical_file, canonical_cwd).map_or_else(
+        || strip_windows_verbatim_prefix(&canonical_file.to_string_lossy()).replace('\\', "/"),
+        |p| p.to_string_lossy().replace('\\', "/"),
+    );
+    let display_cwd = strip_windows_verbatim_prefix(&canonical_cwd.to_string_lossy()).into_owned();
+    (display_cwd, rel_path)
+}
+
 async fn handle_send_file_to_phone(
     args: &Value,
     cwd: &Path,
@@ -173,11 +185,7 @@ async fn handle_send_file_to_phone(
         ));
     }
 
-    let rel_path = canonical_file
-        .strip_prefix(&canonical_cwd)
-        .map_err(|_| "file not available in workspace".to_owned())?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let (display_cwd, rel_path) = format_receive_file_cwd_and_path(&canonical_cwd, &canonical_file);
     let filename = sanitize_download_filename(
         canonical_file
             .file_name()
@@ -222,7 +230,7 @@ async fn handle_send_file_to_phone(
         "method": "redstart/phone_action",
         "params": {
             "action": "receive_file",
-            "cwd": canonical_cwd.to_string_lossy(),
+            "cwd": display_cwd,
             "path": rel_path,
             "filename": filename,
             "sizeBytes": size_bytes,
@@ -447,5 +455,20 @@ mod tests {
         assert_eq!(frame["params"]["filename"], "app-debug.apk");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn receive_file_strips_windows_verbatim_prefixes_for_cwd_and_external_artifact_paths() {
+        let (cwd, path) = format_receive_file_cwd_and_path(
+            Path::new(r"\\?\C:\Users\Brad\repo"),
+            Path::new(r"\\?\C:\Users\Brad\.gemini\antigravity-cli\brain\conv\plan.md"),
+        );
+        assert_eq!(cwd, r"C:\Users\Brad\repo");
+        assert_eq!(
+            path,
+            "C:/Users/Brad/.gemini/antigravity-cli/brain/conv/plan.md"
+        );
+        assert!(!path.starts_with("//?/"));
+        assert!(!cwd.starts_with(r"\\?\"));
     }
 }
