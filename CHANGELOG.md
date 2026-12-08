@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Fixed
 - **Agent Artifact & Scratch File Downloads / Previews (`redstart-server`, Web UI & Android, 2-round `review-loop` hardened, 2 fixes + regression suites):**
   - Extracted cross-platform path containment into [workspace_paths.rs](crates/redstart-server/src/workspace_paths.rs) and extended `resolve_contained_download_path` in [workspace_download.rs](crates/redstart-server/src/workspace_download.rs) (used by `/workspace/download`, `/workspace/raw`, `/workspace/file`, and MCP `send_file_to_phone`) to allow files strictly contained inside standard user-home agent artifact directories (`~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity/brain`, `~/.claude/plans`, `~/.gemini/tmp`, `~/.codex/plans`) alongside the active workspace `cwd`, with Windows `file:///C:/...` & `\\?\` verbatim-prefix normalization while continuing to block `..` traversal, symlink escapes, sibling secrets, and case-insensitive `.system_generated` internal logs.
@@ -526,6 +528,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/bradwestness/redstart/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/bradwestness/redstart/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/bradwestness/redstart/releases/tag/v0.1.0
