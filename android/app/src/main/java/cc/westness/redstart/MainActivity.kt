@@ -462,6 +462,8 @@ fun RedstartApp(
         }
     }
     var showNewSessionRepoSheet by remember { mutableStateOf(false) }
+    var newSessionWorktreeMode by remember { mutableStateOf(false) }
+    var worktreeCleanupTarget by remember { mutableStateOf<WorktreeCleanupTarget?>(null) }
     var sessionActionsTarget by remember { mutableStateOf<uniffi.redstart_core.SessionInfo?>(null) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showSessionAudioSheet by remember { mutableStateOf(false) }
@@ -477,6 +479,7 @@ fun RedstartApp(
         if (state.isDrivingMode) {
             showAttachSheet = false
             showNewSessionRepoSheet = false
+            worktreeCleanupTarget = null
             sessionActionsTarget = null
             activeConfigSheet = null
             showSessionAudioSheet = false
@@ -490,6 +493,10 @@ fun RedstartApp(
             vm.fleet.dismiss()
             if (drawerState.isOpen) drawerState.close()
         }
+    }
+    LaunchedEffect(state.activeHostId, state.url) {
+        worktreeCleanupTarget = null
+        showNewSessionRepoSheet = false
     }
     val appVersion = remember(context) {
         runCatching {
@@ -660,12 +667,17 @@ fun RedstartApp(
                         onScanQr()
                     },
                     onNewSession = {
+                        newSessionWorktreeMode = false
                         if (knownCwds.size > 1) {
                             showNewSessionRepoSheet = true
                         } else {
                             vm.startNewSession()
                             scope.launch { drawerState.close() }
                         }
+                    },
+                    onNewWorktree = {
+                        newSessionWorktreeMode = true
+                        showNewSessionRepoSheet = true
                     },
                 )
                 HorizontalDivider()
@@ -886,6 +898,10 @@ fun RedstartApp(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        val sessionWt = remember(state.worktrees, session.cwd) { WorktreeLogic.findWorktreeForCwd(state.worktrees, session.cwd) }
+                                        if (sessionWt != null) {
+                                            WorktreeSessionBadgeRow(sessionWt) { worktreeCleanupTarget = WorktreeCleanupTarget(sessionWt, session.id) }
+                                        }
                                         if (activeTurn != null) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -1788,44 +1804,19 @@ fun RedstartApp(
                     )
                 }
 
-                sessionActionsTarget?.let { target ->
-                    val isPinned = target.id in state.pinnedSessionIds
-                    val isArchived = target.id in state.archivedSessionIds
-                    SessionActionsBottomSheet(
-                        session = target,
-                        isPinned = isPinned,
-                        isArchived = isArchived,
-                        canFork = state.agentCapabilities?.forkSession == true,
-                        canClose = state.agentCapabilities?.closeSession == true,
-                        onTogglePin = { vm.togglePinSession(target) },
-                        onToggleArchive = {
-                            if (isArchived) {
-                                vm.unarchiveSession(target)
-                            } else {
-                                vm.archiveSession(target)
-                            }
-                        },
-                        onFork = {
-                            vm.forkSession(target)
-                            scope.launch { drawerState.close() }
-                        },
-                        onClose = { vm.closeSession(target) },
-                        onDismiss = { sessionActionsTarget = null },
-                    )
-                }
-
-                if (showNewSessionRepoSheet) {
-                    NewSessionRepoBottomSheet(
-                        currentCwd = state.cwd,
-                        knownCwds = knownCwds,
-                        onStartInCwd = { path ->
-                            vm.startNewSessionInCwd(path)
-                            scope.launch { drawerState.close() }
-                        },
-                        onDismiss = { showNewSessionRepoSheet = false },
-                        onBrowseDirs = vm::browseDirectories,
-                    )
-                }
+                SessionDrawerSheetsHost(
+                    state = state,
+                    vm = vm,
+                    knownCwds = knownCwds,
+                    sessionActionsTarget = sessionActionsTarget,
+                    showNewSessionSheet = showNewSessionRepoSheet,
+                    startInWorktreeMode = newSessionWorktreeMode,
+                    cleanupTarget = worktreeCleanupTarget,
+                    onDismissSessionActions = { sessionActionsTarget = null },
+                    onDismissNewSession = { showNewSessionRepoSheet = false },
+                    onDismissCleanup = { worktreeCleanupTarget = null },
+                    onCloseDrawer = { scope.launch { drawerState.close() } },
+                )
                 }
 
                 ComposerAutocompletePopup(

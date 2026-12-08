@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cc.westness.redstart.ui.theme.ThemePreference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -108,6 +109,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     internal val serverSelfUpdate = ServerSelfUpdateCoordinator(viewModelScope, { _state.value }, { fn -> _state.update(fn) }) { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) }
     internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, ::selectHostAndSession, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs) { v, r -> voice.configureTts(v, r, _state.value.speechPitch) } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) })
     internal val inlineReview: InlineDiffReviewCoordinator = InlineDiffReviewCoordinator(_state, ::sendPrompt)
+    internal val worktrees: WorktreeCoordinator = WorktreeCoordinator(viewModelScope, _state, ::startNewSessionInCwdForWorktree, ::refreshWorkspace, connectionEpoch::get)
     private val promptQueueStore = PromptQueueStore()
     private val draftStore = SessionDraftStore()
     private val sessionRefresher = SessionRefreshCoordinator(
@@ -124,10 +126,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             onTurnStateSynced = { was, now -> voiceCoordinator.onSyncedActiveTurnState(was, now); stopTurnServiceIfIdle() },
         ),
     )
-    @Volatile
-    private var turnStartedAtMs: Long = 0L
-    @Volatile
-    private var turnStartUsedTokens: ULong? = null
+    @Volatile private var turnStartedAtMs: Long = 0L
+    @Volatile private var turnStartUsedTokens: ULong? = null
     private val turnToolCallIds = mutableSetOf<String>()
     private val notifiedQuestionToolIds = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
     private val turnThoughtChars = java.util.concurrent.atomic.AtomicInteger(0)
@@ -918,7 +918,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun teardownActiveHostScopedResourcesLocked() {
-        workspaceInspector.cancelAll(); attentionCoordinator.clear(); fleet.clear(); hostManager.cancelDiscovery(); searchJob?.cancel()
+        workspaceInspector.cancelAll(); worktrees.cancelAndReset(); attentionCoordinator.clear(); fleet.clear(); hostManager.cancelDiscovery(); searchJob?.cancel()
         serverSelfUpdate.cancelForHostSwitch(); notifiedQuestionToolIds.clear()
         pendingPromptAfterConnect = null; promptQueueStore.clear(); cancelledPendingQueueIds.clear()
     }
@@ -1270,7 +1270,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             expectedHostId = connHostId,
         )
         if (epoch != connectionEpoch.get()) return
-        refreshAvailableAgents(expectedEpoch = epoch); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch)
+        refreshAvailableAgents(expectedEpoch = epoch); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch)
         refreshQueueForSession(activeSession, expectedEpoch = epoch); scheduleIdleBackgroundIndexing(expectedEpoch = epoch)
         if (lateAction != null) {
             dispatchPendingPostConnectAction(epoch, lateAction, activeSession)
@@ -1486,7 +1486,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun refreshWorkspace() = workspaceInspector.refreshWorkspace()
+    fun refreshWorkspace() { workspaceInspector.refreshWorkspace(); worktrees.refreshAll() }
     fun searchWorkspaceFiles(query: String) = workspaceInspector.searchWorkspaceFiles(query)
     fun openGitHistory(path: String? = null) = workspaceInspector.openGitHistory(path)
     suspend fun browseDirectories(path: String): DirectoryListUi? = workspaceInspector.browseDirectories(path)
@@ -1513,7 +1513,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun deleteSchedule(id: String) = workspaceInspector.deleteSchedule(id)
     fun runScheduleNow(id: String) = workspaceInspector.runScheduleNow(id)
 
-    fun refreshSessions(expectedEpoch: Long? = null) = sessionRefresher.refreshSessions(expectedEpoch)
+    fun refreshSessions(expectedEpoch: Long? = null) { sessionRefresher.refreshSessions(expectedEpoch); worktrees.refreshAll(expectedEpoch = expectedEpoch) }
 
     fun refreshAvailableAgents(expectedEpoch: Long? = null) = sessionRefresher.refreshAvailableAgents(expectedEpoch)
 
@@ -1656,7 +1656,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             searchIndex.indexSession(sessionId, committed, previousState.activeHostId)
             if (!isSelectionCurrent(myGen, myEpoch)) return
             persistConnection(previousState.url, previousState.hostName, targetCwd, previousState.token, sessionId, myEpoch, previousState.activeAgentId)
-            workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
+            workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
             syncActiveTurns(expectedEpoch = myEpoch); stopTurnServiceIfIdle()
             return
         }
@@ -1692,7 +1692,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             searchIndex.indexSession(sessionId, reconciled, previousState.activeHostId)
             if (!isSelectionCurrent(myGen, myEpoch)) return
             persistConnection(previousState.url, previousState.hostName, targetCwd, previousState.token, sessionId, myEpoch, previousState.activeAgentId)
-            workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
+            workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
             syncActiveTurns(expectedEpoch = myEpoch); stopTurnServiceIfIdle()
         } else {
             val errMsg = loadResult.exceptionOrNull()?.let(::formatError) ?: "unknown error"
@@ -1733,51 +1733,43 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun startNewSessionInCwd(targetCwd: String) {
+    fun startNewSessionInCwd(targetCwd: String) = startNewSessionInCwdInternal(targetCwd, null)
+
+    private suspend fun startNewSessionInCwdForWorktree(targetCwd: String): Result<String> =
+        CompletableDeferred<Result<String>>().also { startNewSessionInCwdInternal(targetCwd, it) }.await()
+
+    private fun commitNewSessionState(myGen: Long, myEpoch: Long, id: String, cleanCwd: String, remote: List<SessionInfo>): Boolean {
+        var committed = false
+        _state.update { s ->
+            if (!isSelectionCurrent(myGen, myEpoch)) s.also { committed = false }
+            else SessionHistoryReconciler.resetForFreshSession(s, id, cleanCwd, mergeSessionsPreservingActive(remote, s.sessions, id, cleanCwd)).also { committed = true }
+        }
+        return committed
+    }
+
+    private fun startNewSessionInCwdInternal(targetCwd: String, result: CompletableDeferred<Result<String>>?) {
         val cur = _state.value
         val cleanTarget = targetCwd.trim().ifEmpty { null }
         val cleanCwd = cleanTarget ?: cur.cwd
-        if (!ensureConnectedOrDefer(PendingPostConnectAction.StartNewSession(cleanTarget), cleanCwd, null)) {
-            return
-        }
-        val activeClient = client ?: return
-        stopActiveVoice()
-        cancelIdleBackgroundIndexing()
-        saveCurrentDraft(cur)
-        selectSessionJob?.cancel()
-        silentSnapshotGate.cancelAndReset()
-        val myGen = selectSessionGen.incrementAndGet()
-        val myEpoch = connectionEpoch.get()
-        discardReplayBuffer()
+        if (result == null && !ensureConnectedOrDefer(PendingPostConnectAction.StartNewSession(cleanTarget), cleanCwd, null)) return
+        val activeClient = client?.takeIf { result == null || cur.isConnected }
+        if (activeClient == null) { result?.complete(Result.failure(IllegalStateException("Not connected to host"))); return }
+        stopActiveVoice(); cancelIdleBackgroundIndexing(); saveCurrentDraft(cur)
+        selectSessionJob?.cancel(); silentSnapshotGate.cancelAndReset(); discardReplayBuffer()
+        val myGen = selectSessionGen.incrementAndGet(); val myEpoch = connectionEpoch.get()
         selectSessionJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val id = activeClient.newSessionWithSystemPrompt(cleanCwd, parsedAdditionalDirs(), parsedMcpServers(), currentSystemPromptAppend())
-                if (!isSelectionCurrent(myGen, myEpoch)) return@launch
-                val remoteSessions = runCatching { activeClient.listSessionsParsed() }
-                    .onFailure { if (it is CancellationException) throw it }
-                    .getOrDefault(_state.value.sessions)
-                var committed = false
-                _state.update { state ->
-                    if (!isSelectionCurrent(myGen, myEpoch)) {
-                        committed = false
-                        state
-                    } else {
-                        committed = true
-                        val sessions = mergeSessionsPreservingActive(remoteSessions, state.sessions, id, cleanCwd)
-                        SessionHistoryReconciler.resetForFreshSession(state, id, cleanCwd, sessions)
-                    }
-                }
-                if (!committed) return@launch
-                stopTurnServiceIfIdle()
-                persistConnection(cur.url, cur.hostName, cleanCwd, cur.token, id, myEpoch, cur.activeAgentId)
+                val remote = runCatching { activeClient.listSessionsParsed() }.onFailure { if (it is CancellationException) throw it }.getOrDefault(_state.value.sessions)
+                if (!commitNewSessionState(myGen, myEpoch, id, cleanCwd, remote)) error("Session superseded")
+                stopTurnServiceIfIdle(); persistConnection(cur.url, cur.hostName, cleanCwd, cur.token, id, myEpoch, cur.activeAgentId)
+                result?.complete(Result.success(id))
             }.onFailure { err ->
+                result?.complete(Result.failure(err))
                 if (err is CancellationException) throw err
-                _state.update { state ->
-                    if (!isSelectionCurrent(myGen, myEpoch)) state
-                    else state.copy(isLoadingSession = false, bannerMessage = "Failed to create session: ${formatError(err)}", bannerSessionId = null)
-                }
+                _state.update { s -> if (!isSelectionCurrent(myGen, myEpoch)) s else s.copy(isLoadingSession = false, bannerMessage = "Failed to create session: ${formatError(err)}", bannerSessionId = null) }
             }
-        }
+        }.also { job -> result?.let { d -> job.invokeOnCompletion { e -> d.complete(Result.failure(e ?: IllegalStateException("Cancelled"))) } } }
     }
 
     @Suppress("LongParameterList")

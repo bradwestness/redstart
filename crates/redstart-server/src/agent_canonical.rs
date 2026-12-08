@@ -1,10 +1,12 @@
 use std::collections::VecDeque;
-use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+pub(crate) use crate::agent_canonical_dispatch::{
+    CanonicalStdoutAction, NativeSteerRetryContext, RetryStdinRequest,
+};
 use crate::agent_canonical_dispatch::{handle_stdout_method, handle_stdout_response};
 use crate::agent_dialect::{
     CANONICAL_ACP_V1, extract_client_canonical_versions, negotiate_canonical_version,
@@ -20,54 +22,12 @@ use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp, local_mcp_url};
 use crate::agent_phase2::{Phase2State, SystemPromptMode};
 use crate::agent_phase3::Phase3State;
 use crate::agent_turn_coord::SteerTransitionGuard;
-use crate::session_cwd::{SessionCwdCache, rewrite_session_rpc_cwd_with_lookup};
+use crate::session_cwd::{
+    SessionCwdCache, collect_known_session_cwds, rewrite_session_rpc_cwd_with_lookup,
+};
 
 const MAX_PENDING_CONFIG_REQS: usize = 32;
 const MAX_PENDING_STEERS: usize = 16;
-
-/// State carried across a native `_session/steering` -> `promptRequired` -> `session/prompt` retry.
-pub(crate) struct NativeSteerRetryContext {
-    pub(crate) session_id: String,
-    pub(crate) expected_preempt_gen: Option<u64>,
-    pub(crate) steer_guard: Option<SteerTransitionGuard>,
-}
-
-impl fmt::Debug for NativeSteerRetryContext {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NativeSteerRetryContext")
-            .field("session_id", &self.session_id)
-            .field("expected_preempt_gen", &self.expected_preempt_gen)
-            .field("has_steer_guard", &self.steer_guard.is_some())
-            .finish()
-    }
-}
-
-impl PartialEq for NativeSteerRetryContext {
-    fn eq(&self, other: &Self) -> bool {
-        self.session_id == other.session_id
-            && self.expected_preempt_gen == other.expected_preempt_gen
-            && self.steer_guard.is_some() == other.steer_guard.is_some()
-    }
-}
-
-impl Eq for NativeSteerRetryContext {}
-
-/// Host-generated retry RPC to write back to child stdin after an upstream fallback response.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct RetryStdinRequest {
-    pub(crate) req_id: Value,
-    pub(crate) line: String,
-    pub(crate) native_steer: Option<NativeSteerRetryContext>,
-}
-
-/// Action produced by [`CanonicalSessionTracker::process_stdout_line`].
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CanonicalStdoutAction {
-    Forward(String),
-    ForwardWithSidecar(String, String),
-    RetryStdin(RetryStdinRequest),
-    Drop,
-}
 
 #[derive(Default)]
 pub(crate) struct CanonicalState {
@@ -260,10 +220,7 @@ impl CanonicalSessionTracker {
         line: &str,
         extra_hints: &[String],
     ) -> Option<(Value, Vec<String>)> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.lock();
         if !guard.is_per_cwd_lister {
             return None;
         }
@@ -289,6 +246,12 @@ impl CanonicalSessionTracker {
     #[must_use]
     pub(crate) fn session_cwd(&self, session_id: &str) -> Option<String> {
         self.lock().session_cwds.get(session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn all_session_cwds(&self, limit: usize) -> Vec<String> {
+        let guard = self.lock();
+        collect_known_session_cwds(&guard.session_cwds, &guard.known_cwds, limit)
     }
 
     #[must_use]

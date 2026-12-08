@@ -13,10 +13,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -25,11 +27,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,10 +51,22 @@ fun NewSessionRepoBottomSheet(
     onStartInCwd: (String) -> Unit,
     onDismiss: () -> Unit,
     onBrowseDirs: suspend (String) -> DirectoryListUi? = { null },
+    initialWorktreeMode: Boolean = false,
+    onProbeWorktrees: (suspend (String) -> WorktreeListResultUi?)? = null,
+    onCreateWorktree: (suspend (repoCwd: String, branch: String?, baseRef: String?) -> Result<WorktreeInfoUi>)? = null,
 ) {
     var customCwd by remember(currentCwd) { mutableStateOf(currentCwd) }
     var dirListing by remember { mutableStateOf<DirectoryListUi?>(null) }
     var isBrowsing by remember { mutableStateOf(false) }
+    var worktreeMode by remember(initialWorktreeMode) { mutableStateOf(initialWorktreeMode && onCreateWorktree != null) }
+    var branchInput by remember { mutableStateOf("") }
+    var baseRefInput by remember { mutableStateOf("") }
+    var lastAutoBaseRef by remember { mutableStateOf("") }
+    var repoInfo by remember { mutableStateOf<WorktreeListResultUi?>(null) }
+    var worktreeError by remember { mutableStateOf<String?>(null) }
+    var isCreatingWorktree by remember { mutableStateOf(false) }
+    val sheetScope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(confirmValueChange = { !isCreatingWorktree })
 
     LaunchedEffect(customCwd) {
         delay(140)
@@ -57,8 +74,20 @@ fun NewSessionRepoBottomSheet(
         dirListing = onBrowseDirs(customCwd)
         isBrowsing = false
     }
+    LaunchedEffect(customCwd, worktreeMode) {
+        if (!worktreeMode || onProbeWorktrees == null) return@LaunchedEffect
+        delay(160)
+        val info = onProbeWorktrees(customCwd)
+        repoInfo = info
+        val (nextBase, nextAuto) = resolveAutoBaseRefUpdate(info, baseRefInput, lastAutoBaseRef)
+        baseRefInput = nextBase
+        lastAutoBaseRef = nextAuto
+    }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = { if (!isCreatingWorktree) onDismiss() },
+        sheetState = sheetState,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -66,52 +95,185 @@ fun NewSessionRepoBottomSheet(
                 .padding(bottom = 24.dp),
         ) {
             Text(
-                text = "New Session Directory",
+                text = if (worktreeMode) "New Git Worktree Session" else "New Session Directory",
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = customCwd,
-                    onValueChange = { customCwd = it },
-                    label = { Text("Working directory") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    enabled = customCwd.isNotBlank(),
-                    onClick = {
-                        onStartInCwd(customCwd.trim())
-                        onDismiss()
+            if (onCreateWorktree != null) {
+                NewSessionModeToggleRow(
+                    worktreeMode = worktreeMode,
+                    enabled = !isCreatingWorktree,
+                    onSelectMode = { next ->
+                        worktreeMode = next
+                        worktreeError = null
                     },
-                ) {
-                    Text("Start")
-                }
+                )
+            }
+            NewSessionPathInputRow(
+                customCwd = customCwd,
+                onCwdChange = { customCwd = it },
+                worktreeMode = worktreeMode,
+                isSubmitting = isCreatingWorktree,
+                onSubmit = {
+                    submitNewSessionOrWorktree(
+                        worktreeMode = worktreeMode,
+                        onCreateWorktree = onCreateWorktree,
+                        customCwd = customCwd,
+                        branchInput = branchInput,
+                        baseRefInput = baseRefInput,
+                        sheetScope = sheetScope,
+                        onStartInCwd = onStartInCwd,
+                        onDismiss = onDismiss,
+                        onSetBusy = { isCreatingWorktree = it },
+                        onSetError = { worktreeError = it },
+                    )
+                },
+            )
+
+            if (worktreeMode) {
+                NewWorktreeFormPanel(
+                    branchInput = branchInput,
+                    onBranchChange = { branchInput = it },
+                    baseRefInput = baseRefInput,
+                    onBaseRefChange = { baseRefInput = it },
+                    repoInfo = repoInfo,
+                    errorMessage = worktreeError,
+                    isSubmitting = isCreatingWorktree,
+                )
             }
 
             DirectoryBrowserCard(
                 customCwd = customCwd,
                 dirListing = dirListing,
                 isBrowsing = isBrowsing,
-                onSelectCwd = { customCwd = it },
+                onSelectCwd = { if (!isCreatingWorktree) customCwd = it },
             )
 
             if (knownCwds.isNotEmpty()) {
                 RecentDirectoriesSection(
-                    currentCwd = currentCwd,
+                    selectedCwd = if (worktreeMode) customCwd else currentCwd,
                     knownCwds = knownCwds,
-                    onStartInCwd = { path ->
-                        onStartInCwd(path)
-                        onDismiss()
+                    enabled = !isCreatingWorktree,
+                    onSelectCwd = { path ->
+                        if (worktreeMode) {
+                            customCwd = path
+                            worktreeError = null
+                        } else {
+                            onStartInCwd(path)
+                            onDismiss()
+                        }
                     },
                 )
             }
+        }
+    }
+}
+
+internal fun resolveAutoBaseRefUpdate(
+    info: WorktreeListResultUi?,
+    currentBase: String,
+    lastAutoBase: String,
+): Pair<String, String> = when {
+    info?.isRepo == true -> {
+        val nextDefault = info.defaultBaseRef.orEmpty().trim()
+        if (currentBase.isBlank() || currentBase.trim() == lastAutoBase) {
+            nextDefault to nextDefault
+        } else {
+            currentBase to lastAutoBase
+        }
+    }
+    info != null && currentBase.trim() == lastAutoBase -> "" to ""
+    else -> currentBase to lastAutoBase
+}
+
+@Suppress("LongParameterList")
+private fun submitNewSessionOrWorktree(
+    worktreeMode: Boolean,
+    onCreateWorktree: (suspend (repoCwd: String, branch: String?, baseRef: String?) -> Result<WorktreeInfoUi>)?,
+    customCwd: String,
+    branchInput: String,
+    baseRefInput: String,
+    sheetScope: kotlinx.coroutines.CoroutineScope,
+    onStartInCwd: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSetBusy: (Boolean) -> Unit,
+    onSetError: (String?) -> Unit,
+) {
+    if (worktreeMode && onCreateWorktree != null) {
+        onSetBusy(true)
+        onSetError(null)
+        sheetScope.launch {
+            val res = onCreateWorktree(customCwd.trim(), branchInput.trim(), baseRefInput.trim())
+            onSetBusy(false)
+            res.onSuccess { onDismiss() }
+                .onFailure { onSetError(it.message ?: "Failed to create worktree") }
+        }
+    } else {
+        onStartInCwd(customCwd.trim())
+        onDismiss()
+    }
+}
+
+@Composable
+private fun NewSessionModeToggleRow(
+    worktreeMode: Boolean,
+    enabled: Boolean,
+    onSelectMode: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(
+            selected = !worktreeMode,
+            enabled = enabled,
+            onClick = { onSelectMode(false) },
+            label = { Text("Directory") },
+        )
+        FilterChip(
+            selected = worktreeMode,
+            enabled = enabled,
+            onClick = { onSelectMode(true) },
+            leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            label = { Text("Git Worktree") },
+        )
+    }
+}
+
+@Composable
+private fun NewSessionPathInputRow(
+    customCwd: String,
+    onCwdChange: (String) -> Unit,
+    worktreeMode: Boolean,
+    isSubmitting: Boolean,
+    onSubmit: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = customCwd,
+            onValueChange = onCwdChange,
+            label = { Text(if (worktreeMode) "Repository directory" else "Working directory") },
+            singleLine = true,
+            enabled = !isSubmitting,
+            modifier = Modifier.weight(1f),
+        )
+        Button(
+            enabled = customCwd.isNotBlank() && !isSubmitting,
+            onClick = onSubmit,
+        ) {
+            Text(
+                when {
+                    isSubmitting -> "Creating…"
+                    worktreeMode -> "Create"
+                    else -> "Start"
+                },
+            )
         }
     }
 }
@@ -271,9 +433,10 @@ private fun DirectoryEntryRow(
 
 @Composable
 private fun RecentDirectoriesSection(
-    currentCwd: String,
+    selectedCwd: String,
     knownCwds: List<String>,
-    onStartInCwd: (String) -> Unit,
+    enabled: Boolean,
+    onSelectCwd: (String) -> Unit,
 ) {
     HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
     Text(
@@ -287,7 +450,7 @@ private fun RecentDirectoriesSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onStartInCwd(path) }
+                .clickable(enabled = enabled) { onSelectCwd(path) }
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -295,7 +458,7 @@ private fun RecentDirectoriesSection(
             Icon(
                 imageVector = Icons.Default.Folder,
                 contentDescription = null,
-                tint = if (path == currentCwd) {
+                tint = if (path == selectedCwd) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant

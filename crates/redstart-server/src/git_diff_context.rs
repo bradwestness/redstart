@@ -34,6 +34,7 @@ pub(crate) fn routes() -> Router<RouterState> {
             "/acp/workspace/diff-context",
             get(workspace_diff_context_handler),
         )
+        .merge(crate::git_worktree_routes::routes())
 }
 
 async fn workspace_diff_all_handler(

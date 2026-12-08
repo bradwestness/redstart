@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
@@ -56,6 +57,7 @@ internal fun DrawerHeaderBar(
     onManageHosts: () -> Unit,
     onScanQr: () -> Unit,
     onNewSession: () -> Unit,
+    onNewWorktree: (() -> Unit)? = null,
 ) {
     var hostMenuExpanded by remember { mutableStateOf(false) }
 
@@ -178,6 +180,11 @@ internal fun DrawerHeaderBar(
                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
+            }
+        }
+        if (onNewWorktree != null) {
+            IconButton(onClick = onNewWorktree, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Default.AccountTree, contentDescription = "New worktree session", modifier = Modifier.size(20.dp))
             }
         }
         IconButton(onClick = onNewSession, modifier = Modifier.size(40.dp)) {
