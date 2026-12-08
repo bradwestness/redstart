@@ -379,7 +379,7 @@ export function renderCommitDetailHtml(
           disabled: badge === 'binary' || statusCode === 'A' || badge === 'added' || isDeleted,
           disableBottomExpand: Boolean(data.truncated) && idx === parsedFiles.length - 1,
         };
-        return `<details open class="rs-diff-file" id="rs-diff-file-${idx}">
+        return `<details open class="rs-diff-file" id="rs-diff-file-${idx}" data-diff-file="${ePath}">
           <summary class="rs-diff-file-hdr">
             <span class="rs-diff-file-hdr-left" title="${escapeHtml(tip)}">${
           renderGitFileIconHtml(statusCode, 14)
@@ -447,7 +447,9 @@ export function renderWorkingTreeDiffHtml(
           expandMeta,
         });
         const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
-        return `<div class="rs-diff-file"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left" title="${
+        return `<div class="rs-diff-file" data-diff-file="${
+          escapeHtml(targetPath)
+        }"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left" title="${
           escapeHtml(tip)
         }">${renderGitFileIconHtml(statusCode, 14)}${
           renderLeadingPathHtml(f.path)

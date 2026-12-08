@@ -63,6 +63,7 @@ internal fun ActiveFilePreviewHost(
     onOpenCommit: (String) -> Unit,
     onDownloadFile: (String) -> Unit,
     onAttachFile: (String) -> Unit,
+    reviewActions: InlineDiffReviewActions? = null,
 ) {
     val hasGitChange = hasGitChangesForPath(gitStatus, preview.path)
     val isDeletedFile = isPathDeletedInGitStatus(gitStatus, preview.path)
@@ -95,6 +96,7 @@ internal fun ActiveFilePreviewHost(
         onOpenCommit = onOpenCommit,
         onDownload = if (isSingleFilePreview && !isDeletedFile) { { onDownloadFile(preview.path) } } else null,
         onAttach = { onAttachFile(preview.path) },
+        reviewActions = reviewActions,
     )
 }
 

@@ -37,6 +37,7 @@ internal object GitReviewClient {
         cwd: String,
         mode: String = "working",
         baseRef: String? = null,
+        filterPaths: List<String>? = null,
     ): FilePreviewUi? {
         val qs = buildString {
             append("cwd=").append(enc(cwd))
@@ -53,15 +54,21 @@ internal object GitReviewClient {
         val respMode = json.optString("mode", mode).ifBlank { mode }
         val resolvedBase = json.optNonBlankString("base_ref")
         val resolvedHead = json.optNonBlankString("head_ref")
+        val normalizedFilter = filterPaths
+            ?.map { InlineDiffReviewLogic.normalizeDiffPath(it, cwd) }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            ?.takeIf { it.isNotEmpty() }
+        val isTurnFiltered = respMode == "working" && normalizedFilter != null
         val files = parseCommitFileStats(json.optJSONArray("files"))
-        val title = if (respMode == "branch") {
-            if (resolvedBase != null && resolvedHead != null) {
+        val title = when {
+            respMode == "branch" -> if (resolvedBase != null && resolvedHead != null) {
                 "$resolvedBase...$resolvedHead"
             } else {
                 "Branch compare"
             }
-        } else {
-            "All working-tree changes"
+            isTurnFiltered -> "Current turn changes"
+            else -> "All working-tree changes"
         }
         return FilePreviewUi(
             path = title,
@@ -73,6 +80,7 @@ internal object GitReviewClient {
                 baseRef = resolvedBase,
                 headRef = resolvedHead,
                 files = files,
+                filterPaths = if (isTurnFiltered) normalizedFilter else null,
             ),
             highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
         )

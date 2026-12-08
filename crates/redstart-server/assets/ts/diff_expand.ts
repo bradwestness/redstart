@@ -1,7 +1,7 @@
 /** Clickable expandable hunk context controls on Unified and Split Web UI diff tables. */
 import { apiGet } from '@rs/api';
 import { removeFoldableRowAndSync } from '@rs/code_fold';
-import { escapeHtml } from '@rs/dom';
+import { escapeHtml, lucideSvg } from '@rs/dom';
 import { DIFF_EXPAND_STEP, type DiffLayoutMode, renderHunkExpandButtonsHtml } from '@rs/diff_split';
 import { renderSemanticLineHtml } from '@rs/highlight';
 import { state } from '@rs/state';
@@ -36,16 +36,36 @@ function renderExpandedContextRowsHtml(
       ? renderSemanticLineHtml(rawLine || ' ', spans, 0)
       : escapeHtml(rawLine || ' ');
     if (mode === 'split') {
+      const oldAttr = oldLn > 0 ? ` data-comment-side="old" data-comment-line="${oldLn}"` : '';
+      const newAttr = newLn > 0 ? ` data-comment-side="new" data-comment-line="${newLn}"` : '';
+      const oldBtn = oldLn > 0
+        ? `<button type="button" class="rs-diff-comment-trigger" title="Comment on old line ${oldLn}" aria-label="Comment on old line ${oldLn}">${
+          lucideSvg('plus', 11)
+        }</button>`
+        : '';
+      const newBtn = newLn > 0
+        ? `<button type="button" class="rs-diff-comment-trigger" title="Comment on line ${newLn}" aria-label="Comment on line ${newLn}">${
+          lucideSvg('plus', 11)
+        }</button>`
+        : '';
       rows.push(
         `<tr class="rs-diff-tr rs-diff-split-row rs-diff-ctx-expanded">` +
-          `<td class="rs-diff-ln">${oldText}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${codeHtml}</td>` +
-          `<td class="rs-diff-ln">${newText}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${codeHtml}</td>` +
+          `<td class="rs-diff-ln"${oldAttr}>${oldText}</td><td class="rs-diff-sign"${oldAttr}>${oldBtn} </td><td class="rs-diff-code">${codeHtml}</td>` +
+          `<td class="rs-diff-ln"${newAttr}>${newText}</td><td class="rs-diff-sign"${newAttr}>${newBtn} </td><td class="rs-diff-code">${codeHtml}</td>` +
           `</tr>`,
       );
     } else {
+      const cLine = newLn > 0 ? newLn : oldLn;
+      const cSide = newLn > 0 ? 'new' : 'old';
+      const cAttr = cLine > 0 ? ` data-comment-side="${cSide}" data-comment-line="${cLine}"` : '';
+      const cBtn = cLine > 0
+        ? `<button type="button" class="rs-diff-comment-trigger" title="Comment on line ${cLine}" aria-label="Comment on line ${cLine}">${
+          lucideSvg('plus', 11)
+        }</button>`
+        : '';
       rows.push(
-        `<tr class="rs-diff-tr rs-diff-ctx-expanded">` +
-          `<td class="rs-diff-ln">${oldText}</td><td class="rs-diff-ln">${newText}</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${codeHtml}</td>` +
+        `<tr class="rs-diff-tr rs-diff-ctx-expanded"${cAttr}>` +
+          `<td class="rs-diff-ln">${oldText}</td><td class="rs-diff-ln">${newText}</td><td class="rs-diff-sign">${cBtn} </td><td class="rs-diff-code">${codeHtml}</td>` +
           `</tr>`,
       );
     }

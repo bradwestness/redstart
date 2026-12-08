@@ -46,7 +46,16 @@ data class GitAllChangesUi(
     val baseRef: String?,
     val headRef: String?,
     val files: List<CommitFileStatUi>,
-)
+    val filterPaths: List<String>? = null,
+) {
+    val isTurnFiltered: Boolean
+        get() = mode == "working" && !filterPaths.isNullOrEmpty()
+
+    fun visibleFiles(): List<CommitFileStatUi> = filterCommitFileStats(
+        files = files,
+        filterPaths = filterPaths.takeIf { isTurnFiltered },
+    )
+}
 
 internal data class DiffNavUi(
     val index: Int,

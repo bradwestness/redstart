@@ -16,6 +16,7 @@ import {
 } from '@rs/diff_split';
 import { wireFoldableTables } from '@rs/code_fold';
 import { wireDiffExpandControls } from '@rs/diff_expand';
+import { wireInlineDiffComments } from '@rs/inline_review_dom';
 import {
   renderDiffCountsHtml,
   renderDiffstatBlocksHtml,
@@ -289,9 +290,12 @@ export function renderAllChangesReviewHtml(
   data: GitAllChangesResponse,
   scopeKey: string,
   layout?: DiffLayoutMode,
+  filterPaths?: readonly string[] | null,
 ): string {
   const activeLayout = layout ?? getPreferredDiffLayout();
-  const statsList = Array.isArray(data.files) ? data.files : [];
+  const filterSet = filterPaths?.length ? new Set(filterPaths) : null;
+  const rawStats = Array.isArray(data.files) ? data.files : [];
+  const statsList = filterSet ? rawStats.filter((f) => filterSet.has(f.path)) : rawStats;
   const totalAdded = statsList.reduce((acc, f) => acc + (f.added || 0), 0);
   const totalRemoved = statsList.reduce((acc, f) => acc + (f.removed || 0), 0);
   const statByPath = new Map(statsList.map((f) => [f.path, f]));
@@ -320,7 +324,8 @@ export function renderAllChangesReviewHtml(
       renderDiffstatBlocksHtml(totalAdded, totalRemoved)
     }</span>`
     : '';
-  const parsedFiles = parseUnifiedDiffFiles(data.diff || '');
+  const allParsed = parseUnifiedDiffFiles(data.diff || '');
+  const parsedFiles = filterSet ? allParsed.filter((pf) => filterSet.has(pf.path)) : allParsed;
   const parsedIdxByPath = new Map<string, number>();
   parsedFiles.forEach((pf, idx) => {
     if (!parsedIdxByPath.has(pf.path)) parsedIdxByPath.set(pf.path, idx);
@@ -381,7 +386,7 @@ export function renderAllChangesReviewHtml(
           disabled: badge === 'binary' || statusCode === 'A' || badge === 'added' || isDeleted,
           disableBottomExpand: Boolean(data.truncated) && idx === parsedFiles.length - 1,
         };
-        return `<details open class="rs-diff-file" id="rs-diff-file-${idx}">
+        return `<details open class="rs-diff-file" id="rs-diff-file-${idx}" data-diff-file="${ePath}">
           <summary class="rs-diff-file-hdr">
             <span class="rs-diff-file-hdr-left" title="${escapeHtml(tip)}">${
           renderGitFileIconHtml(statusCode, 14)
@@ -421,16 +426,17 @@ export async function loadAndRenderAllChangesReview(
   nextSeq: () => number,
   isCurrentSeq: (seq: number) => boolean,
   onOpenHistory: (path: string) => void,
+  onCloseViewer?: () => void,
+  filterPaths?: readonly string[] | null,
 ): Promise<void> {
   clearActiveDiffNav();
   const seq = nextSeq();
   const reqCwd = state.cwd;
-  const title = mode === 'branch' ? 'Branch compare' : 'All working-tree changes';
-  openDialog({
-    title,
-    subtitle: 'Loading diff…',
-    bodyHtml: renderShimmer('Loading diff'),
-  });
+  const isTurnFiltered = mode === 'working' && Boolean(filterPaths?.length);
+  const title = mode === 'branch'
+    ? 'Branch compare'
+    : (isTurnFiltered ? 'Current turn changes' : 'All working-tree changes');
+  openDialog({ title, subtitle: 'Loading diff…', bodyHtml: renderShimmer('Loading diff') });
   let data: GitAllChangesResponse;
   try {
     data = await apiGet<GitAllChangesResponse>(
@@ -456,29 +462,31 @@ export async function loadAndRenderAllChangesReview(
 
   const renderReviewBody = (layout?: DiffLayoutMode): void => {
     if (!isCurrentSeq(seq) || state.cwd !== reqCwd) return;
+    const filt = isTurnFiltered ? filterPaths : null;
     const body = openDialog({
       title,
       subtitle,
-      bodyHtml: renderAllChangesReviewHtml(data, scopeKey, layout),
+      bodyHtml: renderAllChangesReviewHtml(data, scopeKey, layout, filt),
     });
     if (!body) return;
     wireStackedDiffInteractions(body, onOpenHistory);
     wireDiffExpandControls(body, reqCwd);
     wireFoldableTables(body);
+    wireInlineDiffComments(body, reqCwd, null, onCloseViewer);
     wireDiffLayoutToggle(body, (nextLayout) => renderReviewBody(nextLayout));
     body.querySelectorAll<HTMLButtonElement>('button[data-review-mode]').forEach((btn) => {
       btn.onclick = () => {
         const nextMode = btn.dataset.reviewMode === 'branch' ? 'branch' : 'working';
-        if (nextMode !== mode) {
-          void loadAndRenderAllChangesReview(
-            nextMode,
-            openDialog,
-            renderShimmer,
-            nextSeq,
-            isCurrentSeq,
-            onOpenHistory,
-          );
-        }
+        if (nextMode === mode && !isTurnFiltered) return;
+        void loadAndRenderAllChangesReview(
+          nextMode,
+          openDialog,
+          renderShimmer,
+          nextSeq,
+          isCurrentSeq,
+          onOpenHistory,
+          onCloseViewer,
+        );
       };
     });
   };

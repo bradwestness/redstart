@@ -5,6 +5,7 @@ import {
   enhanceChangesPanel,
   resetChangesPanelState,
 } from '@rs/changes_panel';
+import { renderChangesPill } from '@rs/changes_pill';
 import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import {
   buildFileTree,
@@ -208,8 +209,8 @@ export function syncGitStatusFromChangesDom(changesPanel: HTMLElement): void {
   const restoreFocus = pendingChangesInputFocus;
   pendingChangesInputFocus = null;
   const items = enhanceChangesPanel(changesPanel, state.cwd, restoreFocus);
-  const files = items.map((f) => ({ path: f.path, status: f.status }));
-  state.gitStatus = { is_repo: true, files };
+  state.gitStatus = { is_repo: true, files: items };
+  renderChangesPill();
   maybeRenderFilesPanel();
 }
 
@@ -313,6 +314,7 @@ export async function refreshInspector(): Promise<void> {
     pendingChangesInputFocus = null;
     resetChangesPanelState();
     closeViewerDialog();
+    renderChangesPill();
   }
   lastInspectorCwd = state.cwd;
   updateTopbarCwd();

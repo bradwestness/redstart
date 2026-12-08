@@ -161,13 +161,22 @@ function renderHunkRowHtml(
   const { btn: foldBtn, pill: foldPill } = foldRowWidgets(rowIdx, fold);
   const fAttrs = foldRowAttrs(rowIdx, fold);
   const lnCell = foldBtn || '…';
+  const hunkLine = row.hunkNewStart ?? row.hunkOldStart ?? 0;
+  const hunkCommentAttr = hunkLine > 0
+    ? ` data-comment-side="hunk" data-comment-line="${hunkLine}"`
+    : '';
+  const hunkCommentBtn = hunkLine > 0
+    ? `<button type="button" class="rs-diff-comment-trigger rs-hunk-comment-btn" title="Comment on this hunk" aria-label="Comment on this hunk">${
+      lucideSvg('plus', 11)
+    }</button>`
+    : '';
   const inner = `<span class="rs-diff-hunk-bar">${
     btnsHtml ? `<span class="rs-diff-expand-group">${btnsHtml}</span>` : ''
-  }<span class="rs-diff-hunk-label">${label}</span>${foldPill}</span>`;
+  }<span class="rs-diff-hunk-label">${label}</span>${hunkCommentBtn}${foldPill}</span>`;
   if (mode === 'split') {
-    return `<tr class="rs-diff-tr hunk"${dataAttrs}${fAttrs}><td class="rs-diff-ln">${lnCell}</td><td class="rs-diff-hunk-cell" colspan="5">${inner}</td></tr>`;
+    return `<tr class="rs-diff-tr hunk"${dataAttrs}${fAttrs}${hunkCommentAttr}><td class="rs-diff-ln">${lnCell}</td><td class="rs-diff-hunk-cell" colspan="5">${inner}</td></tr>`;
   }
-  return `<tr class="rs-diff-tr hunk"${dataAttrs}${fAttrs}><td class="rs-diff-ln">${lnCell}</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${inner}</td></tr>`;
+  return `<tr class="rs-diff-tr hunk"${dataAttrs}${fAttrs}${hunkCommentAttr}><td class="rs-diff-ln">${lnCell}</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${inner}</td></tr>`;
 }
 
 function renderBottomExpandRowHtml(
@@ -198,6 +207,14 @@ function renderBottomExpandRowHtml(
     return `<tr class="rs-diff-tr hunk rs-diff-footer-expand" ${attrs}><td class="rs-diff-ln">…</td><td class="rs-diff-hunk-cell" colspan="5">${inner}</td></tr>`;
   }
   return `<tr class="rs-diff-tr hunk rs-diff-footer-expand" ${attrs}><td class="rs-diff-ln">…</td><td class="rs-diff-ln">…</td><td class="rs-diff-sign"></td><td class="rs-diff-code">${inner}</td></tr>`;
+}
+
+function commentTriggerBtn(line: number | null | undefined, isOld = false): string {
+  if (line == null) return '';
+  const lbl = `Comment on ${isOld ? 'old ' : ''}line ${line}`;
+  return `<button type="button" class="rs-diff-comment-trigger" title="${lbl}" aria-label="${lbl}">${
+    lucideSvg('plus', 11)
+  }</button>`;
 }
 
 export function renderUnifiedDiffTableFromModel(
@@ -247,28 +264,43 @@ export function renderUnifiedDiffTableFromModel(
         }${foldPill}</td></tr>`,
       );
     } else if (row.kind === 'add') {
+      const cAttr = row.newLine != null
+        ? ` data-comment-side="new" data-comment-line="${row.newLine}"`
+        : '';
       out.push(
-        `<tr class="rs-diff-tr add"${fAttrs}><td class="rs-diff-ln">${foldBtn}</td><td class="rs-diff-ln">${
+        `<tr class="rs-diff-tr add"${fAttrs}${cAttr}><td class="rs-diff-ln">${foldBtn}</td><td class="rs-diff-ln">${
           row.newLine ?? ''
-        }</td><td class="rs-diff-sign">+</td><td class="rs-diff-code">${
+        }</td><td class="rs-diff-sign">${
+          commentTriggerBtn(row.newLine)
+        }+</td><td class="rs-diff-code">${
           renderCodeCellHtml(row.code, model.highlight, row.origLineIdx, row.shiftUtf16)
         }${foldPill}</td></tr>`,
       );
     } else if (row.kind === 'del') {
+      const cAttr = row.oldLine != null
+        ? ` data-comment-side="old" data-comment-line="${row.oldLine}"`
+        : '';
       out.push(
-        `<tr class="rs-diff-tr del"${fAttrs}><td class="rs-diff-ln">${foldBtn}${
+        `<tr class="rs-diff-tr del"${fAttrs}${cAttr}><td class="rs-diff-ln">${foldBtn}${
           row.oldLine ?? ''
-        }</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">-</td><td class="rs-diff-code">${
+        }</td><td class="rs-diff-ln"></td><td class="rs-diff-sign">${
+          commentTriggerBtn(row.oldLine, true)
+        }-</td><td class="rs-diff-code">${
           renderCodeCellHtml(row.code, model.highlight, row.origLineIdx, row.shiftUtf16)
         }${foldPill}</td></tr>`,
       );
     } else {
+      const cLine = row.newLine ?? row.oldLine;
+      const cSide = row.newLine != null ? 'new' : 'old';
+      const cAttr = cLine != null
+        ? ` data-comment-side="${cSide}" data-comment-line="${cLine}"`
+        : '';
       out.push(
-        `<tr class="rs-diff-tr"${fAttrs}><td class="rs-diff-ln">${foldBtn}${
+        `<tr class="rs-diff-tr"${fAttrs}${cAttr}><td class="rs-diff-ln">${foldBtn}${
           row.oldLine ?? ''
-        }</td><td class="rs-diff-ln">${
-          row.newLine ?? ''
-        }</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${
+        }</td><td class="rs-diff-ln">${row.newLine ?? ''}</td><td class="rs-diff-sign">${
+          commentTriggerBtn(cLine, cSide === 'old')
+        } </td><td class="rs-diff-code">${
           renderCodeCellHtml(row.code, model.highlight, row.origLineIdx, row.shiftUtf16)
         }${foldPill}</td></tr>`,
       );
@@ -293,9 +325,13 @@ function renderSplitSideCells(
     return `<td class="rs-diff-ln rs-diff-empty">${foldBtn}</td><td class="rs-diff-sign rs-diff-empty"></td><td class="rs-diff-code rs-diff-empty">${foldPill}</td>`;
   }
   const cls = row.kind === 'add' ? ' add' : row.kind === 'del' ? ' del' : '';
-  const ln = side === 'old' ? (row.oldLine ?? '') : (row.newLine ?? '');
+  const lnVal = side === 'old' ? row.oldLine : row.newLine;
+  const ln = lnVal ?? '';
+  const cAttr = lnVal != null ? ` data-comment-side="${side}" data-comment-line="${lnVal}"` : '';
   const code = renderCodeCellHtml(row.code, highlight, row.origLineIdx, row.shiftUtf16);
-  return `<td class="rs-diff-ln${cls}">${foldBtn}${ln}</td><td class="rs-diff-sign${cls}">${row.sign}</td><td class="rs-diff-code${cls}">${code}${foldPill}</td>`;
+  return `<td class="rs-diff-ln${cls}"${cAttr}>${foldBtn}${ln}</td><td class="rs-diff-sign${cls}"${cAttr}>${
+    commentTriggerBtn(lnVal, side === 'old')
+  }${row.sign}</td><td class="rs-diff-code${cls}">${code}${foldPill}</td>`;
 }
 
 export function renderSplitDiffTableFromModel(
@@ -404,14 +440,19 @@ export function renderSplitDiffTableFromModel(
         isHunk: false,
         render: (rIdx, fold) => {
           const { btn, pill } = foldRowWidgets(rIdx, fold);
+          const oldAttr = row.oldLine != null
+            ? ` data-comment-side="old" data-comment-line="${row.oldLine}"`
+            : '';
+          const newAttr = row.newLine != null
+            ? ` data-comment-side="new" data-comment-line="${row.newLine}"`
+            : '';
           return `<tr class="rs-diff-tr rs-diff-split-row"${foldRowAttrs(rIdx, fold)}>` +
-            `<td class="rs-diff-ln">${btn}${
-              row.oldLine ?? ''
-            }</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${code}${pill}</td>` +
-            `<td class="rs-diff-ln">${
-              row.newLine ?? ''
-            }</td><td class="rs-diff-sign"> </td><td class="rs-diff-code">${code}</td>` +
-            `</tr>`;
+            `<td class="rs-diff-ln"${oldAttr}>${btn}${row.oldLine ?? ''}</td>` +
+            `<td class="rs-diff-sign"${oldAttr}>${commentTriggerBtn(row.oldLine, true)} </td>` +
+            `<td class="rs-diff-code">${code}${pill}</td>` +
+            `<td class="rs-diff-ln"${newAttr}>${row.newLine ?? ''}</td>` +
+            `<td class="rs-diff-sign"${newAttr}>${commentTriggerBtn(row.newLine)} </td>` +
+            `<td class="rs-diff-code">${code}</td></tr>`;
         },
       });
     }

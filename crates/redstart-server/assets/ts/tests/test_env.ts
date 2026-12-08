@@ -4,11 +4,13 @@
  * of `@rs/*` modules (zero Node.js, zero `new Function`, zero `any`/`as unknown`).
  */
 import { apiClient, resetApiClient } from '@rs/api';
+import { resetChangesPillForTest } from '@rs/changes_pill';
 import { resetComposerHistoryNav, resetComposerWrapMirrorForTest } from '@rs/composer_wrap';
 import { resetConfigPopoverForTest } from '@rs/config_popover';
 import { type EnvConfigOverride, setEnvConfigForTest } from '@rs/dom';
 import { resetHighlightCachesForTest } from '@rs/highlight_cache';
 import { resetHostStatsForTest } from '@rs/host_stats';
+import { resetInlineReviewForTest } from '@rs/inline_review';
 import { resetInspectorForTest } from '@rs/inspector';
 import { resetMentionsForTest } from '@rs/mentions';
 import { resetSessionsUiForTest } from '@rs/sessions';
@@ -46,6 +48,8 @@ export function resetAllClientState(envOverride: EnvConfigOverride | null = null
   resetComposerHistoryNav();
   resetComposerWrapMirrorForTest();
   resetHostStatsForTest();
+  resetInlineReviewForTest();
+  resetChangesPillForTest();
   resetInspectorForTest();
   resetPrefsForTest();
   resetTtsForTest();

@@ -1,5 +1,6 @@
 /** Keyed in-place timeline reconciler, item signature builder, and live activity indicator. */
 import { $, escapeHtml } from '@rs/dom';
+import { renderChangesPill } from '@rs/changes_pill';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
 import {
   type AgentMessageElement,
@@ -245,6 +246,7 @@ export function renderTimeline(forceReset = false): void {
     restoreTimelineAnchor(el, anchor, prevScrollTop);
   }
   appHooks.updateJumpLatestBtn();
+  renderChangesPill();
 }
 
 export function setLiveActivity(label: string | null): void {
