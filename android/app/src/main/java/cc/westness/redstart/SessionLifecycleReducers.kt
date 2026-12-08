@@ -208,6 +208,7 @@ internal object SessionLifecycleReducers {
             pendingPhoneFile = null,
             pendingHumanOps = emptyList(),
             resolvedHumanOpIds = emptyList(),
+            pendingMcpReconnect = null,
             bannerHostId = null,
             gitStatus = null,
             gitHistory = null,

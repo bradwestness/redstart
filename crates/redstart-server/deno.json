@@ -27,6 +27,7 @@
     "@rs/markdown_extras": "./assets/ts/markdown_extras.ts",
     "@rs/markdown_patch": "./assets/ts/markdown_patch.ts",
     "@rs/markdown": "./assets/ts/markdown.ts",
+    "@rs/mcp_hub": "./assets/ts/mcp_hub.ts",
     "@rs/tool_media": "./assets/ts/tool_media.ts",
     "@rs/workspace_download": "./assets/ts/workspace_download.ts",
     "@rs/workspace_media": "./assets/ts/workspace_media.ts",

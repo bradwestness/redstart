@@ -11,6 +11,7 @@ import * as cfgPop from '@rs/config_popover';
 import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import { initFleetCommandCenter, pushFleetPrefs, syncFleetPrefsFromHost } from '@rs/fleet';
 import { handleFleetOpPhoneAction, syncPendingFleetOps } from '@rs/fleet_ops';
+import { handleMcpHubPhoneAction, initMcpHub } from '@rs/mcp_hub';
 import { startNewSession } from '@rs/history';
 import * as hostStats from '@rs/host_stats';
 import * as inspector from '@rs/inspector';
@@ -139,6 +140,7 @@ export function handlePhoneBridgeAction(
 ): boolean {
   if (!params || typeof params.action !== 'string' || !params.action) return false;
   if (handleFleetOpPhoneAction(params)) return true;
+  if (handleMcpHubPhoneAction(params)) return true;
   const label = typeof params.label === 'string' && params.label ? params.label : '';
   if (params.action === 'speak' && params.text) {
     const text = String(params.text);
@@ -476,6 +478,7 @@ export function initWebUi(): void {
   bindComposerEvents();
   syncServerSelfUpdateUi();
   bindDialogs(shell, urlParams);
+  initMcpHub();
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));
   void syncPendingFleetOps();

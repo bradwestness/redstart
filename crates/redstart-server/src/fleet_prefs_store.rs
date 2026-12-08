@@ -69,6 +69,8 @@ pub async fn migrate_fleet_sync_tables(pool: &SqlitePool) -> Result<()> {
     .await?;
     crate::mcp_watch::migrate_threshold_watches_table(pool).await?;
     crate::mcp_team::migrate_blackboard_table(pool).await?;
+    crate::mcp_hub_store::migrate_mcp_hub_tables(pool).await?;
+    let _ = crate::mcp_hub_store::refresh_hub_attach_cache(pool).await;
     Ok(())
 }
 

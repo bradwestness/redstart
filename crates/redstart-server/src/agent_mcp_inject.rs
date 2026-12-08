@@ -50,6 +50,7 @@ pub(crate) fn detect_mcp_transport(init_result: &Value) -> McpTransport {
 
 fn build_mcp_server_entry(
     transport: McpTransport,
+    name: &str,
     mcp_url: &str,
     exe_path: Option<&Path>,
 ) -> Value {
@@ -58,7 +59,7 @@ fn build_mcp_server_entry(
     {
         return json!({
             "type": "stdio",
-            "name": REDSTART_MCP_NAME,
+            "name": name,
             "command": exe,
             "args": ["mcp-stdio", "--url", mcp_url],
             "env": [],
@@ -66,7 +67,7 @@ fn build_mcp_server_entry(
     }
     json!({
         "type": "http",
-        "name": REDSTART_MCP_NAME,
+        "name": name,
         "url": mcp_url,
         "headers": [],
     })
@@ -109,13 +110,33 @@ pub(crate) fn inject_redstart_mcp(
         return line;
     };
 
-    let entry = build_mcp_server_entry(transport, url, exe_path);
+    let entry = build_mcp_server_entry(transport, REDSTART_MCP_NAME, url, exe_path);
+    let session_id = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let proxy_base = url.strip_suffix("/mcp");
+    let hub_servers = crate::mcp_hub_store::snapshot_injectable_hub_servers(session_id.as_deref());
     let servers = params
         .entry("mcpServers")
         .or_insert_with(|| Value::Array(Vec::new()));
     if let Some(arr) = servers.as_array_mut() {
         arr.retain(|item| item.get("name").and_then(Value::as_str) != Some(REDSTART_MCP_NAME));
         arr.push(entry);
+        for hub in hub_servers {
+            let Some(hub_entry) = build_hub_mcp_entry(&hub, transport, proxy_base, exe_path) else {
+                continue;
+            };
+            // Redstart-managed connections take clean precedence over duplicate local entries.
+            arr.retain(|item| {
+                !item.get("name").and_then(Value::as_str).is_some_and(|n| {
+                    n.eq_ignore_ascii_case(&hub.id) || n.eq_ignore_ascii_case(&hub.name)
+                })
+            });
+            arr.push(hub_entry);
+        }
     }
 
     if method == "session/new" && allow_system_prompt_hint {
@@ -123,6 +144,29 @@ pub(crate) fn inject_redstart_mcp(
     }
 
     serde_json::to_string(&val).unwrap_or(line)
+}
+
+fn build_hub_mcp_entry(
+    hub: &crate::mcp_hub_store::HubInjectableServer,
+    transport: McpTransport,
+    proxy_base: Option<&str>,
+    exe_path: Option<&Path>,
+) -> Option<Value> {
+    if hub.transport == "stdio" {
+        let cmd = hub.stdio_command.as_deref().filter(|s| !s.is_empty())?;
+        return Some(json!({
+            "type": "stdio",
+            "name": hub.id,
+            "command": cmd,
+            "args": hub.stdio_args,
+            "env": [],
+        }));
+    }
+    let base = proxy_base?;
+    let proxy_url = format!("{base}/mcp-proxy/{}", hub.id);
+    Some(build_mcp_server_entry(
+        transport, &hub.id, &proxy_url, exe_path,
+    ))
 }
 
 fn merge_host_tools_hint(params: &mut Map<String, Value>) {
