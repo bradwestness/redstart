@@ -88,6 +88,8 @@ export interface AppHooks {
   ttsSpeakChunk: (text: string) => void;
   refreshHostPanelForTheme: () => void;
   syncHostLivePolling: (skipImmediateRefresh?: boolean) => void;
+  syncChangesLivePolling: () => void;
+  cancelPendingChangesPoll: () => void;
   loadHtmxPanel: (tab: string, force?: boolean) => void;
   fetchSessionQueue: (sid: string) => Promise<void> | void;
   mergeServerQueueWithLocalPending: (sid: string, serverItems: QueuedPrompt[]) => QueuedPrompt[];
@@ -163,6 +165,8 @@ export const appHooks: AppHooks = {
   ttsSpeakChunk: () => {},
   refreshHostPanelForTheme: () => {},
   syncHostLivePolling: () => {},
+  syncChangesLivePolling: () => {},
+  cancelPendingChangesPoll: () => {},
   loadHtmxPanel: () => {},
   fetchSessionQueue: () => {},
   mergeServerQueueWithLocalPending: (_sid, items) => items,

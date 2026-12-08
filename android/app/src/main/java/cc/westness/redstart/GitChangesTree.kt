@@ -59,6 +59,18 @@ internal fun groupGitChangeSections(files: List<GitFileChangeUi>): List<GitChang
     }
 }
 
+internal fun isGitFileStagedOnly(file: GitFileChangeUi): Boolean =
+    (!file.indexStatus.isNullOrBlank() || file.staged) &&
+        file.worktreeStatus.isNullOrBlank() &&
+        file.status != "??"
+
+internal fun isChangeSectionStaged(section: GitChangeSection): Boolean =
+    section.key == "staged" ||
+        (section.key == "all" && section.files.isNotEmpty() && section.files.all(::isGitFileStagedOnly))
+
+internal fun isChangeRowStaged(file: GitFileChangeUi, sectionKey: String): Boolean =
+    sectionKey == "staged" || (sectionKey == "all" && isGitFileStagedOnly(file))
+
 internal fun statusForChangeSection(file: GitFileChangeUi, sectionKey: String): String = when (sectionKey) {
     "staged" -> file.indexStatus ?: file.status
     "unstaged" -> file.worktreeStatus ?: file.status

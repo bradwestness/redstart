@@ -6,14 +6,17 @@ import {
   resetChangesPanelState,
 } from '@rs/changes_panel';
 import { renderChangesPill } from '@rs/changes_pill';
-import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import {
-  buildFileTree,
-  classifyGitStatus,
-  collectDirPaths,
-  renderGitFileIconHtml,
-  type TreeNode,
-} from '@rs/git_visuals';
+  cancelPendingChangesPoll,
+  resetChangesEtagForCwd,
+  resetChangesPollForTest,
+  setChangesPollBeforeApplyHandler,
+  setChangesPollSyncHandler,
+  syncChangesLivePolling,
+  trackChangesEtag,
+} from '@rs/changes_poll';
+import { enhanceGitActionsPanel, invalidateGitActionsForCwdChange } from '@rs/git_actions';
+import { $, getBasePrefix, getShellEl } from '@rs/dom';
 import {
   abortActiveHostXhr,
   bindHostPanelEvents,
@@ -22,16 +25,17 @@ import {
   selectHostWindow,
   syncHostLivePolling,
 } from '@rs/host_stats';
+import {
+  extractFilesArray,
+  filesPanelSignature,
+  renderFilesPanel,
+  resetInspectorFilesForTest,
+} from '@rs/inspector_files';
 import { renderSlashPopup } from '@rs/mentions';
 import { appHooks, state } from '@rs/state';
-import {
-  closeViewerDialog,
-  downloadWorkspaceFile,
-  previewAllChanges,
-  previewCommit,
-  previewDiff,
-  previewFile,
-} from '@rs/viewer';
+import { closeViewerDialog, previewAllChanges, previewCommit, previewDiff } from '@rs/viewer';
+
+export { filesPanelSignature, renderFilesPanel };
 
 export const RAIL_COLORS: readonly string[] =
   '#f05a28,#38bdf8,#4ade80,#c084fc,#fbbf24,#f472b6,#2dd4bf,#a3e635'.split(',');
@@ -58,7 +62,6 @@ const globalWithHtmx = globalThis as typeof globalThis & { htmx?: HtmxApi };
 let inspectorDelegated = false;
 const inspectorPanelSeq: Record<'changes' | 'history', number> = { changes: 0, history: 0 };
 let wsFilesSeq = 0;
-let wsFileSearchSeq = 0;
 let lastInspectorCwd: string | null = null;
 let pendingChangesInputFocus: ChangesInputFocusSnapshot | null = null;
 
@@ -87,32 +90,6 @@ const isStalePanelXhr = (tab: 'changes' | 'history', xhr: PanelXhr | null | unde
 
 const panelSig = (tab: string): string =>
   `${tab}:${state.cwd}:${tab === 'history' ? (state.historyPath || '') : ''}`;
-
-const extractFilesArray = (res: unknown): string[] | null =>
-  isRecord(res) && Array.isArray(res.files)
-    ? res.files.filter((f): f is string => typeof f === 'string')
-    : null;
-
-function buildGitFileMaps(): { gitMap: Map<string, string>; dirtyDirs: Set<string> } {
-  const gitMap = new Map<string, string>();
-  const dirtyDirs = new Set<string>();
-  for (const gf of state.gitStatus?.files || []) {
-    const norm = String(gf.path || '').replace(/\\/g, '/');
-    if (!norm) continue;
-    const status = (gf.status || 'M').trim();
-    const prev = gitMap.get(norm);
-    // Prefer an on-disk / non-deleted status when Git emits both `D` and `??` (e.g. `git rm --cached`).
-    if (!prev || classifyGitStatus(prev) === 'del' || classifyGitStatus(status) !== 'del') {
-      gitMap.set(norm, status);
-    }
-    let acc = '';
-    for (const seg of norm.split('/').slice(0, -1)) {
-      acc = acc ? `${acc}/${seg}` : seg;
-      dirtyDirs.add(acc);
-    }
-  }
-  return { gitMap, dirtyDirs };
-}
 
 export const abortActiveInspectorPanelXhr = abortActiveHostXhr;
 
@@ -151,6 +128,7 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
           allBtn.dataset.previewAllDiff === 'branch' ? 'branch' : 'working',
         );
       }
+      if (target.closest('[data-git-file-action], [data-git-bulk], [data-git-action]')) return;
       const diffRow = target.closest<HTMLElement>('.rs-file-row[data-preview-diff]');
       if (diffRow?.dataset.previewDiff) return void previewDiff(diffRow.dataset.previewDiff);
       const commitRow = target.closest<HTMLElement>('.rs-graph-row[data-commit-hash]');
@@ -159,6 +137,7 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
     body.addEventListener('htmx:beforeRequest', (ev: Event) => {
       const d = (ev as InspectorHtmxEvent).detail;
       const tab = panelTabForTarget(d?.target);
+      if (tab === 'changes') cancelPendingChangesPoll();
       if (tab && d?.xhr) {
         d.xhr._rsPanelSeq = inspectorPanelSeq[tab];
         d.xhr._rsPanelCwd = state.cwd;
@@ -188,6 +167,8 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
     body.addEventListener('htmx:afterSwap', (ev: Event) => {
       const d = (ev as InspectorHtmxEvent).detail;
       if (d?.target?.id === 'rs-inspector-panel-changes' && !isStalePanelXhr('changes', d.xhr)) {
+        cancelPendingChangesPoll();
+        trackChangesEtag(state.cwd, d.xhr?.getResponseHeader?.('ETag'));
         syncGitStatusFromChangesDom(d.target);
       }
     });
@@ -205,21 +186,26 @@ function maybeRenderFilesPanel(): void {
   ) renderFilesPanel(panel);
 }
 
-export function syncGitStatusFromChangesDom(changesPanel: HTMLElement): void {
-  const restoreFocus = pendingChangesInputFocus;
+export function syncGitStatusFromChangesDom(
+  changesPanel: HTMLElement,
+  explicitFocus?: ChangesInputFocusSnapshot | null,
+): void {
+  const restoreFocus = explicitFocus !== undefined ? explicitFocus : pendingChangesInputFocus;
   pendingChangesInputFocus = null;
   const items = enhanceChangesPanel(changesPanel, state.cwd, restoreFocus);
+  enhanceGitActionsPanel(changesPanel, state.cwd, items);
   state.gitStatus = { is_repo: true, files: items };
   renderChangesPill();
   maybeRenderFilesPanel();
 }
-
-export function filesPanelSignature(): string {
-  const first = state.wsFiles[0] || '';
-  const last = state.wsFiles[state.wsFiles.length - 1] || '';
-  const git = state.gitStatus?.files?.map((f) => `${f.path}:${f.status}`).join('|') || '';
-  return `files:${state.cwd}:${state.wsFiles.length}:${first}:${last}:${git}`;
+function invalidatePendingChangesHtmx(panel?: HTMLElement | null): void {
+  inspectorPanelSeq.changes += 1;
+  abortActiveInspectorPanelXhr(
+    (panel ?? $<HtmxPanelElement>('rs-inspector-panel-changes')) as HtmxPanelElement | null,
+  );
 }
+setChangesPollSyncHandler(syncGitStatusFromChangesDom);
+setChangesPollBeforeApplyHandler(invalidatePendingChangesHtmx);
 
 export function loadHtmxPanel(tab: InspectorTab | string, force = false): void {
   if (!isInspectorTab(tab)) return;
@@ -234,6 +220,7 @@ export function loadHtmxPanel(tab: InspectorTab | string, force = false): void {
     ? `${getBasePrefix()}/partials/git-changes?cwd=${cwdParam}`
     : `${getBasePrefix()}/partials/git-history?cwd=${cwdParam}${pathQ}`;
   panel.setAttribute('hx-sync', 'this:replace');
+  if (tab === 'changes') cancelPendingChangesPoll();
   inspectorPanelSeq[tab] += 1;
   abortActiveInspectorPanelXhr(panel);
   state.inspectorPanelSigs[tab] = panelSig(tab);
@@ -314,6 +301,8 @@ export async function refreshInspector(): Promise<void> {
     pendingChangesInputFocus = null;
     resetChangesPanelState();
     closeViewerDialog();
+    invalidateGitActionsForCwdChange();
+    resetChangesEtagForCwd(state.cwd);
     renderChangesPill();
   }
   lastInspectorCwd = state.cwd;
@@ -343,148 +332,15 @@ export async function refreshInspector(): Promise<void> {
   } catch { /* ignore transient inspector refresh errors */ }
 }
 
-const makeTreeRow = (className: string, title: string, innerHTML: string): HTMLDivElement =>
-  Object.assign(document.createElement('div'), { className, title, innerHTML });
-
-export function renderFilesPanel(body: HTMLElement | null | undefined): void {
-  if (!body) return;
-  if (state.wsFileSearchTimer != null) clearTimeout(state.wsFileSearchTimer);
-  state.wsFileSearchTimer = null;
-  state.inspectorPanelSigs.files = filesPanelSignature();
-  body.innerHTML = '';
-
-  const toolbar = Object.assign(document.createElement('div'), { className: 'rs-files-toolbar' });
-  const searchInp = Object.assign(document.createElement('input'), {
-    type: 'search',
-    placeholder: 'Filter workspace files…',
-    value: state.wsFileQuery || '',
-  });
-  const toggleAllBtn = Object.assign(document.createElement('button'), {
-    type: 'button',
-    className: 'rs-mini-icon-btn',
-  });
-  toolbar.append(searchInp, toggleAllBtn);
-
-  const listWrap = Object.assign(document.createElement('div'), { className: 'rs-tree-wrap' });
-  const { gitMap, dirtyDirs } = buildGitFileMaps();
-  const dlIcon = lucideSvg('download', 13);
-  const filterLocal = (raw: string): string[] => {
-    const q = raw.trim().toLowerCase();
-    return q ? state.wsFiles.filter((f) => f.toLowerCase().includes(q)) : state.wsFiles;
-  };
-  let currentFiles: string[] = [];
-
-  const renderTree = (files: string[]): void => {
-    currentFiles = files;
-    listWrap.innerHTML = '';
-    if (!files.length) {
-      toggleAllBtn.hidden = true;
-      listWrap.innerHTML = '<div class="rs-muted">No matching files.</div>';
-      return;
-    }
-    const tree = buildFileTree(files);
-    const allDirs = collectDirPaths(tree);
-    const isSearching = Boolean((state.wsFileQuery || '').trim());
-    const anyExpanded = allDirs.some((p) => state.wsExpandedDirs.has(p));
-    toggleAllBtn.hidden = allDirs.length === 0 || isSearching;
-    toggleAllBtn.title = anyExpanded ? 'Collapse all folders' : 'Expand all folders';
-    toggleAllBtn.setAttribute('aria-label', toggleAllBtn.title);
-    toggleAllBtn.innerHTML = lucideSvg(anyExpanded ? 'chevronsDownUp' : 'chevronsUpDown', 14);
-    toggleAllBtn.onclick = () => {
-      if (anyExpanded) state.wsExpandedDirs.clear();
-      else for (const p of allDirs) state.wsExpandedDirs.add(p);
-      renderTree(currentFiles);
-    };
-    const appendNode = (dirNode: TreeNode, depth: number): void => {
-      const guides = depth > 0
-        ? `<span class="rs-tree-guides" aria-hidden="true">${
-          '<span class="rs-tree-guide"></span>'.repeat(depth)
-        }</span>`
-        : '';
-      for (const d of dirNode.dirs) {
-        const exp = isSearching || state.wsExpandedDirs.has(d.path);
-        const dot = dirtyDirs.has(d.path)
-          ? '<span class="rs-tree-git-dot" title="Contains modified files"></span>'
-          : '';
-        const chev = lucideSvg(exp ? 'chevronDown' : 'chevronRight', 13);
-        const fld = lucideSvg(exp ? 'folderOpen' : 'folder', 14);
-        const html = `${guides}<span class="rs-tree-chev">${chev}</span>` +
-          `<span class="rs-tree-icon">${fld}</span>` +
-          `<span class="rs-tree-label">${escapeHtml(d.name)}</span>${dot}` +
-          `<span class="rs-tree-count">${d.fileCount}</span>`;
-        const row = makeTreeRow('rs-tree-row rs-tree-dir', d.path, html);
-        row.onclick = () => {
-          if (state.wsExpandedDirs.has(d.path)) state.wsExpandedDirs.delete(d.path);
-          else state.wsExpandedDirs.add(d.path);
-          renderTree(currentFiles);
-        };
-        listWrap.appendChild(row);
-        if (exp) appendNode(d, depth + 1);
-      }
-      for (const f of dirNode.files) {
-        const st = gitMap.get(f.path);
-        const kind = classifyGitStatus(st);
-        const iconHtml = renderGitFileIconHtml(st, 14);
-        const safe = escapeHtml(f.name);
-        const rowCls = kind === 'del'
-          ? 'rs-tree-row rs-tree-file is-deleted'
-          : 'rs-tree-row rs-tree-file';
-        const dlBtnHtml = kind === 'del'
-          ? ''
-          : `<button type="button" class="rs-mini-icon-btn rs-tree-dl-btn" ` +
-            `title="Download ${safe}" aria-label="Download ${safe}">${dlIcon}</button>`;
-        const html = `${guides}<span class="rs-tree-chev"></span>` +
-          `<span class="rs-tree-icon">${iconHtml}</span><span class="rs-tree-label">${safe}</span>` +
-          dlBtnHtml;
-        const row = makeTreeRow(rowCls, f.path, html);
-        const dlBtn = row.querySelector<HTMLButtonElement>('.rs-tree-dl-btn');
-        if (dlBtn) {
-          dlBtn.onclick = (
-            ev: MouseEvent,
-          ) => (ev.stopPropagation(), void downloadWorkspaceFile(f.path));
-        }
-        row.onclick = () => void (kind === 'del' ? previewDiff(f.path) : previewFile(f.path));
-        listWrap.appendChild(row);
-      }
-    };
-    appendNode(tree, 0);
-  };
-
-  searchInp.oninput = () => {
-    state.wsFileQuery = searchInp.value;
-    const reqQuery = state.wsFileQuery.trim();
-    const reqCwd = state.cwd;
-    renderTree(filterLocal(state.wsFileQuery));
-    if (state.wsFileSearchTimer != null) clearTimeout(state.wsFileSearchTimer);
-    const reqSeq = ++wsFileSearchSeq;
-    state.wsFileSearchTimer = setTimeout(async () => {
-      const isCurrent = (): boolean =>
-        listWrap.isConnected && reqSeq === wsFileSearchSeq &&
-        state.cwd === reqCwd && state.wsFileQuery.trim() === reqQuery;
-      if (!isCurrent()) return;
-      try {
-        const qPart = reqQuery ? `&q=${encodeURIComponent(reqQuery)}` : '';
-        const files = extractFilesArray(
-          await apiGet<unknown>(`/workspace/files?cwd=${encodeURIComponent(reqCwd)}${qPart}`),
-        );
-        if (isCurrent() && files) renderTree(files);
-      } catch { /* ignore remote file search errors */ }
-    }, 160);
-  };
-  body.append(toolbar, listWrap);
-  renderTree(filterLocal(state.wsFileQuery || ''));
-}
-
 export function resetInspectorForTest(): void {
   inspectorDelegated = false;
   Object.assign(inspectorPanelSeq, { changes: 0, history: 0 });
   wsFilesSeq = 0;
-  wsFileSearchSeq = 0;
   lastInspectorCwd = null;
   pendingChangesInputFocus = null;
   resetChangesPanelState();
-  if (state.wsFileSearchTimer != null) clearTimeout(state.wsFileSearchTimer);
-  state.wsFileSearchTimer = null;
+  resetChangesPollForTest();
+  resetInspectorFilesForTest();
 }
 
 appHooks.loadHtmxPanel = loadHtmxPanel;
@@ -492,3 +348,4 @@ appHooks.openFileHistory = openFileHistory;
 appHooks.switchInspectorTab = switchInspectorTab;
 appHooks.updateTopbarCwd = updateTopbarCwd;
 appHooks.refreshInspector = refreshInspector;
+void syncChangesLivePolling;

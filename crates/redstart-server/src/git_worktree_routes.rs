@@ -273,7 +273,7 @@ fn path_within_worktree(candidate_cwd: &str, canon_target: &Path) -> bool {
     resolve_path_best_effort(Path::new(trimmed)).starts_with(canon_target)
 }
 
-async fn has_active_turn_in_worktree(state: &RouterState, target_path: &Path) -> bool {
+pub(crate) async fn has_active_turn_in_worktree(state: &RouterState, target_path: &Path) -> bool {
     let canon_target = resolve_path_best_effort(target_path);
     let active_turns = state.app.registry.active_turns();
     if active_turns.is_empty() {

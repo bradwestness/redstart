@@ -69,8 +69,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     @Volatile
     private var connectJob: Job? = null
     private val reconnectCoordinator = AutoReconnectCoordinator()
-    @Volatile
-    private var selectSessionJob: Job? = null
+    @Volatile private var selectSessionJob: Job? = null
     private val silentSnapshotGate = SilentSnapshotGate()
     private val selectSessionGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val turnGeneration = java.util.concurrent.atomic.AtomicLong(0L)
@@ -110,6 +109,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, ::selectHostAndSession, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs) { v, r -> voice.configureTts(v, r, _state.value.speechPitch) } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) })
     internal val inlineReview: InlineDiffReviewCoordinator = InlineDiffReviewCoordinator(_state, ::sendPrompt)
     internal val worktrees: WorktreeCoordinator = WorktreeCoordinator(viewModelScope, _state, ::startNewSessionInCwdForWorktree, ::refreshWorkspace, connectionEpoch::get)
+    internal val gitActions: GitActionsCoordinator = GitActionsCoordinator.fromState(viewModelScope, _state, connectionEpoch::get, onRefresh = { epoch -> workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch) })
     private val promptQueueStore = PromptQueueStore()
     private val draftStore = SessionDraftStore()
     private val sessionRefresher = SessionRefreshCoordinator(
@@ -383,7 +383,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         connectJob?.cancel()
         selectSessionJob?.cancel()
         silentSnapshotGate.cancelAndReset()
-        workspaceInspector.cancelAll()
+        workspaceInspector.cancelAll(); gitActions.resetForHostChange()
         attentionCoordinator.clear(); fleet.clear()
         hostManager.cancelDiscovery()
         searchJob?.cancel()
@@ -918,7 +918,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun teardownActiveHostScopedResourcesLocked() {
-        workspaceInspector.cancelAll(); worktrees.cancelAndReset(); attentionCoordinator.clear(); fleet.clear(); hostManager.cancelDiscovery(); searchJob?.cancel()
+        workspaceInspector.cancelAll(); gitActions.resetForHostChange(); worktrees.cancelAndReset(); attentionCoordinator.clear(); fleet.clear(); hostManager.cancelDiscovery(); searchJob?.cancel()
         serverSelfUpdate.cancelForHostSwitch(); notifiedQuestionToolIds.clear()
         pendingPromptAfterConnect = null; promptQueueStore.clear(); cancelledPendingQueueIds.clear()
     }
@@ -1285,7 +1285,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             expectedHostId = connHostId,
         )
         if (epoch != connectionEpoch.get()) return
-        refreshAvailableAgents(expectedEpoch = epoch); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch)
+        refreshAvailableAgents(expectedEpoch = epoch); gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch)
         refreshQueueForSession(activeSession, expectedEpoch = epoch); scheduleIdleBackgroundIndexing(expectedEpoch = epoch)
         if (lateAction != null) {
             dispatchPendingPostConnectAction(epoch, lateAction, activeSession)
@@ -1501,7 +1501,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun refreshWorkspace() { workspaceInspector.refreshWorkspace(); worktrees.refreshAll() }
+    fun refreshWorkspace() { gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(); worktrees.refreshAll() }
     fun searchWorkspaceFiles(query: String) = workspaceInspector.searchWorkspaceFiles(query)
     fun openGitHistory(path: String? = null) = workspaceInspector.openGitHistory(path)
     suspend fun browseDirectories(path: String): DirectoryListUi? = workspaceInspector.browseDirectories(path)
@@ -1664,7 +1664,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             searchIndex.indexSession(sessionId, committed, previousState.activeHostId)
             if (!isSelectionCurrent(myGen, myEpoch)) return
             persistConnection(previousState.url, previousState.hostName, targetCwd, previousState.token, sessionId, myEpoch, previousState.activeAgentId)
-            workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
+            gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
             syncActiveTurns(expectedEpoch = myEpoch); stopTurnServiceIfIdle()
             return
         }
@@ -1700,7 +1700,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             searchIndex.indexSession(sessionId, reconciled, previousState.activeHostId)
             if (!isSelectionCurrent(myGen, myEpoch)) return
             persistConnection(previousState.url, previousState.hostName, targetCwd, previousState.token, sessionId, myEpoch, previousState.activeAgentId)
-            workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
+            gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
             syncActiveTurns(expectedEpoch = myEpoch); stopTurnServiceIfIdle()
         } else {
             val errMsg = loadResult.exceptionOrNull()?.let(::formatError) ?: "unknown error"
@@ -2731,7 +2731,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 if (epoch != connectionEpoch.get()) return
                 voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = !bufferedTurnFinish && !isNonRelistenStopReason(event.stopReason))
-                workspaceInspector.refreshWorkspace(expectedEpoch = epoch); refreshSessions(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch)
+                gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); refreshSessions(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch)
                 if (sid.isNotBlank()) refreshQueueForSession(sid, expectedEpoch = epoch)
                 stopTurnServiceIfIdle()
             }
@@ -2921,7 +2921,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }
             if (epoch != connectionEpoch.get()) return
             voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = !buffered && !isNonRelistenStopReason(reason))
-            stopTurnServiceIfIdle(); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); refreshQueueForSession(sid, expectedEpoch = epoch)
+            stopTurnServiceIfIdle(); gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); refreshQueueForSession(sid, expectedEpoch = epoch)
         } else if (sid.isNotBlank()) {
             if (!updateStateForEpoch(epoch) { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention + sid) }) return
         }

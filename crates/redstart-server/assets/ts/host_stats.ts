@@ -116,6 +116,7 @@ export function abortInFlightHostPoll(): void {
 }
 
 export function syncHostLivePolling(skipImmediateRefresh = false): void {
+  appHooks.syncChangesLivePolling();
   if (isHostPanelVisible()) {
     const wasStopped = hostPollTimer === null;
     const desiredMs = hostPollIntervalMs(currentHostWindow());

@@ -1684,6 +1684,7 @@ fun RedstartApp(
                         onDownloadFile = triggerHostFileDownload,
                         onPollHostStats = { isDark, window -> WorkspaceClient.fetchHostStats(state.url.trim(), state.token, state.cwd, isDark, window) },
                         reviewActions = vm.inlineReview.toActions(state) { vm.closeFilePreview(); showWorkspaceSheet = false },
+                        gitActionsHost = if (state.url.isNotBlank() && state.cwd.isNotBlank()) GitActionsHost(state.url.trim(), state.token, state.cwd, vm::refreshWorkspace, coordinator = vm.gitActions) else null,
                         onDismiss = { showWorkspaceSheet = false },
                     )
                 }

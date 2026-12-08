@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use axum::Json;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 pub(crate) use crate::git_status_parse::{
@@ -184,6 +188,70 @@ async fn count_untracked_file_stats(cwd: &Path, rel_path: &str) -> Option<(u32, 
     }
     let lines = count_text_lines(&bytes);
     Some((u32::try_from(lines).unwrap_or(u32::MAX), false))
+}
+
+/// Computes a deterministic weak HTTP `ETag` for a [`GitStatusResponse`] snapshot.
+#[must_use]
+pub fn git_status_etag(status: &GitStatusResponse) -> String {
+    let serialized = serde_json::to_vec(status).unwrap_or_default();
+    let digest = Sha256::digest(&serialized);
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    format!("W/\"{hex}\"")
+}
+
+/// Returns `true` when the request's `If-None-Match` header matches `etag` (RFC 9110 weak comparison).
+#[must_use]
+pub fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let target = strip_weak_prefix(etag.trim());
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .any(|candidate| candidate == "*" || strip_weak_prefix(candidate) == target)
+}
+
+fn strip_weak_prefix(tag: &str) -> &str {
+    tag.strip_prefix("W/").unwrap_or(tag)
+}
+
+fn apply_etag_headers(resp: &mut Response, etag: &str) {
+    if let Ok(val) = HeaderValue::from_str(etag) {
+        resp.headers_mut().insert(header::ETAG, val);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+}
+
+/// Builds a conditional JSON response (`200 OK` or `304 Not Modified`) for `/workspace/git`.
+pub async fn git_status_json_response(headers: &HeaderMap, cwd: &Path) -> Response {
+    let status = git_status_summary(cwd).await;
+    let etag = git_status_etag(&status);
+    let mut resp = if etag_matches(headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(status).into_response()
+    };
+    apply_etag_headers(&mut resp, &etag);
+    resp
+}
+
+/// Builds a conditional HTML partial response (`200 OK` or `304 Not Modified`) for `/partials/git-changes`.
+pub async fn git_changes_partial_response(headers: &HeaderMap, cwd: &Path) -> Response {
+    let status = git_status_summary(cwd).await;
+    let etag = git_status_etag(&status);
+    let mut resp = if etag_matches(headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        crate::web_git_changes::render_git_changes_panel(&status).into_response()
+    };
+    apply_etag_headers(&mut resp, &etag);
+    resp
 }
 
 #[cfg(test)]

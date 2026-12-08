@@ -209,8 +209,14 @@ pub fn render_git_changes_panel(g: &GitStatusResponse) -> Markup {
         @if !g.is_repo {
             div class="rs-muted" { "Not a git repository." }
         } @else {
-            div class="rs-git-header rs-mono" {
-                span class="rs-git-branch" {
+            div class="rs-git-header rs-mono"
+                data-git-is-repo="1"
+                data-git-branch=(branch_name)
+                data-git-ahead=(g.ahead)
+                data-git-behind=(g.behind) {
+                button type="button" class="rs-git-branch rs-git-branch-btn"
+                    data-git-action="branches"
+                    title="Switch or create Git branch" {
                     span class="rs-git-branch-icon" { (lucide(ICON_GIT_BRANCH, 13)) }
                     strong { (branch_name) }
                 }

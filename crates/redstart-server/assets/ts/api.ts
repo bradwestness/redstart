@@ -32,9 +32,37 @@ export function bindHtmxAuthHeaders(): void {
   });
 }
 
+export class ApiHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
+async function readApiError(res: Response): Promise<ApiHttpError> {
+  let detail = '';
+  try {
+    const raw = (await res.text()).trim();
+    if (raw) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (isRecord(parsed) && typeof parsed.error === 'string' && parsed.error.trim()) {
+          detail = parsed.error.trim();
+        }
+      } catch {
+        if (raw.length <= 300 && !raw.startsWith('<')) detail = raw;
+      }
+    }
+  } catch { /* ignore response body read errors */ }
+  return new ApiHttpError(res.status, detail || `${res.status}`);
+}
+
 async function defaultApiGet<T = unknown>(path: string): Promise<T> {
   const res = await fetch(getBasePrefix() + path, { headers: authHeaders() });
-  if (!res.ok) throw new Error(`${res.status}`);
+  if (!res.ok) throw await readApiError(res);
   return (await res.json()) as T;
 }
 
@@ -44,7 +72,7 @@ async function defaultApiPost<T = unknown>(path: string, body: unknown): Promise
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${res.status}`);
+  if (!res.ok) throw await readApiError(res);
   const txt = await res.text();
   return txt ? (JSON.parse(txt) as T) : null;
 }

@@ -35,6 +35,7 @@ pub(crate) fn routes() -> Router<RouterState> {
             get(workspace_diff_context_handler),
         )
         .merge(crate::git_worktree_routes::routes())
+        .merge(crate::git_actions_routes::routes())
 }
 
 async fn workspace_diff_all_handler(

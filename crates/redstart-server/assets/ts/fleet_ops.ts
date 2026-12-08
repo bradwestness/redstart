@@ -169,6 +169,7 @@ export async function syncPendingFleetOps(): Promise<void> {
 }
 
 function isNotFoundError(err: unknown): boolean {
+  if (err instanceof api.ApiHttpError && (err.status === 404 || err.status === 410)) return true;
   if (!(err instanceof Error)) return false;
   const msg = err.message.trim();
   return msg === '404' || msg === '410' || /\bHTTP\s*(404|410)\b/i.test(msg);
