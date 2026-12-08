@@ -475,6 +475,7 @@ fun RedstartApp(
     var showAuthSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
     var showAttentionSheet by remember { mutableStateOf(false) }
+    var searchAllHosts by remember { mutableStateOf(false) }
     LaunchedEffect(state.isDrivingMode) {
         if (state.isDrivingMode) {
             showAttachSheet = false
@@ -497,6 +498,7 @@ fun RedstartApp(
     LaunchedEffect(state.activeHostId, state.url) {
         worktreeCleanupTarget = null
         showNewSessionRepoSheet = false
+        searchAllHosts = false
     }
     val appVersion = remember(context) {
         runCatching {
@@ -668,15 +670,6 @@ fun RedstartApp(
                     },
                     onNewSession = {
                         newSessionWorktreeMode = false
-                        if (knownCwds.size > 1) {
-                            showNewSessionRepoSheet = true
-                        } else {
-                            vm.startNewSession()
-                            scope.launch { drawerState.close() }
-                        }
-                    },
-                    onNewWorktree = {
-                        newSessionWorktreeMode = true
                         showNewSessionRepoSheet = true
                     },
                 )
@@ -737,7 +730,10 @@ fun RedstartApp(
                             )
                             TextField(
                                 value = state.sessionSearchQuery,
-                                onValueChange = vm::updateSessionSearch,
+                                onValueChange = { q ->
+                                    vm.updateSessionSearch(q)
+                                    if (searchAllHosts) vm.fleet.updateSearchQuery(q)
+                                },
                                 singleLine = true,
                                 placeholder = {
                                     Text(
@@ -759,7 +755,10 @@ fun RedstartApp(
                             )
                             if (state.sessionSearchQuery.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { vm.updateSessionSearch("") },
+                                    onClick = {
+                                        vm.updateSessionSearch("")
+                                        if (searchAllHosts) vm.fleet.updateSearchQuery("")
+                                    },
                                     modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(
@@ -772,7 +771,16 @@ fun RedstartApp(
                         }
                     }
 
-                    if (state.sessionSearchQuery.isBlank() &&
+                    if (state.isConnected && state.sessionSearchQuery.isNotBlank()) {
+                        FilterChip(
+                            selected = searchAllHosts,
+                            onClick = {
+                                searchAllHosts = !searchAllHosts
+                                vm.fleet.updateSearchQuery(if (searchAllHosts) state.sessionSearchQuery else "")
+                            },
+                            label = { Text("All hosts") },
+                        )
+                    } else if (state.sessionSearchQuery.isBlank() &&
                         (state.sessions.size > recentLimit || pinnedCount > 0 || archivedCount > 0)
                     ) {
                         Row(
@@ -813,7 +821,8 @@ fun RedstartApp(
                         .weight(1f)
                         .fillMaxWidth(),
                 ) {
-                    if (visibleSessions.isEmpty()) {
+                    val showRemoteSearch = searchAllHosts && state.isConnected && state.sessionSearchQuery.isNotBlank()
+                    if (visibleSessions.isEmpty() && !showRemoteSearch) {
                         Text(
                             text = when {
                                 state.sessionSearchQuery.isNotBlank() -> "No matching sessions or messages."
@@ -839,7 +848,7 @@ fun RedstartApp(
                                 null
                             }
                             Surface(
-                                shape = RoundedCornerShape(24.dp),
+                                shape = RoundedCornerShape(6.dp),
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.secondaryContainer
                                 } else {
@@ -847,8 +856,8 @@ fun RedstartApp(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(6.dp))
                                     .combinedClickable(
                                         onClick = {
                                             vm.selectSession(session)
@@ -898,6 +907,7 @@ fun RedstartApp(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        SessionCwdBadgeRow(cwd = session.cwd, isSelected = isSelected)
                                         val sessionWt = remember(state.worktrees, session.cwd) { WorktreeLogic.findWorktreeForCwd(state.worktrees, session.cwd) }
                                         if (sessionWt != null) {
                                             WorktreeSessionBadgeRow(sessionWt) { worktreeCleanupTarget = WorktreeCleanupTarget(sessionWt, session.id) }
@@ -954,6 +964,20 @@ fun RedstartApp(
                                 ) {
                                     Text("Show all (${filteredSessions.size})…")
                                 }
+                            }
+                        }
+                        if (showRemoteSearch) {
+                            item(key = "remote_search_hits") {
+                                DrawerRemoteSearchSection(
+                                    query = state.sessionSearchQuery,
+                                    fleet = state.fleet,
+                                    onJumpHit = { hit ->
+                                        scope.launch { drawerState.close() }
+                                        if (!vm.fleet.jumpToHostSession(hit.hostId, hit.hostWsUrl, hit.hostWebUrl, hit.isSelf, hit.sessionId)) {
+                                            vm.openHostManager()
+                                        }
+                                    },
+                                )
                             }
                         }
                     }
@@ -1085,13 +1109,7 @@ fun RedstartApp(
                         }
                     },
                     actions = {
-                        if (state.isConnected || state.savedHosts.size > 1) {
-                            TopBarFleetButton(
-                                fleetInboxCount = state.fleet.inboxTotalCount,
-                                onClick = { vm.fleet.open(FleetTab.INBOX) },
-                            )
-                        }
-                        if (state.isConnected || state.attentionInbox.counts.total > 0) {
+                        if (state.isConnected || state.attentionInbox.counts.total > 0 || state.fleet.inboxTotalCount > 0) {
                             TopBarAttentionButton(
                                 counts = state.attentionInbox.counts,
                                 onClick = { vm.refreshAttentionInbox(); showAttentionSheet = true },
@@ -1599,13 +1617,7 @@ fun RedstartApp(
                 }
 
                 if (showAttentionSheet) {
-                    AttentionInboxSheet(
-                        inbox = state.attentionInbox, busyIds = state.attentionBusyIds,
-                        feedback = state.attentionFeedback, onDismissFeedback = vm::dismissAttentionFeedback,
-                        onDismiss = { showAttentionSheet = false; vm.dismissAttentionFeedback() }, onMarkAllRead = vm::markAllAttentionRead,
-                        onJump = vm::jumpToAttentionItem, onRespondPermission = vm::respondAttentionPermission,
-                        onRespondElicitation = vm::respondAttentionElicitation, onDismissUnread = vm::markAttentionSessionRead,
-                    )
+                    RedstartAttentionSheetHost(state = state, vm = vm, onDismiss = { showAttentionSheet = false })
                 }
 
                 if (showUsageSheet) {
@@ -1742,30 +1754,10 @@ fun RedstartApp(
                 }
 
                 if (showSchedulesSheet) {
-                    SchedulesBottomSheet(
-                        schedules = state.schedules,
-                        availableAgents = state.availableAgents,
-                        defaultAgentId = state.activeAgentId,
-                        defaultCwd = state.cwd,
+                    RedstartSchedulesSheetHost(
+                        state = state,
+                        vm = vm,
                         knownCwds = knownCwds,
-                        errorMessage = state.scheduleError,
-                        onRefresh = vm::refreshSchedules,
-                        onSave = vm::saveSchedule,
-                        onToggleEnabled = { task, enabled ->
-                            vm.saveSchedule(
-                                id = task.id,
-                                name = task.name,
-                                prompt = task.prompt,
-                                cronExpr = task.cronExpr,
-                                agentId = task.agentId,
-                                cwd = task.cwd,
-                                reuseSession = task.reuseSession,
-                                enabled = enabled,
-                            )
-                        },
-                        onRunNow = vm::runScheduleNow,
-                        onDelete = vm::deleteSchedule,
-                        onOpenSession = vm::selectSessionById,
                         onDismiss = { showSchedulesSheet = false },
                     )
                 }

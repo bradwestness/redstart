@@ -303,6 +303,9 @@ export function setAttentionPopoverOpen(open: boolean): void {
       $('rs-usage-pill')?.setAttribute('aria-expanded', 'false');
     }
     refreshAttentionInbox(true);
+    document.body?.dispatchEvent(new CustomEvent('rs:attention-open'));
+  } else {
+    document.body?.dispatchEvent(new CustomEvent('rs:attention-close'));
   }
 }
 

@@ -16,11 +16,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -104,8 +106,12 @@ internal fun WorktreeSessionBadgeRow(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
-internal fun NewWorktreeFormPanel(
+internal fun WorktreeOptionSection(
+    worktreeMode: Boolean,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
     branchInput: String,
     onBranchChange: (String) -> Unit,
     baseRefInput: String,
@@ -116,57 +122,111 @@ internal fun NewWorktreeFormPanel(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (worktreeMode) 0.4f else 0.22f),
+        border = BorderStroke(
+            1.dp,
+            if (worktreeMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            else MaterialTheme.colorScheme.outlineVariant,
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
+            .padding(horizontal = 20.dp, vertical = 4.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = branchInput,
-                    onValueChange = onBranchChange,
-                    label = { Text("Branch (optional)") },
-                    placeholder = { Text("feat/my-task") },
-                    singleLine = true,
-                    enabled = !isSubmitting,
-                    modifier = Modifier.weight(1.7f),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled) { onToggle(!worktreeMode) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AccountTree,
+                    contentDescription = null,
+                    tint = if (worktreeMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
-                OutlinedTextField(
-                    value = baseRefInput,
-                    onValueChange = onBaseRefChange,
-                    label = { Text("Base") },
-                    placeholder = { Text("main") },
-                    singleLine = true,
-                    enabled = !isSubmitting,
-                    modifier = Modifier.weight(1f),
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Create isolated Git worktree", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "Optional · branch off in a clean working copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = worktreeMode, enabled = enabled, onCheckedChange = onToggle)
+            }
+            if (worktreeMode) {
+                HorizontalDivider()
+                NewWorktreeFormPanel(
+                    branchInput = branchInput,
+                    onBranchChange = onBranchChange,
+                    baseRefInput = baseRefInput,
+                    onBaseRefChange = onBaseRefChange,
+                    repoInfo = repoInfo,
+                    errorMessage = errorMessage,
+                    isSubmitting = isSubmitting,
                 )
             }
-            val noteText = when {
-                repoInfo == null -> "Creates an isolated worktree under .redstart-worktrees/"
-                repoInfo.isRepo -> "Creates an isolated worktree off ${repoInfo.defaultBaseRef ?: "HEAD"} under .redstart-worktrees/"
-                else -> "Selected folder is not a Git repository."
-            }
-            Text(
-                text = noteText,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (repoInfo != null && !repoInfo.isRepo) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+        }
+    }
+}
+
+@Composable
+internal fun NewWorktreeFormPanel(
+    branchInput: String,
+    onBranchChange: (String) -> Unit,
+    baseRefInput: String,
+    onBaseRefChange: (String) -> Unit,
+    repoInfo: WorktreeListResultUi?,
+    errorMessage: String?,
+    isSubmitting: Boolean,
+) {
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = branchInput,
+                onValueChange = onBranchChange,
+                label = { Text("Branch (optional)") },
+                placeholder = { Text("feat/my-task") },
+                singleLine = true,
+                enabled = !isSubmitting,
+                modifier = Modifier.weight(1.7f),
             )
-            if (!errorMessage.isNullOrBlank()) {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
+            OutlinedTextField(
+                value = baseRefInput,
+                onValueChange = onBaseRefChange,
+                label = { Text("Base") },
+                placeholder = { Text("main") },
+                singleLine = true,
+                enabled = !isSubmitting,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        val noteText = when {
+            repoInfo == null -> "Creates an isolated worktree under .redstart-worktrees/"
+            repoInfo.isRepo -> "Creates an isolated worktree off ${repoInfo.defaultBaseRef ?: "HEAD"} under .redstart-worktrees/"
+            else -> "Selected folder is not a Git repository."
+        }
+        Text(
+            text = noteText,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (repoInfo != null && !repoInfo.isRepo) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        if (!errorMessage.isNullOrBlank()) {
+            Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }

@@ -186,7 +186,7 @@ async fn fleet_perm_html(
             Err(e) => format!("Failed on {}: {e}", peer.name),
         }
     } else {
-        "Target peer not found.".to_owned()
+        "Target host not found.".to_owned()
     };
     let inbox = collect_fleet_inbox(&state).await;
     Html(render_fleet_inbox_partial(&inbox, prefix, Some(&fb)).into_string()).into_response()
@@ -221,7 +221,7 @@ async fn fleet_elicit_html(
             Err(e) => format!("Failed on {}: {e}", peer.name),
         }
     } else {
-        "Target peer not found.".to_owned()
+        "Target host not found.".to_owned()
     };
     let inbox = collect_fleet_inbox(&state).await;
     Html(render_fleet_inbox_partial(&inbox, prefix, Some(&fb)).into_string()).into_response()
@@ -290,7 +290,7 @@ async fn fleet_sched_run_html(
             Err(e) => format!("Failed on {}: {e}", peer.name),
         }
     } else {
-        "Target peer not found.".to_owned()
+        "Target host not found.".to_owned()
     };
     let resp = collect_fleet_schedules(&state).await;
     Html(render_fleet_schedules_partial(&resp, prefix, Some(&fb)).into_string()).into_response()

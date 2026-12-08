@@ -354,12 +354,20 @@ async fn partial_upsert_schedule_handler(
         Ok(ts) => ts,
         Err(msg) => return htmx_schedule_error_response(&msg),
     };
-    let id = {
+    let (id, enabled) = {
         let trimmed = form.id.trim();
         if trimmed.is_empty() {
-            generate_schedule_id()
+            (generate_schedule_id(), true)
         } else {
-            trimmed.to_owned()
+            let existing_enabled = match db.get_scheduled_task(trimmed).await {
+                Ok(Some(existing)) => existing.enabled,
+                Ok(None) => true,
+                Err(err) => {
+                    warn!(error = %err, "Failed loading existing scheduled task for HTMX edit");
+                    return htmx_schedule_error_response("Failed saving schedule.");
+                }
+            };
+            (trimmed.to_owned(), existing_enabled)
         }
     };
     let cwd = {
@@ -386,8 +394,8 @@ async fn partial_upsert_schedule_handler(
         agent_id,
         cwd,
         reuse_session: form.reuse_session.is_some(),
-        enabled: true,
-        next_run_at: Some(next_run),
+        enabled,
+        next_run_at: enabled.then_some(next_run),
     };
     if let Err(err) = db.upsert_scheduled_task(&input).await {
         warn!(error = %err, "Failed saving scheduled task via HTMX form");

@@ -1,64 +1,37 @@
-/** Cron schedule builder, human-readable formatter, and HTMX schedules dialog controller. */
+/** List-first Scheduled Tasks dialog and 3-step Create/Edit wizard controller. */
 import { $, getBasePrefix, getDefaultCwd, getShellEl, isRecord } from '@rs/dom';
 import { selectSession } from '@rs/history';
-import { appHooks, state } from '@rs/state';
+import {
+  bindScheduleBuilderEvents,
+  buildCronFromBuilder,
+  describeBuilderHuman,
+  parseCronIntoBuilder,
+  syncScheduleBuilderDom,
+} from '@rs/schedules_cron';
+import { state } from '@rs/state';
 
-export const SCHED_DAY_NAMES: readonly string[] = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export * from '@rs/schedules_cron';
 
-export const SCHED_INTERVAL_MAP: Readonly<Record<string, string>> = {
-  '*/5 * * * *': 'Every 5 minutes',
-  '*/15 * * * *': 'Every 15 minutes',
-  '*/30 * * * *': 'Every 30 minutes',
-  '0 * * * *': 'Every hour',
-  '0 */2 * * *': 'Every 2 hours',
-  '0 */4 * * *': 'Every 4 hours',
-  '0 */6 * * *': 'Every 6 hours',
-  '0 */12 * * *': 'Every 12 hours',
-};
-
-const CRON_ALIAS_MAP: Readonly<Record<string, string>> = {
-  '@hourly': '0 * * * *',
-  '@daily': '0 0 * * *',
-  '@midnight': '0 0 * * *',
-  '@weekly': '0 0 * * 0',
-  '@monthly': '0 0 1 * *',
-};
-
-export type ScheduleBuilderMode = 'interval' | 'daily' | 'weekly' | 'monthly' | 'custom';
-
-export interface ScheduleBuilderState {
-  mode: ScheduleBuilderMode;
-  intervalCron: string;
-  hour: number;
-  minute: number;
-  days: Set<number>;
-  dayOfMonth: number;
-  customCron: string;
-}
-
-export const schedBuilder: ScheduleBuilderState = {
-  mode: 'weekly',
-  intervalCron: '*/30 * * * *',
-  hour: 8,
-  minute: 0,
-  days: new Set([1, 2, 3, 4, 5]),
-  dayOfMonth: 1,
-  customCron: '0 8 * * 1-5',
-};
+export type ScheduleWizardStep = 1 | 2 | 3;
 
 type HtmxApi = {
   ajax: (
     method: string,
     url: string,
-    opts: { target: string; swap: string },
+    opts: { source?: Element; target: string; swap: string },
   ) => Promise<unknown> | void;
 };
 
 const globalWithHtmx = globalThis as typeof globalThis & { htmx?: HtmxApi };
-const boundScheduleTargets = new WeakSet<EventTarget>();
+const boundScheduleEvents = new WeakMap<EventTarget, Set<string>>();
 
-const isScheduleBuilderMode = (v: string | undefined): v is ScheduleBuilderMode =>
-  v === 'interval' || v === 'daily' || v === 'weekly' || v === 'monthly' || v === 'custom';
+let wizardOpen = false;
+let wizardStep: ScheduleWizardStep = 1;
+let wizardEditing = false;
+let wizardSaving = false;
+let nextSaveToken = 0;
+let activeSaveToken: number | null = null;
+const xhrSaveTokens = new WeakMap<object, number>();
 
 const strField = (obj: Record<string, unknown>, key: string): string =>
   typeof obj[key] === 'string' ? obj[key] : '';
@@ -68,217 +41,85 @@ const setVal = (id: string, val: string): void => {
   if (el) el.value = val;
 };
 
+const getVal = (id: string): string =>
+  $<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(id)?.value ?? '';
+
 const setText = (id: string, text: string): void => {
   const el = $(id);
   if (el) el.textContent = text;
 };
 
+const setHidden = (id: string, hidden: boolean): void => {
+  const el = $(id);
+  if (el) el.hidden = hidden;
+};
+
 const closestBtn = (ev: Event, sel: string): HTMLButtonElement | null =>
   ev.target instanceof Element ? ev.target.closest<HTMLButtonElement>(sel) : null;
 
-const bindOnce = (target: EventTarget | null, evName: string, fn: (ev: Event) => void): void => {
-  if (!target || boundScheduleTargets.has(target)) return;
-  boundScheduleTargets.add(target);
-  target.addEventListener(evName, fn);
-};
-
-const toggleBtns = (
-  parentId: string,
-  sel: string,
-  pred: (b: HTMLButtonElement) => boolean,
+const bindOnce = (
+  target: EventTarget | null,
+  evName: string,
+  fn: (ev: Event) => void,
+  capture = false,
 ): void => {
-  $(parentId)?.querySelectorAll<HTMLButtonElement>(sel).forEach((b) =>
-    b.classList.toggle('active', pred(b))
-  );
+  if (!target) return;
+  let keys = boundScheduleEvents.get(target);
+  if (!keys) {
+    keys = new Set<string>();
+    boundScheduleEvents.set(target, keys);
+  }
+  const key = capture ? `${evName}:capture` : evName;
+  if (keys.has(key)) return;
+  keys.add(key);
+  target.addEventListener(evName, fn, capture);
 };
 
-function applyTimeString(raw: string): void {
-  const [h, m] = raw.split(':').map(Number);
-  if (h !== undefined && m !== undefined && Number.isInteger(h) && Number.isInteger(m)) {
-    schedBuilder.hour = h;
-    schedBuilder.minute = m;
-    syncScheduleBuilderUI();
-  }
+function getHtmxXhr(ev: Event): object | null {
+  const detail = (ev as Event & { detail?: unknown }).detail;
+  if (!isRecord(detail)) return null;
+  const xhr = detail.xhr;
+  return typeof xhr === 'object' && xhr !== null ? xhr : null;
 }
 
-export function formatSchedClock12(h: number, m: number): string {
-  return `${(h % 12) || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+function setScheduleError(msg: string): void {
+  const errEl = $('rs-sched-error');
+  if (!errEl) return;
+  errEl.textContent = msg;
+  errEl.hidden = !msg;
 }
 
-export function ordinalDayNum(d: number): string {
-  const mod100 = d % 100;
-  if (mod100 >= 11 && mod100 <= 13) return `${d}th`;
-  const mod10 = d % 10;
-  return mod10 === 1 ? `${d}st` : mod10 === 2 ? `${d}nd` : mod10 === 3 ? `${d}rd` : `${d}th`;
+function syncScheduleSaveBtn(): void {
+  const saveBtn = $<HTMLButtonElement>('rs-sched-save-btn');
+  if (!saveBtn) return;
+  saveBtn.disabled = wizardSaving;
+  saveBtn.textContent = wizardSaving
+    ? 'Saving…'
+    : wizardEditing
+    ? 'Update Schedule'
+    : 'Save Schedule';
 }
 
-export function encodeDowField(daysSet: Iterable<number>): string {
-  const sorted = [...daysSet].sort((a, b) => a - b);
-  const first = sorted[0];
-  if (first === undefined || sorted.length === 7) return '*';
-  const ranges: string[] = [];
-  let start = first;
-  let prev = first;
-  for (const cur of sorted.slice(1)) {
-    if (cur === prev + 1) {
-      prev = cur;
-    } else {
-      ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
-      start = cur;
-      prev = cur;
-    }
-  }
-  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
-  return ranges.join(',');
+function clearScheduleSaveState(): void {
+  wizardSaving = false;
+  activeSaveToken = null;
+  syncScheduleSaveBtn();
 }
 
-export function parseDowFieldToSet(raw: string | null | undefined): Set<number> | null {
-  const out = new Set<number>();
-  for (const seg of String(raw || '').split(',')) {
-    const trimmed = seg.trim();
-    const mRange = /^([0-7])-([0-7])$/.exec(trimmed);
-    if (mRange) {
-      const a = Number(mRange[1]);
-      const b = Number(mRange[2]);
-      if (a > b) return null;
-      for (let d = a; d <= b; d += 1) out.add(d === 7 ? 0 : d);
-    } else if (/^[0-7]$/.test(trimmed)) {
-      const d = Number(trimmed);
-      out.add(d === 7 ? 0 : d);
-    } else {
-      return null;
-    }
-  }
-  return out.size ? out : null;
-}
-
-export function buildCronFromBuilder(): string {
-  if (schedBuilder.mode === 'interval') return schedBuilder.intervalCron;
-  if (schedBuilder.mode === 'daily') return `${schedBuilder.minute} ${schedBuilder.hour} * * *`;
-  if (schedBuilder.mode === 'weekly') {
-    return `${schedBuilder.minute} ${schedBuilder.hour} * * ${encodeDowField(schedBuilder.days)}`;
-  }
-  if (schedBuilder.mode === 'monthly') {
-    return `${schedBuilder.minute} ${schedBuilder.hour} ${schedBuilder.dayOfMonth} * *`;
-  }
-  return (schedBuilder.customCron || '').trim();
-}
-
-export function describeBuilderHuman(): string {
-  if (schedBuilder.mode === 'interval') {
-    return SCHED_INTERVAL_MAP[schedBuilder.intervalCron] || schedBuilder.intervalCron;
-  }
-  const clock = formatSchedClock12(schedBuilder.hour, schedBuilder.minute);
-  if (schedBuilder.mode === 'daily') return `Every day at ${clock}`;
-  if (schedBuilder.mode === 'weekly') {
-    const sorted = [...schedBuilder.days].sort((a, b) => a - b);
-    const key = sorted.join(',');
-    const label = key === '1,2,3,4,5'
-      ? 'Weekdays'
-      : key === '0,6'
-      ? 'Weekends'
-      : sorted.length > 0 && sorted.length < 7
-      ? sorted.map((d) => SCHED_DAY_NAMES[d] ?? String(d)).join(', ')
-      : 'Every day';
-    return `${label} at ${clock}`;
-  }
-  if (schedBuilder.mode === 'monthly') {
-    return `Monthly on the ${ordinalDayNum(schedBuilder.dayOfMonth)} at ${clock}`;
-  }
-  return 'Custom cron expression (local time)';
-}
-
-export function parseCronIntoBuilder(rawExpr: string | null | undefined): void {
-  const trimmed = String(rawExpr || '').trim();
-  const expr = CRON_ALIAS_MAP[trimmed.toLowerCase()] || trimmed;
-  const finish = (mode: ScheduleBuilderMode, custom = expr): void => {
-    schedBuilder.mode = mode;
-    schedBuilder.customCron = custom;
-  };
-  if (SCHED_INTERVAL_MAP[expr]) {
-    schedBuilder.intervalCron = expr;
-    return finish('interval');
-  }
-  const parts = expr.split(/\s+/);
-  const [pMin, pHour, pDom, pMon, pDow] = parts;
-  if (
-    parts.length === 5 && pMin !== undefined && pHour !== undefined && pDom !== undefined &&
-    pMon === '*' && pDow !== undefined && /^\d+$/.test(pMin) && /^\d+$/.test(pHour)
-  ) {
-    const m = Number(pMin);
-    const h = Number(pHour);
-    if (m >= 0 && m <= 59 && h >= 0 && h <= 23) {
-      schedBuilder.hour = h;
-      schedBuilder.minute = m;
-      if (pDom === '*' && pDow === '*') return finish('daily');
-      if (pDom === '*' && pDow !== '*') {
-        const dows = parseDowFieldToSet(pDow);
-        if (dows) {
-          schedBuilder.days = dows;
-          return finish('weekly');
-        }
-      }
-      if (pDow === '*' && /^\d+$/.test(pDom)) {
-        const dom = Number(pDom);
-        if (dom >= 1 && dom <= 31) {
-          schedBuilder.dayOfMonth = dom;
-          return finish('monthly');
-        }
-      }
-    }
-  }
-  finish('custom', trimmed || '0 8 * * 1-5');
+export function syncScheduleReviewSummary(): void {
+  const name = getVal('rs-sched-name').trim() || 'Untitled task';
+  const cron = buildCronFromBuilder();
+  const when = `${describeBuilderHuman()} (${cron || '—'})`;
+  const sel = $<HTMLSelectElement>('rs-sched-agent');
+  const agentLabel = sel?.selectedOptions[0]?.textContent?.trim() || 'Default agent';
+  const cwd = getVal('rs-sched-cwd').trim() || getDefaultCwd();
+  setText('rs-sched-review-name', name);
+  setText('rs-sched-review-when', when);
+  setText('rs-sched-review-target', `${agentLabel} · ${cwd}`);
 }
 
 export function syncScheduleBuilderUI(): void {
-  const mode = schedBuilder.mode;
-  const cronExpr = buildCronFromBuilder();
-  if (mode !== 'custom') schedBuilder.customCron = cronExpr;
-
-  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-  setVal('rs-sched-cron', cronExpr);
-  const customInp = $<HTMLInputElement>('rs-sched-cron-custom');
-  if (customInp && activeEl !== customInp) customInp.value = schedBuilder.customCron;
-  setText('rs-sched-summary', describeBuilderHuman());
-  setText('rs-sched-cron-preview', cronExpr || '—');
-
-  toggleBtns('rs-sched-modes', 'button[data-sched-mode]', (b) => b.dataset.schedMode === mode);
-  const showTime = mode === 'daily' || mode === 'weekly' || mode === 'monthly';
-  const panes: ReadonlyArray<[string, boolean]> = [
-    ['rs-sched-pane-interval', mode !== 'interval'],
-    ['rs-sched-pane-time', !showTime],
-    ['rs-sched-pane-weekly', mode !== 'weekly'],
-    ['rs-sched-pane-monthly', mode !== 'monthly'],
-    ['rs-sched-pane-custom', mode !== 'custom'],
-  ];
-  for (const [id, hidden] of panes) {
-    const el = $(id);
-    if (el) el.hidden = hidden;
-  }
-
-  const timeStr = `${String(schedBuilder.hour).padStart(2, '0')}:${
-    String(schedBuilder.minute).padStart(2, '0')
-  }`;
-  const timeInp = $<HTMLInputElement>('rs-sched-time');
-  if (timeInp && activeEl !== timeInp) timeInp.value = timeStr;
-  toggleBtns('rs-sched-time-presets', 'button[data-time]', (b) => b.dataset.time === timeStr);
-  toggleBtns(
-    'rs-sched-interval-chips',
-    'button[data-interval-cron]',
-    (b) => b.dataset.intervalCron === schedBuilder.intervalCron,
-  );
-  $('rs-sched-dow-row')?.querySelectorAll<HTMLButtonElement>('button[data-dow]').forEach((b) => {
-    const on = schedBuilder.days.has(Number(b.dataset.dow));
-    b.classList.toggle('active', on);
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
-  const dowKey = [...schedBuilder.days].sort((a, b) => a - b).join(',');
-  toggleBtns('rs-sched-dow-shortcuts', 'button[data-dow-set]', (b) => b.dataset.dowSet === dowKey);
-  toggleBtns(
-    'rs-sched-dom-grid',
-    'button[data-dom]',
-    (b) => Number(b.dataset.dom) === schedBuilder.dayOfMonth,
-  );
+  syncScheduleBuilderDom(syncScheduleReviewSummary);
 }
 
 export function renderSchedRecentCwds(): void {
@@ -293,7 +134,7 @@ export function renderSchedRecentCwds(): void {
     .map((d) => (d || '').trim())
     .filter((d): d is string => Boolean(d && !seen.has(d) && seen.add(d)))
     .slice(0, 6);
-  const cur = $<HTMLInputElement>('rs-sched-cwd')?.value.trim() || '';
+  const cur = getVal('rs-sched-cwd').trim();
   wrap.innerHTML = '';
   wrap.hidden = dirs.length <= 1;
   for (const dir of dirs) {
@@ -305,12 +146,172 @@ export function renderSchedRecentCwds(): void {
     b.onclick = () => {
       setVal('rs-sched-cwd', dir);
       renderSchedRecentCwds();
+      syncScheduleReviewSummary();
     };
     wrap.appendChild(b);
   }
 }
 
+function validateScheduleStep(step: ScheduleWizardStep): boolean {
+  setScheduleError('');
+  if (step === 1) {
+    if (!getVal('rs-sched-name').trim()) {
+      setScheduleError('Please enter a task name.');
+      $<HTMLInputElement>('rs-sched-name')?.focus();
+      return false;
+    }
+    if (!getVal('rs-sched-prompt').trim()) {
+      setScheduleError('Please enter a prompt for this scheduled task.');
+      $<HTMLTextAreaElement>('rs-sched-prompt')?.focus();
+      return false;
+    }
+  } else if (step === 2 && !buildCronFromBuilder().trim()) {
+    setScheduleError('Please enter a valid cron schedule.');
+    $<HTMLInputElement>('rs-sched-cron-custom')?.focus();
+    return false;
+  }
+  return true;
+}
+
+function blockFormSubmission(ev: Event): void {
+  if (typeof ev.preventDefault === 'function') ev.preventDefault();
+  const stoppable = ev as Event & { stopImmediatePropagation?: () => void };
+  if (typeof stoppable.stopImmediatePropagation === 'function') {
+    stoppable.stopImmediatePropagation();
+  }
+}
+
+function validateScheduleFormForSubmit(): boolean {
+  const invalidStep: ScheduleWizardStep | null =
+    !getVal('rs-sched-name').trim() || !getVal('rs-sched-prompt').trim()
+      ? 1
+      : !buildCronFromBuilder().trim()
+      ? 2
+      : null;
+  if (invalidStep !== null) {
+    if (wizardStep !== invalidStep) {
+      wizardStep = invalidStep;
+      syncScheduleWizardView();
+    }
+    validateScheduleStep(invalidStep);
+    return false;
+  }
+  setVal('rs-sched-cron', buildCronFromBuilder().trim());
+  setScheduleError('');
+  return true;
+}
+
+function canSubmitScheduleForm(ev: Event): boolean {
+  if (!wizardOpen || wizardSaving) {
+    blockFormSubmission(ev);
+    return false;
+  }
+  if (!wizardEditing && wizardStep < 3) {
+    blockFormSubmission(ev);
+    setScheduleWizardStep((wizardStep + 1) as ScheduleWizardStep);
+    return false;
+  }
+  if (!validateScheduleFormForSubmit()) {
+    blockFormSubmission(ev);
+    return false;
+  }
+  return true;
+}
+
+function handleScheduleFormSubmit(ev: Event): void {
+  canSubmitScheduleForm(ev);
+}
+
+function handleScheduleBeforeRequest(ev: Event): void {
+  if (!canSubmitScheduleForm(ev)) return;
+  const token = ++nextSaveToken;
+  wizardSaving = true;
+  activeSaveToken = token;
+  const xhr = getHtmxXhr(ev);
+  if (xhr) xhrSaveTokens.set(xhr, token);
+  syncScheduleSaveBtn();
+}
+
+function handleScheduleRequestDone(ev: Event): void {
+  const xhr = getHtmxXhr(ev);
+  if (xhr) {
+    const token = xhrSaveTokens.get(xhr);
+    if (token !== undefined && token !== activeSaveToken) return;
+  }
+  if (wizardSaving) clearScheduleSaveState();
+}
+
+export function syncScheduleWizardView(): void {
+  setHidden('rs-sched-list-view', wizardOpen);
+  setHidden('rs-schedule-form', !wizardOpen);
+  setHidden('rs-sched-back-list-btn', !wizardOpen);
+  setHidden('rs-sched-new-btn', wizardOpen);
+
+  if (!wizardOpen) {
+    setText('rs-sched-dialog-title', 'Scheduled Tasks');
+    setText(
+      'rs-sched-dialog-subtitle',
+      'Automated prompts that run on redstart-server and notify your devices',
+    );
+    return;
+  }
+
+  const formTitle = $('rs-sched-form-title')?.textContent?.trim() || 'New Scheduled Task';
+  setText('rs-sched-dialog-title', formTitle);
+  setText(
+    'rs-sched-dialog-subtitle',
+    wizardEditing ? 'Jump to any step to update this task' : `Step ${wizardStep} of 3`,
+  );
+
+  $('rs-sched-stepper')?.querySelectorAll<HTMLButtonElement>('[data-sched-step]').forEach((btn) => {
+    const s = Number(btn.dataset.schedStep);
+    const active = s === wizardStep;
+    btn.classList.toggle('active', active);
+    btn.classList.toggle('completed', s < wizardStep);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  for (const s of [1, 2, 3] as const) {
+    setHidden(`rs-sched-step-${s}`, wizardStep !== s);
+  }
+  setHidden('rs-sched-prev-btn', wizardStep === 1);
+  setHidden('rs-sched-next-btn', wizardStep === 3);
+  setHidden('rs-sched-save-btn', !wizardEditing && wizardStep !== 3);
+  syncScheduleSaveBtn();
+  syncScheduleReviewSummary();
+}
+
+export function setScheduleWizardStep(target: ScheduleWizardStep, skipValidation = false): void {
+  if (!skipValidation && target > wizardStep) {
+    for (let s = wizardStep; s < target; s += 1) {
+      if (!validateScheduleStep(s as ScheduleWizardStep)) return;
+    }
+  }
+  setScheduleError('');
+  wizardStep = target;
+  syncScheduleWizardView();
+}
+
+export function showSchedulesListView(): void {
+  wizardOpen = false;
+  wizardStep = 1;
+  wizardEditing = false;
+  clearScheduleSaveState();
+  setScheduleError('');
+  syncScheduleWizardView();
+  document.body?.dispatchEvent(new CustomEvent('rs:schedules-reset-scope'));
+}
+
+export function openNewScheduleWizard(): void {
+  resetScheduleForm();
+  wizardOpen = true;
+  wizardEditing = false;
+  wizardStep = 1;
+  syncScheduleWizardView();
+  $<HTMLInputElement>('rs-sched-name')?.focus();
+}
+
 export function resetScheduleForm(): void {
+  clearScheduleSaveState();
   setVal('rs-sched-id', '');
   setText('rs-sched-form-title', 'New Scheduled Task');
   setVal('rs-sched-name', '');
@@ -321,11 +322,7 @@ export function resetScheduleForm(): void {
   setVal('rs-sched-prompt', '');
   const reuseEl = $<HTMLInputElement>('rs-sched-reuse');
   if (reuseEl) reuseEl.checked = false;
-  const errEl = $('rs-sched-error');
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.hidden = true;
-  }
+  setScheduleError('');
   const sel = $<HTMLSelectElement>('rs-sched-agent');
   if (sel) {
     sel.innerHTML = '<option value="">Default agent</option>';
@@ -337,10 +334,13 @@ export function resetScheduleForm(): void {
     }
     if (state.activeAgentId) sel.value = state.activeAgentId;
   }
+  syncScheduleReviewSummary();
 }
 
 export function refreshSchedules(): void {
+  const list = $('rs-schedules-list');
   globalWithHtmx.htmx?.ajax('GET', `${getBasePrefix()}/partials/schedules`, {
+    ...(list ? { source: list } : {}),
     target: '#rs-schedules-list',
     swap: 'innerHTML',
   });
@@ -349,6 +349,8 @@ export function refreshSchedules(): void {
 export function openSchedulesDialog(): void {
   getShellEl()?.classList.remove('show-mobile-sidebar');
   resetScheduleForm();
+  showSchedulesListView();
+  document.body?.dispatchEvent(new CustomEvent('rs:schedules-reset-scope'));
   $<HTMLDialogElement>('rs-schedules-dialog')?.showModal();
   refreshSchedules();
 }
@@ -358,60 +360,44 @@ export function bindScheduleEvents(): void {
   if (sideBtn) sideBtn.onclick = openSchedulesDialog;
   const closeBtn = $('rs-schedules-close');
   if (closeBtn) closeBtn.onclick = () => $<HTMLDialogElement>('rs-schedules-dialog')?.close();
+  const newBtn = $('rs-sched-new-btn');
+  if (newBtn) newBtn.onclick = openNewScheduleWizard;
+  const backListBtn = $('rs-sched-back-list-btn');
+  if (backListBtn) backListBtn.onclick = showSchedulesListView;
   const resetBtn = $('rs-sched-reset-btn');
-  if (resetBtn) resetBtn.onclick = resetScheduleForm;
-
-  bindOnce($('rs-sched-modes'), 'click', (ev: Event) => {
-    const mode = closestBtn(ev, 'button[data-sched-mode]')?.dataset.schedMode;
-    if (!isScheduleBuilderMode(mode)) return;
-    schedBuilder.mode = mode;
-    syncScheduleBuilderUI();
-  });
-  bindOnce($('rs-sched-interval-chips'), 'click', (ev: Event) => {
-    const cron = closestBtn(ev, 'button[data-interval-cron]')?.dataset.intervalCron;
-    if (!cron) return;
-    schedBuilder.intervalCron = cron;
-    syncScheduleBuilderUI();
-  });
-  const timeEl = $<HTMLInputElement>('rs-sched-time');
-  bindOnce(timeEl, 'input', () => applyTimeString(timeEl?.value || '08:00'));
-  bindOnce($('rs-sched-time-presets'), 'click', (ev: Event) => {
-    const raw = closestBtn(ev, 'button[data-time]')?.dataset.time;
-    if (raw) applyTimeString(raw);
-  });
-  bindOnce($('rs-sched-dow-row'), 'click', (ev: Event) => {
-    const raw = closestBtn(ev, 'button[data-dow]')?.dataset.dow;
-    const d = raw === undefined ? NaN : Number(raw);
-    if (!Number.isInteger(d)) return;
-    if (schedBuilder.days.has(d)) {
-      if (schedBuilder.days.size > 1) schedBuilder.days.delete(d);
-    } else {
-      schedBuilder.days.add(d);
+  if (resetBtn) resetBtn.onclick = showSchedulesListView;
+  const prevBtn = $('rs-sched-prev-btn');
+  if (prevBtn) {
+    prevBtn.onclick = () => {
+      if (wizardStep > 1) setScheduleWizardStep((wizardStep - 1) as ScheduleWizardStep, true);
+    };
+  }
+  const nextBtn = $('rs-sched-next-btn');
+  if (nextBtn) {
+    nextBtn.onclick = () => {
+      if (wizardStep < 3) setScheduleWizardStep((wizardStep + 1) as ScheduleWizardStep);
+    };
+  }
+  bindOnce($('rs-sched-stepper'), 'click', (ev: Event) => {
+    const raw = closestBtn(ev, 'button[data-sched-step]')?.dataset.schedStep;
+    const step = raw ? Number(raw) : NaN;
+    if (step === 1 || step === 2 || step === 3) {
+      setScheduleWizardStep(step, wizardEditing);
     }
-    syncScheduleBuilderUI();
   });
-  bindOnce($('rs-sched-dow-shortcuts'), 'click', (ev: Event) => {
-    const raw = closestBtn(ev, 'button[data-dow-set]')?.dataset.dowSet;
-    if (!raw) return;
-    schedBuilder.days = new Set(raw.split(',').map(Number));
-    syncScheduleBuilderUI();
-  });
-  bindOnce($('rs-sched-dom-grid'), 'click', (ev: Event) => {
-    const raw = closestBtn(ev, 'button[data-dom]')?.dataset.dom;
-    const dom = raw === undefined ? NaN : Number(raw);
-    if (!Number.isInteger(dom)) return;
-    schedBuilder.dayOfMonth = dom;
-    syncScheduleBuilderUI();
-  });
-  const customInp = $<HTMLInputElement>('rs-sched-cron-custom');
-  bindOnce(customInp, 'input', () => {
-    if (!customInp) return;
-    schedBuilder.customCron = customInp.value;
-    syncScheduleBuilderUI();
-  });
+  for (const id of ['rs-sched-name', 'rs-sched-cwd', 'rs-sched-agent']) {
+    bindOnce($(id), 'input', syncScheduleReviewSummary);
+    bindOnce($(id), 'change', syncScheduleReviewSummary);
+  }
 
-  // Delegated handlers for Edit / Open Run buttons inside the HTMX-rendered schedule list.
+  bindScheduleBuilderEvents(bindOnce, syncScheduleBuilderUI);
+
+  // Delegated handlers for Create / Edit / Open Run buttons inside the HTMX-rendered schedule list.
   bindOnce($('rs-schedules-list'), 'click', (ev: Event) => {
+    if (closestBtn(ev, 'button[data-sched-start-new]')) {
+      openNewScheduleWizard();
+      return;
+    }
     const openBtn = closestBtn(ev, 'button[data-open-session]');
     if (openBtn?.dataset.openSession) {
       $<HTMLDialogElement>('rs-schedules-dialog')?.close();
@@ -440,14 +426,35 @@ export function bindScheduleEvents(): void {
       const reuseEl = $<HTMLInputElement>('rs-sched-reuse');
       if (reuseEl) reuseEl.checked = Boolean(parsed.reuse_session);
       setVal('rs-sched-agent', strField(parsed, 'agent_id'));
+      wizardOpen = true;
+      wizardEditing = true;
+      wizardStep = 1;
+      syncScheduleWizardView();
       $<HTMLInputElement>('rs-sched-name')?.focus();
     } catch { /* ignore malformed schedule payload */ }
   });
 
-  // Reset the form when the HTMX POST /partials/schedules succeeds.
+  const formEl = $('rs-schedule-form');
+  bindOnce(formEl, 'submit', handleScheduleFormSubmit, true);
+  bindOnce(formEl, 'htmx:beforeRequest', handleScheduleBeforeRequest);
+  for (
+    const evName of [
+      'htmx:afterRequest',
+      'htmx:sendError',
+      'htmx:responseError',
+      'htmx:timeout',
+      'htmx:abort',
+    ]
+  ) {
+    bindOnce(formEl, evName, handleScheduleRequestDone);
+  }
+
+  // Reset and return to the configured list when the active HTMX POST /partials/schedules succeeds.
   if (typeof document !== 'undefined' && document.body) {
-    bindOnce(document.body, 'rsScheduleSaved', () => resetScheduleForm());
+    bindOnce(document.body, 'rsScheduleSaved', () => {
+      if (activeSaveToken === null) return;
+      resetScheduleForm();
+      showSchedulesListView();
+    });
   }
 }
-
-appHooks.refreshSchedules = refreshSchedules;

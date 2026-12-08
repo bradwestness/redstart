@@ -31,33 +31,33 @@ enum class ThemePreference {
     }
 }
 
-// Brand tokens matching the Redstart icon and /pair page
-private val FlameDark = Color(0xFFE85D3F)
-private val EmberDark = Color(0xFFF28B50)
-private val Slate950 = Color(0xFF0F172A)
-private val Slate900 = Color(0xFF162033)
-private val Slate800 = Color(0xFF1E293B)
-private val Slate700 = Color(0xFF283548)
-private val Slate600 = Color(0xFF334155)
-private val Slate400 = Color(0xFF94A3B8)
-private val Slate100 = Color(0xFFF1F5F9)
-private val Slate50 = Color(0xFFF8FAFC)
+// Mist Slate Studio brand tokens (low-glare desaturated charcoal & soft light canvas)
+private val FlameDark = Color(0xFFDD633A)
+private val EmberDark = Color(0xFFF09B7D)
+private val Slate950 = Color(0xFF1A1E26)
+private val Slate900 = Color(0xFF20252F)
+private val Slate800 = Color(0xFF252B36)
+private val Slate700 = Color(0xFF2D3442)
+private val Slate600 = Color(0xFF3A4252)
+private val Slate400 = Color(0xFF848E9F)
+private val Slate100 = Color(0xFFCAD1DE)
+private val Slate50 = Color(0xFFF6F7FA)
 
-private val FlameLight = Color(0xFFD64527)
-private val EmberLight = Color(0xFFC2571A)
-private val Slate500 = Color(0xFF475569)
-private val Slate200 = Color(0xFFE2E8F0)
-private val Slate300 = Color(0xFFCBD5E1)
+private val FlameLight = Color(0xFFCC5229)
+private val EmberLight = Color(0xFFB9441C)
+private val Slate500 = Color(0xFF5B6475)
+private val Slate200 = Color(0xFFE5E9F0)
+private val Slate300 = Color(0xFFD0D6E0)
 
 private val RedstartDarkColors = darkColorScheme(
     primary = FlameDark,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF4A1D14),
-    onPrimaryContainer = Color(0xFFFFDAD2),
+    onPrimary = Color(0xFF161920),
+    primaryContainer = Color(0xFF3A2422),
+    onPrimaryContainer = Color(0xFFF09B7D),
     secondary = EmberDark,
     onSecondary = Slate950,
-    secondaryContainer = Color(0xFF3E2412),
-    onSecondaryContainer = Color(0xFFFFDCC4),
+    secondaryContainer = Color(0xFF342420),
+    onSecondaryContainer = Color(0xFFF2B69E),
     background = Slate950,
     onBackground = Slate100,
     surface = Slate900,
@@ -67,41 +67,41 @@ private val RedstartDarkColors = darkColorScheme(
     surfaceContainer = Slate800,
     surfaceContainerHigh = Slate700,
     outline = Slate600,
-    outlineVariant = Slate700,
-    error = Color(0xFFF87171),
-    errorContainer = Color(0xFF451A1A),
-    onErrorContainer = Color(0xFFFECACA),
+    outlineVariant = Color(0xFF2E3544),
+    error = Color(0xFFE88C8C),
+    errorContainer = Color(0xFF3D2226),
+    onErrorContainer = Color(0xFFF5C2C2),
 )
 
 private val RedstartLightColors = lightColorScheme(
     primary = FlameLight,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFFFE5DF),
-    onPrimaryContainer = Color(0xFF541509),
+    primaryContainer = Color(0xFFF9E5DE),
+    onPrimaryContainer = Color(0xFF6B240C),
     secondary = EmberLight,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFFFECDC),
-    onSecondaryContainer = Color(0xFF431C04),
+    secondaryContainer = Color(0xFFFCECE4),
+    onSecondaryContainer = Color(0xFF542009),
     background = Slate50,
-    onBackground = Slate950,
+    onBackground = Color(0xFF262C36),
     surface = Color.White,
-    onSurface = Slate950,
-    surfaceVariant = Slate200,
+    onSurface = Color(0xFF262C36),
+    surfaceVariant = Color(0xFFEEF1F5),
     onSurfaceVariant = Slate500,
-    surfaceContainer = Color(0xFFF1F5F9),
+    surfaceContainer = Color(0xFFEEF1F5),
     surfaceContainerHigh = Slate200,
     outline = Slate300,
     outlineVariant = Slate200,
-    error = Color(0xFFDC2626),
-    errorContainer = Color(0xFFFEE2E2),
+    error = Color(0xFFC53030),
+    errorContainer = Color(0xFFFDE8E8),
     onErrorContainer = Color(0xFF7F1D1D),
 )
 
 private val RedstartShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    small = RoundedCornerShape(4.dp),
+    medium = RoundedCornerShape(6.dp),
+    large = RoundedCornerShape(8.dp),
+    extraLarge = RoundedCornerShape(12.dp),
 )
 
 private val RedstartTypography = Typography(

@@ -379,8 +379,8 @@ class DrivingModeTest {
         assertEquals(Color(0xFFEAB308), paletteForDrivingPhase(DrivingPhase.LISTENING, "goose").primary)
         assertEquals(Color(0xFFEC4899), paletteForDrivingPhase(DrivingPhase.LISTENING, "omp").primary)
         assertEquals(Color(0xFFEC4899), paletteForDrivingPhase(DrivingPhase.LISTENING, "omp-work").primary)
-        assertEquals(Color(0xFFE85D3F), paletteForDrivingPhase(DrivingPhase.LISTENING, "composer").primary)
-        assertEquals(Color(0xFFE85D3F), paletteForDrivingPhase(DrivingPhase.LISTENING, "agy").primary)
+        assertEquals(Color(0xFFDD633A), paletteForDrivingPhase(DrivingPhase.LISTENING, "composer").primary)
+        assertEquals(Color(0xFFDD633A), paletteForDrivingPhase(DrivingPhase.LISTENING, "agy").primary)
 
         // Different agents get distinct tinted dark cockpit backgrounds while staying OLED-dark.
         val qwenBg = drivingSurfaceColorsFor("qwen").background

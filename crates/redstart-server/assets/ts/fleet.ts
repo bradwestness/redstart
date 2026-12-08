@@ -1,10 +1,11 @@
-/** Multi-Host Fleet Command Center modal, Wake-on-LAN auto-connect polling, and synced prefs. */
+/** Unified Hosts dialog (Switch + Health & Trusted), Wake-on-LAN auto-connect polling, and synced prefs. */
 import { apiGet, apiPost } from '@rs/api';
 import { $, escapeHtml } from '@rs/dom';
-import { appHooks, state } from '@rs/state';
+import { initMultiHostScopes, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { prefs, writePref } from '@rs/tts';
 
-export type FleetTab = 'inbox' | 'health' | 'schedules' | 'search';
+export type HostsDialogTab = 'switch' | 'health';
+export { isSafeHostJumpUrl as isSafeFleetJumpUrl };
 
 interface FleetHealthHostJson {
   host_id: string;
@@ -24,7 +25,7 @@ interface FleetPrefsJson {
 const WOL_POLL_INTERVAL_MS = 3000;
 const WOL_MAX_WAIT_MS = 60_000;
 
-let activeTab: FleetTab = 'inbox';
+let activeHostsTab: HostsDialogTab = 'switch';
 let wakePollTimer: ReturnType<typeof setTimeout> | null = null;
 let wakePollGen = 0;
 
@@ -36,25 +37,8 @@ function stopWakePoll(): void {
   }
 }
 
-/** Validates that a peer redirect URL uses HTTPS or loopback HTTP only. */
-export function isSafeFleetJumpUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  try {
-    const u = new URL(trimmed);
-    if (u.protocol === 'https:') return true;
-    if (u.protocol === 'http:') {
-      const host = u.hostname.toLowerCase();
-      return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
 function setFeedbackHtml(html: string): void {
-  const box = $('rs-fleet-feedback');
+  const box = $('rs-hosts-feedback');
   if (box) box.innerHTML = html;
 }
 
@@ -81,10 +65,10 @@ export interface FleetHtmxEventDetail {
 }
 
 /**
- * Tracks in-flight HTMX requests targeting `#rs-fleet-body` so rapid tab switches,
- * searches, or dialog closes abort superseded XHRs and discard any late swaps.
+ * Tracks in-flight HTMX requests targeting a container (default `#rs-hosts-list`) so rapid tab
+ * switches or dialog closes abort superseded XHRs and discard any late swaps.
  */
-export function createFleetBodyRequestGuard(): {
+export function createFleetBodyRequestGuard(targetId = 'rs-hosts-list'): {
   onBeforeRequest: (detail: FleetHtmxEventDetail) => void;
   onBeforeSwap: (detail: FleetHtmxEventDetail, dialogOpen: boolean) => void;
   onAfterRequest: (detail: FleetHtmxEventDetail) => void;
@@ -107,7 +91,7 @@ export function createFleetBodyRequestGuard(): {
 
   return {
     onBeforeRequest(detail: FleetHtmxEventDetail): void {
-      if (detail.target?.id !== 'rs-fleet-body') return;
+      if (detail.target?.id !== targetId) return;
       const xhr = detail.xhr ?? null;
       if (activeXhr && activeXhr !== xhr) {
         try {
@@ -121,7 +105,7 @@ export function createFleetBodyRequestGuard(): {
       if (xhr) xhrGen.set(xhr, gen);
     },
     onBeforeSwap(detail: FleetHtmxEventDetail, dialogOpen: boolean): void {
-      if (detail.target?.id !== 'rs-fleet-body') return;
+      if (detail.target?.id !== targetId) return;
       const tagged = detail.xhr ? xhrGen.get(detail.xhr) : undefined;
       if (!dialogOpen || (tagged !== undefined && tagged !== gen)) {
         detail.shouldSwap = false;
@@ -149,34 +133,29 @@ function getHtmx(): HtmxLike | null {
   return null;
 }
 
-function loadActiveTab(tab: FleetTab): void {
-  activeTab = tab;
-  const dlg = $<HTMLDialogElement>('rs-fleet-dialog');
+function loadHostsTab(tab: HostsDialogTab, forceRefresh = false): void {
+  activeHostsTab = tab;
+  const dlg = $<HTMLDialogElement>('rs-hosts-dialog');
   if (!dlg) return;
-  dlg.querySelectorAll<HTMLButtonElement>('.rs-fleet-tab').forEach((btn) => {
-    const isActive = btn.dataset.fleetTab === tab;
+  dlg.querySelectorAll<HTMLButtonElement>('[data-hosts-tab]').forEach((btn) => {
+    const isActive = btn.dataset.hostsTab === tab;
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
   });
-  const btn = dlg.querySelector<HTMLButtonElement>(`.rs-fleet-tab[data-fleet-tab="${tab}"]`);
-  const url = btn?.getAttribute('hx-get');
-  const body = $('rs-fleet-body');
+  const btn = dlg.querySelector<HTMLButtonElement>(`[data-hosts-tab="${tab}"]`);
+  let url = btn?.getAttribute('hx-get') || '';
+  if (forceRefresh && tab === 'switch' && url && !url.includes('refresh=')) {
+    url += (url.includes('?') ? '&' : '?') + 'refresh=1';
+  }
+  const body = $('rs-hosts-list');
   const htmx = getHtmx();
   if (url && body && htmx) {
     htmx.ajax('GET', url, {
       source: btn ?? undefined,
-      target: '#rs-fleet-body',
+      target: '#rs-hosts-list',
       swap: 'innerHTML',
     });
   }
-}
-
-export function openFleetDialog(tab: FleetTab = 'inbox'): void {
-  const dlg = $<HTMLDialogElement>('rs-fleet-dialog');
-  if (!dlg) return;
-  setFeedbackHtml('');
-  if (!dlg.open) dlg.showModal();
-  loadActiveTab(tab);
 }
 
 async function handleWakeClick(btn: HTMLButtonElement): Promise<void> {
@@ -188,10 +167,7 @@ async function handleWakeClick(btn: HTMLButtonElement): Promise<void> {
   btn.disabled = true;
   setFeedbackText(`Sending Wake-on-LAN magic packet to ${targetName}…`);
   try {
-    const res = await apiPost<{ ok?: boolean; relayed_via?: string; detail?: string }>(
-      wakePath,
-      {},
-    );
+    const res = await apiPost<{ ok?: boolean; relayed_via?: string }>(wakePath, {});
     const via = res?.relayed_via ? ` via ${res.relayed_via}` : '';
     setFeedbackText(
       `Wake-on-LAN sent to ${targetName}${via} — waiting for /healthz to come online…`,
@@ -224,8 +200,8 @@ function pollForAwakeHost(targetName: string, targetWeb: string): void {
       );
       if (match) {
         stopWakePoll();
-        if (activeTab === 'health') loadActiveTab('health');
-        const safeHref = isSafeFleetJumpUrl(match.web_url) ? match.web_url : '';
+        if (activeHostsTab === 'health') loadHostsTab('health');
+        const safeHref = isSafeHostJumpUrl(match.web_url) ? match.web_url : '';
         const openLink = safeHref
           ? ` <a href="${escapeHtml(safeHref)}" class="rs-mini-btn">Connect now</a>`
           : '';
@@ -311,25 +287,26 @@ export function readDeepLinkSessionId(search: string = globalThis.location?.sear
   }
 }
 
-/** Wires up the Fleet Command Center modal, tabs, jump-and-switch, and Wake-on-LAN buttons. */
+/** Wires up unified multi-host UI: Hosts dialog tabs, WoL, scope toggles, cross-host search & jumps. */
 export function initFleetCommandCenter(): void {
-  const dlg = $<HTMLDialogElement>('rs-fleet-dialog');
+  initMultiHostScopes();
+
+  const dlg = $<HTMLDialogElement>('rs-hosts-dialog');
   if (!dlg) return;
 
-  const bodyGuard = createFleetBodyRequestGuard();
+  const bodyGuard = createFleetBodyRequestGuard('rs-hosts-list');
 
-  $('rs-fleet-btn')?.addEventListener('click', () => openFleetDialog('inbox'));
-  $('rs-fleet-close')?.addEventListener('click', () => {
+  document.body?.addEventListener('rs:hosts-open', () => {
+    setFeedbackHtml('');
+    loadHostsTab(activeHostsTab);
+  });
+  $('rs-hosts-close')?.addEventListener('click', () => {
     stopWakePoll();
     bodyGuard.cancelAll();
-    dlg.close();
   });
   dlg.addEventListener('close', () => {
     stopWakePoll();
     bodyGuard.cancelAll();
-  });
-  dlg.addEventListener('click', (ev: MouseEvent) => {
-    if (ev.target === dlg) dlg.close();
   });
   dlg.addEventListener('htmx:beforeRequest', (ev: Event) => {
     const detail = (ev as CustomEvent<FleetHtmxEventDetail>).detail;
@@ -344,13 +321,13 @@ export function initFleetCommandCenter(): void {
     if (detail) bodyGuard.onAfterRequest(detail);
   });
 
-  $('rs-fleet-refresh-btn')?.addEventListener('click', () => loadActiveTab(activeTab));
+  $('rs-hosts-refresh-btn')?.addEventListener('click', () => loadHostsTab(activeHostsTab, true));
 
-  dlg.querySelectorAll<HTMLButtonElement>('.rs-fleet-tab').forEach((btn) => {
+  dlg.querySelectorAll<HTMLButtonElement>('[data-hosts-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const tab = (btn.dataset.fleetTab || 'inbox') as FleetTab;
-      activeTab = tab;
-      dlg.querySelectorAll<HTMLButtonElement>('.rs-fleet-tab').forEach((b) => {
+      const tab = (btn.dataset.hostsTab === 'health' ? 'health' : 'switch') as HostsDialogTab;
+      activeHostsTab = tab;
+      dlg.querySelectorAll<HTMLButtonElement>('[data-hosts-tab]').forEach((b) => {
         const isActive = b === btn;
         b.classList.toggle('active', isActive);
         b.setAttribute('aria-selected', isActive ? 'true' : 'false');
@@ -360,34 +337,10 @@ export function initFleetCommandCenter(): void {
 
   dlg.addEventListener('click', (ev: MouseEvent) => {
     const target = ev.target instanceof Element ? ev.target : null;
-    if (!target) return;
-
-    const wakeBtn = target.closest<HTMLButtonElement>('[data-fleet-wake="1"]');
+    const wakeBtn = target?.closest<HTMLButtonElement>('[data-fleet-wake="1"]');
     if (wakeBtn) {
       ev.preventDefault();
       void handleWakeClick(wakeBtn);
-      return;
-    }
-
-    const jumpBtn = target.closest<HTMLButtonElement>('[data-fleet-jump="1"]');
-    if (jumpBtn) {
-      ev.preventDefault();
-      const isSelf = jumpBtn.dataset.fleetIsSelf === '1';
-      const sid = (jumpBtn.dataset.fleetSession || '').trim();
-      const agentId = (jumpBtn.dataset.fleetAgent || '').trim();
-      const url = (jumpBtn.dataset.fleetUrl || '').trim();
-      dlg.close();
-      if (isSelf && sid) {
-        const existing = state.sessions.find((s) => s.sessionId === sid) ?? { sessionId: sid };
-        if (agentId) void appHooks.jumpToAgentSession(agentId, existing);
-        else void appHooks.selectSession(existing);
-      } else if (isSafeFleetJumpUrl(url)) {
-        if (ev.metaKey || ev.ctrlKey) {
-          globalThis.open(url, '_blank', 'noopener');
-        } else {
-          globalThis.location.assign(url);
-        }
-      }
     }
   });
 }

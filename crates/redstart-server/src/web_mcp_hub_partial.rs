@@ -108,7 +108,7 @@ pub(crate) fn render_mcp_hub_dialog() -> Markup {
                                 }
                                 label style="display:inline-flex;align-items:center;gap:0.35rem;margin:0;cursor:pointer;" {
                                     input type="checkbox" id="rs-mcp-share-fleet" style="margin:0;";
-                                    "Share proxy with trusted fleet hosts"
+                                    "Share proxy with trusted hosts"
                                 }
                             }
                             div style="display:flex;justify-content:flex-end;" {

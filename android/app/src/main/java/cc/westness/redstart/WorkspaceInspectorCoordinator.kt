@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -109,7 +110,7 @@ internal class WorkspaceInspectorCoordinator(
         return true
     }
 
-    private fun launchScheduleMutation(expectedGen: Long, expectedEpoch: Long, block: suspend () -> Unit) {
+    private fun launchScheduleMutation(expectedGen: Long, expectedEpoch: Long, block: suspend () -> Unit): Boolean {
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) { block() }
         val registered = synchronized(jobsLock) {
             if (cancelGen != expectedGen || expectedEpoch != currentEpoch()) {
@@ -120,9 +121,10 @@ internal class WorkspaceInspectorCoordinator(
                 true
             }
         }
-        if (!registered) return
+        if (!registered) return false
         job.invokeOnCompletion { synchronized(jobsLock) { scheduleMutationJobs.remove(job) } }
         job.start()
+        return true
     }
 
     private fun isStateCurrent(cur: RedstartUiState, reqEpoch: Long, reqHostId: String, reqUrl: String): Boolean =
@@ -408,41 +410,41 @@ internal class WorkspaceInspectorCoordinator(
         }
     }
 
-    fun saveSchedule(req: SaveScheduleRequest) {
+    fun saveSchedule(req: SaveScheduleRequest, onResult: ((Boolean) -> Unit)? = null) {
         val gen = currentCancelGen()
         val myEpoch = currentEpoch()
         val s = state.value
         val reqUrl = s.url.trim()
         val reqHostId = s.activeHostId
         val reqToken = s.token
-        if (reqUrl.isEmpty()) return
-        launchScheduleMutation(gen, myEpoch) {
-            val res = WorkspaceClient.saveSchedule(
-                wsUrl = reqUrl,
-                token = reqToken,
-                id = req.id,
-                name = req.name,
-                prompt = req.prompt,
-                cronExpr = req.cronExpr,
-                agentId = req.agentId,
-                cwd = req.cwd,
-                reuseSession = req.reuseSession,
-                enabled = req.enabled,
-            )
-            if (!isStillCurrent(myEpoch, reqHostId, reqUrl)) return@launchScheduleMutation
-            res.onSuccess {
-                state.update { cur ->
-                    if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur
-                    else cur.copy(scheduleError = null, bannerMessage = "Saved schedule \"${req.name}\"")
+        if (reqUrl.isEmpty()) { onResult?.invoke(false); return }
+        val launched = launchScheduleMutation(gen, myEpoch) {
+            var ok = false
+            try {
+                val res = WorkspaceClient.saveSchedule(
+                    wsUrl = reqUrl, token = reqToken, id = req.id, name = req.name, prompt = req.prompt,
+                    cronExpr = req.cronExpr, agentId = req.agentId, cwd = req.cwd,
+                    reuseSession = req.reuseSession, enabled = req.enabled,
+                )
+                if (!isStillCurrent(myEpoch, reqHostId, reqUrl)) return@launchScheduleMutation
+                res.onSuccess {
+                    ok = true
+                    state.update { cur ->
+                        if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur
+                        else cur.copy(scheduleError = null, bannerMessage = "Saved schedule \"${req.name}\"")
+                    }
+                    if (isStillCurrent(myEpoch, reqHostId, reqUrl)) refreshSchedules(expectedEpoch = myEpoch)
+                }.onFailure { err ->
+                    state.update { cur ->
+                        if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur
+                        else cur.copy(scheduleError = err.message ?: "Failed saving schedule")
+                    }
                 }
-                if (isStillCurrent(myEpoch, reqHostId, reqUrl)) refreshSchedules(expectedEpoch = myEpoch)
-            }.onFailure { err ->
-                state.update { cur ->
-                    if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur
-                    else cur.copy(scheduleError = err.message ?: "Failed saving schedule")
-                }
+            } finally {
+                if (onResult != null) withContext(NonCancellable + Dispatchers.Main.immediate) { onResult(ok) }
             }
         }
+        if (!launched) onResult?.invoke(false)
     }
 
     fun deleteSchedule(id: String) {

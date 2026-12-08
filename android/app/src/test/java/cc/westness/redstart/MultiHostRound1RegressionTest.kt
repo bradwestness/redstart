@@ -254,6 +254,98 @@ class MultiHostRound1RegressionTest {
     }
 
     @Test
+    fun staleConnectSessionMetaCannotOverwriteSwitchedHostPersistedOrLiveMetadata() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val prefs = ctx.getSharedPreferences("connect_meta_race_${System.nanoTime()}", Context.MODE_PRIVATE)
+        val searchIndex = SessionSearchIndex(ctx)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val epoch = AtomicLong(2L)
+        try {
+            val hostA = SavedHostProfile(
+                id = "host-a",
+                name = "HostA",
+                baseUrl = "wss://a.tail123.ts.net:8444/acp",
+                pinnedSessionIds = setOf("a-pin-old"),
+                archivedSessionIds = setOf("a-arch-old"),
+            )
+            val hostB = SavedHostProfile(
+                id = "host-b",
+                name = "HostB",
+                baseUrl = "wss://b.tail123.ts.net:8444/acp",
+                pinnedSessionIds = setOf("b-pin"),
+                archivedSessionIds = setOf("b-arch"),
+            )
+            HostProfileStore.saveRegistry(prefs, HostRegistryState(activeHostId = hostB.id, hosts = listOf(hostA, hostB)))
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    activeHostId = hostB.id,
+                    savedHosts = listOf(hostA, hostB),
+                    pinnedSessionIds = hostB.pinnedSessionIds,
+                    archivedSessionIds = hostB.archivedSessionIds,
+                ),
+            )
+            val coord = HostManagerCoordinator(prefs, scope, state, searchIndex, epoch::get)
+
+            // 1. Stale epoch from Host A after switching to Host B (epoch=2) must fail closed.
+            assertFalse(
+                coord.applyConnectSessionMeta(
+                    hostId = hostA.id,
+                    pinned = setOf("a-pin-new"),
+                    archived = setOf("a-arch-new"),
+                    expectedEpoch = 1L,
+                    isSelectionCurrent = { true },
+                ),
+            )
+            // 2. Mismatched hostId even on current epoch must fail closed.
+            assertFalse(
+                coord.applyConnectSessionMeta(
+                    hostId = hostA.id,
+                    pinned = setOf("a-pin-new"),
+                    archived = setOf("a-arch-new"),
+                    expectedEpoch = 2L,
+                    isSelectionCurrent = { true },
+                ),
+            )
+            // 3. Superseded selection on current epoch/host must fail closed.
+            assertFalse(
+                coord.applyConnectSessionMeta(
+                    hostId = hostB.id,
+                    pinned = setOf("stale-pin"),
+                    archived = setOf("stale-arch"),
+                    expectedEpoch = 2L,
+                    isSelectionCurrent = { false },
+                ),
+            )
+
+            // Host B's live UI state and persisted SharedPreferences remain completely intact.
+            assertEquals(setOf("b-pin"), state.value.pinnedSessionIds)
+            assertEquals(setOf("b-arch"), state.value.archivedSessionIds)
+            val persistedBefore = HostProfileStore.loadAndMigrate(prefs).hosts.first { it.id == hostB.id }
+            assertEquals(setOf("b-pin"), persistedBefore.pinnedSessionIds)
+            assertEquals(setOf("b-arch"), persistedBefore.archivedSessionIds)
+
+            // 4. Current epoch + active host + current selection commits atomically to both state and prefs.
+            assertTrue(
+                coord.applyConnectSessionMeta(
+                    hostId = hostB.id,
+                    pinned = setOf("b-pin-2"),
+                    archived = setOf("b-arch-2"),
+                    expectedEpoch = 2L,
+                    isSelectionCurrent = { true },
+                ),
+            )
+            assertEquals(setOf("b-pin-2"), state.value.pinnedSessionIds)
+            assertEquals(setOf("b-arch-2"), state.value.archivedSessionIds)
+            val persistedAfter = HostProfileStore.loadAndMigrate(prefs).hosts.first { it.id == hostB.id }
+            assertEquals(setOf("b-pin-2"), persistedAfter.pinnedSessionIds)
+            assertEquals(setOf("b-arch-2"), persistedAfter.archivedSessionIds)
+        } finally {
+            scope.cancel()
+            searchIndex.close()
+        }
+    }
+
+    @Test
     fun notificationActionsAndQuickReplyFailClosedOnBlankActiveHostId() {
         val ctx = RuntimeEnvironment.getApplication()
         TurnActionBridge.resetForTest(defaultForeground = false)

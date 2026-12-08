@@ -27,6 +27,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -35,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList")
 @Composable
 internal fun AttentionInboxSheet(
     inbox: AttentionInboxSnapshot,
@@ -47,7 +52,11 @@ internal fun AttentionInboxSheet(
     onRespondPermission: (AttentionItemUi, String?, Boolean) -> Unit,
     onRespondElicitation: (AttentionItemUi, String) -> Unit,
     onDismissUnread: (String) -> Unit,
+    onAllHostsSelected: (() -> Unit)? = null,
+    allHostsContent: (@Composable () -> Unit)? = null,
 ) {
+    var allHostsScope by remember { mutableStateOf(false) }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -67,7 +76,7 @@ internal fun AttentionInboxSheet(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    if (inbox.counts.total > 0) {
+                    if (!allHostsScope && inbox.counts.total > 0) {
                         Text(
                             text = formatAttentionBreakdown(inbox.counts),
                             style = MaterialTheme.typography.bodySmall,
@@ -75,13 +84,28 @@ internal fun AttentionInboxSheet(
                         )
                     }
                 }
-                if (inbox.counts.unreadTurns > 0) {
+                if (!allHostsScope && inbox.counts.unreadTurns > 0) {
                     TextButton(onClick = onMarkAllRead) {
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Mark all read")
                     }
                 }
+            }
+
+            if (allHostsContent != null) {
+                HostScopeToggleRow(
+                    allHosts = allHostsScope,
+                    onSelectScope = { all ->
+                        allHostsScope = all
+                        if (all) onAllHostsSelected?.invoke()
+                    },
+                )
+            }
+
+            if (allHostsScope && allHostsContent != null) {
+                allHostsContent()
+                return@ModalBottomSheet
             }
 
             if (!feedback.isNullOrBlank()) {

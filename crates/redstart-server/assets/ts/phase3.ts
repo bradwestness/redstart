@@ -31,8 +31,6 @@ type ReqId = string | number;
 type OpenInteractive = ElicitationTimelineItem | PermissionTimelineItem;
 
 const FLEX_ROW = 'display:flex;align-items:center;';
-const AUTH_BTN_CSS =
-  'display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:0.15rem;padding:0.4rem 0.6rem;';
 let authCardSeq = 1;
 
 const asRec = (v: unknown): Record<string, unknown> | null => (isRecord(v) ? v : null);
@@ -75,33 +73,31 @@ export function renderPrefsAuthSection(): void {
   const sec = $('rs-pref-auth-section');
   if (!sec) return;
   const caps = state.authCaps || { supportsLogout: false, methods: [] };
+  sec.hidden = false;
   if (!caps.supportsLogout && !caps.methods.length) {
-    sec.hidden = true;
-    sec.innerHTML = '';
+    sec.innerHTML =
+      '<div class="rs-muted" style="padding:0.9rem 1rem;">The active agent does not advertise separate sign-in methods.</div>';
     return;
   }
-  sec.hidden = false;
   const methodsHtml = caps.methods.map((m) => {
     const desc = m.description
       ? `<span class="rs-muted" style="font-size:0.76rem;">${escapeHtml(m.description)}</span>`
       : '';
-    return `<button type="button" class="outline secondary rs-sm-btn rs-auth-method-btn" data-method-id="${
+    return `<button type="button" class="rs-auth-method-row rs-auth-method-btn" data-method-id="${
       escapeHtml(m.id)
-    }" style="${AUTH_BTN_CSS}"><strong>${escapeHtml(m.name || m.id)}</strong>${desc}</button>`;
+    }"><strong>${escapeHtml(m.name || m.id)}</strong>${desc}</button>`;
   }).join('');
   const logoutHtml = caps.supportsLogout
-    ? `<button type="button" class="outline secondary rs-sm-btn" id="rs-auth-logout-btn" style="display:inline-flex;align-items:center;gap:0.3rem;">${
+    ? `<button type="button" class="rs-sm-btn" id="rs-auth-logout-btn" style="display:inline-flex;align-items:center;gap:0.3rem;">${
       lucideSvg('logOut', 13)
     }<span>Sign Out</span></button>`
     : '';
-  const rowHtml = methodsHtml
-    ? `<div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.45rem;">${methodsHtml}</div>`
-    : '';
-  sec.innerHTML = `<div style="${FLEX_ROW}justify-content:space-between;gap:0.5rem;">` +
+  const rowHtml = methodsHtml ? `<div class="rs-auth-method-list">${methodsHtml}</div>` : '';
+  sec.innerHTML = `<div class="rs-pref-row" style="padding-top:0.75rem;padding-bottom:0.75rem;">` +
     `<strong style="display:inline-flex;align-items:center;gap:0.4rem;">${
       lucideSvg('keyRound', 14)
     }<span>Agent Authentication</span></strong>${logoutHtml}</div>${rowHtml}` +
-    `<div id="rs-auth-status-note" class="rs-muted" style="font-size:0.78rem;margin-top:0.35rem;" hidden></div>`;
+    `<div id="rs-auth-status-note" class="rs-muted" style="font-size:0.78rem;padding:0.55rem 1rem;" hidden></div>`;
   const noteEl = $('rs-auth-status-note');
   const setNote = (t: string): void => {
     if (!noteEl) return;

@@ -58,7 +58,7 @@ internal fun FleetInboxTabContent(
 ) {
     if (fleet.inboxItems.isEmpty()) {
         Text(
-            text = "All clear across your fleet (${fleet.inboxReachableHosts}/${fleet.inboxHostCount} hosts).",
+            text = "All clear across your hosts (${fleet.inboxReachableHosts}/${fleet.inboxHostCount} hosts).",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 24.dp),
@@ -164,7 +164,7 @@ internal fun FleetHealthTabContent(
                 }
                 FilledTonalButton(onClick = { showAddPeer = !showAddPeer }) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(if (showAddPeer) " Hide peer form" else " Pair peer")
+                    Text(if (showAddPeer) " Hide host form" else " Add trusted host")
                 }
             }
         }
@@ -172,7 +172,7 @@ internal fun FleetHealthTabContent(
         if (showAddPeer) {
             item {
                 FleetCardSurface {
-                    Text("Add Trusted Fleet Peer", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Add Trusted Host", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     val unsavedTailnet = tailnetDiscovered.filter { d ->
                         fleet.trustedPeers.none { p -> p.webUrl.equals(d.webUrl, ignoreCase = true) }
                     }
@@ -228,7 +228,7 @@ internal fun FleetHealthTabContent(
                         },
                         enabled = peerUrl.isNotBlank(),
                     ) {
-                        Text("Save trusted peer")
+                        Text("Save trusted host")
                     }
                 }
             }
@@ -306,7 +306,7 @@ private fun FleetHealthHostCard(
             }
             if (!host.isSelf && onDeletePeer != null) {
                 IconButton(onClick = onDeletePeer) {
-                    Icon(Icons.Default.Delete, contentDescription = "Remove trusted peer")
+                    Icon(Icons.Default.Delete, contentDescription = "Remove trusted host")
                 }
             }
         }
@@ -351,7 +351,7 @@ internal fun FleetSchedulesTabContent(
 ) {
     if (fleet.schedules.isEmpty()) {
         Text(
-            text = "No scheduled tasks across your fleet.",
+            text = "No scheduled tasks across your hosts.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 24.dp),
@@ -417,7 +417,7 @@ internal fun FleetSearchTabContent(
             )
             return
         }
-        if (fleet.searchHits.isEmpty() && !fleet.loading) {
+        if (fleet.searchHits.isEmpty() && !fleet.isSearchingFor(fleet.searchQuery)) {
             Text(
                 text = "No matches across ${fleet.searchHostCount} host(s).",
                 style = MaterialTheme.typography.bodySmall,
@@ -460,7 +460,7 @@ internal fun FleetSearchTabContent(
 }
 
 @Composable
-private fun FleetHostBadge(label: String) {
+internal fun FleetHostBadge(label: String) {
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -476,7 +476,7 @@ private fun FleetHostBadge(label: String) {
 }
 
 @Composable
-private fun FleetCardSurface(content: @Composable () -> Unit) {
+internal fun FleetCardSurface(content: @Composable () -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         tonalElevation = 1.dp,

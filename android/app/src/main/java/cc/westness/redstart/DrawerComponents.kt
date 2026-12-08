@@ -12,12 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Schedule
@@ -57,7 +57,6 @@ internal fun DrawerHeaderBar(
     onManageHosts: () -> Unit,
     onScanQr: () -> Unit,
     onNewSession: () -> Unit,
-    onNewWorktree: (() -> Unit)? = null,
 ) {
     var hostMenuExpanded by remember { mutableStateOf(false) }
 
@@ -182,11 +181,6 @@ internal fun DrawerHeaderBar(
                 )
             }
         }
-        if (onNewWorktree != null) {
-            IconButton(onClick = onNewWorktree, modifier = Modifier.size(38.dp)) {
-                Icon(Icons.Default.AccountTree, contentDescription = "New worktree session", modifier = Modifier.size(20.dp))
-            }
-        }
         IconButton(onClick = onNewSession, modifier = Modifier.size(40.dp)) {
             Icon(Icons.Default.Add, contentDescription = "New session")
         }
@@ -279,6 +273,41 @@ private fun DrawerDockButton(
                 textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+@Composable
+internal fun SessionCwdBadgeRow(
+    cwd: String?,
+    isSelected: Boolean,
+) {
+    val clean = cwd?.trim().orEmpty()
+    if (clean.isEmpty()) return
+    val tint = if (isSelected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Folder,
+            contentDescription = null,
+            tint = tint.copy(alpha = 0.72f),
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = clean,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = tint.copy(alpha = 0.78f),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.StartEllipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
     }
 }
 

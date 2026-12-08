@@ -13,12 +13,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -95,20 +93,10 @@ fun NewSessionRepoBottomSheet(
                 .padding(bottom = 24.dp),
         ) {
             Text(
-                text = if (worktreeMode) "New Git Worktree Session" else "New Session Directory",
+                text = "New Session",
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
-            if (onCreateWorktree != null) {
-                NewSessionModeToggleRow(
-                    worktreeMode = worktreeMode,
-                    enabled = !isCreatingWorktree,
-                    onSelectMode = { next ->
-                        worktreeMode = next
-                        worktreeError = null
-                    },
-                )
-            }
             NewSessionPathInputRow(
                 customCwd = customCwd,
                 onCwdChange = { customCwd = it },
@@ -130,8 +118,14 @@ fun NewSessionRepoBottomSheet(
                 },
             )
 
-            if (worktreeMode) {
-                NewWorktreeFormPanel(
+            if (onCreateWorktree != null) {
+                WorktreeOptionSection(
+                    worktreeMode = worktreeMode,
+                    enabled = !isCreatingWorktree,
+                    onToggle = { next ->
+                        worktreeMode = next
+                        worktreeError = null
+                    },
                     branchInput = branchInput,
                     onBranchChange = { branchInput = it },
                     baseRefInput = baseRefInput,
@@ -211,32 +205,6 @@ private fun submitNewSessionOrWorktree(
     } else {
         onStartInCwd(customCwd.trim())
         onDismiss()
-    }
-}
-
-@Composable
-private fun NewSessionModeToggleRow(
-    worktreeMode: Boolean,
-    enabled: Boolean,
-    onSelectMode: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        FilterChip(
-            selected = !worktreeMode,
-            enabled = enabled,
-            onClick = { onSelectMode(false) },
-            label = { Text("Directory") },
-        )
-        FilterChip(
-            selected = worktreeMode,
-            enabled = enabled,
-            onClick = { onSelectMode(true) },
-            leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("Git Worktree") },
-        )
     }
 }
 
