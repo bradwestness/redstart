@@ -11,6 +11,7 @@ use crate::agent_quota_cache::{
     CACHE_TTL_ERR, CACHE_TTL_OK, key_lock_for, read_cached, read_stale_cached, write_cached,
 };
 use crate::agent_quota_codex::{codex_sessions_dir, probe_codex_from_dir};
+use crate::agent_quota_omp::{omp_not_running_entry, probe_omp};
 use crate::registry::{AgentRegistry, AgentSpec};
 use crate::workspace_cmd::run_command_stdout_bounded;
 
@@ -98,6 +99,10 @@ fn is_agy_spec(spec: &AgentSpec) -> bool {
 fn is_codex_spec(spec: &AgentSpec) -> bool {
     let stem = command_stem_lower(&spec.command);
     spec.id == "codex" || stem == "codex" || stem == "codex-acp"
+}
+
+fn is_omp_spec(spec: &AgentSpec) -> bool {
+    spec.id == "omp" || command_stem_lower(&spec.command) == "omp"
 }
 
 /// Normalizes a reset timestamp, dropping Unix epoch sentinel values (`1970-01-01` / `1969-12-31`
@@ -318,13 +323,18 @@ fn busy_fallback(spec: &AgentSpec, key: &str, force_refresh: bool) -> AgentQuota
     )
 }
 
-async fn probe_single_spec(spec: AgentSpec, force_refresh: bool) -> AgentQuotaEntry {
+async fn probe_single_spec(
+    registry: &AgentRegistry,
+    spec: AgentSpec,
+    allow_omp_spawn: bool,
+    force_refresh: bool,
+) -> AgentQuotaEntry {
     let key = cache_key(&spec);
     if !force_refresh && let Some(cached) = read_cached(&key) {
         return cached;
     }
 
-    if !is_agy_spec(&spec) && !is_codex_spec(&spec) {
+    if !is_agy_spec(&spec) && !is_codex_spec(&spec) && !is_omp_spec(&spec) {
         return status_entry(
             &spec,
             "unsupported",
@@ -335,6 +345,9 @@ async fn probe_single_spec(spec: AgentSpec, force_refresh: bool) -> AgentQuotaEn
             ),
             None,
         );
+    }
+    if is_omp_spec(&spec) && !allow_omp_spawn && registry.get_running(&spec.id).is_none() {
+        return omp_not_running_entry(&spec);
     }
 
     // Serialize per-key probes first so concurrent callers coalesce onto a single live probe
@@ -364,18 +377,22 @@ async fn probe_single_spec(spec: AgentSpec, force_refresh: bool) -> AgentQuotaEn
     };
 
     let started_at = Instant::now();
-    let entry = if is_agy_spec(&spec) {
-        probe_agy(&spec).await
+    let (entry, should_cache) = if is_agy_spec(&spec) {
+        (probe_agy(&spec).await, true)
+    } else if is_codex_spec(&spec) {
+        (probe_codex_timed(&spec).await, true)
     } else {
-        probe_codex_timed(&spec).await
+        probe_omp(registry, &spec, allow_omp_spawn, QUOTA_CMD_TIMEOUT).await
     };
 
-    let ttl = if entry.status == "ok" {
-        CACHE_TTL_OK
-    } else {
-        CACHE_TTL_ERR
-    };
-    write_cached(key, entry.clone(), ttl, started_at);
+    if should_cache {
+        let ttl = if entry.status == "ok" {
+            CACHE_TTL_OK
+        } else {
+            CACHE_TTL_ERR
+        };
+        write_cached(key, entry.clone(), ttl, started_at);
+    }
     entry
 }
 
@@ -389,6 +406,7 @@ pub async fn collect_agent_quotas(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
+    let allow_omp_spawn = filter_norm.is_some();
     let specs: Vec<AgentSpec> = registry
         .list_specs()
         .into_iter()
@@ -402,7 +420,7 @@ pub async fn collect_agent_quotas(
     let agents = join_all(
         specs
             .into_iter()
-            .map(|spec| probe_single_spec(spec, force_refresh)),
+            .map(|spec| probe_single_spec(registry, spec, allow_omp_spawn, force_refresh)),
     )
     .await;
 
