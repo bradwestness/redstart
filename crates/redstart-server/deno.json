@@ -34,6 +34,8 @@
     "@rs/tool_media": "./assets/ts/tool_media.ts",
     "@rs/workspace_download": "./assets/ts/workspace_download.ts",
     "@rs/workspace_media": "./assets/ts/workspace_media.ts",
+    "@rs/worktree_cleanup_dialog": "./assets/ts/worktree_cleanup_dialog.ts",
+    "@rs/worktrees": "./assets/ts/worktrees.ts",
     "@rs/diff_table": "./assets/ts/diff_table.ts",
     "@rs/viewer": "./assets/ts/viewer.ts",
     "@rs/snapshot_merge": "./assets/ts/snapshot_merge.ts",

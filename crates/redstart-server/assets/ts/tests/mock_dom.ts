@@ -372,7 +372,7 @@ export function makeMockDocument(
     body,
     documentElement,
     activeElement: null,
-    getElementById: (id: string) => elementsById[id] ?? null,
+    getElementById: (id: string) => elementsById[id] ?? body.querySelector(`#${id}`),
     querySelector: (selector: string) => {
       if (selector === '.rs-shell' && shellEl) return shellEl;
       return body.querySelector(selector);

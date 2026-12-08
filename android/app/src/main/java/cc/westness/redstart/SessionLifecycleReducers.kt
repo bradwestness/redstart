@@ -222,6 +222,7 @@ internal object SessionLifecycleReducers {
             schedules = emptyList(),
             scheduleError = null,
             workspaceLoading = false,
+            worktrees = emptyList(),
             inlineReview = InlineDiffReviewState(),
             tailnetDiscoveredHosts = emptyList(),
             tailnetDiscoveryLoading = false,

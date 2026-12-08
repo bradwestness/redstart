@@ -83,6 +83,8 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "voice",
     "workspace_download",
     "workspace_media",
+    "worktree_cleanup_dialog",
+    "worktrees",
     "ws",
     "ws_handshake",
     "ws_messages",

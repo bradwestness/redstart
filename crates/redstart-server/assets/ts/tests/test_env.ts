@@ -21,6 +21,7 @@ import { resetTabStatusForTest } from '@rs/tab_status';
 import { resetPrefsForTest, resetTtsForTest } from '@rs/tts';
 import { resetAgentQuotaState } from '@rs/usage';
 import { resetPttForTest } from '@rs/voice';
+import { resetWorktreesForTest } from '@rs/worktrees';
 
 export {
   makeMockDocument,
@@ -54,6 +55,7 @@ export function resetAllClientState(envOverride: EnvConfigOverride | null = null
   resetPrefsForTest();
   resetTtsForTest();
   resetPttForTest();
+  resetWorktreesForTest();
   resetAgentQuotaState();
 }
 

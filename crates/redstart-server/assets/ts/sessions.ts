@@ -9,6 +9,7 @@ import { scheduleActiveTurnsPoll, updateAgentChipActivity } from '@rs/plan';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import { clearSessionNeedsInput, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
+import * as wt from '@rs/worktrees';
 import type {
   ActiveTurnInfo,
   PermissionOption,
@@ -189,6 +190,9 @@ async function handleSessionListClick(ev: Event): Promise<void> {
     await updateMeta(sid, { archived: !state.meta[sid]?.archived });
     return;
   }
+  if (closestElement(ev.target, 'button[data-action="cleanup-worktree"]')) {
+    return (ev.stopPropagation(), wt.openWorktreeCleanupForSession(sid));
+  }
   const target: SessionRecord = state.sessions.find((x) => x.sessionId === sid) ?? {
     sessionId: sid,
   };
@@ -205,7 +209,7 @@ export function ensureSessionListDelegation(list: HTMLElement | null): void {
 }
 
 const SESSION_ROW_HTML =
-  '<div class="rs-session-meta"><div class="rs-session-title"></div><div class="rs-session-live" hidden></div><div class="rs-session-snippet" hidden></div></div><div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn" data-action="pin"></button><button type="button" class="rs-mini-icon-btn" data-action="archive"></button></div>';
+  '<div class="rs-session-meta"><div class="rs-session-title"></div><div class="rs-session-wt" hidden></div><div class="rs-session-live" hidden></div><div class="rs-session-snippet" hidden></div></div><div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button><button type="button" class="rs-mini-icon-btn" data-action="pin"></button><button type="button" class="rs-mini-icon-btn" data-action="archive"></button></div>';
 
 function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
   const m = state.meta[s.sessionId];
@@ -218,6 +222,7 @@ function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
   const titleHtml = `${pinPrefix}${escapeHtml(title)}`;
   const titleEl = row.querySelector<HTMLElement>('.rs-session-title');
   if (titleEl && titleEl.innerHTML !== titleHtml) titleEl.innerHTML = titleHtml;
+  wt.patchSessionWorktreeUi(row, s);
 
   const activeTurn = state.activeTurns.get(s.sessionId);
   const liveEl = row.querySelector<HTMLElement>('.rs-session-live');
@@ -483,6 +488,7 @@ export async function refreshSessions(): Promise<void> {
     return;
   }
   applySessionCatalog(catalog, agentId, activeSeqBefore);
+  void wt.refreshWorktrees();
 }
 
 appHooks.renderSessions = renderSessions;

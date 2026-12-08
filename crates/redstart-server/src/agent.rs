@@ -495,6 +495,12 @@ impl AgentHandle {
         self.canonical.session_cwd(session_id)
     }
 
+    /// Returns unique known session/workspace `cwd`s tracked by this agent (most recent first).
+    #[must_use]
+    pub fn all_session_cwds(&self, limit: usize) -> Vec<String> {
+        self.canonical.all_session_cwds(limit)
+    }
+
     /// Rewrites `params.cwd` on inbound ACP session RPCs using authoritative per-session `cwd`s
     /// for `session/load`/`resume`/`fork` and self-healing deleted directories on `session/new`.
     #[must_use]

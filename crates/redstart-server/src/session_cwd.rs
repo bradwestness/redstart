@@ -50,6 +50,23 @@ impl SessionCwdCache {
         self.cwds.get(session_id.trim()).cloned()
     }
 
+    /// Returns unique tracked session CWDs ordered most-recently-recorded first, up to `limit`.
+    #[must_use]
+    pub(crate) fn recent_cwds(&self, limit: usize) -> Vec<String> {
+        let mut out = Vec::with_capacity(limit.min(self.cwds.len()));
+        for sid in self.order.iter().rev() {
+            if out.len() >= limit {
+                break;
+            }
+            if let Some(cwd) = self.cwds.get(sid)
+                && !out.iter().any(|existing| existing == cwd)
+            {
+                out.push(cwd.clone());
+            }
+        }
+        out
+    }
+
     /// Extracts `(sessionId, cwd)` pairs from an upstream `session/list` response and records them.
     pub(crate) fn observe_session_list_result(&mut self, result: &Value) {
         let Some(sessions) = result.get("sessions").and_then(Value::as_array) else {
@@ -66,6 +83,26 @@ impl SessionCwdCache {
             }
         }
     }
+}
+
+/// Merges recent tracked session CWDs and known workspace CWDs (most recent first, deduplicated).
+#[must_use]
+pub(crate) fn collect_known_session_cwds(
+    session_cwds: &SessionCwdCache,
+    known_cwds: &VecDeque<String>,
+    limit: usize,
+) -> Vec<String> {
+    let mut out = session_cwds.recent_cwds(limit);
+    for cwd in known_cwds.iter().rev() {
+        if out.len() >= limit {
+            break;
+        }
+        let trimmed = cwd.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 /// Returns a guaranteed-existing fallback directory (`default_cwd` if present on disk, else `$HOME`,

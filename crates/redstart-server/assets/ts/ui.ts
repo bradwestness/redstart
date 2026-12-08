@@ -29,6 +29,7 @@ import { bindUsagePopoverControls } from '@rs/usage';
 import { bindViewerEvents } from '@rs/viewer';
 import { bindVoicePagehide } from '@rs/voice';
 import { boot } from '@rs/ws';
+import { handleNewSessionFormSubmit, initWorktreesUi, isWorktreeCreateBusy } from '@rs/worktrees';
 import { isHardIncompatibleServer } from '@rs/ws_handshake';
 
 export type ThemePref = 'system' | 'light' | 'dark';
@@ -263,10 +264,16 @@ function initInspectorResizer(shell: HTMLElement): void {
 function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
   const newDlg = $<HTMLDialogElement>('rs-new-session-dialog');
   const cwdInp = $<HTMLInputElement>('rs-new-cwd-input');
-  onClick('rs-new-session-btn', cfgPop.openNewSessionDialog);
-  onClicks(['rs-new-session-close', 'rs-new-session-cancel'], () => newDlg?.close());
+  onClick('rs-new-session-btn', () => !isWorktreeCreateBusy() && cfgPop.openNewSessionDialog());
+  onClicks(
+    ['rs-new-session-close', 'rs-new-session-cancel'],
+    () => !isWorktreeCreateBusy() && newDlg?.close(),
+  );
   onClick('rs-dir-home-btn', () => {
-    if (cwdInp) cwdInp.value = '~';
+    if (cwdInp) {
+      cwdInp.value = '~';
+      cwdInp.dispatchEvent(new Event('change'));
+    }
     cfgPop.loadDirSuggestions('~');
   });
   let dirTimer: ReturnType<typeof setTimeout> | null = null;
@@ -279,15 +286,18 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
     if (ev.key !== 'Tab' || !top) return;
     ev.preventDefault();
     cwdInp.value = top.path;
+    cwdInp.dispatchEvent(new Event('change'));
     cfgPop.loadDirSuggestions(top.path);
   });
   const newForm = $<HTMLFormElement>('rs-new-session-form');
   if (newForm) {
     newForm.onsubmit = async (ev: SubmitEvent) => {
       ev.preventDefault();
+      const targetCwd = cwdInp?.value.trim() || state.cwd;
+      if (await handleNewSessionFormSubmit(targetCwd, () => newDlg?.close())) return;
       newDlg?.close();
       shell.classList.remove('show-mobile-sidebar');
-      await startNewSession(cwdInp?.value.trim() || state.cwd);
+      await startNewSession(targetCwd);
     };
   }
   const pairDlg = $<HTMLDialogElement>('rs-pair-dialog');
@@ -309,10 +319,6 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
     if (aboutDlg && !aboutDlg.open) aboutDlg.showModal();
   });
   onClicks(['rs-about-close', 'rs-about-done'], () => aboutDlg?.close());
-  aboutDlg?.addEventListener(
-    'click',
-    (ev: MouseEvent) => ev.target === aboutDlg && aboutDlg.close(),
-  );
   const hostsDlg = $<HTMLDialogElement>('rs-hosts-dialog');
   onClick('rs-host-switcher-btn', () => {
     shell.classList.remove('show-mobile-sidebar');
@@ -322,10 +328,9 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
     }
   });
   onClick('rs-hosts-close', () => hostsDlg?.close());
-  hostsDlg?.addEventListener(
-    'click',
-    (ev: MouseEvent) => ev.target === hostsDlg && hostsDlg.close(),
-  );
+  for (const d of [aboutDlg, hostsDlg]) {
+    d?.addEventListener('click', (ev: MouseEvent) => ev.target === d && d.close());
+  }
   initFleetCommandCenter();
 }
 
@@ -481,6 +486,7 @@ export function initWebUi(): void {
   bindDialogs(shell, urlParams);
   initMcpHub();
   initChangesPill();
+  initWorktreesUi();
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));
   void syncPendingFleetOps();

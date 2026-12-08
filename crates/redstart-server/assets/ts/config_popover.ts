@@ -287,16 +287,22 @@ export function ensureDirBrowserDelegation(): void {
   dirBrowserDelegated = true;
   listEl.addEventListener('click', (ev: Event) => {
     const row = closestElement(ev.target, 'button.rs-dir-row[data-dir-path]');
-    if (row) {
+    if (row && !(row as HTMLButtonElement).disabled) {
       const inp = $<HTMLInputElement>('rs-new-cwd-input');
-      if (inp) inp.value = row.dataset.dirPath || '';
+      if (inp) {
+        inp.value = row.dataset.dirPath || '';
+        inp.dispatchEvent(new Event('change'));
+      }
     }
   });
   listEl.addEventListener('dblclick', (ev: Event) => {
     const row = closestElement(ev.target, 'button.rs-dir-row[data-dir-path]');
-    if (row) {
+    if (row && !(row as HTMLButtonElement).disabled) {
       const inp = $<HTMLInputElement>('rs-new-cwd-input');
-      if (inp) inp.value = row.dataset.dirPath || '';
+      if (inp) {
+        inp.value = row.dataset.dirPath || '';
+        inp.dispatchEvent(new Event('change'));
+      }
       $<HTMLFormElement>('rs-new-session-form')?.requestSubmit();
     }
   });
@@ -320,7 +326,10 @@ export function ensureDirBrowserDelegation(): void {
         upBtn.onclick = () => {
           if (!parentDir) return;
           const inp = $<HTMLInputElement>('rs-new-cwd-input');
-          if (inp) inp.value = parentDir;
+          if (inp) {
+            inp.value = parentDir;
+            inp.dispatchEvent(new Event('change'));
+          }
           loadDirSuggestions(parentDir);
         };
       }
@@ -363,6 +372,7 @@ export function openNewSessionDialog(): void {
       b.title = dir;
       b.onclick = () => {
         inp.value = dir;
+        inp.dispatchEvent(new Event('change'));
         loadDirSuggestions(dir);
       };
       chips.appendChild(b);
