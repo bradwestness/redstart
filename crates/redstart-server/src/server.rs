@@ -71,6 +71,8 @@ pub(crate) struct RouterState {
     pub(crate) scheduler: SchedulerHandle,
     pub(crate) prompt_queue: PromptQueueHandle,
     pub(crate) host_metrics: crate::host_metrics::HostMetricsHistory,
+    pub(crate) pending_ops: crate::mcp_ops::PendingHumanOpsStore,
+    pub(crate) _watcher: crate::mcp_watch::ThresholdWatcherHandle,
     pub(crate) _maintenance: crate::db_maintenance::MaintenanceHandle,
 }
 
@@ -140,6 +142,13 @@ fn init_router_state(
         queue_wake,
     );
     let host_metrics = crate::host_metrics::HostMetricsHistory::spawn();
+    let pending_ops = crate::mcp_ops::PendingHumanOpsStore::default();
+    let watcher = crate::mcp_watch::ThresholdWatcherHandle::spawn(
+        state.registry.clone(),
+        phone_action_tx.clone(),
+        db.clone(),
+        host_metrics.clone(),
+    );
     let maintenance = crate::db_maintenance::MaintenanceHandle::spawn(
         db.clone(),
         state.registry.clone(),
@@ -155,6 +164,8 @@ fn init_router_state(
         scheduler,
         prompt_queue,
         host_metrics,
+        pending_ops,
+        _watcher: watcher,
         _maintenance: maintenance,
     }
 }
@@ -580,27 +591,11 @@ async fn mcp_handler(
         .filter(|a| a.running)
         .map(|a| a.label)
         .collect();
-    let needs_db = payload.get("method").and_then(Value::as_str) == Some("tools/call")
-        && matches!(
-            payload
-                .get("params")
-                .and_then(|p| p.get("name"))
-                .and_then(Value::as_str),
-            Some(
-                "list_schedules"
-                    | "save_schedule"
-                    | "delete_schedule"
-                    | "run_schedule"
-                    | "list_sessions"
-                    | "search_sessions"
-                    | "manage_session"
-                    | "read_session_history"
-                    | "delegate_prompt"
-                    | "memory_store"
-                    | "memory_search"
-            )
-        );
-    let db = if needs_db { state.db().await } else { None };
+    let db = if crate::mcp_fleet::mcp_request_needs_db(&payload) {
+        state.db().await
+    } else {
+        None
+    };
     let mcp_ctx = McpContext {
         default_cwd: &default_cwd,
         running_agents,
@@ -608,6 +603,9 @@ async fn mcp_handler(
         db,
         scheduler: Some(&state.scheduler),
         registry: Some(&state.app.registry),
+        host_metrics: Some(&state.host_metrics),
+        fleet_hop: crate::mcp_fleet::parse_fleet_hop(&headers),
+        pending_ops: Some(&state.pending_ops),
     };
     match handle_mcp_request(&payload, &mcp_ctx).await {
         Some(resp) => Json(resp).into_response(),

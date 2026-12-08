@@ -47,6 +47,8 @@ sealed class PhoneBridgeEvent {
     data class Speak(val text: String, val interrupt: Boolean) : PhoneBridgeEvent()
     data class CopyClipboard(val clip: PendingPhoneClipboard) : PhoneBridgeEvent()
     data class ReceiveFile(val file: PendingPhoneFile) : PhoneBridgeEvent()
+    data class HumanOpRequested(val op: PendingHumanOpUi) : PhoneBridgeEvent()
+    data class HumanOpResolved(val id: String) : PhoneBridgeEvent()
 }
 
 private const val MAX_PREVIEW_CHARS = 320
@@ -99,6 +101,12 @@ fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? = when (params.
             null
         }
     }
+    "request_phone_input", "homelab_op_approval" -> parsePendingHumanOp(params)?.let {
+        PhoneBridgeEvent.HumanOpRequested(it)
+    }
+    "human_op_resolved" -> params.optString("id").trim().takeIf { it.isNotEmpty() }?.let {
+        PhoneBridgeEvent.HumanOpResolved(it)
+    }
     else -> null
 }
 
@@ -107,6 +115,17 @@ fun applyPhoneBridgeEventToState(current: RedstartUiState, ev: PhoneBridgeEvent)
     is PhoneBridgeEvent.Speak -> current.copy(bannerMessage = ev.text, bannerSessionId = null)
     is PhoneBridgeEvent.CopyClipboard -> current.copy(pendingPhoneClipboard = ev.clip, hapticEventSeq = current.hapticEventSeq + 1)
     is PhoneBridgeEvent.ReceiveFile -> current.copy(pendingPhoneFile = ev.file, hapticEventSeq = current.hapticEventSeq + 1)
+    is PhoneBridgeEvent.HumanOpRequested -> {
+        if (ev.op.id in current.resolvedHumanOpIds || current.pendingHumanOps.any { it.id == ev.op.id }) {
+            current
+        } else {
+            current.copy(
+                pendingHumanOps = current.pendingHumanOps + ev.op,
+                hapticEventSeq = current.hapticEventSeq + 1,
+            )
+        }
+    }
+    is PhoneBridgeEvent.HumanOpResolved -> dismissPendingHumanOpInState(current, ev.id)
 }
 
 fun copySnippetToClipboard(context: Context, clip: PendingPhoneClipboard) {
@@ -217,6 +236,7 @@ internal fun RedstartAlertDialogs(
         ConnectionErrorAlertDialog(state = state, errorText = errorText, vm = vm)
     }
     PhoneBridgeActionDialogs(state = state, vm = vm)
+    FleetOpsActionDialog(state = state, vm = vm)
     state.pendingPairingConfirmation?.let { req ->
         PairingConfirmationAlertDialog(req = req, vm = vm)
     }

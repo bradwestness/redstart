@@ -169,7 +169,14 @@ pub fn peer_endpoint_url(peer: &FleetPeerRecord, path_and_query: &str) -> Result
     Ok(format!("{base}{suffix}"))
 }
 
-fn peer_headers(peer: &FleetPeerRecord, self_host_id: Option<&str>) -> Result<HeaderMap> {
+pub(crate) fn peer_http_client() -> &'static reqwest::Client {
+    &PEER_HTTP_CLIENT
+}
+
+pub(crate) fn peer_headers(
+    peer: &FleetPeerRecord,
+    self_host_id: Option<&str>,
+) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
     if let Some(tok) = peer
         .token
@@ -189,7 +196,10 @@ fn peer_headers(peer: &FleetPeerRecord, self_host_id: Option<&str>) -> Result<He
     Ok(headers)
 }
 
-async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+pub(crate) async fn read_bounded_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     while let Some(chunk) = resp.chunk().await.context("reading peer response chunk")? {
         if buf.len().saturating_add(chunk.len()) > max_bytes {

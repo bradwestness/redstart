@@ -250,6 +250,28 @@ impl HostMetricsHistory {
     }
 }
 
+/// Samples a short on-demand global CPU utilization delta (`0.0..=100.0`) when no cached history
+/// sample is available yet (for example immediately after startup or in isolated tests).
+pub async fn sample_live_cpu_pct() -> Option<f64> {
+    let sys = tokio::task::spawn_blocking(|| {
+        System::new_with_specifics(
+            RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing().with_cpu_usage()),
+        )
+    })
+    .await
+    .ok()?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::task::spawn_blocking(move || {
+        let mut sys = sys;
+        sys.refresh_cpu_usage();
+        let raw = f64::from(sys.global_cpu_usage());
+        raw.is_finite().then(|| raw.clamp(0.0, 100.0))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

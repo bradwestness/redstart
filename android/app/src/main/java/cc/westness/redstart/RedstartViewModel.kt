@@ -612,18 +612,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun dismissPendingPairing() = _state.update { it.copy(pendingPairingConfirmation = null) }
-
     fun confirmPendingPairing() {
         val req = _state.value.pendingPairingConfirmation ?: return
         _state.update { it.copy(pendingPairingConfirmation = null) }
         hostManager.resolveConfirmPairingConnect(req)?.let(::connectParams)
     }
-
     fun requestQuickVoice() = _state.update { it.copy(pendingQuickVoice = true) }
     fun consumeQuickVoice() = _state.update { it.copy(pendingQuickVoice = false) }
     fun consumePhoneUrl() = _state.update { it.copy(pendingPhoneUrl = null) }
     fun consumePhoneClipboard() = _state.update { it.copy(pendingPhoneClipboard = null) }
     fun consumePhoneFile() = _state.update { it.copy(pendingPhoneFile = null) }
+    fun dismissPendingHumanOp(opId: String) = _state.update { dismissPendingHumanOpInState(it, opId) }
+    fun reconcilePendingHumanOps(url: String, ops: List<PendingHumanOpUi>, beforeIds: Set<String>) = _state.update { reconcilePendingHumanOpsInState(it, url, ops, beforeIds) }
 
     private fun activeSessionTitle(): String {
         val s = _state.value
