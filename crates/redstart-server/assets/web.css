@@ -2498,11 +2498,38 @@ a.outline.secondary.rs-mini-btn:hover {
   border-color: transparent;
   color: var(--rs-accent-soft);
 }
-.rs-session-row { border-radius: 4px; }
+.rs-session-row { border-radius: 4px; min-width: 0; }
 .rs-session-row.active {
   background: rgba(var(--rs-accent-rgb), 0.14);
   border-color: transparent;
 }
+.rs-session-meta { flex: 1; min-width: 0; overflow: hidden; }
+.rs-row-actions { flex-shrink: 0; }
+.rs-session-cwd {
+  display: flex;
+  align-items: center;
+  gap: 0.28rem;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 0.1rem;
+  font-family: var(--rs-font-mono);
+  font-size: 0.7rem;
+  line-height: 1.25;
+  color: var(--rs-muted);
+  opacity: 0.82;
+}
+.rs-session-cwd[hidden] { display: none !important; }
+.rs-session-cwd > svg { flex-shrink: 0; opacity: 0.78; }
+.rs-session-cwd-path {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+.rs-session-cwd-path > bdi { unicode-bidi: isolate; }
 .rs-topbar-cwd {
   border-radius: 4px;
   border-color: transparent;

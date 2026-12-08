@@ -274,6 +274,22 @@ export function getTabSessionForAgent(agentId: string | null): string | null {
   }
 }
 
+export function sessionRecencyScore(s: SessionRecord): number {
+  const localTs = state.recentOrder.get(s.sessionId) || 0;
+  if (localTs) return localTs;
+  const m = state.meta[s.sessionId];
+  const rawTs = s.updatedAt || s.updated_at || s.createdAt || s.created_at ||
+    (m?.updated_at ? m.updated_at * 1000 : 0);
+  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
+    return rawTs > 1e12 ? rawTs : rawTs * 1000;
+  }
+  if (typeof rawTs === 'string' && rawTs) {
+    const parsed = Date.parse(rawTs);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return 0;
+}
+
 export function pickPreferredSession(agentId: string | null): SessionRecord | null {
   const tabSession = getTabSessionForAgent(agentId);
   const savedLast = agentId && state.savedState.last_sessions_by_agent

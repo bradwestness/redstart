@@ -839,7 +839,7 @@ fun RedstartApp(
                                 null
                             }
                             Surface(
-                                shape = RoundedCornerShape(24.dp),
+                                shape = RoundedCornerShape(6.dp),
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.secondaryContainer
                                 } else {
@@ -847,8 +847,8 @@ fun RedstartApp(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(6.dp))
                                     .combinedClickable(
                                         onClick = {
                                             vm.selectSession(session)
@@ -898,6 +898,7 @@ fun RedstartApp(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        SessionCwdBadgeRow(cwd = session.cwd, isSelected = isSelected)
                                         val sessionWt = remember(state.worktrees, session.cwd) { WorktreeLogic.findWorktreeForCwd(state.worktrees, session.cwd) }
                                         if (sessionWt != null) {
                                             WorktreeSessionBadgeRow(sessionWt) { worktreeCleanupTarget = WorktreeCleanupTarget(sessionWt, session.id) }

@@ -2,6 +2,7 @@
 import { assert, assertStrictEqual } from './assert.ts';
 import { makeMockDocument, makeMockEl, resetAllClientState, withBrowserEnv } from './test_env.ts';
 import { pickPreferredSession, state } from '@rs/state';
+import { renderSessions } from '@rs/sessions';
 import { applyPrefsUI, openPrefsDialog, selectPrefsTab } from '@rs/prefs';
 import { prefs } from '@rs/tts';
 import {
@@ -351,5 +352,47 @@ Deno.test('Scheduled Tasks wizard prevents premature Enter submit in Create mode
     nameInp.value = 'Nightly Sweep';
     setScheduleWizardStep(2, true);
     assertStrictEqual(dispatchFormEv('submit').prevented, false);
+  });
+});
+
+Deno.test('renderSessions shows start-truncated CWD indicator with <bdi dir="ltr"> and hides when empty', async () => {
+  const listEl = makeMockEl('div', 'rs-session-list');
+  const makeRow = (sid: string) => {
+    const row = makeMockEl('div');
+    row.className = 'rs-session-row';
+    row.dataset.sessionId = sid;
+    const title = makeMockEl('div');
+    title.className = 'rs-session-title';
+    const cwd = makeMockEl('div');
+    cwd.className = 'rs-session-cwd';
+    cwd.hidden = true;
+    row.appendChild(title);
+    row.appendChild(cwd);
+    listEl.appendChild(row);
+    return { row, cwd };
+  };
+  const first = makeRow('s-with-cwd');
+  const second = makeRow('s-no-cwd');
+
+  const doc = makeMockDocument({ 'rs-session-list': listEl });
+  await withBrowserEnv({ document: doc }, () => {
+    resetAllClientState();
+    state.sessions = [
+      {
+        sessionId: 's-with-cwd',
+        title: 'Folio work',
+        cwd: '/var/home/brad/source/repos/folio-mcp',
+      },
+      { sessionId: 's-no-cwd', title: 'No cwd session', cwd: '' },
+    ];
+    renderSessions();
+    assertStrictEqual(first.cwd.hidden, false);
+    assertStrictEqual(first.cwd.title, '/var/home/brad/source/repos/folio-mcp');
+    assert(
+      first.cwd.innerHTML.includes('rs-session-cwd-path') &&
+        first.cwd.innerHTML.includes('<bdi dir="ltr">/var/home/brad/source/repos/folio-mcp</bdi>'),
+      'should render CWD indicator wrapped in <bdi dir="ltr"> for start-truncation',
+    );
+    assertStrictEqual(second.cwd.hidden, true);
   });
 });

@@ -10,6 +10,7 @@ import {
   appHooks,
   normalizeSession,
   sanitizeSessionTitle,
+  sessionRecencyScore,
   showTransientNotice,
   state,
 } from '@rs/state';
@@ -43,7 +44,7 @@ function closestElement(target: EventTarget | null, selector: string): HTMLEleme
   return hasClosestMethod(target) ? target.closest(selector) : null;
 }
 
-export { normalizeSession, sanitizeSessionTitle };
+export { normalizeSession, sanitizeSessionTitle, sessionRecencyScore };
 
 export function upsertLocalSession(
   sessionId: string,
@@ -71,22 +72,6 @@ export function upsertLocalSession(
     });
   }
   renderSessions();
-}
-
-export function sessionRecencyScore(s: SessionRecord): number {
-  const localTs = state.recentOrder.get(s.sessionId) || 0;
-  if (localTs) return localTs;
-  const m = state.meta[s.sessionId];
-  const rawTs = s.updatedAt || s.updated_at || s.createdAt || s.created_at ||
-    (m?.updated_at ? m.updated_at * 1000 : 0);
-  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
-    return rawTs > 1e12 ? rawTs : rawTs * 1000;
-  }
-  if (typeof rawTs === 'string' && rawTs) {
-    const parsed = Date.parse(rawTs);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return 0;
 }
 
 export function respondPermission(
@@ -185,7 +170,7 @@ export function ensureSessionListDelegation(list: HTMLElement | null): void {
 }
 
 const SESSION_ROW_HTML =
-  '<div class="rs-session-meta"><div class="rs-session-title"></div><div class="rs-session-wt" hidden></div><div class="rs-session-live" hidden></div><div class="rs-session-snippet" hidden></div></div><div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button><button type="button" class="rs-mini-icon-btn" data-action="pin"></button><button type="button" class="rs-mini-icon-btn" data-action="archive"></button></div>';
+  '<div class="rs-session-meta"><div class="rs-session-title"></div><div class="rs-session-cwd" hidden></div><div class="rs-session-wt" hidden></div><div class="rs-session-live" hidden></div><div class="rs-session-snippet" hidden></div></div><div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button><button type="button" class="rs-mini-icon-btn" data-action="pin"></button><button type="button" class="rs-mini-icon-btn" data-action="archive"></button></div>';
 
 function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
   const m = state.meta[s.sessionId];
@@ -198,6 +183,21 @@ function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
   const titleHtml = `${pinPrefix}${escapeHtml(title)}`;
   const titleEl = row.querySelector<HTMLElement>('.rs-session-title');
   if (titleEl && titleEl.innerHTML !== titleHtml) titleEl.innerHTML = titleHtml;
+
+  const cwd = (s.cwd || m?.cwd || '').trim();
+  const cwdEl = row.querySelector<HTMLElement>('.rs-session-cwd');
+  if (cwdEl) {
+    if (cwd) {
+      const cwdHtml = `${lucideSvg('folder', 11)}<span class="rs-session-cwd-path"><bdi dir="ltr">${
+        escapeHtml(cwd)
+      }</bdi></span>`;
+      if (cwdEl.innerHTML !== cwdHtml) cwdEl.innerHTML = cwdHtml;
+      if (cwdEl.title !== cwd) cwdEl.title = cwd;
+      cwdEl.hidden = false;
+    } else if (!cwdEl.hidden) {
+      cwdEl.hidden = true;
+    }
+  }
   wt.patchSessionWorktreeUi(row, s);
 
   const activeTurn = state.activeTurns.get(s.sessionId);
@@ -209,9 +209,7 @@ function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
       }</span>`;
       if (liveEl.innerHTML !== liveHtml) liveEl.innerHTML = liveHtml;
       liveEl.hidden = false;
-    } else if (!liveEl.hidden) {
-      liveEl.hidden = true;
-    }
+    } else if (!liveEl.hidden) liveEl.hidden = true;
   }
 
   const snippet = state.searchSnippets[s.sessionId] || '';
@@ -220,28 +218,29 @@ function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
     if (snippet) {
       if (snipEl.textContent !== snippet) snipEl.textContent = snippet;
       snipEl.hidden = false;
-    } else if (!snipEl.hidden) {
-      snipEl.hidden = true;
-    }
+    } else if (!snipEl.hidden) snipEl.hidden = true;
   }
 
-  const pinBtn = row.querySelector<HTMLButtonElement>('button[data-action="pin"]');
-  if (pinBtn) {
-    pinBtn.classList.toggle('active', Boolean(m?.pinned));
-    const pinTitle = m?.pinned ? 'Unpin session' : 'Pin session';
-    if (pinBtn.title !== pinTitle || !pinBtn.innerHTML) {
-      pinBtn.title = pinTitle;
-      pinBtn.innerHTML = lucideSvg('pin', 14);
+  const setIconBtn = (
+    action: string,
+    title: string,
+    icon: 'pin' | 'archive' | 'archiveRestore',
+    active?: boolean,
+  ) => {
+    const btn = row.querySelector<HTMLButtonElement>(`button[data-action="${action}"]`);
+    if (!btn) return;
+    if (active !== undefined) btn.classList.toggle('active', active);
+    if (btn.title !== title || !btn.innerHTML) {
+      btn.title = title;
+      btn.innerHTML = lucideSvg(icon, 14);
     }
-  }
-  const archBtn = row.querySelector<HTMLButtonElement>('button[data-action="archive"]');
-  if (archBtn) {
-    const archTitle = m?.archived ? 'Restore session' : 'Archive session';
-    if (archBtn.title !== archTitle || !archBtn.innerHTML) {
-      archBtn.title = archTitle;
-      archBtn.innerHTML = lucideSvg(m?.archived ? 'archiveRestore' : 'archive', 14);
-    }
-  }
+  };
+  setIconBtn('pin', m?.pinned ? 'Unpin session' : 'Pin session', 'pin', Boolean(m?.pinned));
+  setIconBtn(
+    'archive',
+    m?.archived ? 'Restore session' : 'Archive session',
+    m?.archived ? 'archiveRestore' : 'archive',
+  );
 }
 
 export function renderSessions(): void {
