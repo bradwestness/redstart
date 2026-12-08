@@ -6,6 +6,7 @@ import {
   markSessionReadAndRefresh,
   refreshAttentionInbox,
 } from '@rs/attention';
+import { initChangesPill } from '@rs/changes_pill';
 import { bindComposerEvents } from '@rs/composer';
 import * as cfgPop from '@rs/config_popover';
 import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
@@ -479,6 +480,7 @@ export function initWebUi(): void {
   syncServerSelfUpdateUi();
   bindDialogs(shell, urlParams);
   initMcpHub();
+  initChangesPill();
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));
   void syncPendingFleetOps();

@@ -4,7 +4,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-- **Tap-to-Comment Inline Diff Review & Changes Pill** — Build on the GitHub-style multi-file diff viewer and host-side semantic highlighting with a compact changes pill (`+N -M · K files`, switchable between current-turn edits and all uncommitted changes) above the composer across Web UI and Android. Let users tap any diff line or hunk to queue line-anchored review comments across multiple files and tap **Send review** to dispatch exact `file:line` snippets back to the agent as one structured follow-up prompt.
 - **First-Class Git Worktree Sessions** — Add one-tap `+ New Worktree` session creation across Web UI and Android that spins up an isolated `git worktree` on a fresh semantically named branch off `main` in its own directory, tags worktree sessions in the session drawer, and offers safe one-tap worktree cleanup after merge so parallel agents never collide on the same working tree.
 
 ## Next

@@ -331,10 +331,11 @@ internal class WorkspaceInspectorCoordinator(
         WorkspaceClient.fetchCommitDiff(s.url, s.token, s.cwd, hash, s.gitHistoryPath)
     }
 
-    fun openAllChangesDiff(mode: String = "working") {
-        val label = if (mode == "branch") "Branch compare" else "All changes"
+    fun openAllChangesDiff(mode: String = "working", filterPaths: List<String>? = null) {
+        val isTurnFiltered = mode == "working" && !filterPaths.isNullOrEmpty()
+        val label = if (mode == "branch") "Branch compare" else if (isTurnFiltered) "Current turn changes" else "All changes"
         loadPreview(label, "diff") { s ->
-            GitReviewClient.fetchAllChangesDiff(s.url, s.token, s.cwd, mode)
+            GitReviewClient.fetchAllChangesDiff(s.url, s.token, s.cwd, mode, filterPaths = filterPaths)
         }
     }
 

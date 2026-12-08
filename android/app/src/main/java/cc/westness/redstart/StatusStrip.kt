@@ -122,8 +122,9 @@ internal fun TuiStatusStrip(
     onTogglePlan: (() -> Unit)? = null,
     activeDownloads: List<ActiveDownloadUi> = emptyList(),
     onCancelDownload: ((Int?) -> Unit)? = null,
+    changesPill: ChangesPillUiData? = null,
 ) {
-    if (!hasStatusStripContent(activityLabel, configOptions, usedTokens, hasRateLimitOnly, gitBranchLabel, planBadgeLabel, activeDownloads.isNotEmpty())) {
+    if (!hasStatusStripContent(activityLabel, configOptions, usedTokens, hasRateLimitOnly, gitBranchLabel, planBadgeLabel, activeDownloads.isNotEmpty() || changesPill != null)) {
         return
     }
 
@@ -196,6 +197,7 @@ internal fun TuiStatusStrip(
             if (gitBranchLabel != null && onOpenWorkspace != null) {
                 BranchStatusChip(label = gitBranchLabel, onClick = onOpenWorkspace)
             }
+            ChangesReviewPillRow(changesPill)
             configOptions.forEach { opt ->
                 ConfigOptionChip(opt = opt, onSelect = { onSelectConfig(opt) })
             }

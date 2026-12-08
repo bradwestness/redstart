@@ -125,6 +125,7 @@ data class RedstartUiState(
     val schedules: List<ScheduledTaskUi> = emptyList(),
     val scheduleError: String? = null,
     val workspaceLoading: Boolean = false,
+    val inlineReview: InlineDiffReviewState = InlineDiffReviewState(),
     val fleet: FleetUiState = FleetUiState(),
 ) {
     fun clearUsage(): RedstartUiState = copy(

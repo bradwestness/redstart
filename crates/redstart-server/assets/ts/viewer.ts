@@ -20,6 +20,7 @@ import {
 import { wireFoldableTables } from '@rs/code_fold';
 import { renderFoldableFileHtml } from '@rs/code_viewer';
 import { wireDiffExpandControls } from '@rs/diff_expand';
+import { wireInlineDiffComments } from '@rs/inline_review_dom';
 import {
   type DiffLayoutMode,
   getPreferredDiffLayout,
@@ -161,7 +162,10 @@ export function renderViewerLoadingShimmer(label = 'Loading file'): string {
   }">${rows}</div>`;
 }
 
-export function previewAllChanges(mode: 'working' | 'branch' = 'working'): Promise<void> {
+export function previewAllChanges(
+  mode: 'working' | 'branch' = 'working',
+  filterPaths?: readonly string[] | null,
+): Promise<void> {
   return loadAndRenderAllChangesReview(
     mode,
     openViewerDialog,
@@ -169,6 +173,8 @@ export function previewAllChanges(mode: 'working' | 'branch' = 'working'): Promi
     () => ++viewerLoadSeq,
     (seq) => seq === viewerLoadSeq,
     openFileHistoryFromViewer,
+    closeViewerDialog,
+    filterPaths,
   );
 }
 
@@ -226,6 +232,7 @@ export async function previewCommit(hash: string): Promise<void> {
     wireStackedDiffInteractions(body, openFileHistoryFromViewer);
     wireDiffExpandControls(body, reqCwd);
     wireFoldableTables(body);
+    wireInlineDiffComments(body, reqCwd, null, closeViewerDialog);
     wireDiffLayoutToggle(body, (nextLayout) => renderCommitView(nextLayout));
   };
   renderCommitView();
@@ -303,6 +310,7 @@ export async function previewDiff(path: string): Promise<void> {
     if (body) {
       wireDiffExpandControls(body, reqCwd);
       wireFoldableTables(body);
+      wireInlineDiffComments(body, reqCwd, path, closeViewerDialog);
     }
     wireCopyPathButton($<HTMLButtonElement>('rs-viewer-copy-path'), path);
     const openBtn = $('rs-viewer-open-file');

@@ -239,9 +239,11 @@ internal fun AllChangesHeaderCard(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val addColor = gitChangeColor(GitChangeKind.ADDED, isDark, MaterialTheme.colorScheme.onSurfaceVariant)
     val delColor = gitChangeColor(GitChangeKind.DELETED, isDark, MaterialTheme.colorScheme.onSurfaceVariant)
-    val totalAdded = remember(allChanges.files) { allChanges.files.sumOf { it.added } }
-    val totalRemoved = remember(allChanges.files) { allChanges.files.sumOf { it.removed } }
+    val visibleFiles = remember(allChanges) { allChanges.visibleFiles() }
+    val totalAdded = remember(visibleFiles) { visibleFiles.sumOf { it.added } }
+    val totalRemoved = remember(visibleFiles) { visibleFiles.sumOf { it.removed } }
     val isBranch = allChanges.mode == "branch"
+    val isTurnFiltered = allChanges.isTurnFiltered
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -260,7 +262,7 @@ internal fun AllChangesHeaderCard(
             ) {
                 FilterChip(
                     selected = !isBranch,
-                    onClick = { if (isBranch) onSelectMode("working") },
+                    onClick = { if (isBranch || isTurnFiltered) onSelectMode("working") },
                     label = { Text("Working tree") },
                 )
                 FilterChip(
@@ -276,8 +278,10 @@ internal fun AllChangesHeaderCard(
             ) {
                 val rangeLabel = if (allChanges.baseRef != null && allChanges.headRef != null) {
                     "${allChanges.baseRef}...${allChanges.headRef}"
+                } else if (isTurnFiltered) {
+                    "Current turn · ${visibleFiles.size} file${if (visibleFiles.size == 1) "" else "s"}"
                 } else {
-                    "${allChanges.files.size} file${if (allChanges.files.size == 1) "" else "s"}"
+                    "${visibleFiles.size} file${if (visibleFiles.size == 1) "" else "s"}"
                 }
                 Text(
                     text = rangeLabel,
@@ -294,13 +298,13 @@ internal fun AllChangesHeaderCard(
                     )
                 }
             }
-            if (allChanges.files.isNotEmpty()) {
+            if (visibleFiles.isNotEmpty()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${allChanges.files.size} file${if (allChanges.files.size == 1) "" else "s"}",
+                        text = "${visibleFiles.size} file${if (visibleFiles.size == 1) "" else "s"}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

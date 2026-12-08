@@ -107,6 +107,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private var pendingPromptAfterConnect: QueuedPrompt? = null
     internal val serverSelfUpdate = ServerSelfUpdateCoordinator(viewModelScope, { _state.value }, { fn -> _state.update(fn) }) { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) }
     internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, ::selectHostAndSession, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs) { v, r -> voice.configureTts(v, r, _state.value.speechPitch) } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) })
+    internal val inlineReview: InlineDiffReviewCoordinator = InlineDiffReviewCoordinator(_state, ::sendPrompt)
     private val promptQueueStore = PromptQueueStore()
     private val draftStore = SessionDraftStore()
     private val sessionRefresher = SessionRefreshCoordinator(
@@ -1490,7 +1491,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun openGitHistory(path: String? = null) = workspaceInspector.openGitHistory(path)
     suspend fun browseDirectories(path: String): DirectoryListUi? = workspaceInspector.browseDirectories(path)
     fun openCommitDiff(hash: String) = workspaceInspector.openCommitDiff(hash)
-    fun openAllChangesDiff(mode: String = "working") = workspaceInspector.openAllChangesDiff(mode)
+    fun openAllChangesDiff(mode: String = "working", filterPaths: List<String>? = null) = workspaceInspector.openAllChangesDiff(mode, filterPaths)
     internal suspend fun loadDiffContext(
         path: String,
         gitRef: String?,

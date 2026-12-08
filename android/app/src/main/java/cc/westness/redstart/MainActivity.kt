@@ -1655,6 +1655,7 @@ fun RedstartApp(
                         onAttachFile = vm::attachWorkspaceFileToPrompt,
                         onDownloadFile = triggerHostFileDownload,
                         onPollHostStats = { isDark, window -> WorkspaceClient.fetchHostStats(state.url.trim(), state.token, state.cwd, isDark, window) },
+                        reviewActions = vm.inlineReview.toActions(state) { vm.closeFilePreview(); showWorkspaceSheet = false },
                         onDismiss = { showWorkspaceSheet = false },
                     )
                 }
@@ -1916,8 +1917,10 @@ fun RedstartApp(
                     null
                 }
                 val activeDownloads by ActiveDownloadTracker.downloads.collectAsState()
+                val changesPill = rememberMainChangesPillUi(state, vm) { workspaceInitialTab = 0; vm.refreshWorkspace(); showWorkspaceSheet = true }
                 val hasStatusStrip = statusActivity != null ||
                     activeDownloads.isNotEmpty() ||
+                    changesPill != null ||
                     planBadgeLabel != null ||
                     state.configOptions.isNotEmpty() ||
                     gitBranchChip != null
@@ -2123,6 +2126,7 @@ fun RedstartApp(
                                         onTogglePlan = { planVisibleOverride = !showPlanCard },
                                         activeDownloads = activeDownloads,
                                         onCancelDownload = { dlId -> WorkspaceDownloadCoordinator.cancelDownload(context, dlId) },
+                                        changesPill = changesPill,
                                     )
                                     HorizontalDivider(
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),

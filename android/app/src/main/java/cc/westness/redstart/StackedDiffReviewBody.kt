@@ -46,6 +46,29 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private fun normalizedFilterSet(filterPaths: List<String>?): Set<String>? =
+    filterPaths
+        ?.map { InlineDiffReviewLogic.normalizeDiffPath(it) }
+        ?.filter { it.isNotEmpty() }
+        ?.toSet()
+        ?.takeIf { it.isNotEmpty() }
+
+internal fun filterCommitFileStats(
+    files: List<CommitFileStatUi>,
+    filterPaths: List<String>?,
+): List<CommitFileStatUi> {
+    val allowed = normalizedFilterSet(filterPaths) ?: return files
+    return files.filter { InlineDiffReviewLogic.normalizeDiffPath(it.path) in allowed }
+}
+
+internal fun filterDiffFileSections(
+    sections: List<DiffFileSection>,
+    filterPaths: List<String>?,
+): List<DiffFileSection> {
+    val allowed = normalizedFilterSet(filterPaths) ?: return sections
+    return sections.filter { InlineDiffReviewLogic.normalizeDiffPath(it.path) in allowed }
+}
+
 /**
  * Stacked PR-style multi-file diff viewer shared by Android Commit Detail and Working-Tree /
  * Local Branch Compare reviews.
@@ -63,10 +86,15 @@ internal fun StackedDiffReviewBody(
     expandTargetFor: ((DiffFileSection, CommitFileStatUi?) -> DiffExpandTarget)? = null,
     onLoadDiffContext: DiffContextLoader? = null,
     onOpenFileHistory: ((String) -> Unit)? = null,
+    reviewActions: InlineDiffReviewActions? = null,
+    filterPaths: List<String>? = null,
     modifier: Modifier = Modifier,
 ) {
-    val fileSections = remember(diffContent, highlight) { splitUnifiedDiffByFile(diffContent, highlight) }
-    val statsByPath = remember(files) { files.associateBy { it.path } }
+    val visibleFiles = remember(files, filterPaths) { filterCommitFileStats(files, filterPaths) }
+    val fileSections = remember(diffContent, highlight, filterPaths) {
+        filterDiffFileSections(splitUnifiedDiffByFile(diffContent, highlight), filterPaths)
+    }
+    val statsByPath = remember(visibleFiles) { visibleFiles.associateBy { it.path } }
     var collapsedPaths by remember(scopeKey) { mutableStateOf(emptySet<String>()) }
     var viewedPaths by remember(scopeKey) { mutableStateOf(emptySet<String>()) }
     val listState = rememberLazyListState()
@@ -91,10 +119,10 @@ internal fun StackedDiffReviewBody(
         item(key = "header") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 headerContent(viewedCount, fileSections.size)
-                if (files.isNotEmpty()) {
+                if (visibleFiles.isNotEmpty()) {
                     FileJumpPillsBar(
                         scopeKey = scopeKey,
-                        files = files,
+                        files = visibleFiles,
                         availablePaths = sectionIndexByPath.keys,
                         viewedPaths = viewedPaths,
                         addColor = addColor,
@@ -148,6 +176,7 @@ internal fun StackedDiffReviewBody(
                     },
                     expandTarget = expandTarget,
                     onLoadContext = onLoadDiffContext,
+                    reviewActions = reviewActions,
                     onCopyPath = { clipboard.setText(AnnotatedString(section.path)) },
                     onOpenHistory = onOpenFileHistory?.let { cb -> { cb(section.path) } },
                 )
@@ -179,6 +208,7 @@ private fun CollapsibleDiffFileCard(
     onToggleViewed: () -> Unit,
     expandTarget: DiffExpandTarget? = null,
     onLoadContext: DiffContextLoader? = null,
+    reviewActions: InlineDiffReviewActions? = null,
     onCopyPath: () -> Unit,
     onOpenHistory: (() -> Unit)?,
 ) {
@@ -213,6 +243,8 @@ private fun CollapsibleDiffFileCard(
                     highlight = section.highlight,
                     expandTarget = expandTarget,
                     onLoadContext = onLoadContext,
+                    filePath = section.path,
+                    reviewActions = reviewActions,
                 )
             }
         }
@@ -233,6 +265,7 @@ private fun DiffFileCardHeader(
     onToggleViewed: () -> Unit,
     expandTarget: DiffExpandTarget? = null,
     onLoadContext: DiffContextLoader? = null,
+    reviewActions: InlineDiffReviewActions? = null,
     onCopyPath: () -> Unit,
     onOpenHistory: (() -> Unit)?,
 ) {

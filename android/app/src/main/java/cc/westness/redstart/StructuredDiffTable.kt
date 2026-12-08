@@ -69,8 +69,11 @@ internal fun StructuredDiffTable(
     highlight: SemanticHighlightUi?,
     expandTarget: DiffExpandTarget? = null,
     onLoadContext: DiffContextLoader? = null,
+    filePath: String? = null,
+    reviewActions: InlineDiffReviewActions? = null,
     modifier: Modifier = Modifier,
 ) {
+    val review = rememberDiffTableReviewBinding(filePath, reviewActions)
     val rows = remember(patch, highlight) { parseStructuredDiffRows(patch, highlight) }
     val folds = remember(rows.size, highlight) {
         normalizeFoldRanges(highlight?.folds.orEmpty(), rows.size)
@@ -140,6 +143,7 @@ internal fun StructuredDiffTable(
                 gapStates = expandCtrl.gapStates,
                 loadingKeys = expandCtrl.loadingKeys,
                 theme = theme,
+                review = review,
                 onExpandGap = expandCtrl::expandGap,
                 onToggleFold = { idx ->
                     collapsedStarts = if (idx in effectiveCollapsed) {
@@ -156,6 +160,7 @@ internal fun StructuredDiffTable(
                     isLoading = "bottom" in expandCtrl.loadingKeys,
                     hasAnyFolds = folds.isNotEmpty(),
                     theme = theme,
+                    review = review,
                     onExpandDown = expandCtrl::expandBottom,
                 )
             }
@@ -181,6 +186,7 @@ private fun StructuredDiffRowsContent(
     gapStates: Map<Int, HunkGapState>,
     loadingKeys: Set<String>,
     theme: StructuredDiffTheme,
+    review: DiffTableReviewBinding?,
     onExpandGap: (Int, DiffExpandDirection) -> Unit,
     onToggleFold: (Int) -> Unit,
 ) {
@@ -191,8 +197,8 @@ private fun StructuredDiffRowsContent(
         val isCollapsed = fold != null && idx in collapsedStarts
         val gap = gapStates[idx]
         if (row.kind == StructuredDiffRowKind.HUNK && gap != null) {
-            gap.aboveRows.forEach {
-                StructuredDiffRowItem(row = it, theme = theme, hasAnyFolds = hasAnyFolds)
+            gap.aboveRows.forEach { r ->
+                StructuredDiffRowItem(row = r, theme = theme, hasAnyFolds = hasAnyFolds, review = review)
             }
             if (!gap.isFullyExpanded) {
                 HunkSeparatorRowItem(
@@ -203,12 +209,14 @@ private fun StructuredDiffRowsContent(
                     fold = fold,
                     isCollapsed = isCollapsed,
                     theme = theme,
+                    onTapComment = review?.let { b -> { b.onTapRow(row) } },
                     onExpand = { dir -> onExpandGap(idx, dir) },
                     onToggleFold = { onToggleFold(idx) },
                 )
+                DiffRowReviewCommentsSlot(row, review)
             }
-            gap.belowRows.forEach {
-                StructuredDiffRowItem(row = it, theme = theme, hasAnyFolds = hasAnyFolds)
+            gap.belowRows.forEach { r ->
+                StructuredDiffRowItem(row = r, theme = theme, hasAnyFolds = hasAnyFolds, review = review)
             }
         } else {
             StructuredDiffRowItem(
@@ -217,6 +225,7 @@ private fun StructuredDiffRowsContent(
                 hasAnyFolds = hasAnyFolds,
                 fold = fold,
                 isCollapsed = isCollapsed,
+                review = review,
                 onToggleFold = { onToggleFold(idx) },
             )
         }
@@ -229,10 +238,11 @@ private fun BottomExpandRowsSection(
     isLoading: Boolean,
     hasAnyFolds: Boolean,
     theme: StructuredDiffTheme,
+    review: DiffTableReviewBinding?,
     onExpandDown: () -> Unit,
 ) {
-    footer.rows.forEach {
-        StructuredDiffRowItem(row = it, theme = theme, hasAnyFolds = hasAnyFolds)
+    footer.rows.forEach { r ->
+        StructuredDiffRowItem(row = r, theme = theme, hasAnyFolds = hasAnyFolds, review = review)
     }
     if (!footer.reachedEnd) {
         Row(
@@ -265,6 +275,7 @@ private fun HunkSeparatorRowItem(
     fold: FoldRangeUi?,
     isCollapsed: Boolean,
     theme: StructuredDiffTheme,
+    onTapComment: (() -> Unit)?,
     onExpand: (DiffExpandDirection) -> Unit,
     onToggleFold: () -> Unit,
 ) {
@@ -272,6 +283,7 @@ private fun HunkSeparatorRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .background(theme.hunkBg)
+            .then(if (onTapComment != null) Modifier.clickable(onClick = onTapComment) else Modifier)
             .padding(horizontal = 6.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -373,6 +385,7 @@ private fun StructuredDiffRowItem(
     hasAnyFolds: Boolean = false,
     fold: FoldRangeUi? = null,
     isCollapsed: Boolean = false,
+    review: DiffTableReviewBinding? = null,
     onToggleFold: () -> Unit = {},
 ) {
     val visuals = resolveDiffRowVisuals(row.kind, theme)
@@ -391,11 +404,13 @@ private fun StructuredDiffRowItem(
             )
         }
     }
+    val canComment = review != null && row.kind != StructuredDiffRowKind.META
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .background(visuals.rowBg)
+            .then(if (canComment) Modifier.clickable { review.onTapRow(row) } else Modifier)
             .padding(horizontal = 6.dp, vertical = if (isHunk) 3.dp else 1.dp),
     ) {
         if (hasAnyFolds) {
@@ -435,6 +450,7 @@ private fun StructuredDiffRowItem(
             )
         }
     }
+    DiffRowReviewCommentsSlot(row, review)
 }
 
 @Composable
@@ -449,37 +465,4 @@ private fun DiffGutterCell(text: String, color: Color) {
         softWrap = false,
         modifier = Modifier.width(34.dp).padding(end = 6.dp),
     )
-}
-
-@Composable
-internal fun SingleDiffPreviewCard(
-    preview: FilePreviewUi,
-    onLoadDiffContext: DiffContextLoader?,
-) {
-    val singleSections = remember(preview.content, preview.highlight) {
-        splitUnifiedDiffByFile(preview.content, preview.highlight)
-    }
-    if (singleSections.isNotEmpty()) {
-        val first = singleSections.first()
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            StructuredDiffTable(
-                patch = first.patch,
-                highlight = first.highlight,
-                expandTarget = resolveSingleDiffExpandTarget(preview.path, first, isTruncated = preview.truncated),
-                onLoadContext = onLoadDiffContext,
-            )
-        }
-    } else {
-        CodeBlockCard(
-            language = "diff",
-            code = preview.content.ifBlank { "(empty)" },
-            syntaxHint = preview.path,
-            precomputedHighlight = preview.highlight,
-            isDiff = true,
-        )
-    }
 }

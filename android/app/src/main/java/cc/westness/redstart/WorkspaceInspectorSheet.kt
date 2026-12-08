@@ -105,6 +105,7 @@ fun WorkspaceInspectorBottomSheet(
     onAttachFile: (String) -> Unit,
     onDownloadFile: (String) -> Unit = {},
     onPollHostStats: ((isDark: Boolean, window: String) -> HostStatsUi?)? = null,
+    reviewActions: InlineDiffReviewActions? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -157,6 +158,7 @@ fun WorkspaceInspectorBottomSheet(
                         onAttachFile(path)
                         onDismiss()
                     },
+                    reviewActions = reviewActions,
                 )
             } else if (loadingPreviewTitle != null) {
                 FilePreviewLoadingPane(title = loadingPreviewTitle, onBack = onClosePreview)
@@ -354,6 +356,7 @@ internal fun FilePreviewPane(
     onOpenCommit: ((String) -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onAttach: () -> Unit,
+    reviewActions: InlineDiffReviewActions? = null,
 ) {
     val ext = preview.path.substringAfterLast('.', "").lowercase()
     val isMarkdown = isMarkdownPreviewable(preview, ext)
@@ -403,6 +406,7 @@ internal fun FilePreviewPane(
                     expandTargetFor = { sec, st -> resolveCommitExpandTarget(sec, st, commit) },
                     onLoadDiffContext = onLoadDiffContext,
                     onOpenFileHistory = onOpenFileHistory,
+                    reviewActions = reviewActions,
                     modifier = Modifier.weight(1f).padding(top = 10.dp),
                 )
             }
@@ -430,6 +434,8 @@ internal fun FilePreviewPane(
                     expandTargetFor = { sec, st -> resolveAllChangesExpandTarget(sec, st, allChanges) },
                     onLoadDiffContext = onLoadDiffContext,
                     onOpenFileHistory = onOpenFileHistory,
+                    reviewActions = reviewActions,
+                    filterPaths = allChanges.filterPaths.takeIf { allChanges.isTurnFiltered },
                     modifier = Modifier.weight(1f).padding(top = 10.dp),
                 )
             }
@@ -441,9 +447,12 @@ internal fun FilePreviewPane(
                     renderMarkdown = renderMarkdown,
                     onLoadDiffContext = onLoadDiffContext,
                     onDownload = onDownload,
+                    reviewActions = reviewActions,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
+        InlineReviewSummaryBarHost(reviewActions, onNavigateDiff)
     }
 }
 
@@ -455,9 +464,11 @@ private fun SingleFilePreviewBody(
     renderMarkdown: Boolean,
     onLoadDiffContext: DiffContextLoader?,
     onDownload: (() -> Unit)?,
+    reviewActions: InlineDiffReviewActions? = null,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(12.dp),
@@ -481,7 +492,7 @@ private fun SingleFilePreviewBody(
                     )
                 }
             }
-            preview.isDiff -> SingleDiffPreviewCard(preview = preview, onLoadDiffContext = onLoadDiffContext)
+            preview.isDiff -> SingleDiffPreviewCard(preview = preview, onLoadDiffContext = onLoadDiffContext, reviewActions = reviewActions)
             isPatchPreview(preview, ext) -> {
                 CodeBlockCard(
                     language = ext,
