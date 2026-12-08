@@ -334,6 +334,9 @@ mod tests {
             db: None,
             scheduler: None,
             registry: None,
+            host_metrics: None,
+            fleet_hop: 0,
+            pending_ops: None,
         };
 
         let speak_res = try_call_extra_tool(
@@ -418,6 +421,9 @@ mod tests {
             db: None,
             scheduler: None,
             registry: None,
+            host_metrics: None,
+            fleet_hop: 0,
+            pending_ops: None,
         };
 
         let abs_via_symlink = link_repo

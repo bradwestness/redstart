@@ -10,6 +10,7 @@ import { bindComposerEvents } from '@rs/composer';
 import * as cfgPop from '@rs/config_popover';
 import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import { initFleetCommandCenter, pushFleetPrefs, syncFleetPrefsFromHost } from '@rs/fleet';
+import { handleFleetOpPhoneAction, syncPendingFleetOps } from '@rs/fleet_ops';
 import { startNewSession } from '@rs/history';
 import * as hostStats from '@rs/host_stats';
 import * as inspector from '@rs/inspector';
@@ -137,6 +138,7 @@ export function handlePhoneBridgeAction(
   params: Record<string, unknown> | null | undefined,
 ): boolean {
   if (!params || typeof params.action !== 'string' || !params.action) return false;
+  if (handleFleetOpPhoneAction(params)) return true;
   const label = typeof params.label === 'string' && params.label ? params.label : '';
   if (params.action === 'speak' && params.text) {
     const text = String(params.text);
@@ -431,6 +433,7 @@ async function handleVisibilityChange(): Promise<void> {
       : '';
     if (sid && sid !== state.sessionId) show('Another device switched sessions.');
     void plan.syncActiveTurns();
+    void syncPendingFleetOps();
     if (state.sessionId) markSessionReadAndRefresh(state.sessionId);
     else refreshAttentionInbox();
   } catch { /* ignore */ }
@@ -475,6 +478,7 @@ export function initWebUi(): void {
   bindDialogs(shell, urlParams);
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));
+  void syncPendingFleetOps();
   void boot();
 }
 

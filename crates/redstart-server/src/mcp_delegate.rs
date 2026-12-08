@@ -11,7 +11,7 @@ use crate::agent::AgentHandle;
 use crate::mcp::{McpContext, broadcast_client_refresh, truncate_mcp_text};
 use crate::scheduler_rpc::{SessionLoadPolicy, prepare_agent_session, start_agent_prompt};
 
-const MAX_CONCURRENT_DELEGATIONS: usize = 8;
+const MAX_CONCURRENT_DELEGATIONS: usize = 12;
 const MAX_CONCURRENT_SYNC_DELEGATIONS: usize = 4;
 const MAX_DELEGATE_REPLY_CHARS: usize = 16_000;
 
@@ -92,10 +92,23 @@ fn parse_delegate_request<'a>(
     })
 }
 
+/// Acquires one synchronous delegation slot (used to bound recursive sync fan-out in `delegate_prompt`
+/// and `ask_council` without letting a 5-6 member council self-exhaust its own permits).
+pub(crate) fn acquire_sync_delegate_permit() -> Result<OwnedSemaphorePermit, String> {
+    Arc::clone(&SYNC_DELEGATE_SEMAPHORE)
+        .try_acquire_owned()
+        .map_err(|_| {
+            format!(
+                "too many concurrent synchronous delegated prompts (limit {MAX_CONCURRENT_SYNC_DELEGATIONS}); use wait=false or retry shortly"
+            )
+        })
+}
+
 fn acquire_delegate_permits(
     agent_id: &str,
     agent_handle: &AgentHandle,
     wait: bool,
+    acquire_sync_permit: bool,
 ) -> Result<DelegatePermits, String> {
     let delegate = Arc::clone(&DELEGATE_SEMAPHORE)
         .try_acquire_owned()
@@ -104,16 +117,8 @@ fn acquire_delegate_permits(
                 "too many concurrent delegated prompts (limit {MAX_CONCURRENT_DELEGATIONS}); retry shortly"
             )
         })?;
-    let sync = if wait {
-        Some(
-            Arc::clone(&SYNC_DELEGATE_SEMAPHORE)
-                .try_acquire_owned()
-                .map_err(|_| {
-                    format!(
-                        "too many concurrent synchronous delegated prompts (limit {MAX_CONCURRENT_SYNC_DELEGATIONS}); use wait=false or retry shortly"
-                    )
-                })?,
-        )
+    let sync = if wait && acquire_sync_permit {
+        Some(acquire_sync_delegate_permit()?)
     } else {
         None
     };
@@ -136,8 +141,32 @@ pub(crate) async fn handle_delegate_prompt(
     cwd: &Path,
     ctx: &McpContext<'_>,
 ) -> Result<String, String> {
+    execute_delegate_prompt(args, cwd, ctx, true).await
+}
+
+/// Handles a single local `ask_council` member prompt where the parent council call already holds
+/// one shared synchronous delegation permit.
+pub(crate) async fn handle_council_delegate_prompt(
+    args: &Value,
+    cwd: &Path,
+    ctx: &McpContext<'_>,
+) -> Result<String, String> {
+    execute_delegate_prompt(args, cwd, ctx, false).await
+}
+
+async fn execute_delegate_prompt(
+    args: &Value,
+    cwd: &Path,
+    ctx: &McpContext<'_>,
+    acquire_sync_permit: bool,
+) -> Result<String, String> {
     let req = parse_delegate_request(args, ctx)?;
-    let permits = acquire_delegate_permits(&req.agent_id, &req.agent_handle, req.wait)?;
+    let permits = acquire_delegate_permits(
+        &req.agent_id,
+        &req.agent_handle,
+        req.wait,
+        acquire_sync_permit,
+    )?;
 
     let seq = DELEGATE_SEQ.fetch_add(1, Ordering::Relaxed);
     let prefix = format!("delegate-{seq}");
@@ -256,6 +285,9 @@ done"#;
             db: None,
             scheduler: None,
             registry: Some(&registry),
+            host_metrics: None,
+            fleet_hop: 0,
+            pending_ops: None,
         };
 
         // Start async delegated turn: prompt must already be in flight on return.
@@ -304,6 +336,9 @@ done"#;
             db: None,
             scheduler: None,
             registry: Some(&registry),
+            host_metrics: None,
+            fleet_hop: 0,
+            pending_ops: None,
         };
 
         let mut held = Vec::new();

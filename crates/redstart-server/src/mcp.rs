@@ -26,6 +26,9 @@ pub struct McpContext<'a> {
     pub db: Option<&'a ServerDb>,
     pub scheduler: Option<&'a SchedulerHandle>,
     pub registry: Option<&'a AgentRegistry>,
+    pub host_metrics: Option<&'a crate::host_metrics::HostMetricsHistory>,
+    pub fleet_hop: u8,
+    pub pending_ops: Option<&'a crate::mcp_ops::PendingHumanOpsStore>,
 }
 
 /// Handles a single JSON-RPC 2.0 MCP Streamable HTTP request (`POST /mcp`).
@@ -344,12 +347,27 @@ fn tool_definitions() -> Value {
     ]);
     if let Some(arr) = tools.as_array_mut() {
         arr.extend(crate::mcp_phone_bridge::extra_tool_definitions());
+        crate::mcp_fleet::attach_host_param_to_tools(arr);
+        arr.extend(crate::mcp_fleet::fleet_tool_definitions());
     }
     tools
 }
 
+async fn handle_host_stats(cwd: &Path, ctx: &McpContext<'_>) -> Result<String, String> {
+    let mut stats = collect_host_stats(cwd, ctx.running_agents.clone()).await;
+    if stats.cpu_usage_pct.is_none()
+        && let Some(hm) = ctx.host_metrics
+    {
+        stats.cpu_usage_pct = hm.latest_cpu_pct();
+    }
+    serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())
+}
+
 #[allow(clippy::too_many_lines)]
 async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    if let Some(res) = crate::mcp_fleet::maybe_forward_to_fleet_host(name, args, ctx).await {
+        return res;
+    }
     let cwd = args
         .get("cwd")
         .and_then(Value::as_str)
@@ -358,10 +376,7 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
         .map_or_else(|| ctx.default_cwd.to_path_buf(), PathBuf::from);
 
     match name {
-        "host_stats" => {
-            let stats = collect_host_stats(&cwd, ctx.running_agents.clone()).await;
-            serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())
-        }
+        "host_stats" => handle_host_stats(&cwd, ctx).await,
         "git_summary" => {
             let status = git_status_summary(&cwd).await;
             serde_json::to_string_pretty(&status).map_err(|e| e.to_string())
@@ -619,15 +634,23 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
         "memory_search" => handle_memory_search(args, ctx).await,
         "homelab_services" => handle_homelab_services(args).await,
         "expose_preview" => handle_expose_preview(args, ctx).await,
-        _ => {
-            if let Some(res) =
-                crate::mcp_phone_bridge::try_call_extra_tool(name, args, &cwd, ctx).await
-            {
-                return res;
-            }
-            Err(format!("unknown tool `{name}`"))
-        }
+        _ => dispatch_extension_tool(name, args, &cwd, ctx).await,
     }
+}
+
+async fn dispatch_extension_tool(
+    name: &str,
+    args: &Value,
+    cwd: &Path,
+    ctx: &McpContext<'_>,
+) -> Result<String, String> {
+    if let Some(res) = crate::mcp_phone_bridge::try_call_extra_tool(name, args, cwd, ctx).await {
+        return res;
+    }
+    if let Some(res) = crate::mcp_fleet::try_call_fleet_tool(name, args, cwd, ctx).await {
+        return res;
+    }
+    Err(format!("unknown tool `{name}`"))
 }
 
 async fn handle_memory_store(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
@@ -917,6 +940,9 @@ mod tests {
             db: Some(&db),
             scheduler: None,
             registry: None,
+            host_metrics: None,
+            fleet_hop: 0,
+            pending_ops: None,
         };
 
         let list_resp = handle_mcp_request(
@@ -1029,6 +1055,9 @@ mod tests {
             db: Some(&db),
             scheduler: None,
             registry: None,
+            host_metrics: None,
+            fleet_hop: 0,
+            pending_ops: None,
         };
         let hist_resp = handle_mcp_request(
             &json!({
@@ -1064,6 +1093,9 @@ mod tests {
             db: Some(&db),
             scheduler: None,
             registry: None,
+            host_metrics: None,
+            fleet_hop: 0,
+            pending_ops: None,
         };
         let store_resp = handle_mcp_request(
             &json!({
@@ -1134,6 +1166,9 @@ mod tests {
             db: None,
             scheduler: None,
             registry: None,
+            host_metrics: None,
+            fleet_hop: 0,
+            pending_ops: None,
         };
         let resp_modern = handle_mcp_request(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),

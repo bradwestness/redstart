@@ -14,6 +14,7 @@ use crate::fleet_health::{
     FleetUpdateHostResult, collect_fleet_health, trigger_peer_rolling_updates,
 };
 use crate::fleet_inbox_routes::inbox_and_schedule_routes;
+use crate::fleet_ops_routes::ops_and_transfer_routes;
 use crate::fleet_prefs_store::{list_synced_prefs, upsert_synced_prefs};
 use crate::fleet_store::{
     FleetPeerPublic, FleetPeerRecord, UpsertFleetPeerRequest, delete_fleet_peer, find_fleet_peer,
@@ -68,10 +69,19 @@ pub(crate) fn routes() -> Router<RouterState> {
     let sync_exchange = Router::new()
         .route("/sync/exchange", post(fleet_sync_exchange_handler))
         .layer(DefaultBodyLimit::max(FLEET_SYNC_LIMIT));
+    let ops_transfer = ops_and_transfer_routes();
 
     Router::new()
-        .nest("/api/fleet", api.clone().merge(sync_exchange.clone()))
-        .nest("/acp/api/fleet", api.merge(sync_exchange))
+        .nest(
+            "/api/fleet",
+            api.clone()
+                .merge(sync_exchange.clone())
+                .merge(ops_transfer.clone()),
+        )
+        .nest(
+            "/acp/api/fleet",
+            api.merge(sync_exchange).merge(ops_transfer),
+        )
         .merge(crate::web_fleet_routes::routes())
 }
 
