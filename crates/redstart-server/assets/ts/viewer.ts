@@ -4,10 +4,14 @@ import { apiGet, loadAuthImageInto, revokeAuthImageBlob } from '@rs/api';
 import { appHooks, state } from '@rs/state';
 import {
   clearActiveDiffNav,
+  formatViewerFileTitle,
   loadAndRenderAllChangesReview,
   registerSingleDiffNav,
   renderSingleDiffNavHtml,
   resolveDiffNavContext,
+  TOOLBAR_SEP,
+  viewerAskBtn,
+  viewerIconBtn,
   wireCopyPathButton,
   wireDiffLayoutToggle,
   wireSingleDiffNavButtons,
@@ -40,7 +44,12 @@ import { teardownMediaElements } from '@rs/workspace_media';
 import type { SemanticHighlight } from '@rs/types';
 
 export type { CommitFileStat, GitCommitDetailResponse, ResolvedWorkspaceFileHref };
-export { buildWorkspaceDownloadUrl, downloadWorkspaceFile, resolveWorkspaceFileHref };
+export {
+  buildWorkspaceDownloadUrl,
+  downloadWorkspaceFile,
+  resolveWorkspaceFileHref,
+  viewerIconBtn,
+};
 
 export interface ViewerDialogOptions {
   title: string;
@@ -70,17 +79,6 @@ export interface WorkspaceFileContentResponse {
 const boundViewerDialogs = new WeakSet<HTMLElement>();
 const boundFileLinkBodies = new WeakSet<HTMLElement>();
 let viewerLoadSeq = 0;
-
-export function viewerIconBtn(
-  id: string,
-  icon: string,
-  title: string,
-  extraClass = 'outline secondary',
-): string {
-  return `<button type="button" class="${extraClass} rs-icon-btn" id="${id}" aria-label="${title}" title="${title}">${
-    lucideSvg(icon, 16)
-  }</button>`;
-}
 
 export function revokeViewerBlobUrls(container: HTMLElement | null | undefined): void {
   if (!container) return;
@@ -114,6 +112,7 @@ export function openViewerDialog(options: ViewerDialogOptions): HTMLElement | nu
   const subEl = $('rs-viewer-subtitle');
   if (subEl) {
     subEl.textContent = subtitle || '';
+    subEl.title = subtitle || '';
     subEl.hidden = !subtitle;
   }
   const extraEl = $('rs-viewer-extra-actions');
@@ -236,9 +235,10 @@ export async function previewDiff(path: string): Promise<void> {
   clearActiveDiffNav();
   const seq = ++viewerLoadSeq;
   const reqCwd = state.cwd;
+  const loadingHdr = formatViewerFileTitle(path, 'Working tree diff');
   openViewerDialog({
-    title: path,
-    subtitle: 'Working tree diff',
+    title: loadingHdr.title,
+    subtitle: loadingHdr.subtitle,
     bodyHtml: renderViewerLoadingShimmer('Loading diff'),
   });
   let data: GitDiffResponse;
@@ -266,25 +266,23 @@ export async function previewDiff(path: string): Promise<void> {
   const renderSingleDiffView = (layout?: DiffLayoutMode): void => {
     if (seq !== viewerLoadSeq || state.cwd !== reqCwd) return;
     const activeLayout = layout ?? getPreferredDiffLayout();
-    const actions: string[] = [];
-    if (navCtx) actions.push(renderSingleDiffNavHtml(navCtx));
-    actions.push(renderDiffLayoutToggleHtml(activeLayout));
-    actions.push(viewerIconBtn('rs-viewer-copy-path', 'copy', 'Copy path'));
-    if (!isDeleted) {
-      actions.push(viewerIconBtn('rs-viewer-open-file', 'fileCode', 'View full file'));
-    }
-    actions.push(
+    const utilBtns = [
+      viewerIconBtn('rs-viewer-copy-path', 'copy', 'Copy path'),
+      !isDeleted ? viewerIconBtn('rs-viewer-open-file', 'fileCode', 'View full file') : '',
       viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history'),
-      viewerIconBtn(
-        'rs-viewer-ask-btn',
-        'messageSquarePlus',
-        'Ask agent about this file',
-        'rs-icon-btn-accent',
-      ),
-    );
+    ].filter(Boolean).join('');
+    const actions = [
+      navCtx ? renderSingleDiffNavHtml(navCtx) : '',
+      renderDiffLayoutToggleHtml(activeLayout),
+      TOOLBAR_SEP,
+      `<span class="rs-viewer-tool-group">${utilBtns}</span>`,
+      viewerAskBtn(),
+      TOOLBAR_SEP,
+    ].filter(Boolean);
+    const hdr = formatViewerFileTitle(path, 'Working tree diff');
     const body = openViewerDialog({
-      title: path,
-      subtitle: 'Working tree diff',
+      title: hdr.title,
+      subtitle: hdr.subtitle,
       actionsHtml: actions.join(''),
       bodyHtml: renderWorkingTreeDiffHtml(
         data.diff,
@@ -345,9 +343,10 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
   clearActiveDiffNav();
   const seq = ++viewerLoadSeq;
   const reqCwd = state.cwd;
+  const loadingHdr = formatViewerFileTitle(path, 'Loading file…');
   openViewerDialog({
-    title: path,
-    subtitle: 'Loading file…',
+    title: loadingHdr.title,
+    subtitle: loadingHdr.subtitle,
     bodyHtml: renderViewerLoadingShimmer('Loading file'),
   });
   let data: WorkspaceFileContentResponse;
@@ -376,21 +375,19 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
     : '';
   const dlBtn = viewerIconBtn('rs-viewer-dl-btn', 'download', 'Download file from host');
   const histBtn = viewerIconBtn('rs-viewer-hist-btn', 'history', 'File git history');
-  const askBtn = viewerIconBtn(
-    'rs-viewer-ask-btn',
-    'messageSquarePlus',
-    'Ask agent about this file',
-    'rs-icon-btn-accent',
-  );
-  const commonActions = `${copyPathBtn}${diffBtn}${dlBtn}${histBtn}${askBtn}`;
+  const askBtn = viewerAskBtn();
+  const buildFileActions = (extraUtil = ''): string =>
+    `<span class="rs-viewer-tool-group">${copyPathBtn}${diffBtn}${dlBtn}${histBtn}${extraUtil}</span>${TOOLBAR_SEP}${askBtn}${TOOLBAR_SEP}`;
+  const commonActions = buildFileActions();
+  const fileHdr = formatViewerFileTitle(path, metaSub);
 
   if (data.is_binary && data.mime_type.startsWith('image/')) {
     const rawPath = `/workspace/raw?cwd=${encodeURIComponent(reqCwd)}&path=${
       encodeURIComponent(path)
     }`;
     openViewerDialog({
-      title: path,
-      subtitle: metaSub,
+      title: fileHdr.title,
+      subtitle: fileHdr.subtitle,
       actionsHtml: commonActions,
       bodyHtml:
         '<div style="display:flex;justify-content:center;"><img id="rs-viewer-raw-img" alt="Preview" style="max-width:100%;max-height:72vh;border-radius:0.5rem;"></div>',
@@ -402,8 +399,8 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
     const baseName = path.split('/').pop() || 'file';
     const dlIcon = lucideSvg('download', 14);
     openViewerDialog({
-      title: path,
-      subtitle: metaSub,
+      title: fileHdr.title,
+      subtitle: fileHdr.subtitle,
       actionsHtml: commonActions,
       bodyHtml:
         `<div style="display:flex;flex-direction:column;align-items:flex-start;gap:0.75rem;"><div class="rs-muted">Binary file (${
@@ -428,9 +425,9 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
           'outline secondary active',
         );
       const body = openViewerDialog({
-        title: path,
-        subtitle: metaSub,
-        actionsHtml: `${copyPathBtn}${diffBtn}${dlBtn}${histBtn}${mdModeBtn}${askBtn}`,
+        title: fileHdr.title,
+        subtitle: fileHdr.subtitle,
+        actionsHtml: buildFileActions(mdModeBtn),
         bodyHtml: rendered
           ? `<div class="rs-agent-body">${renderMarkdown(data.content || '')}</div>`
           : renderFoldableFileHtml('markdown', data.content || '', data.highlight ?? null),
@@ -446,8 +443,8 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
     const ext = fileName.includes('.') ? (fileName.split('.').pop() || '').toLowerCase() : '';
     const isPatchFile = ext === 'diff' || ext === 'patch';
     const body = openViewerDialog({
-      title: path,
-      subtitle: metaSub,
+      title: fileHdr.title,
+      subtitle: fileHdr.subtitle,
       actionsHtml: commonActions,
       bodyHtml: isPatchFile
         ? renderCodeCard(ext, data.content || '', true, data.highlight ?? null, true)

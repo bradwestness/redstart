@@ -1,4 +1,5 @@
 /// <reference lib="deno.ns" />
+import { formatViewerFileTitle } from '@rs/diff_review';
 import { ensureInspectorPanels, switchInspectorTab } from '@rs/inspector';
 import { state } from '@rs/state';
 import { closeViewerDialog, previewCommit, previewDiff, previewWorkspaceFile } from '@rs/viewer';
@@ -302,6 +303,26 @@ Deno.test('viewer: previewDiff treats git rm --cached (D + ??) as present on dis
             viewerExtra.innerHTML.includes('id="rs-viewer-open-file"'),
             true,
             'expected View full file button when D and ?? coexist for config.env',
+          );
+          assert.strictEqual(
+            viewerExtra.innerHTML.includes('class="rs-toolbar-ask-btn"'),
+            true,
+            'expected soft-tinted Ask toolbar button',
+          );
+          assert.strictEqual(
+            viewerExtra.innerHTML.includes('class="rs-toolbar-sep"'),
+            true,
+            'expected hairline toolbar group separators',
+          );
+
+          const nested = formatViewerFileTitle(
+            'android/app/src/main/RedstartViewModel.kt',
+            'Working tree diff',
+          );
+          assert.strictEqual(nested.title, 'RedstartViewModel.kt');
+          assert.strictEqual(
+            nested.subtitle,
+            'android/app/src/main · Working tree diff',
           );
 
           await previewDiff('gone.txt');

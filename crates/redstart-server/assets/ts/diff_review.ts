@@ -123,17 +123,48 @@ function ensureDiffKeyboardShortcuts(): void {
   });
 }
 
+export const TOOLBAR_SEP = '<span class="rs-toolbar-sep" aria-hidden="true"></span>';
+
+export function formatViewerFileTitle(
+  path: string,
+  suffix: string,
+): { title: string; subtitle: string } {
+  const norm = path.replace(/\\/g, '/');
+  const slash = norm.lastIndexOf('/');
+  if (slash <= 0) return { title: path, subtitle: suffix };
+  const dir = norm.slice(0, slash);
+  const name = norm.slice(slash + 1) || path;
+  return { title: name, subtitle: suffix ? `${dir} · ${suffix}` : dir };
+}
+
+export function viewerIconBtn(
+  id: string,
+  icon: string,
+  title: string,
+  extraClass = 'outline secondary',
+): string {
+  return `<button type="button" class="${extraClass} rs-icon-btn" id="${id}" aria-label="${title}" title="${title}">${
+    lucideSvg(icon, 15)
+  }</button>`;
+}
+
+export function viewerAskBtn(): string {
+  return `<button type="button" class="rs-toolbar-ask-btn" id="rs-viewer-ask-btn" aria-label="Ask agent about this file" title="Ask agent about this file">${
+    lucideSvg('messageSquarePlus', 14)
+  }<span>Ask</span></button>`;
+}
+
 export function renderSingleDiffNavHtml(ctx: DiffNavContext | null): string {
   if (!ctx) return '';
   const prevDis = ctx.prevPath ? '' : ' disabled';
   const nextDis = ctx.nextPath ? '' : ' disabled';
-  return `<span class="rs-diff-nav-group">` +
-    `<button type="button" class="outline secondary rs-icon-btn" id="rs-viewer-prev-diff" title="Previous changed file (k / [)" aria-label="Previous changed file"${prevDis}>${
-      lucideSvg('chevronLeft', 15)
+  return `<span class="rs-diff-nav-group" role="group" aria-label="Changed files">` +
+    `<button type="button" class="rs-icon-btn" id="rs-viewer-prev-diff" title="Previous changed file (k / [)" aria-label="Previous changed file"${prevDis}>${
+      lucideSvg('chevronLeft', 14)
     }</button>` +
     `<span class="rs-diff-nav-count rs-mono">${ctx.index + 1}/${ctx.paths.length}</span>` +
-    `<button type="button" class="outline secondary rs-icon-btn" id="rs-viewer-next-diff" title="Next changed file (j / ])" aria-label="Next changed file"${nextDis}>${
-      lucideSvg('chevronRight', 15)
+    `<button type="button" class="rs-icon-btn" id="rs-viewer-next-diff" title="Next changed file (j / ])" aria-label="Next changed file"${nextDis}>${
+      lucideSvg('chevronRight', 14)
     }</button></span>`;
 }
 
