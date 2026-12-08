@@ -1791,3 +1791,148 @@ details.rs-tool-card[open] > :not(summary) {
     animation: none !important;
   }
 }
+
+/* ── Multi-Host Fleet Command Center ─────────────────────────────────────────── */
+.rs-fleet-dialog-card {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 1rem 1.1rem;
+  overflow: hidden;
+}
+.rs-fleet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--rs-border);
+}
+.rs-fleet-tabs {
+  display: flex;
+  gap: 0.3rem;
+  border-bottom: 1px solid var(--rs-border);
+  padding-bottom: 0.45rem;
+  flex-wrap: wrap;
+}
+.rs-fleet-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.82rem;
+  font-weight: 500;
+  border-radius: 0.5rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--rs-muted);
+  cursor: pointer;
+  margin: 0;
+  width: auto;
+}
+.rs-fleet-tab:hover { color: var(--rs-text); background: rgba(148, 163, 184, 0.1); }
+.rs-fleet-tab.active {
+  color: var(--rs-accent);
+  background: rgba(var(--rs-accent-rgb), 0.14);
+  border-color: rgba(var(--rs-accent-rgb), 0.3);
+}
+#rs-fleet-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-height: 220px;
+}
+.rs-fleet-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+.rs-fleet-notice {
+  font-size: 0.8rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.5rem;
+  background: rgba(var(--rs-accent-rgb), 0.12);
+  border: 1px solid rgba(var(--rs-accent-rgb), 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.rs-fleet-warn { font-size: 0.76rem; color: #f59e0b; }
+.rs-fleet-empty { padding: 1.5rem 0.5rem; text-align: center; font-size: 0.84rem; }
+.rs-fleet-list { display: flex; flex-direction: column; gap: 0.5rem; }
+.rs-fleet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 0.55rem;
+}
+.rs-fleet-card, .rs-fleet-health-card {
+  border: 1px solid var(--rs-border);
+  border-radius: 0.65rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--rs-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.rs-fleet-health-card.offline { opacity: 0.82; }
+.rs-fleet-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.rs-fleet-badges { display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap; }
+.rs-fleet-kind-pill, .rs-fleet-agent-chip {
+  font-size: 0.7rem;
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  border: 1px solid var(--rs-border);
+  color: var(--rs-muted);
+}
+.rs-fleet-card-title { font-weight: 600; font-size: 0.88rem; }
+.rs-fleet-card-sub {
+  font-size: 0.79rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.rs-fleet-card-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; margin-top: 0.15rem; }
+.rs-fleet-card-actions form { margin: 0; }
+.rs-fleet-metrics { display: flex; gap: 0.55rem; flex-wrap: wrap; font-size: 0.74rem; color: var(--rs-muted); }
+.rs-fleet-agents { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+.rs-fleet-peers-panel {
+  border-top: 1px solid var(--rs-border);
+  padding-top: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.rs-fleet-peer-rows { display: flex; flex-direction: column; gap: 0.35rem; }
+.rs-fleet-peer-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--rs-border);
+}
+.rs-fleet-peer-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.4rem;
+  margin-top: 0.3rem;
+}
+.rs-fleet-peer-form input { margin: 0; font-size: 0.8rem; padding: 0.38rem 0.55rem; }
+.rs-fleet-search-bar { margin: 0; }
+.rs-fleet-search-bar input { margin: 0; }

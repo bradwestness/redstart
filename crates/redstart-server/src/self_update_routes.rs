@@ -363,6 +363,51 @@ async fn apply_update_handler(
     }
 }
 
+/// Applies a self-update on this host using the same global update gate and respawn schedule
+/// as `POST /api/server/update`, returning `(updated, message)`.
+pub(crate) async fn apply_self_update_for_fleet(
+    channel: Option<UpdateChannel>,
+) -> Result<(bool, String), String> {
+    let eligibility = check_self_update_eligibility();
+    if !eligibility.is_eligible() {
+        return Err(eligibility
+            .reason_message()
+            .unwrap_or("Self-update is not enabled on this host.")
+            .to_owned());
+    }
+    let Some(target_triple) = release_target_triple() else {
+        return Err("Prebuilt release binaries are not available for this target.".to_owned());
+    };
+    let Some(canonical) = resolve_live_executable_path() else {
+        return Err("Could not resolve live server executable on disk.".to_owned());
+    };
+    let mut lock = UpdateLockGuard::try_acquire_global().map_err(|e| e.message().to_owned())?;
+    let applied = perform_update_locked(
+        &UpdateSource::default(),
+        canonical,
+        target_triple,
+        channel,
+        None,
+        false,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if applied.updated {
+        if lock.latch_for_respawn() {
+            schedule_in_process_respawn();
+        }
+        Ok((
+            true,
+            format!("Updating to v{} and restarting…", applied.to_version),
+        ))
+    } else {
+        Ok((
+            false,
+            format!("Already up to date (v{}).", applied.from_version),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

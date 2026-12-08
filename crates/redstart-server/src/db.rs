@@ -219,6 +219,7 @@ impl ServerDb {
         self.migrate_fts_sessions().await?;
         crate::prompt_queue_store::migrate_queue_table(&self.pool).await?;
         crate::host_peers::migrate_saved_hosts_table(&self.pool).await?;
+        crate::fleet_store::migrate_fleet_tables(&self.pool).await?;
         crate::db_attention::migrate_attention_columns(&self.pool).await?;
 
         Ok(())
@@ -516,13 +517,13 @@ impl ServerDb {
         let tags_joined = clean_tags.join(",");
         let now = now_epoch_secs();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let exists: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM agent_memories WHERE scope = ? AND key = ?")
+        let existing_updated: Option<i64> =
+            sqlx::query_scalar("SELECT updated_at FROM agent_memories WHERE scope = ? AND key = ?")
                 .bind(&norm_scope)
                 .bind(norm_key)
                 .fetch_optional(&mut *tx)
                 .await?;
-        if exists.is_none() {
+        if existing_updated.is_none() {
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_memories")
                 .fetch_one(&mut *tx)
                 .await?;
@@ -530,6 +531,15 @@ impl ServerDb {
                 anyhow::bail!("memory store reached maximum capacity ({MAX_MEMORY_ROWS} entries)");
             }
         }
+        let base_now = existing_updated.map_or(now, |u| now.max(u.saturating_add(1)));
+        let effective_now = if norm_scope == "global" {
+            crate::fleet_prefs_store::bump_and_clear_tombstone_on(
+                &mut tx, "memory", norm_key, None, base_now,
+            )
+            .await?
+        } else {
+            base_now
+        };
         sqlx::query(
             "INSERT INTO agent_memories (scope, key, content, tags, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?)
@@ -542,8 +552,8 @@ impl ServerDb {
         .bind(norm_key)
         .bind(norm_content)
         .bind(&tags_joined)
-        .bind(now)
-        .bind(now)
+        .bind(effective_now)
+        .bind(effective_now)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -552,18 +562,40 @@ impl ServerDb {
             key: norm_key.to_owned(),
             content: norm_content.to_owned(),
             tags: clean_tags,
-            updated_at: now,
+            updated_at: effective_now,
         })
     }
 
     /// Deletes a shared cross-agent memory entry by `(scope, key)`.
     pub async fn delete_memory(&self, scope: &str, key: &str) -> Result<bool> {
         let norm_scope = normalize_memory_scope(scope);
+        let trimmed_key = key.trim();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing_updated: Option<i64> =
+            sqlx::query_scalar("SELECT updated_at FROM agent_memories WHERE scope = ? AND key = ?")
+                .bind(&norm_scope)
+                .bind(trimmed_key)
+                .fetch_optional(&mut *tx)
+                .await?;
         let res = sqlx::query("DELETE FROM agent_memories WHERE scope = ? AND key = ?")
             .bind(&norm_scope)
-            .bind(key.trim())
-            .execute(&self.pool)
+            .bind(trimmed_key)
+            .execute(&mut *tx)
             .await?;
+        if res.rows_affected() > 0 && norm_scope == "global" {
+            let host_id = crate::host_identity::current_host_identity().host_id;
+            let deleted_at =
+                existing_updated.map_or_else(now_epoch_secs, |u| now_epoch_secs().max(u));
+            crate::fleet_prefs_store::record_sync_tombstone_on(
+                &mut tx,
+                "memory",
+                trimmed_key,
+                deleted_at,
+                &host_id,
+            )
+            .await?;
+        }
+        tx.commit().await?;
         Ok(res.rows_affected() > 0)
     }
 

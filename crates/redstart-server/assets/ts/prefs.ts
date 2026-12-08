@@ -1,5 +1,6 @@
 /** Composer action button mode sync, preferences dialog, and voice/notification controls. */
 import { $, getShellEl, lucideSvg } from '@rs/dom';
+import { pushFleetPrefs } from '@rs/fleet';
 import { appHooks, persistClientState, state } from '@rs/state';
 import {
   getBrowserNotificationStatus,
@@ -294,12 +295,20 @@ function bindActionButtonEvents(): void {
 
 type BoolPrefField = 'enterToSend' | 'pttAutoSend' | 'conciseMode' | 'pttRawAudio';
 
+const BOOL_PREF_SYNC_KEY: Record<BoolPrefField, string> = {
+  enterToSend: 'enter_to_send',
+  pttAutoSend: 'ptt_auto_send',
+  conciseMode: 'concise_mode',
+  pttRawAudio: 'ptt_raw_audio',
+};
+
 function bindBoolPrefCheckbox(id: string, storageKey: string, field: BoolPrefField): void {
   const cb = $<HTMLInputElement>(id);
   if (!cb) return;
   cb.onchange = () => {
     prefs[field] = Boolean(cb.checked);
     writePref(storageKey, prefs[field] ? '1' : '0');
+    void pushFleetPrefs({ [BOOL_PREF_SYNC_KEY[field]]: prefs[field] ? 'true' : 'false' });
     applyPrefsUI();
   };
 }
@@ -356,6 +365,7 @@ export function bindPrefsEvents(): void {
     ttsVoiceEl.onchange = () => {
       prefs.ttsVoice = ttsVoiceEl.value || '';
       writePref('rs_pref_tts_voice', prefs.ttsVoice);
+      void pushFleetPrefs({ tts_voice: prefs.ttsVoice });
     };
   }
   const ttsRateEl = $<HTMLInputElement>('rs-pref-tts-rate');
@@ -368,6 +378,9 @@ export function bindPrefsEvents(): void {
         const lbl = $('rs-pref-tts-rate-val');
         if (lbl) lbl.textContent = `${val.toFixed(2)}×`;
       }
+    };
+    ttsRateEl.onchange = () => {
+      void pushFleetPrefs({ tts_rate: String(prefs.ttsRate) });
     };
   }
   bindClick('rs-pref-tts-stop', ttsStop);

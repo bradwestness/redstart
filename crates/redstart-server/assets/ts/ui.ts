@@ -9,6 +9,7 @@ import {
 import { bindComposerEvents } from '@rs/composer';
 import * as cfgPop from '@rs/config_popover';
 import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
+import { initFleetCommandCenter, pushFleetPrefs, syncFleetPrefsFromHost } from '@rs/fleet';
 import { startNewSession } from '@rs/history';
 import * as hostStats from '@rs/host_stats';
 import * as inspector from '@rs/inspector';
@@ -320,6 +321,7 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
     'click',
     (ev: MouseEvent) => ev.target === hostsDlg && hostsDlg.close(),
   );
+  initFleetCommandCenter();
 }
 
 function bindShellControls(shell: HTMLElement): void {
@@ -351,6 +353,7 @@ function bindShellControls(shell: HTMLElement): void {
     const next = b.dataset.themePref || 'system';
     storage('rs_theme_pref', next);
     applyThemePref(next);
+    void pushFleetPrefs({ theme: next });
   }, 'button[data-theme-pref]');
   themeMq()?.addEventListener(
     'change',
@@ -471,6 +474,7 @@ export function initWebUi(): void {
   syncServerSelfUpdateUi();
   bindDialogs(shell, urlParams);
   bindShellControls(shell);
+  void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));
   void boot();
 }
 

@@ -64,6 +64,7 @@
     "@rs/prefs": "./assets/ts/prefs.ts",
     "@rs/attachments": "./assets/ts/attachments.ts",
     "@rs/attention": "./assets/ts/attention.ts",
+    "@rs/fleet": "./assets/ts/fleet.ts",
     "@rs/composer": "./assets/ts/composer.ts",
     "@rs/ui": "./assets/ts/ui.ts"
   },

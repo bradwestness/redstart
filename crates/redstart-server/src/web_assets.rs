@@ -40,6 +40,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "dom",
     "elicitation",
     "elicitation_card",
+    "fleet",
     "git_visuals",
     "highlight",
     "highlight_cache",
