@@ -52,6 +52,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "markdown",
     "markdown_extras",
     "markdown_patch",
+    "mcp_hub",
     "mentions",
     "phase3",
     "phase3_composer",

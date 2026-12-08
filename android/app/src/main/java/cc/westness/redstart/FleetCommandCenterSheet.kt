@@ -1,5 +1,7 @@
 package cc.westness.redstart
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
@@ -29,11 +32,18 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun TopBarFleetButton(
@@ -83,6 +93,10 @@ internal fun HostAndFleetSheets(
         )
     }
 
+    val context = LocalContext.current
+    val reconnectScope = rememberCoroutineScope()
+    var showMcpHub by remember(state.activeHostId) { mutableStateOf(false) }
+
     if (!state.isDrivingMode && state.fleet.isOpen) {
         FleetCommandCenterBottomSheet(
             fleet = state.fleet,
@@ -90,6 +104,10 @@ internal fun HostAndFleetSheets(
             onSelectTab = vm.fleet::selectTab,
             onRefresh = { vm.fleet.refreshActiveTab() },
             onSyncNow = vm.fleet::syncFleetState,
+            onOpenMcpHub = {
+                vm.fleet.dismiss()
+                showMcpHub = true
+            },
             onCheckUpdates = { vm.fleet.refreshHealth(checkUpdates = true) },
             onUpdateHost = vm.fleet::triggerHostUpdate,
             onRollingUpdateAll = vm.fleet::triggerRollingUpdateAll,
@@ -125,6 +143,36 @@ internal fun HostAndFleetSheets(
             onDismiss = vm.fleet::dismiss,
         )
     }
+
+    if (!state.isDrivingMode && showMcpHub) {
+        McpHubBottomSheet(
+            wsUrl = state.url,
+            token = state.token,
+            onDismiss = { showMcpHub = false },
+            onNotice = vm::showBannerNotice,
+        )
+    }
+
+    state.pendingMcpReconnect?.let { req ->
+        McpReconnectAlertDialog(
+            req = req,
+            onReconnect = {
+                val url = state.url
+                val tok = state.token
+                vm.consumeMcpReconnect()
+                reconnectScope.launch {
+                    McpHubApiClient.startOAuth(url, tok, req.serverId)
+                        .onSuccess { authUrl ->
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                            }
+                        }
+                        .onFailure { err -> vm.showBannerNotice(err.message ?: "Reconnect failed") }
+                }
+            },
+            onDismiss = vm::consumeMcpReconnect,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -136,6 +184,7 @@ internal fun FleetCommandCenterBottomSheet(
     onSelectTab: (FleetTab) -> Unit,
     onRefresh: () -> Unit,
     onSyncNow: () -> Unit,
+    onOpenMcpHub: () -> Unit = {},
     onCheckUpdates: () -> Unit,
     onUpdateHost: (FleetHostHealthUi) -> Unit,
     onRollingUpdateAll: () -> Unit,
@@ -178,6 +227,9 @@ internal fun FleetCommandCenterBottomSheet(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenMcpHub) {
+                        Icon(Icons.Default.Extension, contentDescription = "MCP OAuth Hub")
+                    }
                     IconButton(onClick = onSyncNow, enabled = !fleet.syncing) {
                         Icon(Icons.Default.Sync, contentDescription = "Sync fleet state")
                     }

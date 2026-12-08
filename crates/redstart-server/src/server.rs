@@ -72,6 +72,7 @@ pub(crate) struct RouterState {
     pub(crate) prompt_queue: PromptQueueHandle,
     pub(crate) host_metrics: crate::host_metrics::HostMetricsHistory,
     pub(crate) pending_ops: crate::mcp_ops::PendingHumanOpsStore,
+    pub(crate) pending_oauth: crate::mcp_hub_oauth::PendingOAuthStore,
     pub(crate) _watcher: crate::mcp_watch::ThresholdWatcherHandle,
     pub(crate) _maintenance: crate::db_maintenance::MaintenanceHandle,
 }
@@ -165,6 +166,7 @@ fn init_router_state(
         prompt_queue,
         host_metrics,
         pending_ops,
+        pending_oauth: crate::mcp_hub_oauth::PendingOAuthStore::default(),
         _watcher: watcher,
         _maintenance: maintenance,
     }
@@ -1072,7 +1074,7 @@ fn upgrade_for_agent(
     .into_response()
 }
 
-fn is_strict_loopback_host(headers: &HeaderMap) -> bool {
+pub(crate) fn is_strict_loopback_host(headers: &HeaderMap) -> bool {
     let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
     };
@@ -1080,7 +1082,7 @@ fn is_strict_loopback_host(headers: &HeaderMap) -> bool {
     host_only.eq_ignore_ascii_case("localhost") || host_only == "127.0.0.1" || host_only == "::1"
 }
 
-fn has_proxy_headers(headers: &HeaderMap) -> bool {
+pub(crate) fn has_proxy_headers(headers: &HeaderMap) -> bool {
     [
         "x-forwarded-for",
         "x-forwarded-host",

@@ -78,6 +78,7 @@ data class RedstartUiState(
     val pendingPhoneFile: PendingPhoneFile? = null,
     val pendingHumanOps: List<PendingHumanOpUi> = emptyList(),
     val resolvedHumanOpIds: List<String> = emptyList(),
+    val pendingMcpReconnect: PendingMcpReconnectUi? = null,
     val pendingTriggerConfirmation: RedstartTriggerPayload? = null,
     val pendingPairingConfirmation: PairingConfirmationRequest? = null,
     val isVpnActive: Boolean = false,

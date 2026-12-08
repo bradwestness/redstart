@@ -83,6 +83,7 @@ pub(crate) fn routes() -> Router<RouterState> {
             api.merge(sync_exchange).merge(ops_transfer),
         )
         .merge(crate::web_fleet_routes::routes())
+        .merge(crate::mcp_hub_routes::routes())
 }
 
 fn err_resp(status: StatusCode, msg: impl Into<String>) -> axum::response::Response {

@@ -49,6 +49,7 @@ sealed class PhoneBridgeEvent {
     data class ReceiveFile(val file: PendingPhoneFile) : PhoneBridgeEvent()
     data class HumanOpRequested(val op: PendingHumanOpUi) : PhoneBridgeEvent()
     data class HumanOpResolved(val id: String) : PhoneBridgeEvent()
+    data class McpReconnectNeeded(val req: PendingMcpReconnectUi) : PhoneBridgeEvent()
 }
 
 private const val MAX_PREVIEW_CHARS = 320
@@ -107,6 +108,9 @@ fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? = when (params.
     "human_op_resolved" -> params.optString("id").trim().takeIf { it.isNotEmpty() }?.let {
         PhoneBridgeEvent.HumanOpResolved(it)
     }
+    "mcp_reconnect_needed" -> parseMcpReconnectEvent(params)?.let {
+        PhoneBridgeEvent.McpReconnectNeeded(it)
+    }
     else -> null
 }
 
@@ -126,6 +130,10 @@ fun applyPhoneBridgeEventToState(current: RedstartUiState, ev: PhoneBridgeEvent)
         }
     }
     is PhoneBridgeEvent.HumanOpResolved -> dismissPendingHumanOpInState(current, ev.id)
+    is PhoneBridgeEvent.McpReconnectNeeded -> current.copy(
+        pendingMcpReconnect = ev.req,
+        hapticEventSeq = current.hapticEventSeq + 1,
+    )
 }
 
 fun copySnippetToClipboard(context: Context, clip: PendingPhoneClipboard) {
