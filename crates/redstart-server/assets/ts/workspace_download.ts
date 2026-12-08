@@ -35,7 +35,22 @@ export async function downloadWorkspaceFile(
   const url = buildWorkspaceDownloadUrl(filePath, cwdOverride);
   const baseName = String(filePath).split(/[\\/]/).pop() || 'download';
   if (!getToken()) {
-    // Cookie / Tailscale auth: stream directly via native browser download without buffering in RAM.
+    // Cookie / Tailscale auth: run a lightweight HEAD preflight so failures surface a clean notice
+    // instead of a broken Chrome "Site wasn't available" download entry, then stream natively via <a>.
+    try {
+      const pre = await fetch(url, { method: 'HEAD' });
+      if (!pre.ok) {
+        // Older servers without HEAD support return 405 — fall through to native GET download.
+        if (pre.status !== 405) {
+          const errHdr = (pre.headers.get('X-Redstart-Error') || '').trim();
+          showTransientNotice(`Download failed: ${errHdr || `HTTP ${pre.status}`}`);
+          return;
+        }
+      }
+    } catch (err) {
+      showTransientNotice(`Download failed: ${getErrorMessage(err, 'network error')}`);
+      return;
+    }
     triggerAnchorDownload(url, baseName);
     return;
   }
@@ -65,8 +80,20 @@ export async function downloadWorkspaceFile(
   }
 }
 
-function normalizeHomeAliasPath(p: string): string {
-  return p.replace(/^\/var\/home\//, '/home/').replace(/\/+$/, '');
+function isWindowsPath(p: string): boolean {
+  return /^(?:[a-zA-Z]:(?:[\\/]|$)|\/[a-zA-Z]:[\\/]|\\\\\?\\|(?:\\\\|\/\/)[^\\/])/.test(p);
+}
+
+function normalizeWorkspacePath(p: string): string {
+  let s = p;
+  if (isWindowsPath(s)) {
+    if (/^\\\\\?\\unc\\/i.test(s)) s = `//${s.slice(8)}`;
+    else if (/^\\\\\?\\[a-zA-Z]:[\\/]/.test(s)) s = s.slice(4);
+    s = s.replace(/\\/g, '/');
+    if (/^\/[a-zA-Z]:\//.test(s)) s = s.slice(1);
+    return s.replace(/\/+$/, '');
+  }
+  return s.replace(/^\/var\/home\//, '/home/').replace(/\/+$/, '');
 }
 
 export function resolveWorkspaceFileHref(
@@ -82,11 +109,29 @@ export function resolveWorkspaceFileHref(
     /* keep undecoded path */
   }
   if (!stripped) return null;
+  if (/^\/[a-zA-Z]:[\\/]/.test(stripped)) {
+    stripped = stripped.slice(1).replace(/\\/g, '/');
+  }
   const isArtifact = isDownloadableArtifactPath(stripped);
-  const normCwd = normalizeHomeAliasPath(cwdOverride || state.cwd || '');
-  const normPath = normalizeHomeAliasPath(stripped);
-  if (normCwd && normPath.startsWith(`${normCwd}/`)) {
-    return { path: normPath.slice(normCwd.length + 1), isArtifact, isRelative: true };
+  const normCwd = normalizeWorkspacePath(cwdOverride || state.cwd || '');
+  const normPath = normalizeWorkspacePath(stripped);
+  if (normCwd) {
+    if (isWindowsPath(normCwd) && isWindowsPath(normPath)) {
+      const cwdParts = normCwd.split('/');
+      const pathParts = normPath.split('/');
+      if (
+        pathParts.length > cwdParts.length &&
+        cwdParts.every((seg, i) => seg.toLowerCase() === pathParts[i]!.toLowerCase())
+      ) {
+        return {
+          path: pathParts.slice(cwdParts.length).join('/'),
+          isArtifact,
+          isRelative: true,
+        };
+      }
+    } else if (normPath.startsWith(`${normCwd}/`)) {
+      return { path: normPath.slice(normCwd.length + 1), isArtifact, isRelative: true };
+    }
   }
   return { path: stripped, isArtifact, isRelative: false };
 }

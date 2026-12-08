@@ -310,7 +310,7 @@ pub async fn read_workspace_file(
     cwd: &Path,
     rel_path: &str,
 ) -> Result<WorkspaceFileContentResponse, String> {
-    let path = resolve_contained_path_async(cwd, rel_path).await?;
+    let path = crate::workspace_download::resolve_contained_download_path(cwd, rel_path).await?;
     let mime_type = infer_mime_type(rel_path).to_owned();
 
     let (bytes, truncated, size_bytes) = read_regular_file_bounded(&path, MAX_FILE_BYTES).await?;

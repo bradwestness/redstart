@@ -9,7 +9,7 @@ import {
 import { initChangesPill } from '@rs/changes_pill';
 import { bindComposerEvents } from '@rs/composer';
 import * as cfgPop from '@rs/config_popover';
-import { $, escapeHtml, getBasePrefix, getShellEl, isRecord, lucideSvg } from '@rs/dom';
+import { $, escapeHtml, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import { initFleetCommandCenter, pushFleetPrefs, syncFleetPrefsFromHost } from '@rs/fleet';
 import { handleFleetOpPhoneAction, syncPendingFleetOps } from '@rs/fleet_ops';
 import { handleMcpHubPhoneAction, initMcpHub } from '@rs/mcp_hub';
@@ -26,7 +26,7 @@ import { refreshAllSvgCardsForTheme } from '@rs/svg_cards';
 import { bindTabStatusEvents } from '@rs/tab_status';
 import { bindTtsVoiceList, ttsSpeakChunk, ttsStop } from '@rs/tts';
 import { bindUsagePopoverControls } from '@rs/usage';
-import { bindViewerEvents } from '@rs/viewer';
+import { bindViewerEvents, downloadWorkspaceFile } from '@rs/viewer';
 import { bindVoicePagehide } from '@rs/voice';
 import { boot } from '@rs/ws';
 import { handleNewSessionFormSubmit, initWorktreesUi, isWorktreeCreateBusy } from '@rs/worktrees';
@@ -171,15 +171,15 @@ export function handlePhoneBridgeAction(
   }
   if (params.action === 'receive_file' && params.path && params.cwd) {
     const path = String(params.path);
+    const fileCwd = String(params.cwd);
     const filename = (typeof params.filename === 'string' && params.filename) ||
-      path.split('/').pop() || 'download';
-    const qs = `cwd=${encodeURIComponent(String(params.cwd))}&path=${encodeURIComponent(path)}`;
+      path.split(/[\\/]/).pop() || 'download';
     return toast({
       icon: 'download',
       title: label || filename,
       preview: `${filename} · ${formatBridgeBytes(Number(params.sizeBytes || 0))}`,
       actionLabel: 'Download',
-      onAction: () => triggerDownload(`${getBasePrefix()}/workspace/download?${qs}`, filename),
+      onAction: () => void downloadWorkspaceFile(path, fileCwd),
     });
   }
   if (params.action === 'open_url' && params.url && /^https?:\/\//i.test(String(params.url))) {

@@ -191,6 +191,8 @@ Deno.test('workspace_media: resolves paths, renders markdown media cards, hydrat
           'cookie mode streams directly for Range scrubbing',
         );
         dlBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
         assertDeepEqual(downloads, [['audio/note.mp3', '/var/home/dev/repo']]);
 
         const svgCardMock = makeMockEl('div', 'svg-card');
