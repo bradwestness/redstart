@@ -1,0 +1,285 @@
+//! Shared supervisor state (`SupervisorState`) coordinating stdout frame normalization,
+//! host-initiated retry commits, and child-restart state resets.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc, watch};
+
+use crate::agent::OutboundFrame;
+use crate::agent_auto_close::AutoCloseCoordinator;
+use crate::agent_canonical::{CanonicalSessionTracker, CanonicalStdoutAction, RetryStdinRequest};
+use crate::agent_dialect::{
+    OutboundAction, normalize_outbound_frame, try_handle_unsupported_agent_request,
+};
+use crate::agent_frame_security::frame_has_json_escapes;
+use crate::agent_interactive::{AgentInteractiveTracker, CreatedSessionEvent};
+use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
+use crate::agent_state::{EventRingBuffer, InitCache, LiveEmptySessionCache};
+use crate::agent_turn_coord::ActiveTurnTracker;
+use crate::indexer_queue::{IndexerSlot, emit_index};
+use crate::terminal::TerminalManager;
+
+fn is_loading_session_update(line: &str, active_turns: &ActiveTurnTracker) -> Option<String> {
+    if !frame_has_json_escapes(line) && !line.contains("\"session/update\"") {
+        return None;
+    }
+    let val = serde_json::from_str::<Value>(line).ok()?;
+    if val.get("method").and_then(Value::as_str) != Some("session/update") {
+        return None;
+    }
+    val.get("params")
+        .and_then(|p| p.get("sessionId"))
+        .and_then(Value::as_str)
+        .filter(|sid| active_turns.is_loading_session(sid))
+        .map(str::to_owned)
+}
+
+#[derive(Clone)]
+pub(crate) struct SupervisorState {
+    pub(crate) stdin_tx: mpsc::Sender<String>,
+    pub(crate) stdout_tx: broadcast::Sender<OutboundFrame>,
+    pub(crate) running: Arc<AtomicBool>,
+    pub(crate) child_gen_tx: watch::Sender<u64>,
+    pub(crate) init_cache: InitCache,
+    pub(crate) live_empty: LiveEmptySessionCache,
+    pub(crate) canonical: CanonicalSessionTracker,
+    pub(crate) replay_ring: EventRingBuffer,
+    pub(crate) active_turns: ActiveTurnTracker,
+    pub(crate) interactive: AgentInteractiveTracker,
+    pub(crate) pending_rpcs: PendingRpcMap,
+    pub(crate) preempt: SessionPreemptTracker,
+    pub(crate) indexer_tx: IndexerSlot,
+    pub(crate) auto_close: AutoCloseCoordinator,
+}
+
+impl SupervisorState {
+    pub(crate) fn reset_child_state(&self) {
+        let next_gen = self.child_gen_tx.borrow().wrapping_add(1);
+        self.child_gen_tx.send_replace(next_gen);
+        self.init_cache.reset();
+        self.live_empty.reset();
+        self.pending_rpcs.reset();
+        self.active_turns.reset();
+        let interrupted_steers = self.canonical.reset();
+        self.interactive.reset();
+        for req_id in interrupted_steers {
+            self.broadcast_retry_error(&req_id, "Agent connection interrupted");
+        }
+    }
+
+    pub(crate) fn broadcast_synthetic_rpc_reply(&self, line: String) {
+        self.pending_rpcs.try_resolve(&line);
+        let _ = self.stdout_tx.send(OutboundFrame {
+            seq: None,
+            line,
+            finished_session_id: None,
+            is_loading: false,
+            loading_session_id: None,
+        });
+    }
+
+    pub(crate) fn broadcast_retry_error(&self, req_id: &Value, message: &str) {
+        if let Ok(line) = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": { "code": -32000, "message": message }
+        })) {
+            self.broadcast_synthetic_rpc_reply(line);
+        }
+    }
+
+    pub(crate) fn broadcast_retry_cancelled(&self, req_id: &Value) {
+        if let Ok(line) = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "stopReason": "cancelled" }
+        })) {
+            self.broadcast_synthetic_rpc_reply(line);
+        }
+    }
+
+    fn commit_retry_permit(
+        &self,
+        permit: mpsc::Permit<'_, String>,
+        line: String,
+        expected_gen: u64,
+        is_native_steer: bool,
+    ) -> bool {
+        if *self.child_gen_tx.borrow() != expected_gen
+            || !self
+                .canonical
+                .observe_retry_stdin_if_gen(&line, expected_gen)
+        {
+            return false;
+        }
+        self.live_empty.observe_stdin_line(&line);
+        self.interactive.observe_stdin_line(&line);
+        let sent = self
+            .active_turns
+            .observe_stdin_if_gen_and_commit(expected_gen, line, |l| permit.send(l));
+        sent || is_native_steer
+    }
+
+    /// Commits a host-generated retry RPC (such as `session/prompt` fallback after a
+    /// `promptRequired` native steer race or legacy config fallback) without re-indexing the
+    /// original user prompt, guarding against child restart and `SessionPreemptTracker` cancel.
+    pub(crate) async fn commit_retry_stdin(&self, expected_gen: u64, retry: RetryStdinRequest) {
+        let RetryStdinRequest {
+            req_id,
+            line,
+            native_steer,
+        } = retry;
+        let is_native_steer = native_steer.is_some();
+        let (steer_preempt, steer_guard) = match native_steer {
+            Some(ctx) => (
+                ctx.expected_preempt_gen.map(|g| (ctx.session_id, g)),
+                ctx.steer_guard,
+            ),
+            None => (None, None),
+        };
+        if *self.child_gen_tx.borrow() != expected_gen {
+            self.broadcast_retry_error(&req_id, "Agent connection interrupted");
+            drop(steer_guard);
+            return;
+        }
+        if let Some((ref sid, expected_preempt_gen)) = steer_preempt
+            && self.preempt.current_gen(sid) != expected_preempt_gen
+        {
+            self.broadcast_retry_cancelled(&req_id);
+            drop(steer_guard);
+            return;
+        }
+        let Ok(permit) = self.stdin_tx.reserve().await else {
+            self.broadcast_retry_error(&req_id, "Agent connection interrupted");
+            drop(steer_guard);
+            return;
+        };
+        let mut restarted = false;
+        let committed = if let Some((ref sid, expected_preempt_gen)) = steer_preempt {
+            self.preempt.run_if_gen(sid, expected_preempt_gen, || {
+                if !self.commit_retry_permit(permit, line, expected_gen, is_native_steer) {
+                    restarted = true;
+                }
+            })
+        } else if !self.commit_retry_permit(permit, line, expected_gen, is_native_steer) {
+            restarted = true;
+            false
+        } else {
+            true
+        };
+        if restarted {
+            self.broadcast_retry_error(&req_id, "Agent connection interrupted");
+        } else if !committed {
+            self.broadcast_retry_cancelled(&req_id);
+        }
+        drop(steer_guard);
+    }
+
+    pub(crate) fn mark_running(&self, is_running: bool) {
+        self.running.store(is_running, Ordering::Relaxed);
+    }
+
+    async fn send_reply_if_gen(&self, expected_gen: u64, reply: String) {
+        if *self.child_gen_tx.borrow() != expected_gen {
+            return;
+        }
+        if let Ok(permit) = self.stdin_tx.reserve().await {
+            let _ = self
+                .active_turns
+                .observe_stdin_if_gen_and_commit(expected_gen, reply, |l| permit.send(l));
+        }
+    }
+
+    pub(crate) fn handle_stdout_line(&self, line: String, term_mgr: &TerminalManager) {
+        if line.trim().is_empty() {
+            return;
+        }
+        if TerminalManager::is_terminal_request(&line) {
+            let (mgr, st, expected_gen) =
+                (term_mgr.clone(), self.clone(), *self.child_gen_tx.borrow());
+            tokio::spawn(async move {
+                if let Some(reply) = mgr.try_handle_agent_request(&line).await {
+                    st.send_reply_if_gen(expected_gen, reply).await;
+                }
+            });
+            return;
+        }
+        if let Some(reply) = try_handle_unsupported_agent_request(&line) {
+            let (st, expected_gen) = (self.clone(), *self.child_gen_tx.borrow());
+            tokio::spawn(async move {
+                st.send_reply_if_gen(expected_gen, reply).await;
+            });
+            return;
+        }
+        let OutboundAction::Forward(line) = normalize_outbound_frame(line) else {
+            return;
+        };
+        let is_loading_update = is_loading_session_update(&line, &self.active_turns);
+        let (line, sidecar_opt) = match self
+            .canonical
+            .process_stdout_line(line, is_loading_update.is_some())
+        {
+            CanonicalStdoutAction::Forward(norm) => (norm, None),
+            CanonicalStdoutAction::ForwardWithSidecar(norm, sidecar) => (norm, Some(sidecar)),
+            CanonicalStdoutAction::RetryStdin(retry_req) => {
+                let (retry_st, expected_gen) = (self.clone(), *self.child_gen_tx.borrow());
+                tokio::spawn(async move {
+                    retry_st.commit_retry_stdin(expected_gen, retry_req).await;
+                });
+                return;
+            }
+            CanonicalStdoutAction::Drop => return,
+        };
+        self.init_cache.observe_stdout_line(&line);
+        self.live_empty.observe_stdout_line(&line);
+        let (finished_session_id, loading_session_id) =
+            self.active_turns.observe_stdout_line(&line);
+        let is_loading = is_loading_update.is_some() || loading_session_id.is_some();
+        self.interactive
+            .observe_stdout_line_with(&line, is_loading, |ev| match ev {
+                CreatedSessionEvent::User(new_sid) => {
+                    self.auto_close.note_session_created(new_sid);
+                }
+                CreatedSessionEvent::InternalBg { req_id, session_id } => {
+                    let _ = self
+                        .auto_close
+                        .pin_bg_created_if_waiting(req_id, session_id);
+                }
+            });
+        if let Some(sidecar) = sidecar_opt
+            && !is_loading
+        {
+            let seq = self.replay_ring.record_if_session_update(&sidecar);
+            let _ = self.stdout_tx.send(OutboundFrame {
+                seq,
+                line: sidecar,
+                finished_session_id: None,
+                is_loading: false,
+                loading_session_id: None,
+            });
+        }
+        if crate::indexer::should_index_outbound(&line, false, is_loading) {
+            emit_index(
+                &self.indexer_tx,
+                crate::indexer::IndexEvent::Outbound {
+                    line: line.clone(),
+                    finished_session_id: None,
+                    is_loading,
+                },
+            );
+        }
+        let seq = (!is_loading)
+            .then(|| self.replay_ring.record_if_session_update(&line))
+            .flatten();
+        self.pending_rpcs.try_resolve(&line);
+        let _ = self.stdout_tx.send(OutboundFrame {
+            seq,
+            line,
+            finished_session_id,
+            is_loading,
+            loading_session_id: loading_session_id.or(is_loading_update),
+        });
+    }
+}

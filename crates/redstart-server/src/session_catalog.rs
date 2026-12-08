@@ -167,14 +167,10 @@ pub fn merge_session_catalog(
         let acp_title = item
             .get("title")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+            .and_then(redstart_protocol::sanitize_session_title);
         let meta_title = meta
             .and_then(|m| m.title.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+            .and_then(redstart_protocol::sanitize_session_title);
         let title = meta_title.or(acp_title);
 
         let acp_cwd = item

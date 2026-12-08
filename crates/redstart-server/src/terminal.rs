@@ -41,6 +41,7 @@ struct ActiveTerminal {
 #[derive(Default)]
 struct TerminalState {
     generation: u64,
+    closed: bool,
     entries: HashMap<String, ActiveTerminal>,
 }
 
@@ -71,11 +72,25 @@ impl TerminalManager {
         parse_terminal_request(line).is_some()
     }
 
-    /// Terminates and removes all active terminal subprocesses (e.g., on agent restart/shutdown),
+    /// Terminates and removes all active terminal subprocesses (allowing subsequent creates),
     /// waiting up to `KILL_ALL_WAIT_TIMEOUT` for their process trees to terminate and be reaped.
     pub async fn kill_all(&self) {
+        self.kill_all_inner(false).await;
+    }
+
+    /// Permanently seals this manager against any further `terminal/create` spawns and terminates
+    /// all active terminal subprocesses (used when an ACP child process exits, restarts, or shuts
+    /// down so detached `terminal/create` tasks can never spawn orphaned subprocesses).
+    pub async fn close(&self) {
+        self.kill_all_inner(true).await;
+    }
+
+    async fn kill_all_inner(&self, close: bool) {
         let entries: Vec<ActiveTerminal> = {
             let mut state = self.state.lock().await;
+            if close {
+                state.closed = true;
+            }
             state.generation = state.generation.wrapping_add(1);
             state.entries.drain().map(|(_, active)| active).collect()
         };
@@ -127,12 +142,18 @@ impl TerminalManager {
 
     #[allow(clippy::too_many_lines)]
     async fn handle_create(&self, params: &Value) -> Result<Value, String> {
+        let start_gen = {
+            let state = self.state.lock().await;
+            if state.closed {
+                return Err("terminal manager is closed".to_owned());
+            }
+            state.generation
+        };
         let slot_permit = Arc::new(Arc::clone(&self.slots).try_acquire_owned().map_err(|_| {
             format!(
                 "maximum concurrent terminals ({MAX_CONCURRENT_TERMINALS}) reached; release completed terminals first"
             )
         })?);
-        let start_gen = self.state.lock().await.generation;
 
         let command = params
             .get("command")
@@ -205,7 +226,7 @@ impl TerminalManager {
 
         {
             let mut state = self.state.lock().await;
-            if state.generation != start_gen {
+            if state.closed || state.generation != start_gen {
                 drop(state);
                 terminate_child_tree(&mut child, child_pid).await;
                 let _ = child.wait().await;
@@ -359,7 +380,10 @@ async fn drain_or_abort(handle: &mut tokio::task::JoinHandle<()>) {
     }
 }
 
-async fn terminate_child_tree(child: &mut tokio::process::Child, child_pid: Option<u32>) {
+pub(crate) async fn terminate_child_tree(
+    child: &mut tokio::process::Child,
+    child_pid: Option<u32>,
+) {
     #[cfg(unix)]
     if let Some(raw_pid) = child_pid
         .and_then(|id| i32::try_from(id).ok())
@@ -424,72 +448,5 @@ async fn append_output(entry: &Arc<Mutex<TerminalEntry>>, chunk: &[u8], limit: u
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn runs_command_captures_output_and_waits_for_exit() {
-        let mgr = TerminalManager::default();
-        let create_req = json!({
-            "jsonrpc": "2.0",
-            "id": 10,
-            "method": "terminal/create",
-            "params": { "command": "echo", "args": ["hello-redstart"] }
-        })
-        .to_string();
-        let create_resp: Value = serde_json::from_str(
-            &mgr.try_handle_agent_request(&create_req)
-                .await
-                .expect("handled create"),
-        )
-        .expect("valid json");
-        let term_id = create_resp["result"]["terminalId"]
-            .as_str()
-            .expect("terminalId")
-            .to_owned();
-
-        let wait_req = json!({
-            "jsonrpc": "2.0",
-            "id": 11,
-            "method": "terminal/wait_for_exit",
-            "params": { "terminalId": term_id }
-        })
-        .to_string();
-        let wait_resp: Value = serde_json::from_str(
-            &mgr.try_handle_agent_request(&wait_req)
-                .await
-                .expect("handled wait"),
-        )
-        .expect("valid json");
-        assert_eq!(wait_resp["result"]["exitCode"], 0);
-
-        let out_req = json!({
-            "jsonrpc": "2.0",
-            "id": 12,
-            "method": "terminal/output",
-            "params": { "terminalId": term_id }
-        })
-        .to_string();
-        let out_resp: Value = serde_json::from_str(
-            &mgr.try_handle_agent_request(&out_req)
-                .await
-                .expect("handled output"),
-        )
-        .expect("valid json");
-        assert!(
-            out_resp["result"]["output"]
-                .as_str()
-                .unwrap_or("")
-                .contains("hello-redstart")
-        );
-
-        let release_req = json!({
-            "jsonrpc": "2.0",
-            "id": 13,
-            "method": "terminal/release",
-            "params": { "terminalId": term_id }
-        })
-        .to_string();
-        assert!(mgr.try_handle_agent_request(&release_req).await.is_some());
-    }
-}
+#[path = "terminal_tests.rs"]
+mod tests;

@@ -244,6 +244,7 @@ fn status_entry(
 async fn probe_agy(spec: &AgentSpec) -> AgentQuotaEntry {
     let now = now_unix_secs();
     let mut cmd = Command::new(&spec.command);
+    crate::agent_env::apply_tokio_agent_env(&mut cmd, Some(&spec.id));
     cmd.args(["usage", "--json"]);
     match run_command_stdout_bounded(cmd, MAX_QUOTA_OUTPUT_BYTES, QUOTA_CMD_TIMEOUT).await {
         Ok((stdout, _truncated)) => match parse_agy_usage_json(&String::from_utf8_lossy(&stdout)) {

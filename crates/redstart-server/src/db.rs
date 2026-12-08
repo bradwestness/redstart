@@ -258,32 +258,7 @@ impl ServerDb {
             sqlx::query("SELECT key, value FROM client_state ORDER BY updated_at DESC LIMIT 1000")
                 .fetch_all(&self.pool)
                 .await?;
-        let mut state = ClientState::default();
-        for row in rows {
-            let key: String = row.try_get("key")?;
-            let value: String = row.try_get("value")?;
-            if value.is_empty() {
-                continue;
-            }
-            match key.as_str() {
-                "active_agent_id" => state.active_agent_id = Some(value),
-                "active_session_id" => state.active_session_id = Some(value),
-                "active_cwd" => state.active_cwd = Some(value),
-                "busy_send_mode" => {
-                    if let Some(norm) = normalize_busy_send_mode(&value) {
-                        norm.clone_into(&mut state.busy_send_mode);
-                    }
-                }
-                other => {
-                    if let Some(agent_id) = other.strip_prefix("last_session:") {
-                        state
-                            .last_sessions_by_agent
-                            .insert(agent_id.to_owned(), value);
-                    }
-                }
-            }
-        }
-        Ok(state)
+        parse_client_state_rows(rows)
     }
 
     /// Updates the shared last-active agent, session, cwd, and/or preferences across all clients.
@@ -344,8 +319,13 @@ impl ServerDb {
         if let Some(mode) = busy_send_mode.and_then(normalize_busy_send_mode) {
             set_state_kv_tx(&mut tx, "busy_send_mode", mode, now).await?;
         }
+        let rows =
+            sqlx::query("SELECT key, value FROM client_state ORDER BY updated_at DESC LIMIT 1000")
+                .fetch_all(&mut *tx)
+                .await?;
+        let state = parse_client_state_rows(rows)?;
         tx.commit().await?;
-        self.get_client_state().await
+        Ok(state)
     }
 
     /// Lists all stored session metadata records.
@@ -932,6 +912,35 @@ fn row_to_scheduled_task(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduledTask>
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
+}
+
+fn parse_client_state_rows(rows: Vec<sqlx::sqlite::SqliteRow>) -> Result<ClientState> {
+    let mut state = ClientState::default();
+    for row in rows {
+        let key: String = row.try_get("key")?;
+        let value: String = row.try_get("value")?;
+        if value.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "active_agent_id" => state.active_agent_id = Some(value),
+            "active_session_id" => state.active_session_id = Some(value),
+            "active_cwd" => state.active_cwd = Some(value),
+            "busy_send_mode" => {
+                if let Some(norm) = normalize_busy_send_mode(&value) {
+                    norm.clone_into(&mut state.busy_send_mode);
+                }
+            }
+            other => {
+                if let Some(agent_id) = other.strip_prefix("last_session:") {
+                    state
+                        .last_sessions_by_agent
+                        .insert(agent_id.to_owned(), value);
+                }
+            }
+        }
+    }
+    Ok(state)
 }
 
 async fn set_state_kv_tx(

@@ -1307,6 +1307,37 @@ fn parse_legacy_models_and_modes(container: &Value) -> Vec<SessionConfigOption> 
     synthesized
 }
 
+fn is_private_use_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}'
+    )
+}
+
+/// Normalizes a session display title by trimming whitespace and stripping leading Unicode
+/// Private Use Area (e.g. Nerd Font terminal icon) prefixes that render as tofu boxes in browsers
+/// and mobile system fonts.
+#[must_use]
+pub fn sanitize_session_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().next().is_some_and(is_private_use_char) {
+        let stripped = trimmed
+            .trim_start_matches(|c: char| {
+                is_private_use_char(c)
+                    || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{200D}')
+                    || c.is_whitespace()
+            })
+            .trim();
+        if !stripped.is_empty() {
+            return Some(stripped.to_owned());
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
 /// Extracts session summaries from an ACP `session/list` JSON-RPC response.
 #[must_use]
 pub fn parse_session_list(response: &Value) -> Vec<SessionSummary> {
@@ -1325,7 +1356,7 @@ pub fn parse_session_list(response: &Value) -> Vec<SessionSummary> {
                     let title = item
                         .get("title")
                         .and_then(Value::as_str)
-                        .map(ToOwned::to_owned);
+                        .and_then(sanitize_session_title);
                     let cwd = item
                         .get("cwd")
                         .and_then(Value::as_str)
@@ -1348,11 +1379,11 @@ pub fn parse_session_info_update(notification: &Value) -> Option<(String, String
     if update.get("sessionUpdate").and_then(Value::as_str) != Some("session_info_update") {
         return None;
     }
-    let title = update.get("title").and_then(Value::as_str)?.trim();
-    if title.is_empty() {
-        return None;
-    }
-    Some((session_id, title.to_owned()))
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .and_then(sanitize_session_title)?;
+    Some((session_id, title))
 }
 
 /// Extracts the `stopReason` string from an ACP `session/prompt` JSON-RPC response.

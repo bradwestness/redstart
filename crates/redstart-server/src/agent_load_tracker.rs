@@ -26,6 +26,7 @@ const RESERVED_HOST_RPC_PREFIXES: &[&str] = &[
     "rs-prompt-",
     "rs-cat-",
     "rs-open-",
+    "rs-autoclose-",
     "rs-pending-",
     "rs-cload-",
     "rs-ccomp-",

@@ -22,6 +22,13 @@ use crate::agent_turn_coord::ActiveTurnInfo;
 const MAX_LOADED_SESSIONS: usize = 256;
 const MAX_PENDING_SESSION_RPCS: usize = 128;
 
+/// Session creation event observed on ACP stdout for a tracked `session/new` or `session/fork`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CreatedSessionEvent {
+    User(String),
+    InternalBg { req_id: String, session_id: String },
+}
+
 #[derive(Default)]
 struct InteractiveState {
     loaded_set: HashSet<String>,
@@ -105,26 +112,61 @@ impl AgentInteractiveTracker {
                 );
             }
             ("session/cancel", _, Some(s)) => self.pending.clear_session(&s),
+            ("session/close", _, Some(s)) => {
+                evict_session(&mut self.lock(), &s);
+                self.pending.clear_session(&s);
+            }
             _ => {}
         }
     }
 
-    pub(crate) fn observe_stdout_line(&self, line: &str, is_loading: bool) {
-        self.observe_stdout_line_at(line, is_loading, Instant::now());
+    #[cfg(test)]
+    pub(crate) fn observe_stdout_line(
+        &self,
+        line: &str,
+        is_loading: bool,
+    ) -> Option<CreatedSessionEvent> {
+        self.observe_stdout_line_at_with(line, is_loading, Instant::now(), |_| {})
     }
 
-    pub(crate) fn observe_stdout_line_at(&self, line: &str, is_loading: bool, now: Instant) {
+    /// Processes a single ACP stdout frame, invoking `on_created` **before** marking a newly
+    /// created session visible in `loaded_order` so `AutoCloseCoordinator` protection is
+    /// recorded before any concurrent auto-close sweep can observe the session as loaded.
+    pub(crate) fn observe_stdout_line_with(
+        &self,
+        line: &str,
+        is_loading: bool,
+        on_created: impl FnOnce(&CreatedSessionEvent),
+    ) -> Option<CreatedSessionEvent> {
+        self.observe_stdout_line_at_with(line, is_loading, Instant::now(), on_created)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_stdout_line_at(
+        &self,
+        line: &str,
+        is_loading: bool,
+        now: Instant,
+    ) -> Option<CreatedSessionEvent> {
+        self.observe_stdout_line_at_with(line, is_loading, now, |_| {})
+    }
+
+    fn observe_stdout_line_at_with(
+        &self,
+        line: &str,
+        is_loading: bool,
+        now: Instant,
+        on_created: impl FnOnce(&CreatedSessionEvent),
+    ) -> Option<CreatedSessionEvent> {
         let Ok(val) = serde_json::from_str::<Value>(line) else {
-            return;
+            return None;
         };
         if let Some(method) = val.get("method").and_then(Value::as_str) {
             self.observe_stdout_method(method, &val, is_loading, now);
-            return;
+            return None;
         }
-        let Some(resp_id) = val.get("id") else {
-            return;
-        };
-        self.observe_stdout_response(resp_id, &val);
+        let resp_id = val.get("id")?;
+        self.observe_stdout_response(resp_id, &val, on_created)
     }
 
     fn observe_stdout_method(&self, method: &str, val: &Value, is_loading: bool, now: Instant) {
@@ -152,32 +194,45 @@ impl AgentInteractiveTracker {
         }
     }
 
-    fn observe_stdout_response(&self, resp_id: &Value, val: &Value) {
+    fn observe_stdout_response(
+        &self,
+        resp_id: &Value,
+        val: &Value,
+        on_created: impl FnOnce(&CreatedSessionEvent),
+    ) -> Option<CreatedSessionEvent> {
         let has_err = val.get("error").is_some_and(|e| !e.is_null());
-        let clear_sid = {
+        let (created_pending, clear_sid) = {
             let mut st = self.lock();
             if let Some(pos) = st.pending_new_ids.iter().position(|(id, _)| id == resp_id)
                 && let Some((_, is_native_new)) = st.pending_new_ids.remove(pos)
             {
-                if !has_err
-                    && let Some(sid) = val
-                        .get("result")
-                        .and_then(|r| r.get("sessionId"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty() && s.len() <= MAX_RPC_SESSION_ID_BYTES)
-                {
-                    mark_loaded(&mut st, sid, is_native_new);
-                }
-                return;
-            }
-            if let Some(pos) = st.pending_load_ids.iter().position(|(id, _)| id == resp_id)
+                let pending = (!has_err)
+                    .then(|| {
+                        val.get("result")
+                            .and_then(|r| r.get("sessionId"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty() && s.len() <= MAX_RPC_SESSION_ID_BYTES)
+                            .map(|sid| {
+                                let ev = if let Some(req_id_str) = resp_id.as_str().filter(|s| {
+                                    crate::agent_load_tracker::is_reserved_internal_rpc_id_str(s)
+                                }) {
+                                    CreatedSessionEvent::InternalBg {
+                                        req_id: req_id_str.to_owned(),
+                                        session_id: sid.to_owned(),
+                                    }
+                                } else {
+                                    CreatedSessionEvent::User(sid.to_owned())
+                                };
+                                (ev, sid.to_owned(), is_native_new)
+                            })
+                    })
+                    .flatten();
+                (pending, None)
+            } else if let Some(pos) = st.pending_load_ids.iter().position(|(id, _)| id == resp_id)
                 && let Some((_, sid)) = st.pending_load_ids.remove(pos)
             {
-                if handle_session_rpc_result(&mut st, &sid, val, has_err) {
-                    Some(sid)
-                } else {
-                    None
-                }
+                let cleared = handle_session_rpc_result(&mut st, &sid, val, has_err).then_some(sid);
+                (None, cleared)
             } else if let Some(pos) = st
                 .pending_prompt_ids
                 .iter()
@@ -187,14 +242,20 @@ impl AgentInteractiveTracker {
                 let evicted = handle_session_rpc_result(&mut st, &sid, val, has_err);
                 let finished = extract_turn_finish_info(val).is_some()
                     && !st.pending_prompt_ids.iter().any(|(_, s)| s == &sid);
-                (evicted || finished).then_some(sid)
+                (None, (evicted || finished).then_some(sid))
             } else {
-                None
+                (None, None)
             }
         };
+        if let Some((ev, sid, is_native_new)) = created_pending {
+            on_created(&ev);
+            mark_loaded(&mut self.lock(), &sid, is_native_new);
+            return Some(ev);
+        }
         if let Some(sid) = clear_sid {
             self.pending.clear_session(&sid);
         }
+        None
     }
 
     fn observe_background_tool_update(&self, val: &Value, now: Instant) {
@@ -308,10 +369,35 @@ impl AgentInteractiveTracker {
         self.lock().bg_tools.has_open_at(session_id, now)
     }
 
+    /// Returns all currently loaded session IDs on the live child process except `keep_sid`.
+    #[must_use]
+    pub(crate) fn loaded_sessions_except(&self, keep_sid: &str) -> Vec<String> {
+        self.lock()
+            .loaded_order
+            .iter()
+            .filter(|s| s.as_str() != keep_sid)
+            .cloned()
+            .collect()
+    }
+
     #[must_use]
     #[cfg(test)]
     pub(crate) fn is_session_loaded(&self, session_id: &str) -> bool {
         self.lock().loaded_set.contains(session_id)
+    }
+
+    /// Returns `true` if `session_id` is currently loaded and has no in-flight session RPCs
+    /// (`session/load`, `session/resume`, `session/prompt`), open background tools, or pending
+    /// interactive prompts.
+    #[must_use]
+    pub(crate) fn is_idle_closeable(&self, session_id: &str) -> bool {
+        let now = Instant::now();
+        let mut st = self.lock();
+        st.loaded_set.contains(session_id)
+            && !st.pending_load_ids.iter().any(|(_, s)| s == session_id)
+            && !st.pending_prompt_ids.iter().any(|(_, s)| s == session_id)
+            && !st.bg_tools.has_open_at(session_id, now)
+            && !self.pending.has_for_session(session_id)
     }
 
     /// Returns `true` only if `session_id` was created from scratch via `session/new` on the
@@ -377,3 +463,7 @@ fn push_bounded_deque<T>(deque: &mut VecDeque<T>, item: T, max: usize) {
     }
     deque.push_back(item);
 }
+
+#[cfg(test)]
+#[path = "agent_interactive_tests.rs"]
+mod tests;

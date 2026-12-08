@@ -63,6 +63,15 @@ redstart-server --command opencode --cwd ~/source/repos -- acp
 redstart-server --command omp --cwd ~/source/repos
 ```
 
+## Persistent Agent Environment Variables (`agent.env`)
+
+Background services (`launchd` on macOS, `systemd --user` on Linux, Task Scheduler on Windows) do not source interactive shell profiles (`~/.zshrc`, `~/.bashrc`). To pass cloud/LLM provider settings (e.g. Vertex AI, Bedrock, proxies, custom CA certs) to spawned ACP agents without editing OS service files:
+
+- Put shared variables in `~/.config/redstart/agent.env` (Windows: `%APPDATA%\redstart\agent.env`, owner-only `0600`).
+- Put per-agent overrides in `~/.config/redstart/agent.<id>.env` (for example `agent.omp.env` or `agent.opencode.env`).
+- `redstart-server setup` automatically captures common exported provider variables into `agent.env` (without overwriting existing entries) and warns if a discovered agent is wrapped by a shell function or alias in your rc file.
+- `redstart-server` reloads `agent.env` / `agent.<id>.env` on every agent spawn and exposes `POST /api/agents/{id}/restart` to respawn a single agent subprocess immediately without restarting the server. `REDSTART_*` server secrets (such as `REDSTART_TOKEN`) are never forwarded to child processes.
+
 ## Pairing Subcommand
 
 ```bash

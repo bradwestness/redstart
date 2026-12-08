@@ -321,6 +321,7 @@ pub fn run_setup(args: &SetupArgs) -> Result<()> {
         },
     )?;
     println!("   Saved configuration to {}.\n", env_path.display());
+    sync_setup_agent_env(&env_path, &discovered);
 
     let started_service = maybe_install_service(args, &env_path, port, &cwd)?;
     if !started_service {
@@ -340,6 +341,44 @@ pub fn run_setup(args: &SetupArgs) -> Result<()> {
         &public_web_url,
     );
     Ok(())
+}
+
+fn sync_setup_agent_env(env_path: &Path, discovered: &[crate::registry::AgentSpec]) {
+    let Some(config_dir) = env_path.parent() else {
+        return;
+    };
+    match crate::agent_env::sync_agent_env_file(config_dir) {
+        Ok(added) if !added.is_empty() => {
+            println!(
+                "   Captured {} provider env var(s) into {} ({}).",
+                added.len(),
+                crate::agent_env::global_agent_env_path(config_dir).display(),
+                added.join(", ")
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            println!("   Warning: could not sync agent.env ({err}).");
+        }
+    }
+    let discovered_ids: Vec<String> = discovered.iter().map(|s| s.id.clone()).collect();
+    let wrappers = crate::agent_env::detect_shell_rc_wrappers(&discovered_ids);
+    if !wrappers.is_empty() {
+        println!("   Note: detected shell wrapper(s) bypassed by background services:");
+        for hint in &wrappers {
+            let target = crate::agent_env::per_agent_env_path(config_dir, &hint.agent_id)
+                .unwrap_or_else(|| crate::agent_env::global_agent_env_path(config_dir));
+            println!(
+                "     • `{}` {} in {}:{} — put any provider env vars it sets in {}",
+                hint.agent_id,
+                hint.kind,
+                hint.file_path.display(),
+                hint.line_number,
+                target.display()
+            );
+        }
+        println!();
+    }
 }
 
 fn maybe_install_service(args: &SetupArgs, env_path: &Path, port: u16, cwd: &str) -> Result<bool> {

@@ -113,7 +113,8 @@ pub async fn probe_agent_spec(
         errors: Vec::new(),
     };
 
-    let handle = AgentHandle::spawn(
+    let handle = AgentHandle::spawn_with_id(
+        Some(spec.id.clone()),
         spec.command.clone(),
         spec.args.clone(),
         Some(cwd.to_path_buf()),

@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent_canonical::{CanonicalStdoutAction, RetryStdinRequest};
+use serde_json::json;
 
 #[test]
 fn caches_initialize_result_and_rewrites_request_id() {
@@ -187,6 +189,7 @@ fn make_test_supervisor_state() -> (
         pending_rpcs: PendingRpcMap::default(),
         preempt: SessionPreemptTracker::default(),
         indexer_tx,
+        auto_close: AutoCloseCoordinator::default(),
     };
     (state, stdin_rx, stdout_rx)
 }

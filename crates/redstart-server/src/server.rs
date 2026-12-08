@@ -20,7 +20,6 @@ use tokio::sync::{OnceCell, broadcast};
 use tracing::{debug, info, warn};
 
 use crate::agent::{AgentHandle, PromptSendError};
-use crate::agent_dialect::canonicalize_session_cwd;
 use crate::agent_elicitation::inject_client_elicitation_capability;
 use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
 use crate::agent_prompt_queue_ext::{
@@ -284,6 +283,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::highlight_routes::routes())
         .merge(crate::git_diff_context::routes())
         .merge(crate::self_update_routes::routes())
+        .merge(crate::agent_env::routes())
         .merge(crate::agent_quota_routes::routes())
         .merge(crate::attention_routes::routes())
         .merge(crate::web_attention::routes())
@@ -384,7 +384,12 @@ async fn get_state_handler(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     match db.get_client_state().await {
-        Ok(st) => Json(st).into_response(),
+        Ok(mut st) => {
+            let default_cwd = state.app.registry.default_agent().default_cwd();
+            st.active_cwd =
+                crate::session_cwd::sanitize_existing_cwd(st.active_cwd, default_cwd.as_deref());
+            Json(st).into_response()
+        }
         Err(err) => {
             warn!(error = %err, "Failed loading client state");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal database error").into_response()
@@ -419,6 +424,14 @@ async fn update_state_handler(
         Ok(st) => {
             if req.busy_send_mode.is_some() {
                 broadcast_client_refresh(&state.phone_action_tx, "refresh_state");
+            }
+            if let Some((aid, sid)) = crate::agent_auto_close::resolve_state_update_target(
+                req.active_agent_id.as_deref(),
+                req.active_session_id.as_deref(),
+                st.active_agent_id.as_deref(),
+            ) && let Some(agent) = state.app.registry.get_running(aid)
+            {
+                agent.schedule_close_idle_sessions(sid, Some(db.clone()));
             }
             Json(st).into_response()
         }
@@ -1241,7 +1254,8 @@ async fn handle_socket(
                         let Some(raw_line) = normalize_inbound_message(text.as_str()) else {
                             continue;
                         };
-                        let line = inject_client_elicitation_capability(canonicalize_session_cwd(raw_line));
+                        let line =
+                            inject_client_elicitation_capability(agent.rewrite_session_cwd(raw_line));
                         if let Some(err_resp) = validate_client_rpc_metadata(&line) {
                             if ws_tx.send(Message::Text(err_resp.into())).await.is_err() {
                                 break;

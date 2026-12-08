@@ -39,6 +39,17 @@ function closestElement(target: EventTarget | null, selector: string): HTMLEleme
 const isTimestamp = (v: unknown): v is string | number | null =>
   typeof v === 'string' || typeof v === 'number' || v === null;
 
+const LEADING_PUA_RE =
+  /^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}][\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}\uFE00-\uFE0F\u200D\s]*/u;
+
+export function sanitizeSessionTitle(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const stripped = trimmed.replace(LEADING_PUA_RE, '').trim();
+  return stripped || trimmed;
+}
+
 export function normalizeSession(raw: unknown): SessionRecord | null {
   if (!isRecord(raw)) return null;
   const sessionId = typeof raw.sessionId === 'string' && raw.sessionId
@@ -47,7 +58,8 @@ export function normalizeSession(raw: unknown): SessionRecord | null {
   if (!sessionId) return null;
   const rec: SessionRecord = { sessionId };
   if (typeof raw.id === 'string') rec.id = raw.id;
-  if (typeof raw.title === 'string' || raw.title === null) rec.title = raw.title;
+  if (typeof raw.title === 'string') rec.title = sanitizeSessionTitle(raw.title);
+  else if (raw.title === null) rec.title = null;
   if (typeof raw.cwd === 'string' || raw.cwd === null) rec.cwd = raw.cwd;
   if (typeof raw.agentId === 'string' || raw.agentId === null) rec.agentId = raw.agentId;
   if (isTimestamp(raw.updatedAt)) rec.updatedAt = raw.updatedAt;
@@ -64,6 +76,7 @@ export function upsertLocalSession(
 ): void {
   if (!sessionId) return;
   if (bumpRecency) state.recentOrder.set(sessionId, Date.now());
+  const cleanTitle = patch.title !== undefined ? sanitizeSessionTitle(patch.title) : undefined;
   const idx = state.sessions.findIndex((s) => s.sessionId === sessionId);
   const existing = idx >= 0 ? state.sessions[idx] : undefined;
   if (existing) {
@@ -71,13 +84,13 @@ export function upsertLocalSession(
       ...existing,
       ...patch,
       sessionId,
-      title: patch.title !== undefined ? patch.title : existing.title,
+      title: cleanTitle !== undefined ? cleanTitle : existing.title,
       cwd: patch.cwd !== undefined ? patch.cwd : existing.cwd,
     };
   } else {
     state.sessions.unshift({
       sessionId,
-      title: patch.title || null,
+      title: cleanTitle || null,
       cwd: patch.cwd || state.cwd || null,
     });
   }
@@ -423,7 +436,9 @@ export function applySessionCatalog(
         continue;
       }
       const sid = rawEntry.session_id;
-      const title = typeof rawEntry.title === 'string' && rawEntry.title ? rawEntry.title : null;
+      const title = typeof rawEntry.title === 'string'
+        ? sanitizeSessionTitle(rawEntry.title)
+        : null;
       const cwd = typeof rawEntry.cwd === 'string' && rawEntry.cwd ? rawEntry.cwd : null;
       const updatedAt = typeof rawEntry.updated_at === 'number' ? rawEntry.updated_at : 0;
       state.meta[sid] = {

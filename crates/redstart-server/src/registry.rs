@@ -174,7 +174,8 @@ impl AgentRegistry {
         }
         let default_spec = &specs[0];
         let default_id = default_spec.id.clone();
-        let default_handle = AgentHandle::spawn(
+        let default_handle = AgentHandle::spawn_with_id(
+            Some(default_id.clone()),
             default_spec.command.clone(),
             default_spec.args.clone(),
             default_spec.cwd.clone(),
@@ -346,7 +347,8 @@ impl AgentRegistry {
         if let Some(existing) = guard.get(&key) {
             return Some(existing.clone());
         }
-        let handle = AgentHandle::spawn(spec.command, spec.args, spec.cwd);
+        let handle =
+            AgentHandle::spawn_with_id(Some(key.clone()), spec.command, spec.args, spec.cwd);
         handle.interactive().set_agent_id(key.clone());
         if let Some(tx) = self
             .indexer_tx

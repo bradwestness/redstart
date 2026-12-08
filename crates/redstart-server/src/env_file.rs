@@ -124,6 +124,23 @@ fn unquote_env_value(raw: &str) -> String {
     trimmed.to_owned()
 }
 
+/// Parses a single `KEY=VALUE` line from an env file, returning `None` for comments, blanks,
+/// malformed lines, or empty keys/values.
+#[must_use]
+pub(crate) fn parse_env_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let (k, v) = trimmed.split_once('=')?;
+    let key = k.trim();
+    let val = unquote_env_value(v);
+    if key.is_empty() || val.is_empty() {
+        return None;
+    }
+    Some((key.to_owned(), val))
+}
+
 /// Loads all non-empty `KEY=VALUE` entries from a `server.env` file.
 #[must_use]
 pub fn load_env_file(path: &Path) -> HashMap<String, String> {
@@ -132,16 +149,8 @@ pub fn load_env_file(path: &Path) -> HashMap<String, String> {
         return map;
     };
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            let val = unquote_env_value(v);
-            if !key.is_empty() && !val.is_empty() {
-                map.insert(key.to_owned(), val);
-            }
+        if let Some((key, val)) = parse_env_line(line) {
+            map.insert(key, val);
         }
     }
     map

@@ -1,5 +1,5 @@
 use serde_json::{Map, Value, json};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::agent_dialect_config::normalize_config_options_in_container;
 use crate::agent_frame_security::{
@@ -106,48 +106,6 @@ pub(crate) fn stamp_canonical_init_meta(result: &mut Value, negotiated_version: 
     }
 }
 
-/// Canonicalizes `params.cwd` for session lifecycle RPCs (`session/new`, `session/load`,
-/// `session/resume`, `session/fork`, `session/list`) when the path exists on disk.
-#[must_use]
-pub(crate) fn canonicalize_session_cwd(line: String) -> String {
-    if !line.contains("\"cwd\"") {
-        return line;
-    }
-    let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
-        return line;
-    };
-    let is_session_rpc = matches!(
-        value.get("method").and_then(Value::as_str),
-        Some("session/new" | "session/load" | "session/resume" | "session/fork" | "session/list")
-    );
-    if !is_session_rpc {
-        return line;
-    }
-    let Some(raw_cwd) = value
-        .get("params")
-        .and_then(|p| p.get("cwd"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-    else {
-        return line;
-    };
-    let Some(canon_str) = resolve_abs_cwd(&raw_cwd) else {
-        return line;
-    };
-    if canon_str == raw_cwd {
-        return line;
-    }
-    if let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) {
-        params.insert("cwd".to_owned(), Value::String(canon_str));
-        if let Ok(rewritten) = serde_json::to_string(&value) {
-            return rewritten;
-        }
-    }
-    line
-}
-
 pub(crate) fn resolve_abs_cwd(raw_cwd: &str) -> Option<String> {
     #[cfg(unix)]
     {
@@ -238,6 +196,13 @@ pub(crate) fn normalize_outbound_frame(line: String) -> OutboundAction {
 
     if let Some(err_obj) = value.get_mut("error").and_then(Value::as_object_mut) {
         modified |= normalize_rpc_error(err_obj);
+        let code = err_obj.get("code").and_then(Value::as_i64).unwrap_or(0);
+        let msg = err_obj.get("message").and_then(Value::as_str).unwrap_or("");
+        warn!(
+            rpc_code = code,
+            rpc_error = msg,
+            "Upstream ACP JSON-RPC error"
+        );
     }
     if let Some(res_obj) = value.get_mut("result").and_then(Value::as_object_mut) {
         modified |= strip_untrusted_redstart_meta_map(res_obj);

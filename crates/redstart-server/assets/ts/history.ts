@@ -26,6 +26,7 @@ export interface DefaultMcpServer {
 type TurnHint = { label?: string | null; agent_id?: string | null };
 
 interface SessionSnapshotResponse {
+  cwd?: string | null;
   config_options?: unknown[];
   available_commands?: unknown[];
   items?: snap.SnapshotEventRecord[];
@@ -243,6 +244,10 @@ export async function selectSession(
       { agent_id: state.activeAgentId || null, cwd: state.cwd, mcp_servers: getDefaultMcp() },
     ).catch(() => null);
     if (seq !== state.loadSeq || state.ws !== ws) return;
+    if (snapshot?.cwd && snapshot.cwd.trim() && snapshot.cwd !== state.cwd) {
+      applySessionCwd(snapshot.cwd);
+      sessions.upsertLocalSession(sid, { cwd: snapshot.cwd }, false);
+    }
     const liveDeltas = state.replayBuffer || [];
     const { replayPlanSteps: livePlan, replayConfigOptions: liveCfg } = state;
     clearReplayState(false, null, true);

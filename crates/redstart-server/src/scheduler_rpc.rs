@@ -234,6 +234,7 @@ async fn create_new_agent_session(
         }
     })
     .to_string();
+    let mut bg_create_guard = agent.begin_bg_session_create(&new_id);
     let mut rpc_guard = PendingRpcGuard::new(agent, &new_id);
     let rpc_rx = agent.register_internal_rpc(&new_id);
     ensure_same_gen(&gen_rx, start_gen)?;
@@ -251,6 +252,8 @@ async fn create_new_agent_session(
         .map(ToOwned::to_owned)
         .ok_or_else(|| "session/new response missing sessionId".to_owned())?;
     let reservation = reserve_idle_session(agent, &session_id)?;
+    bg_create_guard.mark_reserved();
+    drop(bg_create_guard);
     Ok(PreparedAgentSession {
         session_id,
         reservation,

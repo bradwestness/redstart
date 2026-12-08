@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use crate::agent_canonical_dispatch::{handle_session_update, handle_stdout_response};
+use crate::agent_canonical_dispatch::{handle_stdout_method, handle_stdout_response};
 use crate::agent_dialect::{
     CANONICAL_ACP_V1, extract_client_canonical_versions, negotiate_canonical_version,
     resolve_abs_cwd,
@@ -20,6 +20,7 @@ use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp, local_mcp_url};
 use crate::agent_phase2::{Phase2State, SystemPromptMode};
 use crate::agent_phase3::Phase3State;
 use crate::agent_turn_coord::SteerTransitionGuard;
+use crate::session_cwd::{SessionCwdCache, rewrite_session_rpc_cwd_with_lookup};
 
 const MAX_PENDING_CONFIG_REQS: usize = 32;
 const MAX_PENDING_STEERS: usize = 16;
@@ -72,8 +73,10 @@ pub(crate) enum CanonicalStdoutAction {
 pub(crate) struct CanonicalState {
     pub(crate) default_cwd: Option<String>,
     pub(crate) known_cwds: VecDeque<String>,
+    pub(crate) session_cwds: SessionCwdCache,
     pub(crate) is_per_cwd_lister: bool,
     pub(crate) supports_native_steering: bool,
+    pub(crate) supports_session_close: bool,
     pub(crate) mcp_transport: McpTransport,
     pub(crate) fast_model: FastModelTracker,
     pub(crate) phase2: Phase2State,
@@ -195,10 +198,7 @@ impl CanonicalSessionTracker {
     /// Intercepts inbound `session/set_config_option` for host-managed extensions (`fast_model`).
     #[must_use]
     pub(crate) fn try_intercept_inbound_set_config(&self, line: String) -> InboundConfigAction {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         let default_cwd = guard.default_cwd.clone();
         let CanonicalState {
             fast_model,
@@ -232,11 +232,14 @@ impl CanonicalSessionTracker {
             if is_reserved_host_method(method) {
                 return CanonicalStdoutAction::Drop;
             }
-            if method == "session/update" {
-                let mut guard = self.lock();
-                return handle_session_update(&mut guard, line, &mut value, is_loading);
-            }
-            return CanonicalStdoutAction::Forward(line);
+            let method_owned = method.to_owned();
+            return handle_stdout_method(
+                &mut self.lock(),
+                &method_owned,
+                line,
+                &mut value,
+                is_loading,
+            );
         }
         let Some(resp_id) = value.get("id").cloned() else {
             return CanonicalStdoutAction::Forward(line);
@@ -284,6 +287,21 @@ impl CanonicalSessionTracker {
     }
 
     #[must_use]
+    pub(crate) fn session_cwd(&self, session_id: &str) -> Option<String> {
+        self.lock().session_cwds.get(session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn rewrite_session_cwd(&self, line: String) -> String {
+        let default_cwd = self.default_cwd();
+        rewrite_session_rpc_cwd_with_lookup(
+            line,
+            |sid| self.session_cwd(sid),
+            default_cwd.as_deref(),
+        )
+    }
+
+    #[must_use]
     pub(crate) fn cached_config_options(&self, sid: &str) -> Option<Vec<Value>> {
         self.lock().configs.get(sid)
     }
@@ -291,6 +309,11 @@ impl CanonicalSessionTracker {
     #[must_use]
     pub(crate) fn supports_native_steering(&self) -> bool {
         self.lock().supports_native_steering
+    }
+
+    #[must_use]
+    pub(crate) fn supports_session_close(&self) -> bool {
+        self.lock().supports_session_close
     }
 
     #[must_use]
@@ -332,6 +355,7 @@ impl CanonicalSessionTracker {
             let mut guard = self.lock();
             guard.reset_gen = guard.reset_gen.wrapping_add(1);
             guard.supports_native_steering = false;
+            guard.supports_session_close = false;
             guard.mcp_transport = McpTransport::default();
             guard.fast_model.reset();
             guard.phase2.reset();

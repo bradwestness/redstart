@@ -1,5 +1,6 @@
 /// <reference lib="deno.ns" />
 import { $ } from '@rs/dom';
+import { selectSession } from '@rs/history';
 import { canonicalAgentBrand, state } from '@rs/state';
 import {
   ensureUsagePopoverShell,
@@ -8,7 +9,7 @@ import {
   resetAgentQuotaState,
 } from '@rs/usage';
 import { assertCompat as assert } from './assert.ts';
-import { resetAllClientState, withBrowserEnv } from './test_env.ts';
+import { resetAllClientState, withAppHooks, withBrowserEnv } from './test_env.ts';
 
 interface MockXhr {
   aborted: boolean;
@@ -203,3 +204,93 @@ Deno.test(
     );
   },
 );
+
+Deno.test(
+  'selectSession adopts authoritative cwd returned by /api/sessions/{id}/open',
+  async () => {
+    const els = new Map<string, MockQuotaEl>();
+    const getEl = (id: string): MockQuotaEl => {
+      let el = els.get(id);
+      if (!el) {
+        el = makeMockEl();
+        els.set(id, el);
+      }
+      return el;
+    };
+    const fakeWs = { readyState: 1 } as unknown as WebSocket;
+
+    await withBrowserEnv(
+      {
+        document: {
+          getElementById: (id: string) =>
+            id === 'rs-session-list' || id === 'rs-timeline' ? null : getEl(id),
+          querySelector: () => null,
+          addEventListener: () => {},
+          documentElement: { setAttribute: () => {} },
+        },
+        window: {
+          WebSocket: { OPEN: 1 },
+          location: { origin: 'http://127.0.0.1:9123', pathname: '/' },
+        },
+        fetch: (url: string) => {
+          const payload = String(url).includes('/open')
+            ? {
+              session_id: 's-omp-1',
+              cwd: '/Users/dev/real-repo',
+              loaded_from_agent: true,
+              items: [],
+              plan: [],
+              config_options: [],
+              available_commands: [],
+            }
+            : {};
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(payload),
+            text: () => Promise.resolve(JSON.stringify(payload)),
+          });
+        },
+      },
+      async () => {
+        resetAllClientState();
+        state.ws = fakeWs;
+        state.activeAgentId = 'omp';
+        state.cwd = '/private/tmp/stale-dir';
+        await withAppHooks(
+          {
+            fetchSessionQueue: () => Promise.resolve(),
+            renderConfigOptions: () => {},
+            syncComposerActionButton: () => {},
+            refreshInspector: () => Promise.resolve(),
+            refreshAttentionInbox: () => {},
+          },
+          async () => {
+            await selectSession(
+              { sessionId: 's-omp-1', cwd: '/private/tmp/stale-dir', title: 'OMP' },
+              false,
+            );
+            assert.strictEqual(state.cwd, '/Users/dev/real-repo');
+            const rec = state.sessions.find((s) => s.sessionId === 's-omp-1');
+            assert.strictEqual(rec?.cwd, '/Users/dev/real-repo');
+          },
+        );
+      },
+    );
+  },
+);
+
+Deno.test('sanitizeSessionTitle strips leading PUA Nerd Font prefixes while preserving emoji', async () => {
+  const { sanitizeSessionTitle, normalizeSession } = await import('../sessions.ts');
+  assert.strictEqual(
+    sanitizeSessionTitle('\uE702 DALLIN: Summarize stories'),
+    'DALLIN: Summarize stories',
+  );
+  assert.strictEqual(
+    sanitizeSessionTitle('\u{F024B} SKILL: Work backlog'),
+    'SKILL: Work backlog',
+  );
+  assert.strictEqual(sanitizeSessionTitle('🚀 Deploy v0.2.0'), '🚀 Deploy v0.2.0');
+  assert.strictEqual(sanitizeSessionTitle('   '), null);
+  const norm = normalizeSession({ sessionId: 's-1', title: '\uE702 GANTT: Plan inputs' });
+  assert.strictEqual(norm?.title, 'GANTT: Plan inputs');
+});

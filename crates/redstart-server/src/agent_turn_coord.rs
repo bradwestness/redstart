@@ -453,19 +453,32 @@ impl ActiveTurnTracker {
             .map(|e| e.last_activity)
     }
 
-    pub(crate) fn try_commit_load_if_idle(
-        &self,
-        session_id: &str,
-        id: Value,
-        commit: impl FnOnce(),
-    ) -> bool {
+    pub(crate) fn current_reset_gen(&self) -> u64 {
+        self.lock_inner().reset_gen
+    }
+
+    pub(crate) fn try_commit_load_if_idle(&self, sid: &str, id: Value, f: impl FnOnce()) -> bool {
         let state = self.lock_inner();
-        if state.entries.contains_key(session_id) {
+        if state.entries.contains_key(sid) {
             return false;
         }
-        self.loads.record_load(session_id, id);
-        commit();
+        self.loads.record_load(sid, id);
+        f();
         true
+    }
+
+    pub(crate) fn try_commit_close_if_idle(
+        &self,
+        expected_gen: u64,
+        sid: &str,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
+        let state = self.lock_inner();
+        state.reset_gen == expected_gen
+            && !state.entries.contains_key(sid)
+            && !self.loads.is_loading(sid)
+            && self.interactive.is_idle_closeable(sid)
+            && commit()
     }
 
     pub(crate) fn reset(&self) {
