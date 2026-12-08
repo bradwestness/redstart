@@ -29,6 +29,7 @@ internal data class OngoingTurnNotificationSpec(
     val openPending: PendingIntent,
     val stopPending: PendingIntent?,
     val publicVersion: Notification,
+    val promoteLiveUpdate: Boolean = false,
 )
 
 internal data class OngoingDownloadNotificationSpec(
@@ -57,22 +58,22 @@ internal object NotificationLiveUpdates {
     }
 
     /**
-     * Creates a silent `IMPORTANCE_DEFAULT` notification channel so ongoing turns and downloads
-     * surface reliably in the system status bar (and qualify for Android 16 Live Updates) without
-     * playing notification sounds or vibrating. Also removes a superseded low-importance legacy ID.
+     * Creates a silent notification channel at the requested [importance] (no sound, vibration,
+     * lights, or launcher badge) and deletes any superseded [legacyChannelIds].
      */
     fun createSilentOngoingChannel(
         nm: NotificationManager,
         channelId: String,
         name: String,
         description: String,
-        legacyChannelId: String? = null,
+        importance: Int = NotificationManager.IMPORTANCE_DEFAULT,
+        legacyChannelIds: List<String> = emptyList(),
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             channelId,
             name,
-            NotificationManager.IMPORTANCE_DEFAULT,
+            importance,
         ).apply {
             this.description = description
             setSound(null, null)
@@ -82,9 +83,34 @@ internal object NotificationLiveUpdates {
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
         nm.createNotificationChannel(channel)
-        if (!legacyChannelId.isNullOrBlank() && legacyChannelId != channelId) {
-            runCatching { nm.deleteNotificationChannel(legacyChannelId) }
+        for (legacyId in legacyChannelIds) {
+            if (legacyId.isNotBlank() && legacyId != channelId) {
+                runCatching { nm.deleteNotificationChannel(legacyId) }
+            }
         }
+    }
+
+    fun ensureActiveTurnChannels(
+        nm: NotificationManager,
+        lowImportanceChannelId: String,
+        attentionChannelId: String,
+        legacyChannelIds: List<String>,
+    ) {
+        createSilentOngoingChannel(
+            nm = nm,
+            channelId = lowImportanceChannelId,
+            name = "Active Agent Turns",
+            description = "Keeps active agent turns running quietly in the shade without status bar clutter.",
+            importance = NotificationManager.IMPORTANCE_LOW,
+            legacyChannelIds = legacyChannelIds,
+        )
+        createSilentOngoingChannel(
+            nm = nm,
+            channelId = attentionChannelId,
+            name = "Active Turn Input Needed",
+            description = "Surfaces ongoing turns in the status bar when an agent needs input, approval, or elicitation.",
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+        )
     }
 
     fun canPostPromotedNotifications(context: Context): Boolean {
@@ -95,17 +121,67 @@ internal object NotificationLiveUpdates {
 
     fun resolveOngoingTurnIconState(statusText: String): RedstartStatusBarState {
         val low = statusText.trim().lowercase(Locale.US)
-        return if (low.contains("wait") || low.contains("approv") || low.contains("input") || low.contains("answer")) {
+        if (low.startsWith("running ")) return RedstartStatusBarState.ACTIVE_TURN
+        return if (
+            low.contains("wait") ||
+            low.contains("approv") ||
+            low.contains("input") ||
+            low.contains("answer") ||
+            low.contains("elicit")
+        ) {
             RedstartStatusBarState.AWAITING_INPUT
         } else {
             RedstartStatusBarState.ACTIVE_TURN
         }
     }
 
+    fun pendingInteractiveTurnStatus(items: List<TimelineItem>): String? {
+        val lastUserIdx = items.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
+        for (index in items.indices) {
+            when (val item = items[index]) {
+                is TimelineItem.Permission -> if (item.resolvedLabel == null) return "Waiting for approval…"
+                is TimelineItem.Elicitation -> if (item.resolvedLabel == null) return "Waiting for input…"
+                is TimelineItem.Tool -> if (index > lastUserIdx && isPendingQuestionTool(item)) return "Waiting for your answer…"
+                else -> Unit
+            }
+        }
+        return null
+    }
+
+    private fun isPendingQuestionTool(item: TimelineItem.Tool): Boolean {
+        if (!isAskQuestionToolTitle(item.title)) return false
+        val status = item.status.trim().lowercase(Locale.US)
+        return status.isEmpty() || status == "in_progress" || status == "pending"
+    }
+
+    fun resolveToolTurnActivity(
+        existingTitle: String?,
+        existingStatus: String?,
+        eventTitle: String,
+        eventStatus: String,
+    ): String? {
+        val effectiveTitle = eventTitle.ifBlank { existingTitle?.takeIf { it.isNotBlank() } ?: "Tool call" }
+        val effectiveStatus = eventStatus.ifBlank { existingStatus?.takeIf { it.isNotBlank() } ?: "in_progress" }
+        if (isAskQuestionToolTitle(effectiveTitle) && (effectiveStatus == "in_progress" || effectiveStatus == "pending")) {
+            return "Waiting for your answer…"
+        }
+        return AgentDialectHelpers.resolveToolCallActivity(existingTitle, eventTitle, eventStatus)
+    }
+
+    fun resolveTurnStatusAfterInteractiveChange(items: List<TimelineItem>, activityLabel: String?): String {
+        pendingInteractiveTurnStatus(items)?.let { return it }
+        val label = activityLabel?.trim().orEmpty()
+        return if (label.isEmpty() || resolveOngoingTurnIconState(label) == RedstartStatusBarState.AWAITING_INPUT) {
+            "Working…"
+        } else {
+            label
+        }
+    }
+
     fun formatTurnChipText(statusText: String): String {
         val low = statusText.trim().lowercase(Locale.US)
         return when {
-            low.contains("wait") || low.contains("approv") || low.contains("input") || low.contains("answer") -> "Input"
+            resolveOngoingTurnIconState(statusText) == RedstartStatusBarState.AWAITING_INPUT -> "Input"
             low.contains("think") -> "Think"
             low.contains("steer") -> "Steer"
             low.contains("speak") -> "Speak"
@@ -121,11 +197,14 @@ internal object NotificationLiveUpdates {
     fun buildOngoingTurnNotification(context: Context, spec: OngoingTurnNotificationSpec): Notification {
         val safeTitle = IntentSecurityHelper.sanitizeNotificationLine(spec.sessionTitle).ifBlank { "Redstart" }
         val safeStatus = IntentSecurityHelper.sanitizeNotificationLine(spec.statusText).ifBlank { "Working…" }
-        val iconRes = statusBarIconRes(resolveOngoingTurnIconState(safeStatus))
-        val normalized = spec.copy(sessionTitle = safeTitle, statusText = safeStatus)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+        val iconState = resolveOngoingTurnIconState(safeStatus)
+        val iconRes = statusBarIconRes(iconState)
+        val shouldPromote = spec.promoteLiveUpdate && iconState == RedstartStatusBarState.AWAITING_INPUT
+        val normalized = spec.copy(sessionTitle = safeTitle, statusText = safeStatus, promoteLiveUpdate = shouldPromote)
+        if (shouldPromote && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             return buildPromotedTurnApi36(context, normalized, iconRes)
         }
+        val priority = if (shouldPromote) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_LOW
         val builder = NotificationCompat.Builder(context, normalized.channelId)
             .setSmallIcon(iconRes)
             .setContentTitle(normalized.sessionTitle)
@@ -137,7 +216,7 @@ internal object NotificationLiveUpdates {
             .setCategory(
                 if (normalized.stopPending != null) NotificationCompat.CATEGORY_PROGRESS else NotificationCompat.CATEGORY_SERVICE,
             )
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(priority)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(normalized.publicVersion)
 

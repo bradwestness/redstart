@@ -122,8 +122,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         ),
     )
     @Volatile
-    private var lastServiceStatus: String? = null
-    @Volatile
     private var turnStartedAtMs: Long = 0L
     @Volatile
     private var turnStartUsedTokens: ULong? = null
@@ -634,22 +632,26 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun startTurnService(status: String, allowFromNotificationAction: Boolean = false) {
         val hostId = _state.value.activeHostId.ifBlank { null }
         if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, allowFromNotificationAction = allowFromNotificationAction, hostId = hostId)) {
-            lastServiceStatus = status
+            syncTurnServiceInteractiveStatus()
         }
     }
 
-    private fun updateTurnServiceStatus(status: String) {
-        if (lastServiceStatus == status && RedstartTurnService.isActive()) return
-        val hostId = _state.value.activeHostId.ifBlank { null }
-        if (RedstartTurnService.updateIfRunning(getApplication(), activeSessionTitle(), status, hostId = hostId)) {
-            lastServiceStatus = status
+    private fun syncTurnServiceInteractiveStatus() {
+        RedstartTurnService.updateIfRunning(getApplication()) {
+            val cur = _state.value
+            if (!cur.isGenerating) return@updateIfRunning null
+            val title = cur.sessions.firstOrNull { it.id == cur.sessionId }?.title?.takeIf { it.isNotBlank() } ?: cur.hostName
+            RedstartTurnService.NotificationState(
+                title = title,
+                status = NotificationLiveUpdates.resolveTurnStatusAfterInteractiveChange(cur.items, cur.activityLabel),
+                hostId = cur.activeHostId.ifBlank { null },
+            )
         }
     }
-
-    private fun stopTurnService() { lastServiceStatus = null; RedstartTurnService.stop(getApplication()) }
+    private fun stopTurnService() = RedstartTurnService.stop(getApplication())
 
     private fun stopTurnServiceIf(shouldStop: () -> Boolean) {
-        if (RedstartTurnService.stopIf(getApplication(), shouldStop)) lastServiceStatus = null
+        RedstartTurnService.stopIf(getApplication(), shouldStop)
     }
 
     private fun stopTurnServiceIfIdle() = stopTurnServiceIf {
@@ -714,8 +716,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         voiceCoordinator.onAppLifecycleChanged(paused = true, backgrounded = false)
         val s = _state.value
         if (s.isConnected && (s.isGenerating || NotificationQuickReply.hasActiveBackgroundReplies())) {
-            val status = if (s.isGenerating) (s.activityLabel ?: "Thinking…") else "Thinking…"
-            if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, showStopAction = s.isGenerating, hostId = s.activeHostId.ifBlank { null })) lastServiceStatus = status
+            val status = if (s.isGenerating) NotificationLiveUpdates.resolveTurnStatusAfterInteractiveChange(s.items, s.activityLabel ?: "Thinking…") else "Thinking…"
+            if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, showStopAction = s.isGenerating, hostId = s.activeHostId.ifBlank { null })) {
+                syncTurnServiceInteractiveStatus()
+            }
         }
     }
 
@@ -2128,7 +2132,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     ) {
         cancelIdleBackgroundIndexing()
         voiceCoordinator.onTurnStarted()
-        lastServiceStatus = null
         turnStartedAtMs = System.currentTimeMillis()
         turnStartUsedTokens = _state.value.usedTokens
         synchronized(turnToolCallIds) { turnToolCallIds.clear() }
@@ -2358,7 +2361,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     if (same) revert(cur, err) else cur
                 }
                 if (reverted && sameSessionContext(myEpoch, mySelectGen, targetSid)) {
-                    voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, resetInteractiveAnnouncement = true)
+                    voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, resetInteractiveAnnouncement = true); syncTurnServiceInteractiveStatus()
                 }
             }
         }
@@ -2376,7 +2379,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             onFailure?.invoke(IllegalStateException("Not connected")); onSettled?.invoke(); return
         }
         _state.update { ElicitationStateReducers.resolveElicitation(it, requestIdJson, action) }
-        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true); syncTurnServiceInteractiveStatus()
         launchInteractiveResponse({ activeClient.respondElicitation(requestIdJson, action, contentJson) }, onSettled, onFailure) { cur, err ->
             ElicitationStateReducers.revertElicitationResolution(cur, requestIdJson, "Failed sending response: ${formatError(err)}")
         }
@@ -2401,7 +2404,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             onFailure?.invoke(IllegalStateException("Not connected")); onSettled?.invoke(); return
         }
         _state.update { ElicitationStateReducers.resolvePermission(it, requestId, option, answers) }
-        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true); syncTurnServiceInteractiveStatus()
         launchInteractiveResponse(
             rpc = {
                 if (answers.isNotEmpty()) activeClient.respondPermissionWithAnswers(requestId, option?.optionId, answers)
@@ -2430,7 +2433,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             onSettled?.invoke(); return
         }
         _state.update { ElicitationStateReducers.markPermissionApproved(it, requestId) }
-        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true); syncTurnServiceInteractiveStatus()
         launchInteractiveResponse({ activeClient.respondPermission(requestId, optionId) }, onSettled) { cur, err ->
             ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatError(err)}")
         }
@@ -2469,7 +2472,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         clearsBufferedTurnFinished: Boolean = false,
         mutator: (MutableList<TimelineItem>) -> Unit,
         uiUpdater: (RedstartUiState, List<TimelineItem>) -> RedstartUiState = { cur, list -> cur.copy(items = list) },
-    ) {
+    ): Boolean {
         val wasGenerating = _state.value.isGenerating
         val appliedLive = replayBuffer.mutateTimeline(
             _state, eventSessionId, clearsBufferedTurnFinished, { epoch == connectionEpoch.get() }, mutator, uiUpdater,
@@ -2477,6 +2480,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (clearsBufferedTurnFinished && appliedLive && epoch == connectionEpoch.get()) {
             voiceCoordinator.onIncomingTurnActivity(wasGenerating)
         }
+        return appliedLive
     }
 
     private fun matchesActiveSession(eventSessionId: String): Boolean {
@@ -2584,14 +2588,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             is RedstartEvent.TextDelta -> {
                 if (bgIndexer.captureChunk(event.sessionId, "Agent", event.text, epoch)) return
                 if (!matchesActiveSessionForEpoch(epoch, event.sessionId)) return
-                if (_state.value.isGenerating && epoch == connectionEpoch.get()) {
-                    turnOutputChars.addAndGet(event.text.length)
-                    updateTurnServiceStatus("Responding…")
-                }
+                if (_state.value.isGenerating && epoch == connectionEpoch.get()) turnOutputChars.addAndGet(event.text.length)
                 val startedThought = thoughtStartedAtMs.getAndSet(0L)
                 val finishedThoughtMs = if (startedThought > 0L) (System.currentTimeMillis() - startedThought).coerceAtLeast(100L) else null
                 val newId = "a-${nextLocalId.getAndIncrement()}"
-                mutateTimeline(
+                val appliedLive = mutateTimeline(
                     epoch = epoch,
                     eventSessionId = event.sessionId,
                     clearsBufferedTurnFinished = true,
@@ -2603,8 +2604,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             list.add(TimelineItem.Chat(id = newId, sender = "Agent", body = event.text))
                         }
                     },
-                    uiUpdater = { current, list -> current.copy(items = list, isGenerating = true, activityLabel = "Responding…") },
+                    uiUpdater = { current, list -> current.copy(items = list, isGenerating = true, activityLabel = NotificationLiveUpdates.pendingInteractiveTurnStatus(list) ?: "Responding…") },
                 )
+                if (appliedLive && epoch == connectionEpoch.get()) syncTurnServiceInteractiveStatus()
                 if (!replayBuffer.isBuffering && matchesActiveSessionForEpoch(epoch, event.sessionId)) voiceCoordinator.appendResponseChunk(event.text)
             }
             is RedstartEvent.ThoughtDelta -> {
@@ -2626,14 +2628,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             list.add(TimelineItem.Chat(id = newId, sender = "Agent", body = "", thought = event.text))
                         }
                     },
-                    uiUpdater = { current, list -> current.copy(items = list, isGenerating = true, activityLabel = "Thinking…") },
+                    uiUpdater = { current, list -> current.copy(items = list, isGenerating = true, activityLabel = NotificationLiveUpdates.pendingInteractiveTurnStatus(list) ?: "Thinking…") },
                 )
             }
             is RedstartEvent.ToolCall -> {
                 if (epoch != connectionEpoch.get()) return
                 val isActive = matchesActiveSession(event.sessionId)
-                val effectiveStatusHint = event.status.ifBlank { "in_progress" }
-                val effectiveTitleHint = event.title.ifBlank { "Tool call" }
+                val existingTool = if (isActive) _state.value.items.filterIsInstance<TimelineItem.Tool>().firstOrNull { it.toolCallId == event.toolCallId } else null
+                val effectiveStatusHint = event.status.ifBlank { existingTool?.status ?: "in_progress" }
+                val effectiveTitleHint = event.title.ifBlank { existingTool?.title ?: "Tool call" }
                 val isQuestionTool = isAskQuestionToolTitle(effectiveTitleHint)
                 val isAwaitingQuestion = isQuestionTool && (effectiveStatusHint == "in_progress" || effectiveStatusHint == "pending")
                 if (isAwaitingQuestion && !replayBuffer.isBuffering && !bgIndexer.isIndexing(event.sessionId, epoch) && epoch == connectionEpoch.get()) {
@@ -2646,7 +2649,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             }
                         } else {
                             notifyAwaiting(event.sessionId, titleForSession, preview, true, true, allowQuickReply = true, hostId = connHostId, epoch = epoch)
-                            if (_state.value.isGenerating && epoch == connectionEpoch.get()) updateTurnServiceStatus("Waiting for your answer…")
                         }
                     }
                 }
@@ -2655,7 +2657,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (extractedPlan != null) {
                     if (!replayBuffer.bufferPlanIfReplaying(extractedPlan) { epoch == connectionEpoch.get() }) {
                         val wasGenerating = _state.value.isGenerating
-                        if (updateStateForEpoch(epoch) { it.copy(planSteps = extractedPlan, isGenerating = true, activityLabel = "Working…") }) {
+                        if (updateStateForEpoch(epoch) { it.copy(planSteps = extractedPlan, isGenerating = true, activityLabel = NotificationLiveUpdates.pendingInteractiveTurnStatus(it.items) ?: "Working…") }) {
                             voiceCoordinator.onIncomingTurnActivity(wasGenerating)
                         }
                     }
@@ -2663,18 +2665,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
                 val isGen = _state.value.isGenerating
                 if (isGen) synchronized(turnToolCallIds) { turnToolCallIds.add(event.toolCallId) }
-                val existingTool = _state.value.items.filterIsInstance<TimelineItem.Tool>().firstOrNull { it.toolCallId == event.toolCallId }
-                val nextToolActivity = AgentDialectHelpers.resolveToolCallActivity(existingTool?.title, event.title, event.status)
-                if (isGen && !isQuestionTool && nextToolActivity != null && nextToolActivity.startsWith("Running ") && epoch == connectionEpoch.get()) {
-                    updateTurnServiceStatus(nextToolActivity)
-                }
-                mutateTimeline(
+                val nextToolActivity = NotificationLiveUpdates.resolveToolTurnActivity(existingTool?.title, existingTool?.status, event.title, event.status)
+                val appliedLive = mutateTimeline(
                     epoch = epoch,
                     eventSessionId = event.sessionId,
                     clearsBufferedTurnFinished = true,
                     mutator = { ElicitationStateReducers.upsertToolCallItem(it, event) },
-                    uiUpdater = { current, list -> current.copy(items = list, isGenerating = true, activityLabel = nextToolActivity ?: current.activityLabel) },
+                    uiUpdater = { current, list -> current.copy(items = list, isGenerating = true, activityLabel = NotificationLiveUpdates.resolveTurnStatusAfterInteractiveChange(list, nextToolActivity ?: current.activityLabel)) },
                 )
+                if (appliedLive && epoch == connectionEpoch.get() && (isQuestionTool || nextToolActivity?.startsWith("Running ") == true)) {
+                    syncTurnServiceInteractiveStatus()
+                }
             }
             is RedstartEvent.PlanUpdate -> {
                 if (!matchesActiveSessionForEpoch(epoch, event.sessionId)) return
@@ -2763,23 +2764,23 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     isActiveSession = true, hostId = connHostId.ifBlank { null },
                     hostName = hostManager.notificationHostSubText(curState),
                 )
-                if (curState.isGenerating && epoch == connectionEpoch.get()) updateTurnServiceStatus("Waiting for approval…")
                 val permItem = TimelineItem.Permission(
                     id = "p-${event.requestId}-${nextLocalId.getAndIncrement()}",
                     requestId = event.requestId, title = event.title, options = event.options, questions = event.questions,
                 )
-                mutateTimeline(
+                val appliedLive = mutateTimeline(
                     epoch = epoch, eventSessionId = event.sessionId, clearsBufferedTurnFinished = true,
                     mutator = { list -> ElicitationStateReducers.upsertPermissionItem(list, permItem) },
                     uiUpdater = { current, list -> current.copy(isGenerating = true, activityLabel = "Waiting for input…", hapticEventSeq = current.hapticEventSeq + 1, items = list) },
                 )
+                if (appliedLive && epoch == connectionEpoch.get()) syncTurnServiceInteractiveStatus()
                 if (epoch == connectionEpoch.get()) voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true)
             }
             is RedstartEvent.ElicitationRequest -> handleElicitationRequest(epoch, connHostId, event)
             is RedstartEvent.ElicitationCompleted -> {
                 if (bgIndexer.isIndexing(event.sessionId, epoch) || !matchesActiveSessionForEpoch(epoch, event.sessionId)) return
                 if (replayBuffer.recordElicitationCompleted(_state, event.sessionId, event.elicitationId) { epoch == connectionEpoch.get() }) {
-                    if (epoch == connectionEpoch.get()) voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+                    if (epoch == connectionEpoch.get()) { voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true); syncTurnServiceInteractiveStatus() }
                 }
             }
             is RedstartEvent.PromptQueueUpdated -> handlePushQueueUpdate(epoch, event)
@@ -2853,7 +2854,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if ((sid.isBlank() || matchesActiveSessionForEpoch(epoch, sid)) &&
             replayBuffer.recordInteractiveResolved(_state, sid, kind, reqIdJson) { epoch == connectionEpoch.get() }
         ) {
-            if (epoch == connectionEpoch.get()) voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+            if (epoch == connectionEpoch.get()) { voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true); syncTurnServiceInteractiveStatus() }
         }
         return true
     }
@@ -2955,13 +2956,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             return
         }
         if (sid.isNotBlank()) notifyAwaiting(sid, title, event.message, true, true, allowQuickReply = true, hostId = connHostId, epoch = epoch)
-        if (_state.value.isGenerating && epoch == connectionEpoch.get()) updateTurnServiceStatus("Waiting for input…")
         val item = ElicitationStateReducers.buildElicitationItem("el-${event.requestIdJson}-${nextLocalId.getAndIncrement()}", event)
-        mutateTimeline(
+        val appliedLive = mutateTimeline(
             epoch = epoch, eventSessionId = event.sessionId, clearsBufferedTurnFinished = true,
             mutator = { ElicitationStateReducers.upsertElicitationItem(it, item) },
             uiUpdater = { cur, list -> cur.copy(isGenerating = true, activityLabel = "Waiting for input…", hapticEventSeq = cur.hapticEventSeq + 1, items = list) },
         )
+        if (appliedLive && epoch == connectionEpoch.get()) syncTurnServiceInteractiveStatus()
         if (epoch == connectionEpoch.get()) voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true)
     }
 

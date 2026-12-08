@@ -17,6 +17,13 @@ import androidx.core.content.ContextCompat
  * without exhausting Android 15/16's 6-hour rolling `dataSync` FGS quota while idle.
  */
 class RedstartTurnService : Service() {
+    internal data class NotificationState(
+        val title: String,
+        val status: String,
+        val showStopAction: Boolean = true,
+        val hostId: String? = null,
+    )
+
     private var lastStartId: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -24,7 +31,13 @@ class RedstartTurnService : Service() {
     override fun onCreate() {
         super.onCreate()
         // Immediately satisfy Android 12+'s startForegroundService() contract even if stop() races ahead.
-        val promoted = promoteToForeground("Redstart", "Working…", showStopAction = true)
+        val initial = synchronized(stateLock) { pendingNotification }
+        val promoted = promoteToForeground(
+            title = initial?.title?.takeIf { it.isNotBlank() } ?: "Redstart",
+            status = initial?.status?.takeIf { it.isNotBlank() } ?: "Working…",
+            showStopAction = initial?.showStopAction ?: true,
+            hostId = initial?.hostId,
+        )
         synchronized(stateLock) {
             if (promoted) {
                 isRunning = true
@@ -32,6 +45,7 @@ class RedstartTurnService : Service() {
             } else {
                 isRunning = false
                 shouldStayRunning = false
+                pendingNotification = null
                 activeInstance = null
             }
         }
@@ -39,19 +53,29 @@ class RedstartTurnService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
-        val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Redstart"
-        val status = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() } ?: "Thinking…"
-        val showStop = intent?.getBooleanExtra(EXTRA_SHOW_STOP, true) ?: true
-        val hostId = intent?.getStringExtra(EXTRA_HOST_ID)
-        val promoted = promoteToForeground(title, status, showStopAction = showStop, hostId = hostId)
+        val requested = synchronized(stateLock) { pendingNotification }
+        val effective = resolveStartSpec(intent, requested)
+        val promoted = promoteToForeground(
+            title = effective.title,
+            status = effective.status,
+            showStopAction = effective.showStopAction,
+            hostId = effective.hostId,
+        )
+        var needsRefresh = false
         val stayRunning = synchronized(stateLock) {
             val keep = promoted && shouldStayRunning && intent?.action != ACTION_STOP
             if (keep) {
                 isRunning = true
                 activeInstance = this
-            } else if (activeInstance === this) {
-                activeInstance = null
-                isRunning = false
+                val currentPending = pendingNotification
+                needsRefresh = currentPending != null && currentPending != requested
+                if (currentPending == null) pendingNotification = effective
+            } else {
+                if (activeInstance === this) {
+                    activeInstance = null
+                    isRunning = false
+                }
+                if (!shouldStayRunning) pendingNotification = null
             }
             keep
         }
@@ -60,6 +84,9 @@ class RedstartTurnService : Service() {
             finishStopForegroundAndSelf(startId)
             return START_NOT_STICKY
         }
+        if (needsRefresh) {
+            postNotificationUpdateIfRunning(applicationContext)
+        }
         return START_NOT_STICKY
     }
 
@@ -67,6 +94,7 @@ class RedstartTurnService : Service() {
         synchronized(stateLock) {
             shouldStayRunning = false
             isRunning = false
+            pendingNotification = null
             if (activeInstance === this) activeInstance = null
         }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -80,6 +108,7 @@ class RedstartTurnService : Service() {
                 activeInstance = null
                 isRunning = false
             }
+            if (!shouldStayRunning) pendingNotification = null
             !shouldStayRunning || activeInstance == null
         }
         if (shouldClearNotif) {
@@ -122,6 +151,7 @@ class RedstartTurnService : Service() {
             synchronized(stateLock) {
                 shouldStayRunning = false
                 isRunning = false
+                pendingNotification = null
                 if (activeInstance === this) activeInstance = null
             }
             stopSelf()
@@ -148,6 +178,20 @@ class RedstartTurnService : Service() {
 
         @Volatile
         private var activeInstance: RedstartTurnService? = null
+
+        private var pendingNotification: NotificationState? = null
+
+        private fun resolveStartSpec(intent: Intent?, requested: NotificationState?): NotificationState =
+            NotificationState(
+                title = requested?.title?.takeIf { it.isNotBlank() }
+                    ?: intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+                    ?: "Redstart",
+                status = requested?.status?.takeIf { it.isNotBlank() }
+                    ?: intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() }
+                    ?: "Thinking…",
+                showStopAction = requested?.showStopAction ?: intent?.getBooleanExtra(EXTRA_SHOW_STOP, true) ?: true,
+                hostId = requested?.hostId ?: intent?.getStringExtra(EXTRA_HOST_ID),
+            )
 
         fun isActive(): Boolean = synchronized(stateLock) {
             isRunning || shouldStayRunning
@@ -183,7 +227,10 @@ class RedstartTurnService : Service() {
                 true
             }.getOrElse {
                 synchronized(stateLock) {
-                    if (!isRunning && activeInstance == null) shouldStayRunning = false
+                    if (!isRunning && activeInstance == null) {
+                        shouldStayRunning = false
+                        pendingNotification = null
+                    }
                 }
                 false
             }
@@ -204,30 +251,23 @@ class RedstartTurnService : Service() {
             }
         }
 
-        private fun postNotificationUpdateIfRunning(
-            appContext: Context,
-            title: String,
-            status: String,
-            showStopAction: Boolean,
-            hostId: String? = null,
-        ) {
+        private fun postNotificationUpdateIfRunning(appContext: Context) {
             postToMain(
                 Runnable {
-                    val stillRunning = synchronized(stateLock) {
-                        shouldStayRunning && isRunning && activeInstance != null
-                    }
-                    if (!stillRunning) return@Runnable
+                    val spec = synchronized(stateLock) {
+                        if (shouldStayRunning && isRunning && activeInstance != null) pendingNotification else null
+                    } ?: return@Runnable
                     if (!RedstartNotifications.hasNotificationPermission(appContext)) return@Runnable
                     val notification = RedstartNotifications.buildOngoingTurnNotification(
                         context = appContext,
-                        sessionTitle = title,
-                        statusText = status,
-                        showStopAction = showStopAction,
-                        hostId = hostId,
+                        sessionTitle = spec.title,
+                        statusText = spec.status,
+                        showStopAction = spec.showStopAction,
+                        hostId = spec.hostId,
                     )
                     // Re-check immediately before notify; both update and stop run on Main so this is atomic.
                     val stillValid = synchronized(stateLock) {
-                        shouldStayRunning && isRunning && activeInstance != null
+                        shouldStayRunning && isRunning && activeInstance != null && pendingNotification == spec
                     }
                     if (stillValid) {
                         runCatching {
@@ -240,9 +280,10 @@ class RedstartTurnService : Service() {
         }
 
         /**
-         * Updates the ongoing foreground notification ONLY if the service is already actively running
-         * and has not been asked to stop. Safe to call from background/UniFFI streaming callbacks:
-         * never resurrects `shouldStayRunning` or calls `startForegroundService()`.
+         * Updates the ongoing foreground notification ONLY if the service is actively wanted
+         * (running or starting up) and has not been asked to stop. Safe to call from
+         * background/UniFFI streaming callbacks: never resurrects `shouldStayRunning` or calls
+         * `startForegroundService()`.
          */
         fun updateIfRunning(
             context: Context,
@@ -250,12 +291,32 @@ class RedstartTurnService : Service() {
             status: String,
             showStopAction: Boolean = true,
             hostId: String? = null,
+        ): Boolean = updateIfRunning(context) {
+            NotificationState(title, status, showStopAction, hostId)
+        }
+
+        /**
+         * Atomically resolves the latest notification state under [stateLock] and updates the
+         * ongoing foreground notification ONLY if the service is actively wanted (running or
+         * starting up) and the effective state changed.
+         */
+        internal fun updateIfRunning(
+            context: Context,
+            resolveState: () -> NotificationState?,
         ): Boolean {
-            val canUpdate = synchronized(stateLock) {
-                shouldStayRunning && isRunning && activeInstance != null
+            var shouldPost = false
+            val accepted = synchronized(stateLock) {
+                if (!shouldStayRunning) return@synchronized false
+                val next = resolveState() ?: return@synchronized false
+                val changed = pendingNotification != next
+                pendingNotification = next
+                shouldPost = changed && isRunning && activeInstance != null
+                true
             }
-            if (!canUpdate) return false
-            postNotificationUpdateIfRunning(context.applicationContext, title, status, showStopAction, hostId)
+            if (!accepted) return false
+            if (shouldPost) {
+                postNotificationUpdateIfRunning(context.applicationContext)
+            }
             return true
         }
 
@@ -272,13 +333,19 @@ class RedstartTurnService : Service() {
                 when {
                     isRunning && activeInstance != null -> {
                         shouldStayRunning = true
+                        pendingNotification = NotificationState(title, status, showStopAction, hostId)
                         StartDecision.UPDATE_RUNNING
+                    }
+                    shouldStayRunning -> {
+                        pendingNotification = NotificationState(title, status, showStopAction, hostId)
+                        StartDecision.ALREADY_WANTED
                     }
                     !TurnActionBridge.isAppInForeground && !allowFromNotificationAction -> {
                         StartDecision.BLOCKED
                     }
                     else -> {
                         shouldStayRunning = true
+                        pendingNotification = NotificationState(title, status, showStopAction, hostId)
                         StartDecision.START_NEW
                     }
                 }
@@ -286,7 +353,7 @@ class RedstartTurnService : Service() {
             return when (decision) {
                 StartDecision.ALREADY_WANTED -> true
                 StartDecision.UPDATE_RUNNING -> {
-                    postNotificationUpdateIfRunning(appContext, title, status, showStopAction, hostId)
+                    postNotificationUpdateIfRunning(appContext)
                     true
                 }
                 StartDecision.BLOCKED -> false
@@ -308,6 +375,7 @@ class RedstartTurnService : Service() {
                     shouldStayRunning -> StartDecision.ALREADY_WANTED
                     isRunning && activeInstance != null -> {
                         shouldStayRunning = true
+                        pendingNotification = NotificationState(title, status, showStopAction, hostId)
                         StartDecision.UPDATE_RUNNING
                     }
                     !TurnActionBridge.isAppInForeground && !allowFromNotificationAction -> {
@@ -315,6 +383,7 @@ class RedstartTurnService : Service() {
                     }
                     else -> {
                         shouldStayRunning = true
+                        pendingNotification = NotificationState(title, status, showStopAction, hostId)
                         StartDecision.START_NEW
                     }
                 }
@@ -322,7 +391,7 @@ class RedstartTurnService : Service() {
             return when (decision) {
                 StartDecision.ALREADY_WANTED -> true
                 StartDecision.UPDATE_RUNNING -> {
-                    postNotificationUpdateIfRunning(appContext, title, status, showStopAction, hostId)
+                    postNotificationUpdateIfRunning(appContext)
                     true
                 }
                 StartDecision.BLOCKED -> false
@@ -344,6 +413,7 @@ class RedstartTurnService : Service() {
             val runningService = synchronized(stateLock) {
                 if (!shouldStop()) return false
                 shouldStayRunning = false
+                pendingNotification = null
                 activeInstance
             }
             if (runningService == null) {
