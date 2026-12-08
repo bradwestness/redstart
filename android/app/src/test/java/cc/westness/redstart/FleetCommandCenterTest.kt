@@ -793,4 +793,236 @@ class FleetCommandCenterTest {
             idx.close()
         }
     }
+
+    @Test
+    fun jumpToHostSessionSurfacesVisibleBannerAndReturnsFalseForUnsavedPeer() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val idx = SessionSearchIndex(ctx)
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val jumpedTargets = mutableListOf<Pair<String, String>>()
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    activeHostId = "h-self",
+                    url = "wss://self.ts.net/acp",
+                    bannerSessionId = "old-session",
+                    savedHosts = listOf(
+                        SavedHostProfile(id = "h-self", name = "Self", baseUrl = "wss://self.ts.net/acp"),
+                        SavedHostProfile(id = "h-saved", name = "Saved Rig", baseUrl = "wss://saved.ts.net/acp"),
+                    ),
+                ),
+            )
+            val coordinator = FleetCoordinator(
+                scope = scope,
+                state = state,
+                searchIndex = idx,
+                onSelectHostAndSession = { hostId, sessionId, _ -> jumpedTargets.add(hostId to sessionId) },
+                onSelectHostProfile = {},
+                onSelectAgentAndSession = { _, _ -> },
+                onApplySyncedPrefs = {},
+                onSpeakDrivingAlert = {},
+            )
+
+            // 1. Unsaved trusted peer returns false, updates both visible bannerMessage and fleet.feedback, and avoids stale "Manage Hosts" copy.
+            val jumpedUnsaved = coordinator.jumpToHostSession(
+                hostId = "peer-unsaved",
+                hostWsUrl = "wss://unsaved.ts.net/acp",
+                hostWebUrl = "https://unsaved.ts.net/",
+                isSelf = false,
+                sessionId = "s-remote",
+            )
+            assertFalse(jumpedUnsaved)
+            assertTrue(jumpedTargets.isEmpty())
+            assertEquals("Save this host in Hosts to jump directly.", state.value.bannerMessage)
+            assertEquals(null, state.value.bannerSessionId)
+            assertEquals("Save this host in Hosts to jump directly.", state.value.fleet.feedback)
+
+            // 2. Saved peer returns true and dispatches host + session selection.
+            val jumpedSaved = coordinator.jumpToHostSession(
+                hostId = "peer-saved",
+                hostWsUrl = "wss://saved.ts.net/acp",
+                hostWebUrl = "https://saved.ts.net/",
+                isSelf = false,
+                sessionId = "s-2",
+            )
+            assertTrue(jumpedSaved)
+            assertEquals(listOf("h-saved" to "s-2"), jumpedTargets)
+            coordinator.clear()
+        } finally {
+            scope.cancel()
+            idx.close()
+        }
+    }
+
+    @Test
+    fun drawerSearchTracksDedicatedLoadingAndClearsStaleHitsAcrossQueries() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val idx = SessionSearchIndex(ctx)
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val alphaStarted = CompletableDeferred<Unit>()
+            val releaseAlpha = CompletableDeferred<Unit>()
+            val betaStarted = CompletableDeferred<Unit>()
+            val releaseBeta = CompletableDeferred<Unit>()
+            val betaReturned = CompletableDeferred<Unit>()
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    url = "wss://homelab.ts.net/acp",
+                    fleet = FleetUiState(isOpen = false, activeTab = FleetTab.INBOX, loading = true),
+                ),
+            )
+            val coordinator = FleetCoordinator(
+                scope = scope,
+                state = state,
+                searchIndex = idx,
+                onSelectHostAndSession = { _, _, _ -> },
+                onSelectHostProfile = {},
+                onSelectAgentAndSession = { _, _ -> },
+                onApplySyncedPrefs = {},
+                onSpeakDrivingAlert = {},
+                fetchRemoteSearch = { _, q ->
+                    when (q) {
+                        "alpha" -> {
+                            alphaStarted.complete(Unit)
+                            releaseAlpha.await()
+                        }
+                        "beta" -> {
+                            betaStarted.complete(Unit)
+                            releaseBeta.await()
+                            betaReturned.complete(Unit)
+                        }
+                    }
+                    FleetSearchApiResult(
+                        hits = listOf(
+                            FleetSearchHitUi(
+                                hostId = "gpu-1",
+                                hostName = "GPU Rig",
+                                hostWebUrl = "https://gpu.ts.net/",
+                                hostWsUrl = "wss://gpu.ts.net/acp",
+                                isSelf = false,
+                                sessionId = "s-$q",
+                                sessionTitle = "Session $q",
+                                snippet = "match for $q",
+                            ),
+                        ),
+                        searchedHosts = 2,
+                    )
+                },
+            )
+
+            // 1. Even with activeTab == INBOX, starting a query sets searchLoading immediately (before debounce).
+            coordinator.updateSearchQuery("alpha")
+            assertTrue(state.value.fleet.searchLoading)
+            assertTrue(state.value.fleet.isSearchingFor("alpha"))
+            assertTrue(state.value.fleet.searchHits.isEmpty())
+
+            withTimeout(3_000L) { alphaStarted.await() }
+            assertTrue(state.value.fleet.searchLoading)
+            releaseAlpha.complete(Unit)
+            withTimeout(3_000L) {
+                while (state.value.fleet.searchLoading) kotlinx.coroutines.yield()
+            }
+            assertEquals("alpha", state.value.fleet.searchResultsQuery)
+            assertEquals(1, state.value.fleet.remoteSearchHitsFor("alpha").size)
+            assertTrue("Unrelated INBOX loading flag must remain untouched", state.value.fleet.loading)
+
+            // 2. Typing a new query immediately clears stale "alpha" hits and marks searchLoading = true.
+            coordinator.updateSearchQuery("beta")
+            assertTrue(state.value.fleet.searchLoading)
+            assertEquals("", state.value.fleet.searchResultsQuery)
+            assertTrue(state.value.fleet.searchHits.isEmpty())
+            assertTrue(state.value.fleet.remoteSearchHitsFor("beta").isEmpty())
+
+            // 3. Toggling "All hosts" off (query = "") while "beta" is in flight cancels and drops late results.
+            withTimeout(3_000L) { betaStarted.await() }
+            coordinator.updateSearchQuery("")
+            assertFalse(state.value.fleet.searchLoading)
+            assertEquals("", state.value.fleet.searchResultsQuery)
+            assertTrue(state.value.fleet.searchHits.isEmpty())
+            releaseBeta.complete(Unit)
+            withTimeout(3_000L) { betaReturned.await() }
+            // Run a follow-up query "gamma" after "beta" returns so any stale "beta" write would be observed.
+            coordinator.updateSearchQuery("gamma")
+            withTimeout(3_000L) {
+                while (state.value.fleet.searchLoading || state.value.fleet.searchResultsQuery != "gamma") {
+                    kotlinx.coroutines.yield()
+                }
+            }
+            assertEquals(listOf("s-gamma"), state.value.fleet.searchHits.map { it.sessionId })
+            assertFalse(state.value.fleet.searchLoading)
+
+            coordinator.clear()
+        } finally {
+            scope.cancel()
+            idx.close()
+        }
+    }
+
+    @Test
+    fun drawerRemoteSearchSectionShowsLoadingAndNeverRendersStaleHits() {
+        val alphaHit = FleetSearchHitUi(
+            hostId = "gpu-1",
+            hostName = "GPU Rig",
+            hostWebUrl = "https://gpu.ts.net/",
+            hostWsUrl = "wss://gpu.ts.net/acp",
+            isSelf = false,
+            sessionId = "s-alpha",
+            sessionTitle = "Alpha Session",
+            snippet = "alpha snippet",
+        )
+        val uiState = androidx.compose.runtime.mutableStateOf(
+            "alpha" to FleetUiState(
+                activeTab = FleetTab.INBOX,
+                loading = false,
+                searchQuery = "alpha",
+                searchLoading = true,
+            ),
+        )
+        composeRule.setContent {
+            val (q, fleet) = uiState.value
+            MaterialTheme {
+                DrawerRemoteSearchSection(query = q, fleet = fleet, onJumpHit = {})
+            }
+        }
+
+        // 1. Pending search with activeTab == INBOX and fleet.loading == false shows searching indicator.
+        composeRule.onNodeWithText("Searching across hosts…").assertIsDisplayed()
+
+        // 2. Completed empty search does not get stuck even if unrelated fleet.loading == true.
+        uiState.value = "alpha" to FleetUiState(
+            activeTab = FleetTab.INBOX,
+            loading = true,
+            searchQuery = "alpha",
+            searchLoading = false,
+            searchResultsQuery = "alpha",
+            searchHits = emptyList(),
+            searchHostCount = 2,
+        )
+        composeRule.onNodeWithText("No matches on other hosts (2 searched).").assertIsDisplayed()
+
+        // 3. Stale "alpha" hits must not render under a different query "beta".
+        uiState.value = "beta" to FleetUiState(
+            activeTab = FleetTab.INBOX,
+            loading = false,
+            searchQuery = "beta",
+            searchLoading = false,
+            searchResultsQuery = "alpha",
+            searchHits = listOf(alphaHit),
+            searchHostCount = 2,
+        )
+        composeRule.onNodeWithText("Searching across hosts…").assertIsDisplayed()
+        composeRule.onNodeWithText("Alpha Session").assertDoesNotExist()
+
+        // 4. Matching query displays the remote hit.
+        uiState.value = "alpha" to FleetUiState(
+            activeTab = FleetTab.INBOX,
+            loading = false,
+            searchQuery = "alpha",
+            searchLoading = false,
+            searchResultsQuery = "alpha",
+            searchHits = listOf(alphaHit),
+            searchHostCount = 2,
+        )
+        composeRule.onNodeWithText("Alpha Session").assertIsDisplayed()
+    }
 }

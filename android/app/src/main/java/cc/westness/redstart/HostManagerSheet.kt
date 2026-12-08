@@ -67,6 +67,7 @@ internal fun HostManagerBottomSheet(
     onRefreshTailnet: () -> Unit,
     onScanQr: () -> Unit,
     onDismiss: () -> Unit,
+    showHeader: Boolean = true,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -111,6 +112,7 @@ internal fun HostManagerContent(
     onRefreshTailnet: () -> Unit,
     onScanQr: () -> Unit,
     onDismiss: () -> Unit,
+    showHeader: Boolean = true,
 ) {
     var addingNew by remember { mutableStateOf(false) }
     var prefillTailnet by remember { mutableStateOf<TailnetDiscoveredHost?>(null) }
@@ -176,30 +178,13 @@ internal fun HostManagerContent(
             return
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Default.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("Saved Hosts", style = MaterialTheme.typography.titleLarge)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (isConnected) {
-                    IconButton(onClick = onRefreshTailnet, enabled = !tailnetLoading) {
-                        if (tailnetLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh tailnet hosts")
-                        }
-                    }
-                }
-                TextButton(onClick = onDismiss) { Text("Done") }
-            }
+        if (showHeader) {
+            HostManagerHeaderRow(
+                isConnected = isConnected,
+                tailnetLoading = tailnetLoading,
+                onRefreshTailnet = onRefreshTailnet,
+                onDismiss = onDismiss,
+            )
         }
 
         if (savedHosts.isEmpty()) {
@@ -444,6 +429,40 @@ private fun LanDiscoveredHostsSection(
                     Text("Connect", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HostManagerHeaderRow(
+    isConnected: Boolean,
+    tailnetLoading: Boolean,
+    onRefreshTailnet: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Default.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text("Saved Hosts", style = MaterialTheme.typography.titleLarge)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (isConnected) {
+                IconButton(onClick = onRefreshTailnet, enabled = !tailnetLoading) {
+                    if (tailnetLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh tailnet hosts")
+                    }
+                }
+            }
+            TextButton(onClick = onDismiss) { Text("Done") }
         }
     }
 }

@@ -36,12 +36,12 @@ pub fn render_fleet_health_partial(
             div style="display:flex;gap:0.35rem;flex-wrap:wrap;" {
                 button type="button" class="outline secondary rs-mini-btn"
                     hx-get=(check_updates_url)
-                    hx-target="#rs-fleet-body"
+                    hx-target="#rs-hosts-list"
                     hx-swap="innerHTML" {
                     (lucide(ICON_REFRESH, 12)) " Check updates"
                 }
                 @if health.outdated_hosts > 0 {
-                    form hx-post=(rolling_update_url) hx-target="#rs-fleet-body" hx-swap="innerHTML" {
+                    form hx-post=(rolling_update_url) hx-target="#rs-hosts-list" hx-swap="innerHTML" {
                         input type="hidden" name="include_self" value="true";
                         button type="submit" class="rs-mini-btn" {
                             (lucide(ICON_DOWNLOAD_CLOUD, 12))
@@ -71,16 +71,16 @@ fn render_trusted_peers_panel(
     html! {
         details class="rs-fleet-peers-panel" open[peers.is_empty()] {
             summary class="rs-hosts-section-label" {
-                "Trusted Fleet Peers (" (peers.len()) ")"
+                "Trusted Hosts (" (peers.len()) ")"
             }
             @if !discovered.is_empty() {
                 div class="rs-fleet-discovered" {
                     div class="rs-muted" style="font-size:0.78rem;margin-bottom:0.3rem;" {
-                        "Discovered on Tailnet — pair as trusted peer:"
+                        "Discovered on Tailnet — pair as trusted host:"
                     }
                     div style="display:flex;gap:0.35rem;flex-wrap:wrap;" {
                         @for d in discovered {
-                            form hx-post=(add_peer_url) hx-target="#rs-fleet-body" hx-swap="innerHTML" {
+                            form hx-post=(add_peer_url) hx-target="#rs-hosts-list" hx-swap="innerHTML" {
                                 input type="hidden" name="name" value=(d.host_name);
                                 input type="hidden" name="url" value=(d.web_url);
                                 input type="hidden" name="tailnet_dns_name" value=(d.dns_name);
@@ -106,10 +106,10 @@ fn render_trusted_peers_panel(
                                 }
                             }
                             button type="button" class="outline secondary rs-icon-btn"
-                                title="Remove trusted peer"
-                                aria-label="Remove trusted peer"
+                                title="Remove trusted host"
+                                aria-label="Remove trusted host"
                                 hx-delete=(del_url)
-                                hx-target="#rs-fleet-body"
+                                hx-target="#rs-hosts-list"
                                 hx-swap="innerHTML" {
                                 (lucide(ICON_TRASH, 13))
                             }
@@ -119,14 +119,14 @@ fn render_trusted_peers_panel(
             }
             form class="rs-fleet-peer-form"
                 hx-post=(add_peer_url)
-                hx-target="#rs-fleet-body"
+                hx-target="#rs-hosts-list"
                 hx-swap="innerHTML" {
-                input type="text" name="name" placeholder="Peer name (e.g. gpu-rig)";
+                input type="text" name="name" placeholder="Host name (e.g. gpu-rig)";
                 input type="text" name="url" placeholder="https://gpu-rig.ts.net:8444 or redstart:// pairing URI";
                 input type="password" name="token" placeholder="Bearer token (optional if open)";
                 input type="text" name="mac_address" placeholder="WoL MAC (optional, AA:BB:CC:DD:EE:FF)";
                 input type="text" name="wol_broadcast" placeholder="WoL broadcast IP (optional, e.g. 192.168.1.255)";
-                button type="submit" class="rs-mini-btn" { "Save trusted peer" }
+                button type="submit" class="rs-mini-btn" { "Save trusted host" }
             }
         }
     }
@@ -188,7 +188,7 @@ fn render_fleet_health_card(h: &FleetHostHealth, base_prefix: &str) -> Markup {
                 }
                 @if h.update_available {
                     div class="rs-fleet-card-actions" {
-                        form hx-post=(update_url) hx-target="#rs-fleet-body" hx-swap="innerHTML" {
+                        form hx-post=(update_url) hx-target="#rs-hosts-list" hx-swap="innerHTML" {
                             input type="hidden" name="host_id" value=(h.host_id);
                             button type="submit" class="rs-mini-btn" {
                                 (lucide(ICON_DOWNLOAD_CLOUD, 12))

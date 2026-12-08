@@ -81,15 +81,25 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
         "apply button must start hidden until update check confirms installable release"
     );
 
-    // 3b. Host switcher button & HTMX dialog are present in the Web UI shell.
+    // 3b. Unified Hosts switcher button & HTMX dialog are present in the Web UI shell,
+    // and multi-host scope toggles live inside Notifications, Tasks, and Sidebar Search (no standalone Fleet modal).
     assert!(doc.select(&sel("#rs-host-switcher-btn")).next().is_some());
     assert!(doc.select(&sel("#rs-hosts-dialog")).next().is_some());
-    let hosts_list = doc
-        .select(&sel("#rs-hosts-list"))
+    assert!(doc.select(&sel("#rs-fleet-btn")).next().is_none());
+    assert!(doc.select(&sel("#rs-fleet-dialog")).next().is_none());
+    assert!(doc.select(&sel("#rs-attention-scope-bar")).next().is_some());
+    assert!(doc.select(&sel("#rs-sched-scope-bar")).next().is_some());
+    assert!(
+        doc.select(&sel("#rs-search-all-hosts-btn"))
+            .next()
+            .is_some()
+    );
+    let switch_tab = doc
+        .select(&sel(r#"[data-hosts-tab="switch"]"#))
         .next()
-        .expect("#rs-hosts-list");
+        .expect("switch hosts tab");
     assert_eq!(
-        hosts_list.value().attr("hx-get"),
+        switch_tab.value().attr("hx-get"),
         Some("/acp/partials/hosts")
     );
 
@@ -619,23 +629,23 @@ fn fleet_dialog_and_search_sync_htmx_requests_on_body_replace() {
     let doc = Html::parse_document(&html);
 
     let tabs = doc
-        .select(&sel("nav.rs-fleet-tabs"))
+        .select(&sel("#rs-hosts-dialog nav.rs-fleet-tabs"))
         .next()
-        .expect("fleet tabs nav");
+        .expect("unified hosts tabs nav");
     assert_eq!(
         tabs.value().attr("hx-sync"),
-        Some("#rs-fleet-body:replace"),
-        "fleet tabs must use hx-sync=#rs-fleet-body:replace to cancel stale tab fetches"
+        Some("#rs-hosts-list:replace"),
+        "hosts tabs must use hx-sync=#rs-hosts-list:replace to cancel stale tab fetches"
     );
 
     let body = doc
-        .select(&sel("#rs-fleet-body"))
+        .select(&sel("#rs-hosts-list"))
         .next()
-        .expect("fleet body container");
+        .expect("hosts body container");
     assert_eq!(
         body.value().attr("hx-sync"),
-        Some("#rs-fleet-body:replace"),
-        "fleet body must enforce hx-sync=#rs-fleet-body:replace for in-body HTMX actions"
+        Some("#rs-hosts-list:replace"),
+        "hosts body must enforce hx-sync=#rs-hosts-list:replace for in-body HTMX actions"
     );
 
     let search_html = render_fleet_search_partial(
@@ -657,6 +667,44 @@ fn fleet_dialog_and_search_sync_htmx_requests_on_body_replace() {
         input.value().attr("hx-sync"),
         Some("#rs-fleet-body:replace"),
         "fleet search input must use hx-sync=#rs-fleet-body:replace"
+    );
+
+    let attn_all_btn = doc
+        .select(&sel(r#"[data-attention-scope="all"]"#))
+        .next()
+        .expect("attention all-hosts tab button");
+    assert_eq!(
+        attn_all_btn.value().attr("hx-sync"),
+        Some("#rs-attention-all-hosts-body:abort"),
+        "attention all-hosts tab GET must be abortable by in-container mutations"
+    );
+    let attn_all_body = doc
+        .select(&sel("#rs-attention-all-hosts-body"))
+        .next()
+        .expect("attention all-hosts body");
+    assert_eq!(
+        attn_all_body.value().attr("hx-sync"),
+        Some("this:queue all"),
+        "attention all-hosts container must queue sibling mutation POSTs instead of replacing them"
+    );
+
+    let sched_all_btn = doc
+        .select(&sel(r#"[data-sched-scope="all"]"#))
+        .next()
+        .expect("schedules all-hosts tab button");
+    assert_eq!(
+        sched_all_btn.value().attr("hx-sync"),
+        Some("#rs-schedules-all-hosts:abort"),
+        "schedules all-hosts tab GET must be abortable by in-container mutations"
+    );
+    let sched_all_body = doc
+        .select(&sel("#rs-schedules-all-hosts"))
+        .next()
+        .expect("schedules all-hosts body");
+    assert_eq!(
+        sched_all_body.value().attr("hx-sync"),
+        Some("this:queue all"),
+        "schedules all-hosts container must queue sibling mutation POSTs instead of replacing them"
     );
 }
 

@@ -30,7 +30,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -66,10 +69,14 @@ fun SchedulesBottomSheet(
     onDelete: (String) -> Unit,
     onOpenSession: (String) -> Unit,
     onDismiss: () -> Unit,
+    onAllHostsSelected: (() -> Unit)? = null,
+    onRefreshAllHosts: (() -> Unit)? = null,
+    allHostsContent: (@Composable () -> Unit)? = null,
 ) {
     val wizard = remember {
         ScheduleWizardState(defaultCwd = defaultCwd, defaultAgentId = defaultAgentId)
     }
+    var allHostsScope by remember { mutableStateOf(false) }
     SideEffect {
         wizard.updateDefaults(defaultCwd, defaultAgentId)
     }
@@ -88,9 +95,25 @@ fun SchedulesBottomSheet(
                 isEditing = wizard.editingId != null,
                 step = wizard.step,
                 onBackToList = wizard::closeWizard,
-                onRefresh = onRefresh,
-                onNewTask = wizard::startNew,
+                onRefresh = {
+                    if (allHostsScope && onRefreshAllHosts != null) onRefreshAllHosts()
+                    else onRefresh()
+                },
+                onNewTask = {
+                    allHostsScope = false
+                    wizard.startNew()
+                },
             )
+
+            if (!wizard.showWizard && allHostsContent != null) {
+                HostScopeToggleRow(
+                    allHosts = allHostsScope,
+                    onSelectScope = { all ->
+                        allHostsScope = all
+                        if (all) onAllHostsSelected?.invoke()
+                    },
+                )
+            }
 
             if (!errorMessage.isNullOrBlank()) {
                 Surface(
@@ -134,6 +157,8 @@ fun SchedulesBottomSheet(
                     onNext = wizard::nextStep,
                     onSave = { wizard.submitSave(defaultCwd, onSave) },
                 )
+            } else if (allHostsScope && allHostsContent != null) {
+                allHostsContent()
             } else if (schedules.isEmpty()) {
                 SchedulesEmptyState(onCreateFirst = wizard::startNew)
             } else {

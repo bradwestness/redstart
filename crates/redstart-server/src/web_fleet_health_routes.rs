@@ -115,8 +115,8 @@ pub(crate) async fn fleet_save_peer_html(
     };
     let fb = match state.db.get() {
         Some(db) => match upsert_fleet_peer(db.pool(), &req).await {
-            Ok(p) => format!("Saved trusted peer '{}'.", p.name),
-            Err(e) => format!("Could not save peer: {e}"),
+            Ok(p) => format!("Saved trusted host '{}'.", p.name),
+            Err(e) => format!("Could not save host: {e}"),
         },
         None => "Database unavailable.".to_owned(),
     };
@@ -136,7 +136,7 @@ pub(crate) async fn fleet_del_peer_html(
     if let Some(db) = state.db.get() {
         let _ = delete_fleet_peer(db.pool(), &id).await;
     }
-    render_health_response(&state, false, prefix, Some("Removed trusted peer.")).await
+    render_health_response(&state, false, prefix, Some("Removed trusted host.")).await
 }
 
 pub(crate) async fn fleet_update_html(
@@ -204,10 +204,10 @@ pub(crate) async fn fleet_sync_html(
     }
     let msg = match run_fleet_sync(&state).await {
         Ok(r) if r.peers_synced == 0 && r.peers_failed == 0 => {
-            "No trusted peers configured to sync yet.".to_owned()
+            "No trusted hosts configured to sync yet.".to_owned()
         }
         Ok(r) => format!(
-            "Synced {} peer(s){} (memories, bookmarks & prefs).",
+            "Synced {} host(s){} (memories, bookmarks & prefs).",
             r.peers_synced,
             if r.peers_failed > 0 {
                 format!(", {} failed", r.peers_failed)

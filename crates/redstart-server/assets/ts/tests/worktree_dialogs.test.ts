@@ -61,6 +61,7 @@ Deno.test('worktrees: new-worktree dialog locks controls while in flight and ign
   form.appendChild(footer);
   const cwdInp = makeMockEl('input', 'rs-new-cwd-input');
   cwdInp.value = '/repos/demo';
+  const toggleCb = makeMockEl('input', 'rs-wt-toggle-cb');
   const branchInp = makeMockEl('input', 'rs-wt-branch-input');
   const baseInp = makeMockEl('input', 'rs-wt-base-input');
   const noteEl = makeMockEl('div', 'rs-wt-repo-note');
@@ -73,6 +74,7 @@ Deno.test('worktrees: new-worktree dialog locks controls while in flight and ign
     'rs-new-session-btn': newBtn,
     'rs-new-session-form': form,
     'rs-new-cwd-input': cwdInp,
+    'rs-wt-toggle-cb': toggleCb,
     'rs-wt-branch-input': branchInp,
     'rs-wt-base-input': baseInp,
     'rs-wt-repo-note': noteEl,
@@ -132,10 +134,11 @@ Deno.test('worktrees: new-worktree dialog locks controls while in flight and ign
         });
         assert(cancelPrevented, 'Escape cancel event must be prevented while creating');
 
-        // Mode toggle is ignored while creating
-        const dirModeBtn = form.querySelectorAll('button[data-new-mode]')[0];
-        assert(dirModeBtn?.disabled === true, 'mode toggle button disabled while creating');
-        dirModeBtn?.click();
+        // No separate header worktree button is injected; collapsible toggle is locked while creating
+        assertStrictEqual(doc.getElementById('rs-new-worktree-btn'), null);
+        assert(toggleCb.disabled === true, 'worktree toggle checkbox disabled while creating');
+        toggleCb.checked = false;
+        toggleCb.dispatchEvent({ type: 'change' });
         assertStrictEqual(getNewSessionMode(), 'worktree');
 
         // Duplicate submit while creating is ignored

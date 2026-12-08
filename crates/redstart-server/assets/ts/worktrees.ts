@@ -68,8 +68,7 @@ export function resetWorktreesForTest(): void {
   boundNewSessionDialogs = new WeakSet<HTMLElement>();
   resetWorktreeCleanupDialogForTest();
   const ids = [
-    'rs-new-worktree-btn',
-    'rs-wt-mode-bar',
+    'rs-worktree-section',
     'rs-worktree-panel',
   ];
   for (const id of ids) {
@@ -233,6 +232,7 @@ function setNewSessionBusy(busy: boolean): void {
       'rs-new-session-cancel',
       'rs-dir-home-btn',
       'rs-new-cwd-input',
+      'rs-wt-toggle-cb',
       'rs-wt-branch-input',
       'rs-wt-base-input',
     ]
@@ -249,7 +249,7 @@ function setNewSessionBusy(busy: boolean): void {
   }
   const upBtn = $<HTMLButtonElement>('rs-dir-up-btn');
   if (upBtn) upBtn.disabled = busy || !state.dirListing?.parent_dir;
-  for (const wrapId of ['rs-wt-mode-bar', 'rs-recent-cwds', 'rs-dir-list']) {
+  for (const wrapId of ['rs-recent-cwds', 'rs-dir-list']) {
     $(wrapId)?.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
       b.disabled = busy;
     });
@@ -281,19 +281,18 @@ function bindNewSessionDialogGuards(): void {
 function setNewSessionMode(mode: 'dir' | 'worktree'): void {
   if (isWorktreeCreateBusy()) return;
   newSessionMode = mode;
-  $('rs-wt-mode-bar')?.querySelectorAll<HTMLButtonElement>('button[data-new-mode]').forEach((b) => {
-    const active = b.dataset.newMode === mode;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
+  const isWorktree = mode === 'worktree';
+  const cb = $<HTMLInputElement>('rs-wt-toggle-cb');
+  if (cb) cb.checked = isWorktree;
+  $('rs-worktree-section')?.classList.toggle('is-open', isWorktree);
   const panel = $('rs-worktree-panel');
-  if (panel) panel.hidden = mode !== 'worktree';
+  if (panel) panel.hidden = !isWorktree;
   const submitBtn = $('rs-new-session-form')?.querySelector<HTMLButtonElement>(
     'button[type="submit"]',
   );
   if (submitBtn) submitBtn.textContent = submitLabelForMode();
   setCreateError();
-  if (mode === 'worktree') {
+  if (isWorktree) {
     void probeRepoBaseForDialog($<HTMLInputElement>('rs-new-cwd-input')?.value || state.cwd);
   }
 }
@@ -406,61 +405,39 @@ export function initWorktreesUi(): void {
   uiInitialized = true;
   bindNewSessionDialogGuards();
 
-  // 1. Add one-tap "+ New Worktree" button right beside #rs-new-session-btn in sidebar brand header
-  const newBtn = $('rs-new-session-btn');
-  if (newBtn?.parentElement && !$('rs-new-worktree-btn')) {
-    const wtBtn = document.createElement('button');
-    wtBtn.type = 'button';
-    wtBtn.id = 'rs-new-worktree-btn';
-    wtBtn.className = 'outline secondary rs-icon-btn';
-    wtBtn.title = 'New Git Worktree session';
-    wtBtn.setAttribute('aria-label', 'New Git Worktree session');
-    wtBtn.innerHTML = lucideSvg('gitBranch', 16);
-    wtBtn.onclick = () => openNewWorktreeDialog();
-    newBtn.parentElement.insertBefore(wtBtn, newBtn);
-  }
-
-  // 2. Mount Directory | Git Worktree mode toggle & fields inside #rs-new-session-form
+  // Mount optional collapsible Git Worktree section inside #rs-new-session-form
   const form = $('rs-new-session-form');
-  if (form && !$('rs-wt-mode-bar')) {
-    const modeBar = Object.assign(document.createElement('div'), {
-      id: 'rs-wt-mode-bar',
-      className: 'rs-wt-mode-bar',
-    });
-    const mkModeBtn = (mode: 'dir' | 'worktree', active: boolean, html: string) => {
-      const b = Object.assign(document.createElement('button'), {
-        type: 'button',
-        className: active ? 'rs-chip active' : 'rs-chip',
-        innerHTML: html,
-      });
-      b.dataset.newMode = mode;
-      b.setAttribute('aria-pressed', active ? 'true' : 'false');
-      b.onclick = () => setNewSessionMode(mode);
-      return b;
-    };
-    modeBar.append(
-      mkModeBtn('dir', true, 'Directory'),
-      mkModeBtn('worktree', false, `${lucideSvg('gitBranch', 12)}<span>Git Worktree</span>`),
-    );
-    form.insertBefore(modeBar, form.firstChild);
-
-    const panel = Object.assign(document.createElement('div'), {
-      id: 'rs-worktree-panel',
-      className: 'rs-worktree-panel',
-      hidden: true,
-      innerHTML: `<div class="rs-wt-fields">` +
+  if (form && !$('rs-worktree-section')) {
+    const section = Object.assign(document.createElement('div'), {
+      id: 'rs-worktree-section',
+      className: 'rs-wt-section',
+      innerHTML: `<label class="rs-wt-toggle-row" for="rs-wt-toggle-cb">` +
+        `<input type="checkbox" id="rs-wt-toggle-cb">` +
+        `<span class="rs-wt-toggle-label">${lucideSvg('gitBranch', 14)}` +
+        `<span>Create isolated Git worktree</span></span>` +
+        `<span class="rs-muted rs-wt-toggle-hint">Optional</span>` +
+        `</label>` +
+        `<div id="rs-worktree-panel" class="rs-worktree-panel" hidden>` +
+        `<div class="rs-wt-fields">` +
         `<label style="margin:0;flex:2;">Branch name <span class="rs-muted">(optional)</span>` +
         `<input type="text" id="rs-wt-branch-input" class="rs-mono" placeholder="feat/my-task (auto if blank)" autocomplete="off"></label>` +
         `<label style="margin:0;flex:1;">Base ref` +
         `<input type="text" id="rs-wt-base-input" class="rs-mono" placeholder="main" autocomplete="off"></label>` +
         `</div>` +
         `<div id="rs-wt-repo-note" class="rs-wt-repo-note rs-muted">Creates an isolated worktree off main under .redstart-worktrees/</div>` +
-        `<div id="rs-wt-create-err" class="rs-wt-err" hidden></div>`,
+        `<div id="rs-wt-create-err" class="rs-wt-err" hidden></div>` +
+        `</div>`,
     });
 
     const footer = form.querySelector('footer');
-    if (footer) form.insertBefore(panel, footer);
-    else form.appendChild(panel);
+    if (footer) form.insertBefore(section, footer);
+    else form.appendChild(section);
+
+    const toggleCb = $<HTMLInputElement>('rs-wt-toggle-cb');
+    toggleCb?.addEventListener('change', () => {
+      setNewSessionMode(toggleCb.checked ? 'worktree' : 'dir');
+      if (toggleCb.checked) $<HTMLInputElement>('rs-wt-branch-input')?.focus();
+    });
 
     $('rs-new-session-btn')?.addEventListener('click', () => {
       prepareNewSessionDialog('dir');

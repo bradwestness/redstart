@@ -18,7 +18,7 @@ type HtmxApi = {
   ajax: (
     method: string,
     url: string,
-    opts: { target: string; swap: string },
+    opts: { source?: Element; target: string; swap: string },
   ) => Promise<unknown> | void;
 };
 
@@ -298,6 +298,7 @@ export function showSchedulesListView(): void {
   clearScheduleSaveState();
   setScheduleError('');
   syncScheduleWizardView();
+  document.body?.dispatchEvent(new CustomEvent('rs:schedules-reset-scope'));
 }
 
 export function openNewScheduleWizard(): void {
@@ -337,7 +338,9 @@ export function resetScheduleForm(): void {
 }
 
 export function refreshSchedules(): void {
+  const list = $('rs-schedules-list');
   globalWithHtmx.htmx?.ajax('GET', `${getBasePrefix()}/partials/schedules`, {
+    ...(list ? { source: list } : {}),
     target: '#rs-schedules-list',
     swap: 'innerHTML',
   });
@@ -347,6 +350,7 @@ export function openSchedulesDialog(): void {
   getShellEl()?.classList.remove('show-mobile-sidebar');
   resetScheduleForm();
   showSchedulesListView();
+  document.body?.dispatchEvent(new CustomEvent('rs:schedules-reset-scope'));
   $<HTMLDialogElement>('rs-schedules-dialog')?.showModal();
   refreshSchedules();
 }

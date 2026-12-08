@@ -109,10 +109,49 @@ data class FleetUiState(
     val trustedPeers: List<FleetPeerUi> = emptyList(),
     val schedules: List<FleetScheduleItemUi> = emptyList(),
     val searchQuery: String = "",
+    val searchLoading: Boolean = false,
+    val searchResultsQuery: String = "",
     val searchHits: List<FleetSearchHitUi> = emptyList(),
     val searchHostCount: Int = 0,
     val syncing: Boolean = false,
 ) {
     val inboxTotalCount: Int get() = inboxItems.size
     val outdatedHostCount: Int get() = healthHosts.count { it.online && it.updateAvailable }
+
+    fun withClearedSearch(query: String): FleetUiState = copy(
+        searchQuery = query,
+        loading = if (activeTab == FleetTab.SEARCH) false else loading,
+        searchLoading = false,
+        searchResultsQuery = "",
+        searchHits = emptyList(),
+        searchHostCount = 0,
+    )
+
+    fun withPendingSearch(query: String): FleetUiState {
+        val stale = searchResultsQuery != query.trim()
+        return copy(
+            searchQuery = query,
+            loading = if (activeTab == FleetTab.SEARCH) true else loading,
+            searchLoading = true,
+            searchResultsQuery = if (stale) "" else searchResultsQuery,
+            searchHits = if (stale) emptyList() else searchHits,
+            searchHostCount = if (stale) 0 else searchHostCount,
+        )
+    }
+
+    fun withSearchResults(trimmedQuery: String, hits: List<FleetSearchHitUi>, hostCount: Int): FleetUiState = copy(
+        loading = if (activeTab == FleetTab.SEARCH) false else loading,
+        searchLoading = false,
+        searchResultsQuery = trimmedQuery,
+        searchHits = hits,
+        searchHostCount = hostCount,
+    )
+
+    fun remoteSearchHitsFor(query: String): List<FleetSearchHitUi> =
+        if (searchResultsQuery == query.trim()) searchHits.filter { !it.isSelf } else emptyList()
+
+    fun isSearchingFor(query: String): Boolean {
+        val trimmed = query.trim()
+        return trimmed.length >= 2 && (searchLoading || searchResultsQuery != trimmed)
+    }
 }

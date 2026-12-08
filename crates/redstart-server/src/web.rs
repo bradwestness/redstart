@@ -42,6 +42,7 @@ pub(crate) const ICON_ARROW_DOWN: &str = r#"<path d="M12 5v14"/><path d="m19 12-
 const ICON_VOLUME_X: &str = r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#;
 pub(crate) const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
 const ICON_CHEVRONS_UP_DOWN: &str = r#"<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>"#;
+const ICON_GLOBE: &str = r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#;
 
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell with fingerprinted static assets.
 #[must_use]
@@ -91,7 +92,13 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
 
                         div class="rs-section" {
-                            input type="search" id="rs-search-input" placeholder="Search sessions & messages…" autocomplete="off";
+                            div class="rs-search-row" {
+                                input type="search" id="rs-search-input" placeholder="Search sessions & messages…" autocomplete="off";
+                                button type="button" class="rs-search-scope-btn" id="rs-search-all-hosts-btn" aria-pressed="false" title="Search across all trusted hosts" {
+                                    (lucide(ICON_GLOBE, 13))
+                                    span { "All hosts" }
+                                }
+                            }
                             div class="rs-chips" id="rs-filter-chips" {
                                 button type="button" class="rs-chip active" data-filter="recent" { "Recent" }
                                 button type="button" class="rs-chip" data-filter="pinned" { "Pinned" }
@@ -100,8 +107,11 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             }
                         }
 
-                        div class="rs-session-list" id="rs-session-list" {
-                            div class="rs-muted" { "Connecting…" }
+                        div class="rs-session-scroll" {
+                            div class="rs-session-list" id="rs-session-list" {
+                                div class="rs-muted" { "Connecting…" }
+                            }
+                            div class="rs-remote-search-list" id="rs-remote-search-list" hidden {}
                         }
 
                         div class="rs-sidebar-footer rs-sidebar-dock" {
@@ -152,7 +162,16 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
 
                         div class="rs-usage-popover" id="rs-usage-popover" role="region" aria-label="Context and usage inspector" hidden {}
-                        div class="rs-attention-popover" id="rs-attention-popover" role="region" aria-label="Needs attention inbox" hidden { div id="rs-attention-popover-body" {} }
+                        div class="rs-attention-popover" id="rs-attention-popover" role="region" aria-label="Needs attention inbox" hidden {
+                            div class="rs-scope-bar" id="rs-attention-scope-bar" role="tablist" aria-label="Notification scope" {
+                                button type="button" class="rs-scope-tab active" role="tab" data-attention-scope="local" aria-selected="true" { "This host" }
+                                button type="button" class="rs-scope-tab" role="tab" data-attention-scope="all" hx-sync="#rs-attention-all-hosts-body:abort" aria-selected="false" { "All hosts" }
+                            }
+                            div id="rs-attention-popover-body" {}
+                            div id="rs-attention-all-hosts-body" class="rs-multi-host-body" hx-sync="this:queue all" hidden {
+                                div class="rs-muted" { "Loading cross-host notifications…" }
+                            }
+                        }
                         div id="rs-attention-host" hx-sync="this:queue all" {}
 
                         div class="rs-continue-banner" id="rs-continue-banner" hidden {

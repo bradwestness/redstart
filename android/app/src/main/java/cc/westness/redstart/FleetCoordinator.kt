@@ -148,22 +148,22 @@ internal class FleetCoordinator(
         isSelf: Boolean,
         sessionId: String,
         agentId: String? = null,
-    ) {
+    ): Boolean {
         dismiss()
         val snap = state.value
         if (isSelf || hostId == snap.activeHostId) {
             if (!agentId.isNullOrBlank()) onSelectAgentAndSession(agentId, sessionId)
             else onSelectHostAndSession(snap.activeHostId, sessionId, null)
-            return
+            return true
         }
         val saved = FleetMergeHelpers.findSavedHost(snap, hostId, hostWsUrl, hostWebUrl)
         if (saved != null) {
             onSelectHostAndSession(saved.id, sessionId, null)
-        } else {
-            state.update {
-                it.copy(fleet = it.fleet.copy(feedback = "Save this peer in Manage Hosts to jump directly."))
-            }
+            return true
         }
+        val msg = "Save this host in Hosts to jump directly."
+        state.update { it.copy(bannerMessage = msg, bannerSessionId = null, fleet = it.fleet.copy(feedback = msg)) }
+        return false
     }
 
     fun refreshHealth(checkUpdates: Boolean = false) {
@@ -375,19 +375,13 @@ internal class FleetCoordinator(
 
     fun updateSearchQuery(query: String) {
         val myHostGen = hostGen.get()
-        state.update { it.copy(fleet = it.fleet.copy(searchQuery = query)) }
         searchDebounceJob?.cancel()
+        searchGen.incrementAndGet()
         if (query.trim().length < 2) {
-            searchGen.incrementAndGet()
-            updateFleetIfCurrent(myHostGen) { cur ->
-                cur.copy(
-                    loading = if (cur.activeTab == FleetTab.SEARCH) false else cur.loading,
-                    searchHits = emptyList(),
-                    searchHostCount = 0,
-                )
-            }
+            updateFleetIfCurrent(myHostGen) { it.withClearedSearch(query) }
             return
         }
+        updateFleetIfCurrent(myHostGen) { it.withPendingSearch(query) }
         searchDebounceJob = scope.launch {
             delay(180L)
             if (isHostCurrent(myHostGen)) executeSearch(query)
@@ -398,19 +392,17 @@ internal class FleetCoordinator(
         val snap = state.value
         val myHostGen = hostGen.get()
         val myGen = searchGen.incrementAndGet()
-        updateFleetIfCurrent(myHostGen) { if (it.activeTab == FleetTab.SEARCH) it.copy(loading = true) else it }
+        val trimmed = query.trim()
+        updateFleetIfCurrent(myHostGen) { cur ->
+            cur.copy(loading = if (cur.activeTab == FleetTab.SEARCH) true else cur.loading, searchLoading = true)
+        }
         scope.launch(Dispatchers.IO) {
             val localHits = searchIndex.searchAllHosts(query, limit = 30)
             val remote = fetchRemoteSearch(snap, query)
             val merged = FleetMergeHelpers.mergeFederatedSearchHits(snap, remote?.hits.orEmpty(), localHits)
             if (searchGen.get() != myGen || !isHostCurrent(myHostGen)) return@launch
-            updateFleetIfCurrent(myHostGen) { cur ->
-                cur.copy(
-                    loading = if (cur.activeTab == FleetTab.SEARCH) false else cur.loading,
-                    searchHits = merged,
-                    searchHostCount = maxOf(remote?.searchedHosts ?: 0, snap.savedHosts.size.coerceAtLeast(1)),
-                )
-            }
+            val hostCount = maxOf(remote?.searchedHosts ?: 0, snap.savedHosts.size.coerceAtLeast(1))
+            updateFleetIfCurrent(myHostGen) { it.withSearchResults(trimmed, merged, hostCount) }
         }
     }
 
@@ -418,7 +410,7 @@ internal class FleetCoordinator(
         val snap = state.value
         if (snap.url.isBlank()) return
         val myHostGen = hostGen.get()
-        updateFleetIfCurrent(myHostGen) { it.copy(syncing = true, feedback = "Syncing fleet state…") }
+        updateFleetIfCurrent(myHostGen) { it.copy(syncing = true, feedback = "Syncing hosts…") }
         scope.launch(Dispatchers.IO) {
             val res = FleetApiClient.runFleetSync(snap.url, snap.token)
             if (!isHostCurrent(myHostGen)) return@launch
@@ -427,8 +419,8 @@ internal class FleetCoordinator(
             syncedPrefs?.let(onApplySyncedPrefs)
             val msg = res.fold(
                 onSuccess = { s ->
-                    if (s.peersSynced == 0 && s.peersFailed == 0) "Synced preferences (no remote peers yet)."
-                    else "Synced ${s.peersSynced} peer(s)${if (s.peersFailed > 0) ", ${s.peersFailed} failed" else ""}."
+                    if (s.peersSynced == 0 && s.peersFailed == 0) "Synced preferences (no other hosts configured yet)."
+                    else "Synced ${s.peersSynced} host(s)${if (s.peersFailed > 0) ", ${s.peersFailed} failed" else ""}."
                 },
                 onFailure = { err -> "Sync failed: ${err.message}" },
             )

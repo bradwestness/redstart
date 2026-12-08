@@ -293,7 +293,7 @@ private fun McpServerCard(
                     else -> "Needs auth"
                 }
                 Text(
-                    text = "$statusLabel · ${if (srv.shareWithFleet) "Fleet shared" else "Local host"}",
+                    text = "$statusLabel · ${if (srv.shareWithFleet) "Shared with hosts" else "Local host"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (srv.needsReconnect) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 )
@@ -421,7 +421,7 @@ private fun McpCustomServerTab(onSave: (UpsertMcpHubServerPayload) -> Unit) {
             Text("Default attach", style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.size(12.dp))
             Checkbox(checked = shareFleet, onCheckedChange = { shareFleet = it })
-            Text("Share with fleet", style = MaterialTheme.typography.bodySmall)
+            Text("Share with trusted hosts", style = MaterialTheme.typography.bodySmall)
         }
         Button(
             enabled = name.isNotBlank() && endpoint.isNotBlank(),

@@ -56,8 +56,15 @@ pub fn render_schedules_dialog(schedules_post_url: &str) -> Markup {
                 div class="rs-viewer-body rs-sched-body" {
                     div id="rs-sched-error" class="rs-sched-error" role="alert" hidden {}
                     div id="rs-sched-list-view" {
+                        div class="rs-scope-bar" id="rs-sched-scope-bar" role="tablist" aria-label="Schedule scope" {
+                            button type="button" class="rs-scope-tab active" role="tab" data-sched-scope="local" aria-selected="true" { "This host" }
+                            button type="button" class="rs-scope-tab" role="tab" data-sched-scope="all" hx-sync="#rs-schedules-all-hosts:abort" aria-selected="false" { "All hosts" }
+                        }
                         div id="rs-schedules-list" class="rs-sched-list" {
                             div class="rs-muted" style="padding:1rem;" { "Loading schedules…" }
+                        }
+                        div id="rs-schedules-all-hosts" class="rs-multi-host-body" hx-sync="this:queue all" hidden {
+                            div class="rs-muted" style="padding:1rem;" { "Loading schedules across hosts…" }
                         }
                     }
                     form id="rs-schedule-form"
