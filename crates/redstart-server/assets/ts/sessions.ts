@@ -6,7 +6,13 @@ import {
   markInteractiveResolved,
 } from '@rs/interactive_state';
 import { scheduleActiveTurnsPoll, updateAgentChipActivity } from '@rs/plan';
-import { appHooks, showTransientNotice, state } from '@rs/state';
+import {
+  appHooks,
+  normalizeSession,
+  sanitizeSessionTitle,
+  showTransientNotice,
+  state,
+} from '@rs/state';
 import { clearSessionNeedsInput, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
 import * as wt from '@rs/worktrees';
@@ -37,38 +43,7 @@ function closestElement(target: EventTarget | null, selector: string): HTMLEleme
   return hasClosestMethod(target) ? target.closest(selector) : null;
 }
 
-const isTimestamp = (v: unknown): v is string | number | null =>
-  typeof v === 'string' || typeof v === 'number' || v === null;
-
-const LEADING_PUA_RE =
-  /^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}][\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}\uFE00-\uFE0F\u200D\s]*/u;
-
-export function sanitizeSessionTitle(raw: string | null | undefined): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const stripped = trimmed.replace(LEADING_PUA_RE, '').trim();
-  return stripped || trimmed;
-}
-
-export function normalizeSession(raw: unknown): SessionRecord | null {
-  if (!isRecord(raw)) return null;
-  const sessionId = typeof raw.sessionId === 'string' && raw.sessionId
-    ? raw.sessionId
-    : (typeof raw.id === 'string' && raw.id ? raw.id : '');
-  if (!sessionId) return null;
-  const rec: SessionRecord = { sessionId };
-  if (typeof raw.id === 'string') rec.id = raw.id;
-  if (typeof raw.title === 'string') rec.title = sanitizeSessionTitle(raw.title);
-  else if (raw.title === null) rec.title = null;
-  if (typeof raw.cwd === 'string' || raw.cwd === null) rec.cwd = raw.cwd;
-  if (typeof raw.agentId === 'string' || raw.agentId === null) rec.agentId = raw.agentId;
-  if (isTimestamp(raw.updatedAt)) rec.updatedAt = raw.updatedAt;
-  if (isTimestamp(raw.updated_at)) rec.updated_at = raw.updated_at;
-  if (isTimestamp(raw.createdAt)) rec.createdAt = raw.createdAt;
-  if (isTimestamp(raw.created_at)) rec.created_at = raw.created_at;
-  return rec;
-}
+export { normalizeSession, sanitizeSessionTitle };
 
 export function upsertLocalSession(
   sessionId: string,
@@ -171,6 +146,7 @@ let delegatedSessionLists = new WeakSet<HTMLElement>();
 
 export function resetSessionsUiForTest(): void {
   delegatedSessionLists = new WeakSet<HTMLElement>();
+  latestRefreshInFlight = null;
 }
 
 async function handleSessionListClick(ev: Event): Promise<void> {
@@ -477,22 +453,42 @@ export function applySessionCatalog(
   renderSessions();
 }
 
-export async function refreshSessions(): Promise<void> {
+let latestRefreshInFlight: {
+  seq: number;
+  ws: WebSocket | null;
+  agentId: string | null;
+  promise: Promise<void>;
+} | null = null;
+
+export function refreshSessions(): Promise<void> {
   const ws = state.ws;
   const agentId = state.activeAgentId;
   const reqSeq = ++state.refreshSessionsSeq;
   const activeSeqBefore = state.activeTurnsSeq || 0;
   const qAgent = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
-  const catalog = await apiGet<SessionCatalogPayload>(`/api/sessions${qAgent}`).catch(() => null);
-  if (reqSeq !== state.refreshSessionsSeq || state.ws !== ws || state.activeAgentId !== agentId) {
-    return;
-  }
-  applySessionCatalog(catalog, agentId, activeSeqBefore);
-  void wt.refreshWorktrees();
+  const run = (async (): Promise<void> => {
+    const catalog = await apiGet<SessionCatalogPayload>(`/api/sessions${qAgent}`).catch(() => null);
+    if (state.ws !== ws || state.activeAgentId !== agentId) return;
+    if (reqSeq !== state.refreshSessionsSeq) {
+      const newer = latestRefreshInFlight;
+      if (newer && newer.seq !== reqSeq && newer.ws === ws && newer.agentId === agentId) {
+        await newer.promise;
+      }
+      return;
+    }
+    applySessionCatalog(catalog, agentId, activeSeqBefore);
+    void wt.refreshWorktrees();
+  })().finally(() => {
+    if (latestRefreshInFlight?.seq === reqSeq) latestRefreshInFlight = null;
+  });
+  latestRefreshInFlight = { seq: reqSeq, ws, agentId, promise: run };
+  return run;
 }
 
-appHooks.renderSessions = renderSessions;
-appHooks.sessionRecencyScore = sessionRecencyScore;
-appHooks.respondPermission = respondPermission;
-appHooks.updateMeta = updateMeta;
-appHooks.refreshSessions = refreshSessions;
+Object.assign(appHooks, {
+  renderSessions,
+  sessionRecencyScore,
+  respondPermission,
+  updateMeta,
+  refreshSessions,
+});

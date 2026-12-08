@@ -64,6 +64,7 @@
     "@rs/ws": "./assets/ts/ws.ts",
     "@rs/host_stats": "./assets/ts/host_stats.ts",
     "@rs/inspector": "./assets/ts/inspector.ts",
+    "@rs/schedules_cron": "./assets/ts/schedules_cron.ts",
     "@rs/schedules": "./assets/ts/schedules.ts",
     "@rs/tts": "./assets/ts/tts.ts",
     "@rs/voice": "./assets/ts/voice.ts",

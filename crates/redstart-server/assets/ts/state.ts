@@ -276,12 +276,14 @@ export function getTabSessionForAgent(agentId: string | null): string | null {
 
 export function pickPreferredSession(agentId: string | null): SessionRecord | null {
   const tabSession = getTabSessionForAgent(agentId);
-  const savedForAgent = tabSession ||
-    (agentId && state.savedState.last_sessions_by_agent
-      ? state.savedState.last_sessions_by_agent[agentId]
-      : state.savedState.active_session_id);
-  if (savedForAgent) {
-    const found = state.sessions.find((s) => s.sessionId === savedForAgent);
+  const savedLast = agentId && state.savedState.last_sessions_by_agent
+    ? state.savedState.last_sessions_by_agent[agentId]
+    : state.savedState.active_session_id;
+  for (const candidate of [tabSession, savedLast]) {
+    if (!candidate) continue;
+    const found = state.sessions.find(
+      (s) => s.sessionId === candidate && !(state.meta[s.sessionId]?.archived),
+    );
     if (found) return found;
   }
   const unarchived = state.sessions
@@ -398,4 +400,37 @@ export function applyCurrentModeUpdate(modeId: unknown): void {
     }
   }
   if (changed && !state.isReplaying) appHooks.renderConfigOptions();
+}
+
+const isTimestamp = (v: unknown): v is string | number | null =>
+  typeof v === 'string' || typeof v === 'number' || v === null;
+
+const LEADING_PUA_RE =
+  /^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}][\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}\uFE00-\uFE0F\u200D\s]*/u;
+
+export function sanitizeSessionTitle(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const stripped = trimmed.replace(LEADING_PUA_RE, '').trim();
+  return stripped || trimmed;
+}
+
+export function normalizeSession(raw: unknown): SessionRecord | null {
+  if (!isRecord(raw)) return null;
+  const sessionId = typeof raw.sessionId === 'string' && raw.sessionId
+    ? raw.sessionId
+    : (typeof raw.id === 'string' && raw.id ? raw.id : '');
+  if (!sessionId) return null;
+  const rec: SessionRecord = { sessionId };
+  if (typeof raw.id === 'string') rec.id = raw.id;
+  if (typeof raw.title === 'string') rec.title = sanitizeSessionTitle(raw.title);
+  else if (raw.title === null) rec.title = null;
+  if (typeof raw.cwd === 'string' || raw.cwd === null) rec.cwd = raw.cwd;
+  if (typeof raw.agentId === 'string' || raw.agentId === null) rec.agentId = raw.agentId;
+  if (isTimestamp(raw.updatedAt)) rec.updatedAt = raw.updatedAt;
+  if (isTimestamp(raw.updated_at)) rec.updated_at = raw.updated_at;
+  if (isTimestamp(raw.createdAt)) rec.createdAt = raw.createdAt;
+  if (isTimestamp(raw.created_at)) rec.created_at = raw.created_at;
+  return rec;
 }

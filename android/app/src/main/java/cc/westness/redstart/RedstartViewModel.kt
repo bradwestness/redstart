@@ -1152,6 +1152,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private suspend fun fetchConnectArchivedIds(
+        trimmedUrl: String, reqToken: String?, connHostId: String, isAutoReconnect: Boolean, epoch: Long, mySelectGen: Long,
+    ): Set<String> {
+        val remoteMeta = if (!isAutoReconnect) runCatching { WorkspaceClient.fetchSessionMeta(trimmedUrl, reqToken) }.getOrNull() else null
+        if (epoch != connectionEpoch.get()) throw CancellationException()
+        if (remoteMeta != null) {
+            hostManager.applyConnectSessionMeta(connHostId, remoteMeta.first, remoteMeta.second, epoch) {
+                isSelectionCurrent(mySelectGen, epoch)
+            }
+        }
+        return remoteMeta?.second ?: _state.value.takeIf { it.activeHostId == connHostId }?.archivedSessionIds.orEmpty()
+    }
+
     @Suppress("LongParameterList")
     private suspend fun completeClientConnect(
         p: HostConnectParams, trimmedUrl: String, reqToken: String?, connHostId: String,
@@ -1165,7 +1178,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             abortConnectForHardIncompatibility(epoch, nextClient, trimmedUrl, isAutoReconnect); return
         }
         val remoteState = if (!isAutoReconnect) runCatching { WorkspaceClient.fetchClientState(trimmedUrl, reqToken) }.getOrNull() else null
-        if (epoch != connectionEpoch.get()) throw CancellationException()
+        val effectiveArchivedIds = fetchConnectArchivedIds(trimmedUrl, reqToken, connHostId, isAutoReconnect, epoch, mySelectGen)
         val currentAgentId = ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl) ?: _state.value.activeAgentId
         val sessions = runCatching { nextClient.listSessionsParsed() }
             .onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
@@ -1173,11 +1186,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         applyRemoteBusySendMode(remoteState?.busySendMode, expectedEpoch = epoch, expectedHostId = connHostId)
         val (targetSession, effectiveCwd) = HostTargetResolver.resolveConnectTargetSession(
             sessions, remoteState, currentAgentId, p.preferredSessionId, p.explicitSessionTarget,
-            pendingConnectActions.takePendingBeforeSessionOpen(epoch), _state.value.cwd,
+            pendingConnectActions.takePendingBeforeSessionOpen(epoch), _state.value.cwd, effectiveArchivedIds,
         )
         checkConnectStillActive(epoch, mySelectGen)
         if (effectiveCwd != _state.value.cwd) {
-            _state.update { if (isSelectionCurrent(mySelectGen, epoch)) it.copy(cwd = effectiveCwd) else it }
+            _state.update {
+                if (isSelectionCurrent(mySelectGen, epoch) && it.activeHostId == connHostId) it.copy(cwd = effectiveCwd) else it
+            }
         }
         val activeSession = openOrCreateSessionForConnect(
             nextClient, targetSession, trimmedUrl, reqToken, connHostId, currentAgentId, effectiveCwd, epoch, mySelectGen,
@@ -1493,23 +1508,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun openCommitDiff(hash: String) = workspaceInspector.openCommitDiff(hash)
     fun openAllChangesDiff(mode: String = "working", filterPaths: List<String>? = null) = workspaceInspector.openAllChangesDiff(mode, filterPaths)
     internal suspend fun loadDiffContext(
-        path: String,
-        gitRef: String?,
-        startLine: Int,
-        endLine: Int,
-        repoRelative: Boolean = false,
+        path: String, gitRef: String?, startLine: Int, endLine: Int, repoRelative: Boolean = false,
     ): DiffContextSliceUi? = workspaceInspector.loadDiffContext(path, gitRef, startLine, endLine, repoRelative)
     fun openGitDiff(path: String) = workspaceInspector.openGitDiff(path)
     fun openWorkspaceFile(path: String) = workspaceInspector.openWorkspaceFile(path)
     fun closeFilePreview() = workspaceInspector.closeFilePreview()
     fun attachWorkspaceFileToPrompt(relPath: String) = workspaceInspector.attachWorkspaceFileToPrompt(relPath)
     fun refreshSchedules() = workspaceInspector.refreshSchedules()
-    fun saveSchedule(
-        id: String?, name: String, prompt: String, cronExpr: String,
-        agentId: String?, cwd: String, reuseSession: Boolean, enabled: Boolean,
-    ) = workspaceInspector.saveSchedule(
-        SaveScheduleRequest(id, name, prompt, cronExpr, agentId, cwd, reuseSession, enabled),
-    )
+    fun saveSchedule(req: SaveScheduleRequest, onResult: ((Boolean) -> Unit)? = null) =
+        workspaceInspector.saveSchedule(req, onResult)
     fun deleteSchedule(id: String) = workspaceInspector.deleteSchedule(id)
     fun runScheduleNow(id: String) = workspaceInspector.runScheduleNow(id)
 
@@ -1531,7 +1538,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         stopActiveVoice()
         saveCurrentDraft(s)
         val nextUrl = ServerUrlResolver.buildAgentWsUrl(s.url, agent.wsPath)
-        val desiredSid = targetSessionId?.takeIf { it.isNotBlank() } ?: hostManager.savedSessionForAgent(s.activeHostId, agent.id)
+        val desiredSid = targetSessionId?.takeIf { it.isNotBlank() }
+            ?: hostManager.savedSessionForAgent(s.activeHostId, agent.id)?.takeIf { it !in s.archivedSessionIds }
         val effectiveCwd = targetCwd?.takeIf { it.isNotBlank() } ?: s.cwd
         s.activeAgentId?.let { curId ->
             s.sessionId?.let { sid -> hostManager.rememberAgentSession(s.activeHostId, curId, sid) }

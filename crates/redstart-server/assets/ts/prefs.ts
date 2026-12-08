@@ -158,7 +158,7 @@ export function applyPrefsUI(): void {
   const cbVoice = setChecked('rs-pref-voice-replies', prefs.voiceReplies);
   if (cbVoice) cbVoice.disabled = !ttsSupported;
   setChecked('rs-pref-concise-mode', Boolean(prefs.conciseMode));
-  setHidden('rs-pref-tts-controls', !ttsSupported);
+  setHidden('rs-pref-tts-controls', !ttsSupported || !prefs.voiceReplies);
   const rateInput = $<HTMLInputElement>('rs-pref-tts-rate');
   if (rateInput) rateInput.value = String(prefs.ttsRate);
   const rateVal = $('rs-pref-tts-rate-val');
@@ -208,8 +208,23 @@ export function setVoiceRepliesEnabled(next: unknown): void {
   applyPrefsUI();
 }
 
-export function openPrefsDialog(): void {
+export type PrefsTabId = 'general' | 'voice' | 'auth';
+
+export function selectPrefsTab(tab: PrefsTabId): void {
+  const normalized: PrefsTabId = tab === 'voice' || tab === 'auth' ? tab : 'general';
+  $('rs-prefs-tabs')?.querySelectorAll<HTMLElement>('[data-prefs-tab]').forEach((btn) => {
+    const active = btn.dataset.prefsTab === normalized;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  $('rs-prefs-dialog')?.querySelectorAll<HTMLElement>('[data-prefs-panel]').forEach((panel) => {
+    panel.hidden = panel.dataset.prefsPanel !== normalized;
+  });
+}
+
+export function openPrefsDialog(initialTab: PrefsTabId = 'general'): void {
   getShellEl()?.classList.remove('show-mobile-sidebar');
+  selectPrefsTab(initialTab);
   populateTtsVoices();
   applyPrefsUI();
   updateTtsSpeakingUi();
@@ -321,7 +336,10 @@ function bindClick(id: string, handler: () => void | Promise<void>): void {
 export function bindPrefsEvents(): void {
   bindActionButtonEvents();
   bindClick('rs-tts-btn', () => setVoiceRepliesEnabled(!prefs.voiceReplies));
-  bindClick('rs-side-prefs-btn', openPrefsDialog);
+  bindClick('rs-side-prefs-btn', () => openPrefsDialog('general'));
+  $('rs-prefs-tabs')?.querySelectorAll<HTMLElement>('[data-prefs-tab]').forEach((btn) => {
+    btn.onclick = () => selectPrefsTab((btn.dataset.prefsTab as PrefsTabId) || 'general');
+  });
   const closeDialog = () => $<HTMLDialogElement>('rs-prefs-dialog')?.close();
   bindClick('rs-prefs-close', closeDialog);
   bindClick('rs-prefs-done', closeDialog);

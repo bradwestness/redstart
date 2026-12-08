@@ -63,6 +63,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "prefs",
     "queue",
     "schedules",
+    "schedules_cron",
     "server_update",
     "sessions",
     "snapshot_merge",

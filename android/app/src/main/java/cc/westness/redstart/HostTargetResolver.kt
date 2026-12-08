@@ -276,13 +276,15 @@ internal object HostTargetResolver {
         sessions: List<SessionInfo>,
         remoteState: ClientStateUi?,
         currentAgentId: String?,
+        archivedSessionIds: Set<String>,
     ): String? {
         val rs = remoteState ?: return null
         val candidate = currentAgentId?.let { rs.lastSessionsByAgent[it] }
             ?: rs.activeSessionId.takeIf { rs.activeAgentId == null || rs.activeAgentId == currentAgentId }
-        return candidate?.takeIf { sid -> sessions.any { it.id == sid } }
+        return candidate?.takeIf { sid -> sid !in archivedSessionIds && sessions.any { it.id == sid } }
     }
 
+    @Suppress("LongParameterList")
     fun resolveConnectTargetSession(
         sessions: List<SessionInfo>,
         remoteState: ClientStateUi?,
@@ -291,16 +293,23 @@ internal object HostTargetResolver {
         explicitSessionTarget: Boolean,
         pendingAction: PendingPostConnectAction?,
         fallbackCwd: String,
+        archivedSessionIds: Set<String> = emptySet(),
     ): ConnectTargetSelection {
         val pendingNew = pendingAction as? PendingPostConnectAction.StartNewSession
         val pendingTargetSid = (pendingAction as? PendingPostConnectAction.SelectSession)?.sessionId
         val explicitTargetSid = preferredSessionId?.takeIf { explicitSessionTarget && it.isNotBlank() }
-        val remotePreferred = resolveRemotePreferredSessionId(sessions, remoteState, currentAgentId)
+        val remotePreferred = resolveRemotePreferredSessionId(
+            sessions, remoteState, currentAgentId, archivedSessionIds,
+        )
+        val unarchivedPreferred = preferredSessionId
+            ?.takeIf { it.isNotBlank() && it !in archivedSessionIds && sessions.any { s -> s.id == it } }
         val targetSessionId = when {
             pendingNew != null -> null
             !pendingTargetSid.isNullOrBlank() -> pendingTargetSid
             explicitTargetSid != null -> explicitTargetSid
-            else -> remotePreferred ?: preferredSessionId
+            else -> remotePreferred
+                ?: unarchivedPreferred
+                ?: sessions.firstOrNull { it.id !in archivedSessionIds }?.id
         }
         val fallbackTargetSid = pendingTargetSid ?: explicitTargetSid
         val targetSession = targetSessionId?.let { tid ->

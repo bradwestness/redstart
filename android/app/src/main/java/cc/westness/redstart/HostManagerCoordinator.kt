@@ -199,6 +199,27 @@ internal class HostManagerCoordinator(
         state.update { it.copy(savedHosts = nextHosts) }
     }
 
+    fun applyConnectSessionMeta(
+        hostId: String,
+        pinned: Set<String>,
+        archived: Set<String>,
+        expectedEpoch: Long,
+        isSelectionCurrent: () -> Boolean,
+    ): Boolean = synchronized(registryLock) {
+        if (hostId.isBlank() || expectedEpoch != currentEpoch() || !isSelectionCurrent()) return false
+        val cur = state.value
+        if (cur.activeHostId != hostId) return false
+        val nextHosts = HostProfileStore.updateHostById(cur.savedHosts, hostId) {
+            it.copy(pinnedSessionIds = pinned, archivedSessionIds = archived)
+        }
+        HostProfileStore.saveRegistry(prefs, HostRegistryState(activeHostId = hostId, hosts = nextHosts))
+        state.update { s ->
+            if (expectedEpoch != currentEpoch() || !isSelectionCurrent() || s.activeHostId != hostId) s
+            else s.copy(savedHosts = nextHosts, pinnedSessionIds = pinned, archivedSessionIds = archived)
+        }
+        true
+    }
+
     fun rememberAgentSession(hostId: String, agentId: String, sessionId: String) = synchronized(registryLock) {
         if (hostId.isBlank() || agentId.isBlank() || sessionId.isBlank()) return
         val cur = state.value

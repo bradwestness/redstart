@@ -1,9 +1,13 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
 use redstart_server::attention::{AttentionCounts, AttentionItem};
-use redstart_server::db::ScheduledTask;
+use redstart_server::db::{ScheduledTask, ServerDb};
 use redstart_server::fleet_aggregate::{
     FleetAttentionItem, FleetInboxResponse, FleetSearchHit, FleetSearchResponse,
 };
@@ -11,18 +15,21 @@ use redstart_server::host_peers::{
     DiscoveredTailnetHost, HostsOverviewResponse, SavedHostBookmark, SelfHostOverview,
 };
 use redstart_server::host_routes::render_hosts_list_partial;
+use redstart_server::registry::{AgentRegistry, AgentSpec};
+use redstart_server::server::{AppState, build_router_with_db};
 use redstart_server::web::render_web_ui;
 use redstart_server::web_assets;
 use redstart_server::web_fleet_partial::{render_fleet_inbox_partial, render_fleet_search_partial};
 use redstart_server::web_partials::{
     render_dirs_partial, render_git_changes_panel, render_host_panel,
 };
-use redstart_server::web_schedules::render_schedules_list;
+use redstart_server::web_schedules::{render_schedule_error, render_schedules_list};
 use redstart_server::workspace::{
     DirectoryEntry, DirectoryListResponse, GitFileChange, GitStatusResponse, GpuStats,
     HostStatsResponse,
 };
 use scraper::{Html, Selector};
+use tower::ServiceExt;
 
 fn sel(css: &str) -> Selector {
     Selector::parse(css).expect("valid CSS selector")
@@ -205,6 +212,52 @@ fn maud_git_changes_partial_renders_semantic_icons_and_summary() {
             .is_some()
     );
     assert!(diff_rows[1].select(&sel(".rs-diff-bin")).next().is_some());
+}
+
+#[test]
+fn prefs_three_tab_dialog_and_list_first_schedule_wizard_render() {
+    let html = render_web_ui("devbox", "/tmp", "/acp").into_string();
+    assert!(
+        html.contains("rs-prefs-tabs"),
+        "Preferences dialog should render the 3-tab bar"
+    );
+    let doc = Html::parse_document(&html);
+    assert_eq!(
+        doc.select(&sel("#rs-prefs-tabs [data-prefs-tab]")).count(),
+        3,
+        "Preferences should expose General, Voice, and Auth tabs"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-prefs-panel-general")).count(),
+        1,
+        "General preferences panel should exist"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-prefs-panel-voice")).count(),
+        1,
+        "Voice preferences panel should exist"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-prefs-panel-auth")).count(),
+        1,
+        "Auth preferences panel should exist"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-sched-new-btn")).count(),
+        1,
+        "Scheduled tasks dialog should provide a primary New Task button"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-schedule-form[hidden]")).count(),
+        1,
+        "Scheduled tasks wizard should be hidden by default in list-first mode"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-sched-stepper [data-sched-step]"))
+            .count(),
+        3,
+        "Scheduled tasks wizard should have 3 steps"
+    );
 }
 
 #[test]
@@ -736,5 +789,178 @@ fn fleet_jump_urls_preserve_subpath_and_root_endpoints() {
             "https://box.tail123.ts.net:8444/?session=s-bare",
             "https://box.tail123.ts.net/acp/ui?session=s-sub2",
         ]
+    );
+}
+
+#[test]
+fn schedule_error_banner_lives_outside_hidden_wizard_form_and_form_sets_novalidate() {
+    let html = render_web_ui("devbox", "/tmp", "/acp").into_string();
+    let doc = Html::parse_document(&html);
+
+    // #rs-sched-error must be a direct child of .rs-sched-body so OOB list-view errors
+    // remain visible while #rs-schedule-form is hidden.
+    let body_error = doc
+        .select(&sel(".rs-sched-body > #rs-sched-error"))
+        .next()
+        .expect("#rs-sched-error must be a direct child of .rs-sched-body");
+    assert_eq!(body_error.value().attr("role"), Some("alert"));
+    assert!(
+        doc.select(&sel("#rs-schedule-form #rs-sched-error"))
+            .next()
+            .is_none(),
+        "#rs-sched-error must not be nested inside hidden #rs-schedule-form"
+    );
+
+    // #rs-schedule-form must set novalidate so hidden Step-1 required fields never silently
+    // abort Edit submission when saving from Steps 2 or 3.
+    let form = doc
+        .select(&sel("form#rs-schedule-form"))
+        .next()
+        .expect("schedule wizard form");
+    assert!(
+        form.value().attr("novalidate").is_some(),
+        "form#rs-schedule-form must set novalidate for multi-step wizard validation"
+    );
+    assert_eq!(
+        form.value().attr("hx-sync"),
+        Some("this:drop"),
+        "form#rs-schedule-form must set hx-sync=\"this:drop\" to prevent duplicate concurrent saves"
+    );
+
+    // OOB error partial must preserve the .rs-sched-error styling and toggle hidden cleanly.
+    let err_html = render_schedule_error(Some("Already running")).into_string();
+    let err_doc = Html::parse_fragment(&err_html);
+    let err_el = err_doc
+        .select(&sel("#rs-sched-error.rs-sched-error"))
+        .next()
+        .expect("OOB #rs-sched-error with class rs-sched-error");
+    assert_eq!(err_el.value().attr("hx-swap-oob"), Some("outerHTML"));
+    assert!(err_el.value().attr("hidden").is_none());
+    assert_eq!(err_el.text().collect::<String>(), "Already running");
+
+    let cleared_html = render_schedule_error(None).into_string();
+    let cleared_doc = Html::parse_fragment(&cleared_html);
+    let cleared_el = cleared_doc
+        .select(&sel("#rs-sched-error.rs-sched-error"))
+        .next()
+        .expect("cleared OOB #rs-sched-error");
+    assert!(cleared_el.value().attr("hidden").is_some());
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
+    let err_rule = css_rule_body(&css, ".rs-sched-error {");
+    assert!(
+        err_rule.contains("padding:"),
+        ".rs-sched-error must define padding for both list and wizard views: {err_rule}"
+    );
+}
+
+#[tokio::test]
+async fn htmx_schedule_edit_preserves_paused_enabled_state() {
+    let db = ServerDb::open_in_memory().await.expect("in-memory db");
+    let registry = AgentRegistry::from_specs(
+        vec![AgentSpec {
+            id: "claude".to_owned(),
+            label: "Claude".to_owned(),
+            command: "true".to_owned(),
+            args: Vec::new(),
+            cwd: None,
+        }],
+        false,
+        None,
+    );
+    let router = build_router_with_db(
+        AppState {
+            registry,
+            token: None,
+            connected_clients: Arc::new(AtomicUsize::new(0)),
+            pairing: None,
+        },
+        db.clone(),
+    );
+
+    // 1. Create a schedule via HTMX POST /partials/schedules -> starts enabled with next_run_at.
+    let create_req = Request::builder()
+        .method(Method::POST)
+        .uri("/partials/schedules")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(
+            "id=&name=Morning+Audit&prompt=Check+status&cron_expr=0+8+*+*+1-5&cwd=%2Ftmp&agent_id=claude",
+        ))
+        .expect("create req");
+    let create_resp = router.clone().oneshot(create_req).await.expect("create");
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    assert_eq!(
+        create_resp
+            .headers()
+            .get("HX-Trigger")
+            .and_then(|v| v.to_str().ok()),
+        Some("rsScheduleSaved")
+    );
+
+    let created = db
+        .list_scheduled_tasks()
+        .await
+        .expect("list")
+        .into_iter()
+        .next()
+        .expect("created task");
+    assert!(created.enabled, "newly created schedule should be enabled");
+    assert!(created.next_run_at.is_some());
+
+    // 2. Pause the schedule via HTMX toggle endpoint.
+    let toggle_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/partials/schedules/{}/toggle", created.id))
+        .body(Body::empty())
+        .expect("toggle req");
+    let toggle_resp = router.clone().oneshot(toggle_req).await.expect("toggle");
+    assert_eq!(toggle_resp.status(), StatusCode::OK);
+
+    let paused = db
+        .get_scheduled_task(&created.id)
+        .await
+        .expect("get paused")
+        .expect("task exists");
+    assert!(!paused.enabled, "toggled schedule should be paused");
+    assert!(paused.next_run_at.is_none());
+
+    // 3. Edit the paused schedule via HTMX POST /partials/schedules -> must remain paused.
+    let edit_body = format!(
+        "id={}&name=Updated+Audit&prompt=Run+full+checks&cron_expr=30+9+*+*+1-5&cwd=%2Fsrv&agent_id=claude&reuse_session=true",
+        created.id
+    );
+    let edit_req = Request::builder()
+        .method(Method::POST)
+        .uri("/partials/schedules")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(edit_body))
+        .expect("edit req");
+    let edit_resp = router.clone().oneshot(edit_req).await.expect("edit");
+    assert_eq!(edit_resp.status(), StatusCode::OK);
+    assert_eq!(
+        edit_resp
+            .headers()
+            .get("HX-Trigger")
+            .and_then(|v| v.to_str().ok()),
+        Some("rsScheduleSaved")
+    );
+
+    let after_edit = db
+        .get_scheduled_task(&created.id)
+        .await
+        .expect("get after edit")
+        .expect("task exists");
+    assert_eq!(after_edit.name, "Updated Audit");
+    assert_eq!(after_edit.prompt, "Run full checks");
+    assert_eq!(after_edit.cron_expr, "30 9 * * 1-5");
+    assert!(after_edit.reuse_session);
+    assert!(
+        !after_edit.enabled,
+        "editing a paused schedule via Web UI must preserve enabled=false"
+    );
+    assert!(
+        after_edit.next_run_at.is_none(),
+        "editing a paused schedule must keep next_run_at=None"
     );
 }

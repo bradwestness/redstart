@@ -32,7 +32,7 @@ pub(crate) const ICON_REFRESH: &str = r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 
 const ICON_IMAGE_PLUS: &str = r#"<path d="M16 5h6"/><path d="M19 2v6"/><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/><circle cx="9" cy="9" r="2"/>"#;
 const ICON_SEND: &str = r#"<path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z"/><path d="M6 12h16"/>"#;
 const ICON_SQUARE: &str = r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#;
-const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
+pub(crate) const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 const ICON_CLOCK: &str = r#"<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>"#;
 const ICON_INFO: &str =
     r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#;
@@ -40,7 +40,7 @@ pub(crate) const ICON_FOLDER: &str = r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 
 pub(crate) const ICON_ARROW_UP: &str = r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#;
 pub(crate) const ICON_ARROW_DOWN: &str = r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#;
 const ICON_VOLUME_X: &str = r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#;
-const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
+pub(crate) const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
 const ICON_CHEVRONS_UP_DOWN: &str = r#"<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>"#;
 
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell with fingerprinted static assets.
@@ -83,7 +83,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                     }
                                 }
                             }
-                            button type="button" class="outline secondary rs-icon-btn" id="rs-new-session-btn" title="New session" aria-label="New session" { (lucide(ICON_PLUS, 18)) }
+                            button type="button" class="rs-icon-btn rs-btn-accent" id="rs-new-session-btn" title="New session" aria-label="New session" { (lucide(ICON_PLUS, 17)) }
                         }
 
                         div class="rs-section" style="padding:0.45rem 0.75rem;" {
@@ -127,7 +127,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     // Center Main Conversation Pane
                     main class="rs-main" {
                         header class="rs-topbar" {
-                            button type="button" class="outline secondary rs-icon-btn rs-mobile-only" id="rs-menu-btn" title="Sessions & Agents" aria-label="Open sidebar" { (lucide(ICON_MENU, 18)) }
+                            button type="button" class="rs-icon-btn rs-mobile-only" id="rs-menu-btn" title="Sessions & Agents" aria-label="Open sidebar" { (lucide(ICON_MENU, 18)) }
                             div class="rs-title-block" {
                                 strong id="rs-session-title" { "Redstart" }
                                 div class="rs-title-meta" {
@@ -141,13 +141,13 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             }
                             div class="rs-topbar-actions" {
                                 (crate::web_fleet_partial::render_fleet_topbar_button())
-                                button type="button" class="outline secondary rs-icon-btn rs-inbox-btn" id="rs-inbox-btn" title="Needs attention inbox" aria-label="Needs attention inbox" aria-expanded="false" {
-                                    (lucide(ICON_BELL, 18))
+                                button type="button" class="rs-icon-btn rs-inbox-btn" id="rs-inbox-btn" title="Needs attention inbox" aria-label="Needs attention inbox" aria-expanded="false" {
+                                    (lucide(ICON_BELL, 17))
                                     span id="rs-inbox-badge" class="rs-inbox-badge" hidden {}
                                 }
-                                button type="button" class="outline secondary rs-icon-btn rs-usage-ring-btn" id="rs-usage-pill" title="Inspect context usage & account quota" aria-label="Inspect context usage and account quota" aria-expanded="false" hidden {}
-                                button type="button" class="outline secondary rs-icon-btn" id="rs-tts-btn" title="Spoken Replies (Off)" aria-label="Toggle spoken replies" { (lucide(ICON_VOLUME_X, 18)) }
-                                button type="button" class="outline secondary rs-icon-btn" id="rs-ws-toggle-btn" title="Hide workspace panel" aria-label="Toggle workspace panel" { (lucide(ICON_PANEL_RIGHT_CLOSE, 18)) }
+                                button type="button" class="rs-icon-btn rs-usage-ring-btn" id="rs-usage-pill" title="Inspect context usage & account quota" aria-label="Inspect context usage and account quota" aria-expanded="false" hidden {}
+                                button type="button" class="rs-icon-btn" id="rs-tts-btn" title="Spoken Replies (Off)" aria-label="Toggle spoken replies" { (lucide(ICON_VOLUME_X, 17)) }
+                                button type="button" class="rs-icon-btn" id="rs-ws-toggle-btn" title="Hide workspace panel" aria-label="Toggle workspace panel" { (lucide(ICON_PANEL_RIGHT_CLOSE, 17)) }
                             }
                         }
 
@@ -167,7 +167,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                     (lucide(ICON_REFRESH, 14))
                                     span { "Reload" }
                                 }
-                                button type="button" class="outline secondary rs-icon-btn" id="rs-compat-dismiss-btn" title="Dismiss notice" aria-label="Dismiss compatibility notice" {
+                                button type="button" class="rs-icon-btn" id="rs-compat-dismiss-btn" title="Dismiss notice" aria-label="Dismiss compatibility notice" {
                                     (lucide(ICON_X, 14))
                                 }
                             }
@@ -215,7 +215,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 strong { "Workspace" }
                                 div class="rs-muted rs-mono" id="rs-ws-cwd" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" { (default_cwd) }
                             }
-                            button type="button" class="outline secondary rs-icon-btn" id="rs-ws-refresh-btn" title="Refresh workspace" aria-label="Refresh workspace" { (lucide(ICON_REFRESH, 16)) }
+                            button type="button" class="rs-icon-btn" id="rs-ws-refresh-btn" title="Refresh workspace" aria-label="Refresh workspace" { (lucide(ICON_REFRESH, 15)) }
                         }
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {
                             button type="button" class="rs-chip active" data-tab="changes" { "Changes" }
@@ -372,111 +372,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                 }
             }
         }
-        dialog id="rs-prefs-dialog" {
-            article class="rs-prefs-article" {
-                header {
-                    button type="button" aria-label="Close" rel="prev" id="rs-prefs-close" {}
-                    strong { "Preferences" }
-                }
-                div class="rs-prefs-list" {
-                    div class="rs-pref-row rs-pref-row-stack" {
-                        div class="rs-pref-copy" {
-                            strong { "Appearance" }
-                            span class="rs-muted" { "Theme for this browser." }
-                        }
-                        div class="rs-theme-seg" id="rs-theme-chips" style="min-width:190px;" {
-                            button type="button" class="rs-chip" data-theme-pref="system" { "System" }
-                            button type="button" class="rs-chip" data-theme-pref="light" { "Light" }
-                            button type="button" class="rs-chip" data-theme-pref="dark" { "Dark" }
-                        }
-                    }
-                    div class="rs-pref-row rs-pref-row-stack" {
-                        div class="rs-pref-copy" {
-                            div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
-                                strong { "Sending While Busy" }
-                                span class="rs-pref-sync-badge" title="Synced across Web and Android via redstart-server" { "Synced" }
-                            }
-                            span class="rs-muted" { "Choose whether sending during an active turn queues your message or interrupts immediately." }
-                        }
-                        div class="rs-pref-seg" id="rs-pref-busy-mode" role="radiogroup" aria-label="Sending while busy" {
-                            button type="button" class="rs-pref-seg-btn active" data-busy-mode="queue" aria-pressed="true" { "Queue" }
-                            button type="button" class="rs-pref-seg-btn" data-busy-mode="interrupt" aria-pressed="false" { "Interrupt" }
-                        }
-                    }
-                    label class="rs-pref-row" {
-                        div class="rs-pref-copy" {
-                            div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
-                                strong { "Browser Notifications" }
-                                span class="rs-pref-sync-badge" id="rs-pref-notif-badge" { "Off" }
-                            }
-                            span class="rs-muted" id="rs-pref-notif-desc" { "Notify when an agent finishes a turn or needs your input while this tab is in the background." }
-                        }
-                        input type="checkbox" role="switch" id="rs-pref-notifications" checked;
-                    }
-                    div class="rs-pref-sub" id="rs-pref-notif-actions" hidden {
-                        div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;" {
-                            button type="button" class="rs-sm-btn" id="rs-pref-notif-enable" hidden { "Enable browser notifications" }
-                            button type="button" class="outline secondary rs-sm-btn" id="rs-pref-notif-test" hidden { "Send test notification" }
-                        }
-                    }
-                    label class="rs-pref-row" {
-                        div class="rs-pref-copy" {
-                            strong { "Send on Enter" }
-                            span class="rs-muted" { "Press Enter to send (Shift+Enter for newline). When off, use Ctrl/Cmd+Enter." }
-                        }
-                        input type="checkbox" role="switch" id="rs-pref-enter-send" checked;
-                    }
-                    label class="rs-pref-row" {
-                        div class="rs-pref-copy" {
-                            strong { "Auto-send Push-to-Talk" }
-                            span class="rs-muted" { "Send automatically when voice dictation finishes; turn off to edit before sending." }
-                        }
-                        input type="checkbox" role="switch" id="rs-pref-ptt-autosend" checked;
-                    }
-                    label class="rs-pref-row" {
-                        div class="rs-pref-copy" {
-                            strong { "Spoken Replies (Text-to-Speech)" }
-                            span class="rs-muted" { "Read agent replies aloud sentence-by-sentence via your browser’s speech synthesis (skips code blocks)." }
-                        }
-                        input type="checkbox" role="switch" id="rs-pref-voice-replies";
-                    }
-                    label class="rs-pref-row" {
-                        div class="rs-pref-copy" {
-                            strong { "Voice / Mobile Concise Mode" }
-                            span class="rs-muted" { "Append a concise, speakable style instruction to new sessions via the Redstart system_prompt extension." }
-                        }
-                        input type="checkbox" role="switch" id="rs-pref-concise-mode";
-                    }
-                    div class="rs-pref-sub" id="rs-pref-tts-controls" {
-                        label style="margin:0;font-size:0.82rem;" {
-                            "Voice"
-                            select id="rs-pref-tts-voice" style="margin:0.25rem 0 0;font-size:0.82rem;padding:0.35rem 0.5rem;" {
-                                option value="" { "System default" }
-                            }
-                        }
-                        label style="margin:0;font-size:0.82rem;" {
-                            div style="display:flex;justify-content:space-between;align-items:center;" {
-                                span { "Speech rate" }
-                                span class="rs-mono rs-muted" id="rs-pref-tts-rate-val" { "1.00×" }
-                            }
-                            input type="range" id="rs-pref-tts-rate" min="0.8" max="1.5" step="0.05" value="1.0" style="margin:0.25rem 0 0;";
-                        }
-                    }
-                    label class="rs-pref-row" {
-                        div class="rs-pref-copy" {
-                            strong { "Direct Audio Clip Mode" }
-                            span class="rs-muted" id="rs-pref-ptt-raw-desc" { "Record and attach local audio clips via MediaRecorder instead of browser speech recognition." }
-                        }
-                        input type="checkbox" role="switch" id="rs-pref-ptt-raw";
-                    }
-                    div class="rs-pref-sub" id="rs-pref-auth-section" hidden {}
-                }
-                footer style="display:flex;justify-content:space-between;align-items:center;margin-top:0.85rem;gap:0.5rem;" {
-                    button type="button" class="outline secondary rs-sm-btn" id="rs-pref-tts-stop" hidden { "Stop speaking" }
-                    button type="button" class="outline secondary rs-sm-btn" style="margin-left:auto;min-width:100px;" id="rs-prefs-done" { "Done" }
-                }
-            }
-        }
+        (crate::web_prefs::render_prefs_dialog())
         (render_schedules_dialog(schedules_post_url))
         (crate::web_hosts_partial::render_hosts_dialog(base_prefix))
         (crate::web_fleet_partial::render_fleet_dialog(base_prefix))
@@ -489,7 +385,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                     }
                     div class="rs-viewer-actions" {
                         div id="rs-viewer-extra-actions" style="display:flex;gap:0.35rem;align-items:center;" {}
-                        button type="button" class="outline secondary rs-icon-btn" id="rs-viewer-close" aria-label="Close" title="Close (Esc)" { (lucide(ICON_X, 16)) }
+                        button type="button" class="rs-icon-btn" id="rs-viewer-close" aria-label="Close" title="Close (Esc)" { (lucide(ICON_X, 15)) }
                     }
                 }
                 div id="rs-viewer-body" class="rs-viewer-body" {}

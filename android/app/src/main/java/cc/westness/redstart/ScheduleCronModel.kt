@@ -1,6 +1,6 @@
 package cc.westness.redstart
 
-internal data class SaveScheduleRequest(
+data class SaveScheduleRequest(
     val id: String?,
     val name: String,
     val prompt: String,

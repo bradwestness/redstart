@@ -1753,14 +1753,16 @@ fun RedstartApp(
                         onSave = vm::saveSchedule,
                         onToggleEnabled = { task, enabled ->
                             vm.saveSchedule(
-                                id = task.id,
-                                name = task.name,
-                                prompt = task.prompt,
-                                cronExpr = task.cronExpr,
-                                agentId = task.agentId,
-                                cwd = task.cwd,
-                                reuseSession = task.reuseSession,
-                                enabled = enabled,
+                                SaveScheduleRequest(
+                                    id = task.id,
+                                    name = task.name,
+                                    prompt = task.prompt,
+                                    cronExpr = task.cronExpr,
+                                    agentId = task.agentId,
+                                    cwd = task.cwd,
+                                    reuseSession = task.reuseSession,
+                                    enabled = enabled,
+                                ),
                             )
                         },
                         onRunNow = vm::runScheduleNow,

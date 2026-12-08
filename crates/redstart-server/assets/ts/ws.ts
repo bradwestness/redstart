@@ -175,10 +175,13 @@ export function connectAgent(
   renderUsagePill();
   renderSessions();
   renderTimeline(true);
-  const expectedSid = targetSession?.sessionId ||
+  const rawExpectedSid = targetSession?.sessionId ||
     (agentId && state.savedState.last_sessions_by_agent[agentId]) ||
     (state.savedState.active_agent_id === agentId ? state.savedState.active_session_id : null) ||
     null;
+  const expectedSid = targetSession?.sessionId
+    ? rawExpectedSid
+    : (rawExpectedSid && !state.meta[rawExpectedSid]?.archived ? rawExpectedSid : null);
   const expectedCached = expectedSid ? state.sessionCache.get(expectedSid) ?? null : null;
   const tlEl = $('rs-timeline');
   if (expectedCached && tlEl) {

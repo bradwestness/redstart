@@ -1,0 +1,391 @@
+package cc.westness.redstart
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HeadsetMic
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.ThemePreference
+
+enum class PreferencesTab(val label: String, val icon: ImageVector) {
+    GENERAL("General", Icons.Default.Tune),
+    VOICE("Voice", Icons.Default.Mic),
+    AUTH("Auth", Icons.Default.Key),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList", "LongMethod")
+@Composable
+fun SessionAudioBottomSheet(
+    voiceRepliesEnabled: Boolean,
+    conciseModeEnabled: Boolean,
+    handsFreeEnabled: Boolean,
+    rawAudioPromptsEnabled: Boolean,
+    volumeKeyPttEnabled: Boolean,
+    mediaButtonEnabled: Boolean,
+    pttAutoSendEnabled: Boolean,
+    enterToSendEnabled: Boolean,
+    busySendMode: BusySendMode,
+    themePreference: ThemePreference,
+    agentSupportsAudio: Boolean,
+    authSupportsLogout: Boolean,
+    authMethodsCount: Int,
+    isSpeaking: Boolean,
+    onToggleVoiceReplies: () -> Unit,
+    onConciseModeChange: (Boolean) -> Unit,
+    onHandsFreeChange: (Boolean) -> Unit,
+    onRawAudioChange: (Boolean) -> Unit,
+    onVolumeKeyPttChange: (Boolean) -> Unit,
+    onMediaButtonChange: (Boolean) -> Unit,
+    onPttAutoSendChange: (Boolean) -> Unit,
+    onEnterToSendChange: (Boolean) -> Unit,
+    onBusySendModeChange: (BusySendMode) -> Unit,
+    onThemePreferenceChange: (ThemePreference) -> Unit,
+    onOpenAbout: () -> Unit,
+    onOpenAuth: () -> Unit,
+    onStopSpeaking: () -> Unit,
+    onOpenVoiceSettings: () -> Unit,
+    onEnterDrivingMode: () -> Unit = {},
+    initialTab: PreferencesTab = PreferencesTab.GENERAL,
+    onDismiss: () -> Unit,
+) {
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = "Preferences", style = MaterialTheme.typography.titleMedium)
+                if (isSpeaking) TextButton(onClick = onStopSpeaking) { Text("Stop speaking") }
+            }
+
+            PrimaryTabRow(
+                selectedTabIndex = selectedTab.ordinal,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                PreferencesTab.entries.forEach { tab ->
+                    Tab(
+                        selected = selectedTab == tab,
+                        onClick = { selectedTab = tab },
+                        text = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(tab.label, style = MaterialTheme.typography.labelLarge)
+                            }
+                        },
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                when (selectedTab) {
+                    PreferencesTab.GENERAL -> PreferencesGeneralTab(
+                        enterToSendEnabled = enterToSendEnabled,
+                        busySendMode = busySendMode,
+                        themePreference = themePreference,
+                        onEnterToSendChange = onEnterToSendChange,
+                        onBusySendModeChange = onBusySendModeChange,
+                        onThemePreferenceChange = onThemePreferenceChange,
+                        onOpenAbout = {
+                            onDismiss()
+                            onOpenAbout()
+                        },
+                    )
+                    PreferencesTab.VOICE -> PreferencesVoiceTab(
+                        voiceRepliesEnabled = voiceRepliesEnabled,
+                        conciseModeEnabled = conciseModeEnabled,
+                        handsFreeEnabled = handsFreeEnabled,
+                        rawAudioPromptsEnabled = rawAudioPromptsEnabled,
+                        volumeKeyPttEnabled = volumeKeyPttEnabled,
+                        mediaButtonEnabled = mediaButtonEnabled,
+                        pttAutoSendEnabled = pttAutoSendEnabled,
+                        agentSupportsAudio = agentSupportsAudio,
+                        onToggleVoiceReplies = onToggleVoiceReplies,
+                        onConciseModeChange = onConciseModeChange,
+                        onHandsFreeChange = onHandsFreeChange,
+                        onRawAudioChange = onRawAudioChange,
+                        onVolumeKeyPttChange = onVolumeKeyPttChange,
+                        onMediaButtonChange = onMediaButtonChange,
+                        onPttAutoSendChange = onPttAutoSendChange,
+                        onOpenVoiceSettings = {
+                            onDismiss()
+                            onOpenVoiceSettings()
+                        },
+                        onEnterDrivingMode = {
+                            onDismiss()
+                            onEnterDrivingMode()
+                        },
+                    )
+                    PreferencesTab.AUTH -> PreferencesAuthTab(
+                        authSupportsLogout = authSupportsLogout,
+                        authMethodsCount = authMethodsCount,
+                        onOpenAuth = {
+                            onDismiss()
+                            onOpenAuth()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreferencesGeneralTab(
+    enterToSendEnabled: Boolean,
+    busySendMode: BusySendMode,
+    themePreference: ThemePreference,
+    onEnterToSendChange: (Boolean) -> Unit,
+    onBusySendModeChange: (BusySendMode) -> Unit,
+    onThemePreferenceChange: (ThemePreference) -> Unit,
+    onOpenAbout: () -> Unit,
+) {
+    AppearanceAndAboutSection(
+        themePreference = themePreference,
+        onThemePreferenceChange = onThemePreferenceChange,
+        onOpenAbout = onOpenAbout,
+    )
+    HorizontalDivider()
+    BusySendModeSettingRow(mode = busySendMode, onModeChange = onBusySendModeChange)
+    HorizontalDivider()
+    PrefToggleRow(
+        icon = Icons.AutoMirrored.Filled.KeyboardReturn,
+        title = "Send on Enter",
+        subtitle = "Enter key sends messages (Shift+Enter inserts a newline)",
+        checked = enterToSendEnabled,
+        onCheckedChange = onEnterToSendChange,
+    )
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun PreferencesVoiceTab(
+    voiceRepliesEnabled: Boolean,
+    conciseModeEnabled: Boolean,
+    handsFreeEnabled: Boolean,
+    rawAudioPromptsEnabled: Boolean,
+    volumeKeyPttEnabled: Boolean,
+    mediaButtonEnabled: Boolean,
+    pttAutoSendEnabled: Boolean,
+    agentSupportsAudio: Boolean,
+    onToggleVoiceReplies: () -> Unit,
+    onConciseModeChange: (Boolean) -> Unit,
+    onHandsFreeChange: (Boolean) -> Unit,
+    onRawAudioChange: (Boolean) -> Unit,
+    onVolumeKeyPttChange: (Boolean) -> Unit,
+    onMediaButtonChange: (Boolean) -> Unit,
+    onPttAutoSendChange: (Boolean) -> Unit,
+    onOpenVoiceSettings: () -> Unit,
+    onEnterDrivingMode: () -> Unit,
+) {
+    PrefToggleRow(
+        icon = Icons.AutoMirrored.Filled.VolumeUp,
+        title = "Spoken Replies",
+        subtitle = "Read assistant replies aloud as they stream",
+        checked = voiceRepliesEnabled,
+        onCheckedChange = { onToggleVoiceReplies() },
+    )
+    if (voiceRepliesEnabled) {
+        PrefNavRow(
+            icon = Icons.Default.Tune,
+            title = "Voice, Speed & Pitch…",
+            subtitle = "Choose TTS voice, speaking rate, and pitch",
+            onClick = onOpenVoiceSettings,
+        )
+    }
+    HorizontalDivider()
+    PrefToggleRow(
+        icon = Icons.Default.RecordVoiceOver,
+        title = "Hands-Free Loop",
+        subtitle = "Auto-listen again after each spoken reply",
+        checked = handsFreeEnabled,
+        onCheckedChange = onHandsFreeChange,
+    )
+    PrefNavRow(
+        icon = Icons.Default.DirectionsCar,
+        title = "Driving Mode",
+        subtitle = "Full-screen eyes-free oscilloscope — or swipe up on mic",
+        onClick = onEnterDrivingMode,
+    )
+    HorizontalDivider()
+    PrefToggleRow(
+        icon = Icons.Default.Tune,
+        title = "Voice / Mobile Concise Mode",
+        subtitle = "Append a concise, speakable style instruction to new sessions",
+        checked = conciseModeEnabled,
+        onCheckedChange = onConciseModeChange,
+    )
+    PrefToggleRow(
+        icon = Icons.AutoMirrored.Filled.Send,
+        title = "Auto-Send Push-to-Talk",
+        subtitle = "Send automatically when voice dictation finishes; turn off to edit first",
+        checked = pttAutoSendEnabled,
+        onCheckedChange = onPttAutoSendChange,
+    )
+    PrefToggleRow(
+        icon = Icons.Default.GraphicEq,
+        title = "Direct Audio Input",
+        subtitle = if (agentSupportsAudio) {
+            "Send raw voice clips (supported by this agent)"
+        } else {
+            "Uses on-device STT until an audio-capable agent connects"
+        },
+        checked = rawAudioPromptsEnabled,
+        onCheckedChange = onRawAudioChange,
+    )
+    PrefToggleRow(
+        icon = Icons.Default.Mic,
+        title = "Volume-Key Push-to-Talk",
+        subtitle = "Hold Volume Up or Down to talk eyes-free",
+        checked = volumeKeyPttEnabled,
+        onCheckedChange = onVolumeKeyPttChange,
+    )
+    PrefToggleRow(
+        icon = Icons.Default.HeadsetMic,
+        title = "Bluetooth / Earbuds Button",
+        subtitle = "Tap Pixel Buds or headset button to talk or interrupt TTS",
+        checked = mediaButtonEnabled,
+        onCheckedChange = onMediaButtonChange,
+    )
+}
+
+@Composable
+private fun PreferencesAuthTab(
+    authSupportsLogout: Boolean,
+    authMethodsCount: Int,
+    onOpenAuth: () -> Unit,
+) {
+    if (authSupportsLogout || authMethodsCount > 0) {
+        AgentAuthSettingRow(
+            supportsLogout = authSupportsLogout,
+            methodsCount = authMethodsCount,
+            onOpenAuth = onOpenAuth,
+        )
+    } else {
+        Text(
+            text = "The active agent does not advertise separate sign-in methods.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
+        )
+    }
+}
+
+@Composable
+private fun PrefToggleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun PrefNavRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
