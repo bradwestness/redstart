@@ -16,8 +16,10 @@ import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
 
 object RedstartNotifications {
-    private const val LEGACY_CHANNEL_ACTIVE_TURN = "redstart_active_turn"
-    const val CHANNEL_ACTIVE_TURN = "redstart_active_turn_v2"
+    private const val LEGACY_CHANNEL_ACTIVE_TURN_V1 = "redstart_active_turn"
+    private const val LEGACY_CHANNEL_ACTIVE_TURN_V2 = "redstart_active_turn_v2"
+    const val CHANNEL_ACTIVE_TURN = "redstart_active_turn_v3"
+    const val CHANNEL_ACTIVE_TURN_ATTENTION = "redstart_active_turn_attention"
     const val CHANNEL_ALERTS = "redstart_alerts"
 
     const val ONGOING_NOTIFICATION_ID = 1001
@@ -38,12 +40,11 @@ object RedstartNotifications {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
-        NotificationLiveUpdates.createSilentOngoingChannel(
+        NotificationLiveUpdates.ensureActiveTurnChannels(
             nm = nm,
-            channelId = CHANNEL_ACTIVE_TURN,
-            name = "Active Agent Turns",
-            description = "Shows active agent turns in the status bar without sound or vibration.",
-            legacyChannelId = LEGACY_CHANNEL_ACTIVE_TURN,
+            lowImportanceChannelId = CHANNEL_ACTIVE_TURN,
+            attentionChannelId = CHANNEL_ACTIVE_TURN_ATTENTION,
+            legacyChannelIds = listOf(LEGACY_CHANNEL_ACTIVE_TURN_V1, LEGACY_CHANNEL_ACTIVE_TURN_V2),
         )
 
         val alertsChannel = NotificationChannel(
@@ -114,21 +115,17 @@ object RedstartNotifications {
             null
         }
 
+        val safeStatus = IntentSecurityHelper.sanitizeNotificationLine(statusText).ifBlank { "Working…" }
+        val iconState = NotificationLiveUpdates.resolveOngoingTurnIconState(safeStatus)
+        val needsAttention = iconState == RedstartStatusBarState.AWAITING_INPUT
+        val channelId = if (needsAttention) CHANNEL_ACTIVE_TURN_ATTENTION else CHANNEL_ACTIVE_TURN
+        val publicText = if (needsAttention) "Agent is waiting for input" else "Active agent turn"
         return NotificationLiveUpdates.buildOngoingTurnNotification(
             context = context,
             spec = OngoingTurnNotificationSpec(
-                channelId = CHANNEL_ACTIVE_TURN,
-                sessionTitle = sessionTitle,
-                statusText = statusText,
-                openPending = openPending,
-                stopPending = stopPending,
-                publicVersion = buildPublicAlert(
-                    context,
-                    CHANNEL_ACTIVE_TURN,
-                    "Redstart",
-                    "Active agent turn",
-                    RedstartStatusBarState.ACTIVE_TURN,
-                ),
+                channelId = channelId, sessionTitle = sessionTitle, statusText = safeStatus,
+                openPending = openPending, stopPending = stopPending, promoteLiveUpdate = needsAttention,
+                publicVersion = buildPublicAlert(context, channelId, "Redstart", publicText, iconState),
             ),
         )
     }

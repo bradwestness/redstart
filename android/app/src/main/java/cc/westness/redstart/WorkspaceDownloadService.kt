@@ -395,7 +395,7 @@ class WorkspaceDownloadService : Service() {
                 channelId = CHANNEL_DOWNLOADS,
                 name = "File Downloads",
                 description = "Shows progress for workspace and APK file downloads without sound or vibration.",
-                legacyChannelId = LEGACY_CHANNEL_DOWNLOADS,
+                legacyChannelIds = listOf(LEGACY_CHANNEL_DOWNLOADS),
             )
         }
 
