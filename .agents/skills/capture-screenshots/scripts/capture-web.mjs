@@ -168,7 +168,7 @@ async function captureWebScreenshots(baseUrl, outDir) {
         Boolean(
           document.querySelector('#rs-timeline .rs-agent-msg') &&
           document.querySelector('#rs-session-list .rs-session-row') &&
-          document.querySelector('#rs-panel-changes .rs-git-row, #rs-panel-changes [data-path]')
+          document.querySelector('#rs-inspector-panel-changes .rs-git-row, #rs-inspector-panel-changes [data-path]')
         )
       `);
       if (ready) break;
@@ -176,12 +176,17 @@ async function captureWebScreenshots(baseUrl, outDir) {
     }
     // Scrub workstation hostname, default agent label, and display clean generic demo paths.
     await cdp.evalJs(`
-      const h = document.getElementById('rs-host-label');
+      const h = document.querySelector('#rs-host-label .rs-host-label-text') || document.getElementById('rs-host-label');
       if (h) h.textContent = 'devbox';
-      const c = document.getElementById('rs-topbar-cwd');
+      const c = document.getElementById('rs-topbar-cwd-text') || document.getElementById('rs-topbar-cwd');
       if (c) c.textContent = '~/projects/beacon-api';
       const wsCwd = document.getElementById('rs-ws-cwd');
       if (wsCwd) wsCwd.textContent = '~/projects/beacon-api';
+      document.querySelectorAll('.rs-session-cwd-path bdi').forEach((el) => {
+        if (el.textContent && el.textContent.includes('/projects/beacon-api')) {
+          el.textContent = '~/projects/beacon-api';
+        }
+      });
       const firstChip = document.querySelector('#rs-agent-chips .rs-chip');
       if (firstChip && firstChip.textContent.trim() === 'python3') {
         firstChip.textContent = 'Antigravity';
@@ -245,6 +250,7 @@ async function main() {
 
   const server = spawn(serverBin, [
     '--bind', bindAddr,
+    '--host-name', 'devbox',
     '--cwd', demoRepo,
     '--no-auto-discover',
     '--no-mdns',

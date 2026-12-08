@@ -93,7 +93,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
 
                         div class="rs-section" {
                             div class="rs-search-row" {
-                                input type="search" id="rs-search-input" placeholder="Search sessions & messages…" autocomplete="off";
+                                input type="search" id="rs-search-input" placeholder="Search sessions…" autocomplete="off";
                                 button type="button" class="rs-search-scope-btn" id="rs-search-all-hosts-btn" aria-pressed="false" title="Search across all trusted hosts" {
                                     (lucide(ICON_GLOBE, 13))
                                     span { "All hosts" }
