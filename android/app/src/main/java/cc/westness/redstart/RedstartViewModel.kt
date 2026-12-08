@@ -80,7 +80,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         onJumpToAgentSession = ::selectAgentAndSession,
         onActionError = { msg -> _state.update { it.copy(bannerMessage = msg, bannerSessionId = null) } },
     )
-    private val voiceCoordinator = VoiceSessionCoordinator(
+    private val voiceCoordinator: VoiceSessionCoordinator = VoiceSessionCoordinator(
         application = application,
         scope = viewModelScope,
         state = _state,
@@ -95,6 +95,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             onCancelActiveTurn = { cancelActiveTurn() },
             onResolvePermission = { reqId, opt, ans -> respondToPermission(reqId, opt, ans) },
             onResolveElicitation = { reqId, act, content -> respondToElicitation(reqId, act, content) },
+            onDrivingModeExited = { fleet.setDrivingModeFleetAlertsActive(false) },
         ),
     )
     private var searchJob: Job? = null
@@ -105,6 +106,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     @Volatile
     private var pendingPromptAfterConnect: QueuedPrompt? = null
     internal val serverSelfUpdate = ServerSelfUpdateCoordinator(viewModelScope, { _state.value }, { fn -> _state.update(fn) }) { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) }
+    internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, ::selectHostAndSession, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs) { v, r -> voice.configureTts(v, r, _state.value.speechPitch) } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) })
     private val promptQueueStore = PromptQueueStore()
     private val draftStore = SessionDraftStore()
     private val sessionRefresher = SessionRefreshCoordinator(
@@ -362,9 +364,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun latchPushToTalk() = voiceCoordinator.latchPushToTalk()
 
-    fun stopPushToTalk() = voiceCoordinator.stopPushToTalk()
-    fun cancelPushToTalk() = voiceCoordinator.cancelPushToTalk()
-    fun enterDrivingMode(): Boolean = voiceCoordinator.enterDrivingMode()
+    fun stopPushToTalk() = voiceCoordinator.stopPushToTalk(); fun cancelPushToTalk() = voiceCoordinator.cancelPushToTalk()
+    fun enterDrivingMode(): Boolean = voiceCoordinator.enterDrivingMode().also { if (it) fleet.setDrivingModeFleetAlertsActive(true) }
     fun exitDrivingMode() = voiceCoordinator.exitDrivingMode()
     fun toggleDrivingModePause() = voiceCoordinator.toggleDrivingModePause()
     fun onDrivingModeTap(allowCancelTurn: Boolean) = voiceCoordinator.onDrivingModeTap(allowCancelTurn)
@@ -382,7 +383,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         selectSessionJob?.cancel()
         silentSnapshotGate.cancelAndReset()
         workspaceInspector.cancelAll()
-        attentionCoordinator.clear()
+        attentionCoordinator.clear(); fleet.clear()
         hostManager.cancelDiscovery()
         searchJob?.cancel()
         cancelIdleBackgroundIndexing()
@@ -703,7 +704,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             if (!s.sessionId.isNullOrBlank()) attentionCoordinator.markRead(s.sessionId)
             else attentionCoordinator.refresh()
             refreshCurrentSessionSnapshotSilently()
-            voiceCoordinator.resumeDrivingModeListeningIfEligible()
+            voiceCoordinator.resumeDrivingModeListeningIfEligible(); fleet.resumeDrivingModeFleetAlertsIfEligible()
         }
     }
 
@@ -917,7 +918,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun teardownActiveHostScopedResourcesLocked() {
-        workspaceInspector.cancelAll(); attentionCoordinator.clear(); hostManager.cancelDiscovery(); searchJob?.cancel()
+        workspaceInspector.cancelAll(); attentionCoordinator.clear(); fleet.clear(); hostManager.cancelDiscovery(); searchJob?.cancel()
         serverSelfUpdate.cancelForHostSwitch(); notifiedQuestionToolIds.clear()
         pendingPromptAfterConnect = null; promptQueueStore.clear(); cancelledPendingQueueIds.clear()
     }
@@ -948,7 +949,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         RedstartNotifications.clearHostNotifications(getApplication(), hostId)
         cleanupTracker.launchDetached(detachedClient, null)
         if (!wasActive) return
-        voiceCoordinator.exitDrivingMode(); stopActiveVoice()
+        exitDrivingMode(); stopActiveVoice()
         val nextHost = fallback
         if (nextHost != null) {
             connectInternal(
@@ -1323,7 +1324,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 SessionLifecycleReducers.applyConnectSuccess(cur, activeSession, updatedSessions, restoredDraft)
             }
         }
-        if (committed) { voiceCoordinator.resumeDrivingModeListeningIfEligible(); return true }
+        if (committed) { voiceCoordinator.resumeDrivingModeListeningIfEligible(); fleet.resumeDrivingModeFleetAlertsIfEligible { epoch == connectionEpoch.get() }; return true }
         if (epoch != connectionEpoch.get() || clientHolder.isCleared) {
             clientHolder.clearIfSame(nextClient)
             disconnectNonCancellable(nextClient)
@@ -1364,7 +1365,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (claimed) {
             reconnectCoordinator.cancel(resetAttempts = true)
             val queued = pendingPromptAfterConnect?.takeIf { it.targetUrl == trimmedUrl }?.also { pendingPromptAfterConnect = null }
-            voiceCoordinator.exitDrivingMode(); voiceCoordinator.stopActiveVoice(); stopTurnService()
+            exitDrivingMode(); voiceCoordinator.stopActiveVoice(); stopTurnService()
             _state.update { if (connectionEpoch.get() == nextEpoch) SessionLifecycleReducers.applyHardIncompatibleConnect(it, queued?.text, isAutoReconnect) else it }
         }
         disconnectNonCancellable(nextClient)
@@ -2517,7 +2518,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             else { accepted = true; hardIncompatible = handshake.isHardIncompatible(); SessionLifecycleReducers.applyServerHandshake(it, handshake) }
         }
         if (accepted) hostManager.applyHandshakeIdentity(epoch, connHostId, handshake)
-        if (hardIncompatible) { reconnectCoordinator.cancel(resetAttempts = true); voiceCoordinator.exitDrivingMode(); voiceCoordinator.stopActiveVoice() }
+        if (hardIncompatible) { reconnectCoordinator.cancel(resetAttempts = true); exitDrivingMode(); voiceCoordinator.stopActiveVoice() }
     }
 
     private fun handleEvent(epoch: Long, event: RedstartEvent) {

@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use redstart_protocol::{has_embedded_token_query, has_url_userinfo, is_valid_host_id};
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 const MAX_SAVED_HOSTS: i64 = 64;
 const MAX_HOST_NAME_LEN: usize = 128;
@@ -52,6 +52,13 @@ pub async fn migrate_saved_hosts_table(pool: &SqlitePool) -> Result<()> {
 
 /// Lists all saved host bookmarks ordered by most recently updated.
 pub async fn list_saved_hosts(pool: &SqlitePool) -> Result<Vec<SavedHostBookmark>> {
+    let mut conn = pool.acquire().await?;
+    list_saved_hosts_on(&mut conn).await
+}
+
+pub(crate) async fn list_saved_hosts_on(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<SavedHostBookmark>> {
     let rows = sqlx::query(
         "SELECT id, name, web_url, ws_url, host_id, created_at, updated_at
          FROM saved_hosts
@@ -59,7 +66,7 @@ pub async fn list_saved_hosts(pool: &SqlitePool) -> Result<Vec<SavedHostBookmark
          LIMIT ?",
     )
     .bind(MAX_SAVED_HOSTS)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(rows
         .into_iter()
@@ -96,35 +103,51 @@ pub async fn upsert_saved_host(
         })
         .transpose()?;
 
-    let existing_by_url: Option<(String, i64)> =
-        sqlx::query_as("SELECT id, created_at FROM saved_hosts WHERE LOWER(ws_url) = LOWER(?)")
-            .bind(&ws_url)
-            .fetch_optional(pool)
-            .await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let existing_by_url: Option<(String, i64, i64)> = sqlx::query_as(
+        "SELECT id, created_at, updated_at FROM saved_hosts WHERE LOWER(ws_url) = LOWER(?)",
+    )
+    .bind(&ws_url)
+    .fetch_optional(&mut *tx)
+    .await?;
 
     let now = now_epoch_secs();
-    let (id, created_at) =
+    let (id, created_at, existing_updated) =
         if let Some(raw_id) = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if !is_valid_host_id(raw_id) {
                 bail!("invalid saved host id");
             }
-            let existing_created: Option<i64> =
-                sqlx::query_scalar("SELECT created_at FROM saved_hosts WHERE id = ?")
+            let existing_by_id: Option<(i64, i64)> =
+                sqlx::query_as("SELECT created_at, updated_at FROM saved_hosts WHERE id = ?")
                     .bind(raw_id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *tx)
                     .await?;
-            (raw_id.to_owned(), existing_created.unwrap_or(now))
-        } else if let Some((existing_id, existing_created)) = existing_by_url {
-            (existing_id, existing_created)
+            (
+                raw_id.to_owned(),
+                existing_by_id.map_or(now, |(c, _)| c),
+                existing_by_id.map(|(_, u)| u),
+            )
+        } else if let Some((existing_id, existing_created, existing_upd)) = existing_by_url {
+            (existing_id, existing_created, Some(existing_upd))
         } else {
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM saved_hosts")
-                .fetch_one(pool)
+                .fetch_one(&mut *tx)
                 .await?;
             if count >= MAX_SAVED_HOSTS {
                 bail!("saved host limit ({MAX_SAVED_HOSTS}) reached");
             }
-            (crate::host_identity::generate_host_id(), now)
+            (crate::host_identity::generate_host_id(), now, None)
         };
+
+    let base_now = existing_updated.map_or(now, |u| now.max(u.saturating_add(1)));
+    let effective_now = crate::fleet_prefs_store::bump_and_clear_tombstone_on(
+        &mut tx,
+        "bookmark",
+        &id,
+        Some(&ws_url),
+        base_now,
+    )
+    .await?;
 
     sqlx::query(
         "INSERT INTO saved_hosts (id, name, web_url, ws_url, host_id, created_at, updated_at)
@@ -142,9 +165,10 @@ pub async fn upsert_saved_host(
     .bind(&ws_url)
     .bind(&host_id)
     .bind(created_at)
-    .bind(now)
-    .execute(pool)
+    .bind(effective_now)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     Ok(SavedHostBookmark {
         id,
@@ -153,7 +177,7 @@ pub async fn upsert_saved_host(
         ws_url,
         host_id,
         created_at,
-        updated_at: now,
+        updated_at: effective_now,
     })
 }
 
@@ -163,10 +187,33 @@ pub async fn delete_saved_host(pool: &SqlitePool, id: &str) -> Result<bool> {
     if !is_valid_host_id(trimmed) {
         bail!("invalid saved host id");
     }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let existing: Option<(String, i64)> =
+        sqlx::query_as("SELECT ws_url, updated_at FROM saved_hosts WHERE id = ?")
+            .bind(trimmed)
+            .fetch_optional(&mut *tx)
+            .await?;
     let res = sqlx::query("DELETE FROM saved_hosts WHERE id = ?")
         .bind(trimmed)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    if res.rows_affected() > 0 {
+        let host_id = crate::host_identity::current_host_identity().host_id;
+        let ts = existing
+            .as_ref()
+            .map_or_else(now_epoch_secs, |(_, u)| now_epoch_secs().max(*u));
+        crate::fleet_prefs_store::record_sync_tombstone_on(
+            &mut tx, "bookmark", trimmed, ts, &host_id,
+        )
+        .await?;
+        if let Some((ws, _)) = existing {
+            crate::fleet_prefs_store::record_sync_tombstone_on(
+                &mut tx, "bookmark", &ws, ts, &host_id,
+            )
+            .await?;
+        }
+    }
+    tx.commit().await?;
     Ok(res.rows_affected() > 0)
 }
 

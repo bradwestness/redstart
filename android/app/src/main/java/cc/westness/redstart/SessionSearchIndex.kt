@@ -267,6 +267,44 @@ class SessionSearchIndex(
     }
 
     /**
+     * Searches indexed conversation bodies across ALL saved hosts on-device for offline federated search.
+     */
+    fun searchAllHosts(rawQuery: String, limit: Int = 30): List<LocalFleetSearchHit> {
+        val ftsQuery = buildFtsQuery(rawQuery) ?: return emptyList()
+        return synchronized(dbLock) {
+            if (closed) return emptyList()
+            val seen = HashSet<String>()
+            val results = ArrayList<LocalFleetSearchHit>()
+            runCatching {
+                val db = readableDatabase
+                db.rawQuery(
+                    """
+                    SELECT host_id, session_id, snippet(session_turns, '', '', '…', 3, 14)
+                    FROM session_turns
+                    WHERE body MATCH ?
+                    LIMIT ?
+                    """.trimIndent(),
+                    arrayOf(ftsQuery, (limit * 2).toString()),
+                ).use { cursor ->
+                    while (cursor.moveToNext() && results.size < limit) {
+                        val hid = cursor.getString(0) ?: continue
+                        val sid = cursor.getString(1) ?: continue
+                        val key = "$hid\u0000$sid"
+                        val snippet = cursor.getString(2)
+                            ?.replace(Regex("\\s+"), " ")
+                            ?.trim()
+                            .orEmpty()
+                        if (snippet.isNotEmpty() && seen.add(key)) {
+                            results.add(LocalFleetSearchHit(hostId = hid, sessionId = sid, snippet = snippet))
+                        }
+                    }
+                }
+            }
+            results
+        }
+    }
+
+    /**
      * Removes all indexed conversation turns and markers belonging to [hostId] (called on host deletion).
      */
     fun clearHost(hostId: String) {

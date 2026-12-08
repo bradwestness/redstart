@@ -487,6 +487,7 @@ fun RedstartApp(
             showAuthSheet = false
             showUsageSheet = false
             showAttentionSheet = false
+            vm.fleet.dismiss()
             if (drawerState.isOpen) drawerState.close()
         }
     }
@@ -1068,6 +1069,12 @@ fun RedstartApp(
                         }
                     },
                     actions = {
+                        if (state.isConnected || state.savedHosts.size > 1) {
+                            TopBarFleetButton(
+                                fleetInboxCount = state.fleet.inboxTotalCount,
+                                onClick = { vm.fleet.open(FleetTab.INBOX) },
+                            )
+                        }
                         if (state.isConnected || state.attentionInbox.counts.total > 0) {
                             TopBarAttentionButton(
                                 counts = state.attentionInbox.counts,
@@ -1248,18 +1255,7 @@ fun RedstartApp(
                     ErrorBannerCard(msg, targetSid, vm::selectSessionById, vm::dismissBanner)
                 }
 
-                if (!state.isDrivingMode && state.showHostManager) {
-                    HostManagerBottomSheet(
-                        activeHostId = state.activeHostId, isConnected = state.isConnected,
-                        savedHosts = state.savedHosts, tailnetHosts = state.tailnetDiscoveredHosts,
-                        tailnetLoading = state.tailnetDiscoveryLoading, lanHosts = state.discoveredHosts,
-                        editingHostId = state.editingHostId, onSelectHost = vm::selectHostProfile,
-                        onEditHost = vm::startEditingHost, onSaveHost = vm::saveHostProfile,
-                        onDeleteHost = vm::deleteHostProfile, onSelectLanHost = vm::connectToDiscoveredHost,
-                        onRefreshTailnet = { vm.refreshTailnetHosts(forceRefresh = true) },
-                        onScanQr = onScanQr, onDismiss = vm::closeHostManager,
-                    )
-                }
+                HostAndFleetSheets(state = state, vm = vm, onScanQr = onScanQr)
 
                 if (!state.isDrivingMode && state.showConnectionEditor) {
                     ConnectionSettingsBottomSheet(

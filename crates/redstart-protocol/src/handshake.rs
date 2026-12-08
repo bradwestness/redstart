@@ -29,6 +29,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "mcp_bridge",
     "phone_bridge",
     "multi_host",
+    "fleet",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

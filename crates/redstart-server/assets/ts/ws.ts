@@ -2,6 +2,7 @@
 import { apiGet, rejectPendingRpcs, rpcCall, wsUrlForAgent } from '@rs/api';
 import { renderConfigOptions } from '@rs/config_popover';
 import { $, getErrorMessage, getShellEl, isRecord } from '@rs/dom';
+import { readDeepLinkSessionId } from '@rs/fleet';
 import { renderTimelineLoadingShimmer, selectSession, startNewSession } from '@rs/history';
 import { renderSlashPopup } from '@rs/mentions';
 import { applyAuthCapabilitiesFromInit, renderPrefsAuthSection } from '@rs/phase3';
@@ -208,9 +209,21 @@ export function connectAgent(
       await Promise.all([refreshSessions(), plan.syncActiveTurns()]);
       if (state.ws !== ws) return;
       if (state.loadSeq === connectLoadSeq) {
-        const preferred = targetSession
+        const deepLinkSid = readDeepLinkSessionId();
+        let preferred = targetSession
           ? (state.sessions.find((s) => s.sessionId === targetSession.sessionId) ?? targetSession)
-          : pickPreferredSession(agentId);
+          : null;
+        if (!preferred && deepLinkSid) {
+          preferred = state.sessions.find((s) => s.sessionId === deepLinkSid) ?? {
+            sessionId: deepLinkSid,
+          };
+          try {
+            const url = new URL(globalThis.location.href);
+            url.searchParams.delete('session');
+            globalThis.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          } catch { /* ignore */ }
+        }
+        if (!preferred) preferred = pickPreferredSession(agentId);
         if (preferred) await selectSession(preferred, true);
         else if (
           !await startNewSession() && state.ws === ws && state.loadSeq === connectLoadSeq &&

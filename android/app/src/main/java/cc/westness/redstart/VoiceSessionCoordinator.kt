@@ -27,6 +27,7 @@ internal data class VoiceSessionCallbacks(
     val onCancelActiveTurn: () -> Unit,
     val onResolvePermission: (ULong, PermissionOption?, Map<String, String>) -> Unit = { _, _, _ -> },
     val onResolveElicitation: (String, String, String?) -> Unit = { _, _, _ -> },
+    val onDrivingModeExited: () -> Unit = {},
 )
 
 private data class SpeechSuppression(val turnGen: Long, val finalized: Boolean = false)
@@ -101,10 +102,7 @@ internal class VoiceSessionCoordinator(
         return entered
     }
 
-    fun exitDrivingMode() {
-        drivingMode.exit()
-        drivingV2.onExitDrivingMode()
-    }
+    fun exitDrivingMode() { drivingMode.exit(); drivingV2.onExitDrivingMode(); callbacks.onDrivingModeExited() }
 
     fun toggleDrivingModePause() {
         drivingMode.togglePause()

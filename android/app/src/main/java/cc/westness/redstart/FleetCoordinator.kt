@@ -1,0 +1,499 @@
+package cc.westness.redstart
+
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Coordinates the Android Multi-Host Fleet Command Center:
+ * - Fleet-wide Needs Attention inbox & schedules
+ * - Live Fleet Health grid, rolling self-update, and Wake-on-LAN with `/healthz` auto-connect
+ * - Federated FTS5 search (on-device index + live remote peer queries)
+ * - Peer-to-peer state sync and hands-free Driving Mode fleet alerts
+ */
+internal class FleetCoordinator(
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<RedstartUiState>,
+    private val searchIndex: SessionSearchIndex,
+    private val onSelectHostAndSession: (hostId: String, sessionId: String, prefillDraft: String?) -> Unit,
+    private val onSelectHostProfile: (SavedHostProfile) -> Unit,
+    private val onSelectAgentAndSession: (agentId: String, sessionId: String) -> Unit,
+    private val onApplySyncedPrefs: (Map<String, String>) -> Unit,
+    private val onSpeakDrivingAlert: (String) -> Unit,
+    private val fetchInbox: suspend (RedstartUiState) -> FleetInboxApiResult = FleetMergeHelpers::fetchMergedInbox,
+    private val fetchHealthData: suspend (RedstartUiState, Boolean) -> Pair<List<FleetHostHealthUi>, List<FleetPeerUi>> =
+        FleetMergeHelpers::fetchMergedHealthData,
+    private val fetchRemoteSearch: suspend (RedstartUiState, String) -> FleetSearchApiResult? =
+        { snap, q -> if (snap.url.isNotBlank()) FleetApiClient.searchFleet(snap.url, snap.token, q) else null },
+    private val wakePeer: suspend (RedstartUiState, String) -> Result<FleetWakeApiResult> =
+        { snap, peerId -> FleetApiClient.wakeFleetPeer(snap.url, snap.token, peerId) },
+    private val probeWakeHealth: suspend (String, String?) -> Boolean =
+        { url, token -> ServerSelfUpdateApi.probeHealth(url, token) is ServerHealthProbe.Reachable },
+    private val wakePollDelayMs: Long = 3_000L,
+) {
+    private val hostGen = AtomicLong(0L)
+    private val inboxGen = AtomicLong(0L)
+    private val healthGen = AtomicLong(0L)
+    private val schedulesGen = AtomicLong(0L)
+    private val searchGen = AtomicLong(0L)
+    private val drivingPollGen = AtomicLong(0L)
+    private val drivingPollLock = Any()
+    private val wakeJobs = ConcurrentHashMap<String, Job>()
+    private val announcedDrivingKeys = ConcurrentHashMap.newKeySet<String>()
+    private var searchDebounceJob: Job? = null
+    private var drivingPollJob: Job? = null
+    private var drivingPollHostGen: Long = -1L
+
+    private fun isHostCurrent(myHostGen: Long): Boolean = hostGen.get() == myHostGen
+
+    private inline fun updateFleetIfCurrent(myHostGen: Long, crossinline transform: (FleetUiState) -> FleetUiState) {
+        state.update { cur -> if (isHostCurrent(myHostGen)) cur.copy(fleet = transform(cur.fleet)) else cur }
+    }
+
+    fun open(tab: FleetTab = FleetTab.INBOX) {
+        state.update { it.copy(fleet = it.fleet.copy(isOpen = true, activeTab = tab, feedback = null)) }
+        refreshActiveTab(tab)
+    }
+
+    fun dismiss() = state.update { it.copy(fleet = it.fleet.copy(isOpen = false, feedback = null)) }
+
+    fun selectTab(tab: FleetTab) {
+        state.update { it.copy(fleet = it.fleet.copy(activeTab = tab, feedback = null)) }
+        refreshActiveTab(tab)
+    }
+
+    fun refreshActiveTab(tab: FleetTab = state.value.fleet.activeTab) {
+        when (tab) {
+            FleetTab.INBOX -> refreshInbox()
+            FleetTab.HEALTH -> refreshHealth(checkUpdates = false)
+            FleetTab.SCHEDULES -> refreshSchedules()
+            FleetTab.SEARCH -> {
+                val q = state.value.fleet.searchQuery
+                if (q.trim().length >= 2) executeSearch(q)
+            }
+        }
+    }
+
+    fun refreshInbox() {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        val myGen = inboxGen.incrementAndGet()
+        updateFleetIfCurrent(myHostGen) { if (it.activeTab == FleetTab.INBOX) it.copy(loading = true) else it }
+        scope.launch(Dispatchers.IO) {
+            val merged = fetchInbox(snap)
+            if (inboxGen.get() != myGen || !isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) { cur ->
+                cur.copy(
+                    loading = if (cur.activeTab == FleetTab.INBOX) false else cur.loading,
+                    inboxItems = merged.items,
+                    inboxHostCount = merged.hostCount,
+                    inboxReachableHosts = merged.reachableHosts,
+                )
+            }
+        }
+    }
+
+    private fun launchInboxAction(entry: FleetAttentionItemUi, run: suspend (RedstartUiState) -> String?) {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        val key = entry.compositeKey
+        updateFleetIfCurrent(myHostGen) { it.copy(inboxBusyKeys = it.inboxBusyKeys + key) }
+        scope.launch(Dispatchers.IO) {
+            val feedback = run(snap)
+            if (!isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) { cur ->
+                cur.copy(inboxBusyKeys = cur.inboxBusyKeys - key, feedback = feedback ?: cur.feedback)
+            }
+            if (isHostCurrent(myHostGen)) refreshInbox()
+        }
+    }
+
+    fun respondPermission(entry: FleetAttentionItemUi, optionId: String?, cancelled: Boolean) {
+        val perm = entry.item.permission ?: return
+        launchInboxAction(entry) { snap ->
+            val ok = FleetMergeHelpers.dispatchPermission(snap, entry, perm.requestIdJson, optionId, cancelled)
+            if (ok) {
+                if (cancelled) "Denied on ${entry.hostName}." else "Approved on ${entry.hostName}."
+            } else {
+                "Could not send permission to ${entry.hostName}."
+            }
+        }
+    }
+
+    fun respondElicitation(entry: FleetAttentionItemUi, action: String) {
+        val el = entry.item.elicitation ?: return
+        launchInboxAction(entry) { snap ->
+            val ok = FleetMergeHelpers.dispatchElicitation(snap, entry, el.requestIdJson, action)
+            if (ok) "Sent response to ${entry.hostName}." else "Failed on ${entry.hostName}."
+        }
+    }
+
+    fun markRead(entry: FleetAttentionItemUi) = launchInboxAction(entry) { snap ->
+        FleetMergeHelpers.dispatchMarkRead(snap, entry)
+        null
+    }
+
+    fun jumpToHostSession(
+        hostId: String,
+        hostWsUrl: String,
+        hostWebUrl: String,
+        isSelf: Boolean,
+        sessionId: String,
+        agentId: String? = null,
+    ) {
+        dismiss()
+        val snap = state.value
+        if (isSelf || hostId == snap.activeHostId) {
+            if (!agentId.isNullOrBlank()) onSelectAgentAndSession(agentId, sessionId)
+            else onSelectHostAndSession(snap.activeHostId, sessionId, null)
+            return
+        }
+        val saved = FleetMergeHelpers.findSavedHost(snap, hostId, hostWsUrl, hostWebUrl)
+        if (saved != null) {
+            onSelectHostAndSession(saved.id, sessionId, null)
+        } else {
+            state.update {
+                it.copy(fleet = it.fleet.copy(feedback = "Save this peer in Manage Hosts to jump directly."))
+            }
+        }
+    }
+
+    fun refreshHealth(checkUpdates: Boolean = false) {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        val myGen = healthGen.incrementAndGet()
+        updateFleetIfCurrent(myHostGen) { if (it.activeTab == FleetTab.HEALTH) it.copy(loading = true) else it }
+        scope.launch(Dispatchers.IO) {
+            val (merged, peers) = fetchHealthData(snap, checkUpdates)
+            if (healthGen.get() != myGen || !isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) { cur ->
+                cur.copy(
+                    loading = if (cur.activeTab == FleetTab.HEALTH) false else cur.loading,
+                    healthHosts = merged,
+                    trustedPeers = peers,
+                )
+            }
+        }
+    }
+
+    fun triggerHostUpdate(host: FleetHostHealthUi) {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        updateFleetIfCurrent(myHostGen) {
+            it.copy(
+                updatingHostIds = it.updatingHostIds + host.hostId,
+                feedback = "Triggering update on ${host.hostName}…",
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            val res = FleetApiClient.triggerFleetUpdate(snap.url, snap.token, host.hostId, host.isSelf)
+            if (!isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) {
+                it.copy(
+                    updatingHostIds = it.updatingHostIds - host.hostId,
+                    feedback = res.getOrElse { err -> "Update failed: ${err.message}" },
+                )
+            }
+            if (isHostCurrent(myHostGen)) refreshHealth(checkUpdates = false)
+        }
+    }
+
+    fun triggerRollingUpdateAll() {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        updateFleetIfCurrent(myHostGen) { it.copy(feedback = "Starting rolling self-update…") }
+        scope.launch(Dispatchers.IO) {
+            val includeSelf = snap.fleet.healthHosts.any { it.isSelf && it.updateAvailable }
+            val res = FleetApiClient.triggerFleetUpdate(snap.url, snap.token, null, includeSelf)
+            if (!isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) {
+                it.copy(feedback = res.getOrElse { err -> "Rolling update failed: ${err.message}" })
+            }
+            if (isHostCurrent(myHostGen)) refreshHealth(checkUpdates = false)
+        }
+    }
+
+    fun wakeHost(host: FleetHostHealthUi) {
+        val snap = state.value
+        if (snap.url.isBlank()) return
+        val myHostGen = hostGen.get()
+        wakeJobs.remove(host.hostId)?.cancel()
+        updateFleetIfCurrent(myHostGen) {
+            it.copy(wakingHostIds = it.wakingHostIds + host.hostId, feedback = "Sending Wake-on-LAN to ${host.hostName}…")
+        }
+        lateinit var job: Job
+        job = scope.launch(Dispatchers.IO) {
+            try {
+                runWakeLoop(snap, host, myHostGen)
+            } finally {
+                wakeJobs.remove(host.hostId, job)
+            }
+        }
+        if (!isHostCurrent(myHostGen)) {
+            job.cancel()
+        } else {
+            wakeJobs[host.hostId] = job
+            if (!isHostCurrent(myHostGen)) {
+                wakeJobs.remove(host.hostId, job)
+                job.cancel()
+            }
+        }
+    }
+
+    private suspend fun runWakeLoop(snap: RedstartUiState, host: FleetHostHealthUi, myHostGen: Long) {
+        val res = wakePeer(snap, host.peerId)
+        if (!isHostCurrent(myHostGen)) return
+        if (res.isFailure) {
+            updateFleetIfCurrent(myHostGen) {
+                it.copy(
+                    wakingHostIds = it.wakingHostIds - host.hostId,
+                    feedback = "Wake failed: ${res.exceptionOrNull()?.message ?: "error"}",
+                )
+            }
+            return
+        }
+        val via = res.getOrNull()?.relayedVia?.let { " via $it" }.orEmpty()
+        updateFleetIfCurrent(myHostGen) { it.copy(feedback = "WoL sent to ${host.hostName}$via — waiting…") }
+        val savedTarget = FleetMergeHelpers.findSavedHost(snap, host.hostId, host.wsUrl, host.webUrl)
+        val probeUrl = savedTarget?.baseUrl ?: host.wsUrl.ifBlank { host.webUrl }
+        repeat(20) {
+            delay(wakePollDelayMs)
+            if (!isHostCurrent(myHostGen)) return
+            if (!probeWakeHealth(probeUrl, savedTarget?.token)) return@repeat
+            if (!isHostCurrent(myHostGen)) return
+            updateFleetIfCurrent(myHostGen) {
+                it.copy(wakingHostIds = it.wakingHostIds - host.hostId, feedback = "${host.hostName} is awake!")
+            }
+            if (savedTarget != null && isHostCurrent(myHostGen)) {
+                dismiss()
+                onSelectHostProfile(savedTarget)
+            } else if (isHostCurrent(myHostGen)) {
+                refreshHealth(checkUpdates = false)
+            }
+            return
+        }
+        updateFleetIfCurrent(myHostGen) {
+            it.copy(
+                wakingHostIds = it.wakingHostIds - host.hostId,
+                feedback = "${host.hostName} did not respond within 60s.",
+            )
+        }
+    }
+
+    fun saveTrustedPeer(
+        name: String,
+        urlOrPairing: String,
+        peerToken: String?,
+        macAddress: String?,
+        wolBroadcast: String?,
+    ) {
+        val snap = state.value
+        if (snap.url.isBlank()) return
+        val myHostGen = hostGen.get()
+        scope.launch(Dispatchers.IO) {
+            val res = FleetApiClient.saveFleetPeer(
+                snap.url, snap.token, name, urlOrPairing, peerToken, macAddress, wolBroadcast,
+            )
+            if (!isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) {
+                it.copy(
+                    feedback = res.fold(
+                        onSuccess = { p -> "Saved trusted peer '${p.name}'." },
+                        onFailure = { err -> "Save failed: ${err.message}" },
+                    ),
+                )
+            }
+            if (isHostCurrent(myHostGen)) refreshHealth(checkUpdates = false)
+        }
+    }
+
+    fun deleteTrustedPeer(peerId: String) {
+        val snap = state.value
+        if (snap.url.isBlank()) return
+        val myHostGen = hostGen.get()
+        scope.launch(Dispatchers.IO) {
+            val ok = FleetApiClient.deleteFleetPeer(snap.url, snap.token, peerId)
+            if (!isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) {
+                it.copy(feedback = if (ok) "Removed trusted peer." else "Could not remove peer.")
+            }
+            if (isHostCurrent(myHostGen)) refreshHealth(checkUpdates = false)
+        }
+    }
+
+    fun refreshSchedules() {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        val myGen = schedulesGen.incrementAndGet()
+        updateFleetIfCurrent(myHostGen) { if (it.activeTab == FleetTab.SCHEDULES) it.copy(loading = true) else it }
+        scope.launch(Dispatchers.IO) {
+            val res = if (snap.url.isNotBlank()) FleetApiClient.fetchFleetSchedules(snap.url, snap.token) else null
+            if (schedulesGen.get() != myGen || !isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) { cur ->
+                cur.copy(
+                    loading = if (cur.activeTab == FleetTab.SCHEDULES) false else cur.loading,
+                    schedules = res?.schedules.orEmpty(),
+                )
+            }
+        }
+    }
+
+    fun runSchedule(entry: FleetScheduleItemUi) {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        scope.launch(Dispatchers.IO) {
+            val res = FleetApiClient.runFleetSchedule(snap.url, snap.token, entry.hostId, entry.task.id)
+            if (!isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) {
+                it.copy(
+                    feedback = if (res.isSuccess) {
+                        "Triggered '${entry.task.name}' on ${entry.hostName}."
+                    } else {
+                        "Failed triggering '${entry.task.name}'."
+                    },
+                )
+            }
+        }
+    }
+
+    fun toggleSchedule(entry: FleetScheduleItemUi, enabled: Boolean) {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        scope.launch(Dispatchers.IO) {
+            FleetApiClient.toggleFleetSchedule(snap.url, snap.token, entry.hostId, entry.task.id, enabled)
+            if (isHostCurrent(myHostGen)) refreshSchedules()
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        val myHostGen = hostGen.get()
+        state.update { it.copy(fleet = it.fleet.copy(searchQuery = query)) }
+        searchDebounceJob?.cancel()
+        if (query.trim().length < 2) {
+            searchGen.incrementAndGet()
+            updateFleetIfCurrent(myHostGen) { cur ->
+                cur.copy(
+                    loading = if (cur.activeTab == FleetTab.SEARCH) false else cur.loading,
+                    searchHits = emptyList(),
+                    searchHostCount = 0,
+                )
+            }
+            return
+        }
+        searchDebounceJob = scope.launch {
+            delay(180L)
+            if (isHostCurrent(myHostGen)) executeSearch(query)
+        }
+    }
+
+    private fun executeSearch(query: String) {
+        val snap = state.value
+        val myHostGen = hostGen.get()
+        val myGen = searchGen.incrementAndGet()
+        updateFleetIfCurrent(myHostGen) { if (it.activeTab == FleetTab.SEARCH) it.copy(loading = true) else it }
+        scope.launch(Dispatchers.IO) {
+            val localHits = searchIndex.searchAllHosts(query, limit = 30)
+            val remote = fetchRemoteSearch(snap, query)
+            val merged = FleetMergeHelpers.mergeFederatedSearchHits(snap, remote?.hits.orEmpty(), localHits)
+            if (searchGen.get() != myGen || !isHostCurrent(myHostGen)) return@launch
+            updateFleetIfCurrent(myHostGen) { cur ->
+                cur.copy(
+                    loading = if (cur.activeTab == FleetTab.SEARCH) false else cur.loading,
+                    searchHits = merged,
+                    searchHostCount = maxOf(remote?.searchedHosts ?: 0, snap.savedHosts.size.coerceAtLeast(1)),
+                )
+            }
+        }
+    }
+
+    fun syncFleetState() {
+        val snap = state.value
+        if (snap.url.isBlank()) return
+        val myHostGen = hostGen.get()
+        updateFleetIfCurrent(myHostGen) { it.copy(syncing = true, feedback = "Syncing fleet state…") }
+        scope.launch(Dispatchers.IO) {
+            val res = FleetApiClient.runFleetSync(snap.url, snap.token)
+            if (!isHostCurrent(myHostGen)) return@launch
+            val syncedPrefs = FleetApiClient.fetchSyncedPrefs(snap.url, snap.token)
+            if (!isHostCurrent(myHostGen)) return@launch
+            syncedPrefs?.let(onApplySyncedPrefs)
+            val msg = res.fold(
+                onSuccess = { s ->
+                    if (s.peersSynced == 0 && s.peersFailed == 0) "Synced preferences (no remote peers yet)."
+                    else "Synced ${s.peersSynced} peer(s)${if (s.peersFailed > 0) ", ${s.peersFailed} failed" else ""}."
+                },
+                onFailure = { err -> "Sync failed: ${err.message}" },
+            )
+            updateFleetIfCurrent(myHostGen) { it.copy(syncing = false, feedback = msg) }
+        }
+    }
+
+    private fun isDrivingPollCurrent(myGen: Long, myHostGen: Long): Boolean =
+        isHostCurrent(myHostGen) && drivingPollGen.get() == myGen && state.value.isDrivingMode
+
+    private suspend fun pollAndSpeakDrivingAlerts(myGen: Long, myHostGen: Long) {
+        val snap = state.value
+        if (!snap.isConnected || snap.url.isBlank()) return
+        val inbox = try {
+            fetchInbox(snap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return
+        }
+        if (!isDrivingPollCurrent(myGen, myHostGen)) return
+        for (entry in inbox.items) {
+            if (!isDrivingPollCurrent(myGen, myHostGen)) break
+            if (!entry.isSelf && announcedDrivingKeys.add(entry.compositeKey)) {
+                onSpeakDrivingAlert(FleetMergeHelpers.formatDrivingAlert(entry))
+            }
+        }
+    }
+
+    private fun restartDrivingPollLocked(myHostGen: Long) {
+        val myGen = drivingPollGen.incrementAndGet()
+        drivingPollJob?.cancel(); drivingPollJob = null; announcedDrivingKeys.clear()
+        drivingPollHostGen = myHostGen
+        drivingPollJob = scope.launch(Dispatchers.IO) {
+            try {
+                while (isActive && isDrivingPollCurrent(myGen, myHostGen)) {
+                    pollAndSpeakDrivingAlerts(myGen, myHostGen)
+                    delay(20_000L)
+                }
+            } finally {
+                if (drivingPollGen.get() == myGen) announcedDrivingKeys.clear()
+            }
+        }
+    }
+
+    fun setDrivingModeFleetAlertsActive(active: Boolean) = synchronized(drivingPollLock) {
+        if (active && state.value.isDrivingMode) restartDrivingPollLocked(hostGen.get())
+        else { drivingPollGen.incrementAndGet(); drivingPollJob?.cancel(); drivingPollJob = null; announcedDrivingKeys.clear() }
+    }
+
+    fun resumeDrivingModeFleetAlertsIfEligible(isStillCurrent: () -> Boolean = { true }) = synchronized(drivingPollLock) {
+        if (!isStillCurrent() || !state.value.isDrivingMode) return
+        val myHostGen = hostGen.get()
+        if (drivingPollJob?.isActive == true && drivingPollHostGen == myHostGen) return
+        restartDrivingPollLocked(myHostGen)
+    }
+
+    fun clear() {
+        synchronized(drivingPollLock) {
+            hostGen.incrementAndGet(); drivingPollGen.incrementAndGet()
+            drivingPollJob?.cancel(); drivingPollJob = null; announcedDrivingKeys.clear()
+        }
+        inboxGen.incrementAndGet(); healthGen.incrementAndGet(); schedulesGen.incrementAndGet(); searchGen.incrementAndGet()
+        wakeJobs.values.forEach { it.cancel() }; wakeJobs.clear()
+        searchDebounceJob?.cancel(); searchDebounceJob = null
+        state.update { it.copy(fleet = FleetUiState()) }
+    }
+}

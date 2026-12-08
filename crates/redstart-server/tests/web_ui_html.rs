@@ -2,13 +2,18 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
+use redstart_server::attention::{AttentionCounts, AttentionItem};
 use redstart_server::db::ScheduledTask;
+use redstart_server::fleet_aggregate::{
+    FleetAttentionItem, FleetInboxResponse, FleetSearchHit, FleetSearchResponse,
+};
 use redstart_server::host_peers::{
     DiscoveredTailnetHost, HostsOverviewResponse, SavedHostBookmark, SelfHostOverview,
 };
 use redstart_server::host_routes::render_hosts_list_partial;
 use redstart_server::web::render_web_ui;
 use redstart_server::web_assets;
+use redstart_server::web_fleet_partial::{render_fleet_inbox_partial, render_fleet_search_partial};
 use redstart_server::web_partials::{
     render_dirs_partial, render_git_changes_panel, render_host_panel,
 };
@@ -552,5 +557,184 @@ fn split_diff_gutter_columns_fit_four_digit_line_numbers_without_overflow() {
     assert!(
         col_code.contains("width: calc(50% - 8ch)") && td_code.contains("width: calc(50% - 8ch)"),
         "split code columns must match 6ch + 2ch gutter widths cleanly: col={col_code} td={td_code}"
+    );
+}
+
+#[test]
+fn fleet_dialog_and_search_sync_htmx_requests_on_body_replace() {
+    let html = render_web_ui("devbox", "/tmp", "/acp").into_string();
+    let doc = Html::parse_document(&html);
+
+    let tabs = doc
+        .select(&sel("nav.rs-fleet-tabs"))
+        .next()
+        .expect("fleet tabs nav");
+    assert_eq!(
+        tabs.value().attr("hx-sync"),
+        Some("#rs-fleet-body:replace"),
+        "fleet tabs must use hx-sync=#rs-fleet-body:replace to cancel stale tab fetches"
+    );
+
+    let body = doc
+        .select(&sel("#rs-fleet-body"))
+        .next()
+        .expect("fleet body container");
+    assert_eq!(
+        body.value().attr("hx-sync"),
+        Some("#rs-fleet-body:replace"),
+        "fleet body must enforce hx-sync=#rs-fleet-body:replace for in-body HTMX actions"
+    );
+
+    let search_html = render_fleet_search_partial(
+        &FleetSearchResponse {
+            query: "ab".to_owned(),
+            hits: Vec::new(),
+            searched_hosts: 2,
+            errors: Vec::new(),
+        },
+        "/acp",
+    )
+    .into_string();
+    let search_doc = Html::parse_fragment(&search_html);
+    let input = search_doc
+        .select(&sel("#rs-fleet-search-input"))
+        .next()
+        .expect("fleet search input");
+    assert_eq!(
+        input.value().attr("hx-sync"),
+        Some("#rs-fleet-body:replace"),
+        "fleet search input must use hx-sync=#rs-fleet-body:replace"
+    );
+}
+
+fn sample_fleet_attention_item(
+    host_id: &str,
+    host_name: &str,
+    host_web_url: &str,
+    session_id: &str,
+) -> FleetAttentionItem {
+    FleetAttentionItem {
+        host_id: host_id.to_owned(),
+        host_name: host_name.to_owned(),
+        host_web_url: host_web_url.to_owned(),
+        host_ws_url: "wss://box.tail123.ts.net/acp".to_owned(),
+        is_self: false,
+        item: AttentionItem {
+            id: format!("unread:{session_id}"),
+            kind: "unread_turn".to_owned(),
+            priority: 3,
+            agent_id: "claude".to_owned(),
+            agent_label: "Claude".to_owned(),
+            session_id: session_id.to_owned(),
+            session_title: format!("Session {session_id}"),
+            cwd: None,
+            schedule_name: None,
+            summary: "Done".to_owned(),
+            status: None,
+            created_at_ms: 1,
+            permission: None,
+            elicitation: None,
+        },
+    }
+}
+
+fn sample_fleet_search_hit(
+    host_id: &str,
+    host_name: &str,
+    host_web_url: &str,
+    session_id: &str,
+) -> FleetSearchHit {
+    FleetSearchHit {
+        host_id: host_id.to_owned(),
+        host_name: host_name.to_owned(),
+        host_web_url: host_web_url.to_owned(),
+        host_ws_url: "wss://box.tail123.ts.net/acp".to_owned(),
+        is_self: false,
+        session_id: session_id.to_owned(),
+        session_title: Some(session_id.to_owned()),
+        cwd: None,
+        snippet: "match".to_owned(),
+    }
+}
+
+#[test]
+fn fleet_jump_urls_preserve_subpath_and_root_endpoints() {
+    let inbox_html = render_fleet_inbox_partial(
+        &FleetInboxResponse {
+            counts: AttentionCounts {
+                permissions: 0,
+                elicitations: 0,
+                unread_turns: 2,
+                total: 2,
+            },
+            items: vec![
+                sample_fleet_attention_item(
+                    "h-root",
+                    "Root Box",
+                    "https://box.tail123.ts.net:8444/",
+                    "s-root",
+                ),
+                sample_fleet_attention_item(
+                    "h-sub",
+                    "Subpath Box",
+                    "https://box.tail123.ts.net/acp/ui",
+                    "s-sub",
+                ),
+            ],
+            host_count: 2,
+            reachable_hosts: 2,
+            errors: Vec::new(),
+        },
+        "/acp",
+        None,
+    )
+    .into_string();
+    let inbox_doc = Html::parse_fragment(&inbox_html);
+    let inbox_urls: Vec<&str> = inbox_doc
+        .select(&sel("button[data-fleet-jump='1']"))
+        .filter_map(|b| b.value().attr("data-fleet-url"))
+        .collect();
+    assert_eq!(
+        inbox_urls,
+        vec![
+            "https://box.tail123.ts.net:8444/?session=s-root",
+            "https://box.tail123.ts.net/acp/ui?session=s-sub",
+        ]
+    );
+
+    let search_html = render_fleet_search_partial(
+        &FleetSearchResponse {
+            query: "kernel".to_owned(),
+            hits: vec![
+                sample_fleet_search_hit(
+                    "h-bare",
+                    "Bare Box",
+                    "https://box.tail123.ts.net:8444",
+                    "s-bare",
+                ),
+                sample_fleet_search_hit(
+                    "h-sub2",
+                    "Subpath Trailing",
+                    "https://box.tail123.ts.net/acp/ui/",
+                    "s-sub2",
+                ),
+            ],
+            searched_hosts: 2,
+            errors: Vec::new(),
+        },
+        "/acp",
+    )
+    .into_string();
+    let search_doc = Html::parse_fragment(&search_html);
+    let search_urls: Vec<&str> = search_doc
+        .select(&sel("button[data-fleet-jump='1']"))
+        .filter_map(|b| b.value().attr("data-fleet-url"))
+        .collect();
+    assert_eq!(
+        search_urls,
+        vec![
+            "https://box.tail123.ts.net:8444/?session=s-bare",
+            "https://box.tail123.ts.net/acp/ui?session=s-sub2",
+        ]
     );
 }

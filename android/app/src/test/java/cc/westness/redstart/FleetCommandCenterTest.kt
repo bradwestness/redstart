@@ -1,0 +1,796 @@
+package cc.westness.redstart
+
+import android.content.Context
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.core.app.ApplicationProvider
+import cc.westness.redstart.ui.theme.ThemePreference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class FleetCommandCenterTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun fleetJsonParsersDecodeInboxHealthPeersSchedulesAndSearch() {
+        val inbox = FleetJsonParsers.parseFleetInbox(
+            JSONObject(
+                """
+                {
+                  "host_count": 2,
+                  "reachable_hosts": 2,
+                  "items": [
+                    {
+                      "host_id": "gpu-1",
+                      "host_name": "gpu-rig",
+                      "host_web_url": "https://gpu-rig.ts.net:8444",
+                      "host_ws_url": "wss://gpu-rig.ts.net:8444/ws",
+                      "is_self": false,
+                      "id": "unread:s1",
+                      "kind": "unread_turn",
+                      "priority": 3,
+                      "agent_id": "claude",
+                      "agent_label": "Claude",
+                      "session_id": "s1",
+                      "session_title": "Train LoRA",
+                      "summary": "Finished epoch 4",
+                      "created_at_ms": 1700000000000
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(2, inbox.hostCount)
+        assertEquals(1, inbox.items.size)
+        assertEquals("gpu-rig · Claude", inbox.items[0].hostAgentBadge)
+
+        val health = FleetJsonParsers.parseFleetHealth(
+            JSONObject(
+                """
+                {
+                  "hosts": [
+                    {
+                      "peer_id": "peer-1",
+                      "host_id": "gpu-1",
+                      "host_name": "gpu-rig",
+                      "web_url": "https://gpu-rig.ts.net:8444",
+                      "ws_url": "wss://gpu-rig.ts.net:8444/ws",
+                      "is_self": false,
+                      "online": true,
+                      "latency_ms": 14,
+                      "server_version": "0.2.0",
+                      "latest_version": "0.3.0",
+                      "update_available": true,
+                      "can_self_update": true,
+                      "cpu_usage_pct": 42.0,
+                      "mem_used_mb": 16384,
+                      "mem_total_mb": 65536,
+                      "gpu": { "name": "RTX 4090", "mem_used_mb": 12288, "mem_total_mb": 24576 },
+                      "active_turns": 2,
+                      "installed_agents": ["claude", "agy"],
+                      "running_agents": ["claude"],
+                      "can_wake": true,
+                      "mac_address": "AA:BB:CC:DD:EE:FF"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(1, health.size)
+        assertTrue(health[0].updateAvailable)
+        assertEquals("CPU 42% · RAM 16/64G · VRAM 12/24G · 2 turns · 14ms", formatFleetHostMetricsLine(health[0]))
+
+        val search = FleetJsonParsers.parseFleetSearch(
+            JSONObject(
+                """
+                {
+                  "searched_hosts": 2,
+                  "hits": [
+                    {
+                      "host_id": "gpu-1",
+                      "host_name": "gpu-rig",
+                      "host_web_url": "https://gpu-rig.ts.net:8444",
+                      "host_ws_url": "wss://gpu-rig.ts.net:8444/ws",
+                      "is_self": false,
+                      "session_id": "s-99",
+                      "session_title": "CUDA kernel",
+                      "snippet": "achieved 980 TFLOPS"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(2, search.searchedHosts)
+        assertEquals("s-99", search.hits[0].sessionId)
+    }
+
+    @Test
+    fun sessionSearchIndexSearchesAcrossAllSavedHostsAndMergesWithoutDuplicates() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val idx = SessionSearchIndex(ctx)
+        try {
+            idx.indexSessionMessages("s-a", listOf("Agent" to "Rust allocator tuning"), hostId = "host-a")
+            idx.indexSessionMessages("s-b", listOf("Agent" to "CUDA allocator benchmark"), hostId = "host-b")
+
+            val hits = idx.searchAllHosts("allocator", limit = 10)
+            assertEquals(2, hits.size)
+            assertTrue(hits.any { it.hostId == "host-a" && it.sessionId == "s-a" })
+            assertTrue(hits.any { it.hostId == "host-b" && it.sessionId == "s-b" })
+
+            val snap = RedstartUiState(
+                activeHostId = "host-a",
+                hostName = "Workstation",
+                savedHosts = listOf(
+                    SavedHostProfile(id = "host-a", name = "Workstation", baseUrl = "wss://a.ts.net/ws"),
+                    SavedHostProfile(id = "host-b", name = "GPU Rig", baseUrl = "wss://b.ts.net/ws"),
+                ),
+            )
+            val remote = listOf(
+                FleetSearchHitUi(
+                    hostId = "host-b",
+                    hostName = "GPU Rig",
+                    hostWebUrl = "https://b.ts.net",
+                    hostWsUrl = "wss://b.ts.net/ws",
+                    isSelf = false,
+                    sessionId = "s-b",
+                    snippet = "Remote authoritative snippet",
+                ),
+            )
+            val merged = FleetMergeHelpers.mergeFederatedSearchHits(snap, remote, hits)
+            assertEquals(2, merged.size)
+            assertEquals("Remote authoritative snippet", merged.first { it.sessionId == "s-b" }.snippet)
+            assertTrue(merged.first { it.sessionId == "s-a" }.fromLocalIndex)
+        } finally {
+            idx.close()
+        }
+    }
+
+    @Test
+    fun applySyncedPrefsUpdatesThemeVoiceAndPersistsToSharedPrefs() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val store = ctx.getSharedPreferences("fleet_prefs_test", Context.MODE_PRIVATE)
+        store.edit().clear().commit()
+        val state = MutableStateFlow(RedstartUiState())
+        var ttsApplied = false
+
+        FleetMergeHelpers.applySyncedPrefsToState(
+            prefs = mapOf(
+                "theme" to "dark",
+                "voice_replies" to "true",
+                "concise_mode" to "true",
+                "enter_to_send" to "false",
+                "ptt_auto_send" to "false",
+                "tts_voice" to "en-us-neural",
+                "tts_rate" to "1.35",
+            ),
+            state = state,
+            store = store,
+            onTtsConfigChanged = { voice, rate -> ttsApplied = voice == "en-us-neural" && rate == 1.35f },
+        )
+
+        assertEquals(ThemePreference.DARK, state.value.themePreference)
+        assertTrue(state.value.voiceRepliesEnabled)
+        assertTrue(state.value.conciseModeEnabled)
+        assertFalse(state.value.enterToSendEnabled)
+        assertFalse(state.value.pttAutoSendEnabled)
+        assertEquals("en-us-neural", state.value.selectedVoiceName)
+        assertEquals(1.35f, state.value.speechRate, 0.001f)
+        assertTrue(ttsApplied)
+
+        assertEquals("DARK", store.getString("theme_preference", null))
+        assertTrue(store.getBoolean("voice_replies_enabled", false))
+        assertTrue(store.getBoolean("concise_mode_enabled", false))
+        assertFalse(store.getBoolean("enter_to_send", true))
+        assertFalse(store.getBoolean("ptt_auto_send", true))
+        assertEquals("en-us-neural", store.getString("tts_voice_name", null))
+        assertEquals(1.35f, store.getFloat("tts_speech_rate", 1.0f), 0.001f)
+
+        // Verify all synced preferences survive an Android app restart via RedstartPrefsStore.
+        val reloaded = RedstartPrefsStore.loadInitialUiState(store) {}
+        assertEquals(ThemePreference.DARK, reloaded.themePreference)
+        assertTrue(reloaded.voiceRepliesEnabled)
+        assertTrue(reloaded.conciseModeEnabled)
+        assertFalse(reloaded.enterToSendEnabled)
+        assertFalse(reloaded.pttAutoSendEnabled)
+        assertEquals("en-us-neural", reloaded.selectedVoiceName)
+        assertEquals(1.35f, reloaded.speechRate, 0.001f)
+    }
+
+    @Test
+    fun fleetCommandCenterTabsRenderInboxAndHealthCards() {
+        val fleet = FleetUiState(
+            isOpen = true,
+            activeTab = FleetTab.HEALTH,
+            healthHosts = listOf(
+                FleetHostHealthUi(
+                    peerId = "p1",
+                    hostId = "gpu-1",
+                    hostName = "gpu-rig",
+                    webUrl = "https://gpu-rig.ts.net:8444",
+                    wsUrl = "wss://gpu-rig.ts.net:8444/ws",
+                    isSelf = false,
+                    online = false,
+                    canWake = true,
+                    error = "Sleeping",
+                ),
+            ),
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                FleetHealthTabContent(
+                    fleet = fleet,
+                    tailnetDiscovered = emptyList(),
+                    onCheckUpdates = {},
+                    onUpdateHost = {},
+                    onRollingUpdateAll = {},
+                    onWakeHost = {},
+                    onSavePeer = { _, _, _, _, _ -> },
+                    onDeletePeer = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("gpu-rig").assertIsDisplayed()
+        composeRule.onNodeWithText(" Wake-on-LAN").assertIsDisplayed()
+    }
+
+    @Test
+    fun canonicalHostKeyAndMergeSavedHostsDeduplicateHttpsAndSubpathUrls() = runBlocking {
+        assertEquals(
+            FleetMergeHelpers.canonicalHostKey("wss://homelab.ts.net:8444/acp"),
+            FleetMergeHelpers.canonicalHostKey("https://homelab.ts.net:8444/"),
+        )
+        assertEquals(
+            FleetMergeHelpers.canonicalHostKey("wss://homelab.ts.net/acp"),
+            FleetMergeHelpers.canonicalHostKey("https://homelab.ts.net/acp/ui"),
+        )
+        assertEquals(
+            FleetMergeHelpers.canonicalHostKey("wss://ui/acp"),
+            FleetMergeHelpers.canonicalHostKey("https://ui/"),
+        )
+
+        val snap = RedstartUiState(
+            activeHostId = "h-self",
+            url = "wss://homelab.ts.net/acp",
+            savedHosts = listOf(
+                SavedHostProfile(id = "h-self", name = "Homelab", baseUrl = "wss://homelab.ts.net/acp"),
+                SavedHostProfile(id = "h-gpu", name = "GPU Rig", baseUrl = "wss://gpu.ts.net/acp"),
+            ),
+        )
+        val matchedByWeb = FleetMergeHelpers.findSavedHost(
+            snap = snap,
+            hostId = "unknown-id",
+            wsUrl = "",
+            webUrl = "https://gpu.ts.net/acp/ui",
+        )
+        assertNotNull(matchedByWeb)
+        assertEquals("h-gpu", matchedByWeb?.id)
+
+        val serverHosts = listOf(
+            FleetHostHealthUi(
+                peerId = "self-id",
+                hostId = "self-id",
+                hostName = "Homelab",
+                webUrl = "https://homelab.ts.net/acp/ui",
+                wsUrl = "wss://homelab.ts.net/acp",
+                isSelf = true,
+                online = true,
+            ),
+            FleetHostHealthUi(
+                peerId = "peer-gpu",
+                hostId = "rs-gpu",
+                hostName = "GPU Rig",
+                webUrl = "https://gpu.ts.net/acp/ui",
+                wsUrl = "wss://gpu.ts.net/acp",
+                isSelf = false,
+                online = true,
+            ),
+        )
+        val merged = FleetMergeHelpers.mergeSavedHostsIntoHealth(snap, serverHosts, checkUpdates = false)
+        assertEquals(2, merged.size)
+    }
+
+    @Test
+    fun drivingModeExitDuringInFlightInboxPollSuppressesLateAnnouncement() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val idx = SessionSearchIndex(ctx)
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val pollStarted = CompletableDeferred<Unit>()
+            val allowResolve = CompletableDeferred<Unit>()
+            val spoken = CopyOnWriteArrayList<String>()
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    isConnected = true,
+                    url = "wss://homelab.ts.net/acp",
+                    isDrivingMode = true,
+                ),
+            )
+            val coordinator = FleetCoordinator(
+                scope = scope,
+                state = state,
+                searchIndex = idx,
+                onSelectHostAndSession = { _, _, _ -> },
+                onSelectHostProfile = {},
+                onSelectAgentAndSession = { _, _ -> },
+                onApplySyncedPrefs = {},
+                onSpeakDrivingAlert = { spoken.add(it) },
+                fetchInbox = {
+                    pollStarted.complete(Unit)
+                    allowResolve.await()
+                    FleetInboxApiResult(
+                        items = listOf(
+                            FleetAttentionItemUi(
+                                hostId = "gpu-1",
+                                hostName = "GPU Rig",
+                                hostWebUrl = "https://gpu.ts.net/",
+                                hostWsUrl = "wss://gpu.ts.net/acp",
+                                isSelf = false,
+                                item = AttentionItemUi(
+                                    id = "perm:1",
+                                    kind = AttentionKind.PERMISSION,
+                                    priority = 1,
+                                    agentId = "claude",
+                                    agentLabel = "Claude",
+                                    sessionId = "s1",
+                                    sessionTitle = "Train",
+                                    cwd = null,
+                                    scheduleName = null,
+                                    summary = "Approve tool",
+                                    status = null,
+                                    createdAtMs = 1L,
+                                ),
+                            ),
+                        ),
+                        hostCount = 2,
+                        reachableHosts = 2,
+                    )
+                },
+            )
+
+            coordinator.setDrivingModeFleetAlertsActive(true)
+            withTimeout(3_000L) { pollStarted.await() }
+
+            // Exit Driving Mode while the poll is still in flight.
+            state.value = state.value.copy(isDrivingMode = false)
+            coordinator.setDrivingModeFleetAlertsActive(false)
+            allowResolve.complete(Unit)
+
+            // Re-enter Driving Mode with a fresh poll to confirm alerts work cleanly again.
+            val secondSpoken = CompletableDeferred<String>()
+            val secondState = MutableStateFlow(
+                RedstartUiState(isConnected = true, url = "wss://homelab.ts.net/acp", isDrivingMode = true),
+            )
+            val coordinator2 = FleetCoordinator(
+                scope = scope,
+                state = secondState,
+                searchIndex = idx,
+                onSelectHostAndSession = { _, _, _ -> },
+                onSelectHostProfile = {},
+                onSelectAgentAndSession = { _, _ -> },
+                onApplySyncedPrefs = {},
+                onSpeakDrivingAlert = { secondSpoken.complete(it) },
+                fetchInbox = {
+                    FleetInboxApiResult(
+                        items = listOf(
+                            FleetAttentionItemUi(
+                                hostId = "gpu-1",
+                                hostName = "GPU Rig",
+                                hostWebUrl = "https://gpu.ts.net/",
+                                hostWsUrl = "wss://gpu.ts.net/acp",
+                                isSelf = false,
+                                item = AttentionItemUi(
+                                    id = "unread:2",
+                                    kind = AttentionKind.UNREAD_TURN,
+                                    priority = 3,
+                                    agentId = "claude",
+                                    agentLabel = "Claude",
+                                    sessionId = "s2",
+                                    sessionTitle = "Bench",
+                                    cwd = null,
+                                    scheduleName = null,
+                                    summary = "Done",
+                                    status = null,
+                                    createdAtMs = 2L,
+                                ),
+                            ),
+                        ),
+                        hostCount = 2,
+                        reachableHosts = 2,
+                    )
+                },
+            )
+            coordinator2.setDrivingModeFleetAlertsActive(true)
+            val alert = withTimeout(3_000L) { secondSpoken.await() }
+            assertEquals("On GPU Rig, Claude finished a turn.", alert)
+            assertTrue("Late alert after exit must be suppressed", spoken.isEmpty())
+            coordinator.clear()
+            coordinator2.clear()
+        } finally {
+            scope.cancel()
+            idx.close()
+        }
+    }
+
+    @Test
+    fun staleSearchAndCrossTabRefreshesDoNotClobberActiveFleetState() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val idx = SessionSearchIndex(ctx)
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val searchStarted = CompletableDeferred<Unit>()
+            val releaseSearch = CompletableDeferred<Unit>()
+            val healthStarted = CompletableDeferred<Unit>()
+            val releaseHealth = CompletableDeferred<Unit>()
+            val inboxCalls = AtomicInteger(0)
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    url = "wss://homelab.ts.net/acp",
+                    fleet = FleetUiState(isOpen = true, activeTab = FleetTab.SEARCH),
+                ),
+            )
+            val coordinator = FleetCoordinator(
+                scope = scope,
+                state = state,
+                searchIndex = idx,
+                onSelectHostAndSession = { _, _, _ -> },
+                onSelectHostProfile = {},
+                onSelectAgentAndSession = { _, _ -> },
+                onApplySyncedPrefs = {},
+                onSpeakDrivingAlert = {},
+                fetchInbox = {
+                    inboxCalls.incrementAndGet()
+                    FleetInboxApiResult(emptyList(), 1, 1)
+                },
+                fetchHealthData = { _, _ ->
+                    healthStarted.complete(Unit)
+                    releaseHealth.await()
+                    listOf(
+                        FleetHostHealthUi(
+                            peerId = "self",
+                            hostId = "self",
+                            hostName = "Workstation",
+                            webUrl = "https://homelab.ts.net/",
+                            wsUrl = "wss://homelab.ts.net/acp",
+                            isSelf = true,
+                            online = true,
+                        ),
+                    ) to emptyList()
+                },
+                fetchRemoteSearch = { _, q ->
+                    searchStarted.complete(Unit)
+                    releaseSearch.await()
+                    FleetSearchApiResult(
+                        hits = listOf(
+                            FleetSearchHitUi(
+                                hostId = "gpu-1",
+                                hostName = "GPU Rig",
+                                hostWebUrl = "https://gpu.ts.net/",
+                                hostWsUrl = "wss://gpu.ts.net/acp",
+                                isSelf = false,
+                                sessionId = "s1",
+                                snippet = "match for $q",
+                            ),
+                        ),
+                        searchedHosts = 2,
+                    )
+                },
+            )
+
+            // 1. Trigger search "ab", wait for remote query to start, then backspace to "a".
+            coordinator.updateSearchQuery("ab")
+            withTimeout(3_000L) { searchStarted.await() }
+            coordinator.updateSearchQuery("a")
+            assertFalse(state.value.fleet.loading)
+            assertTrue(state.value.fleet.searchHits.isEmpty())
+            releaseSearch.complete(Unit)
+
+            // 2. Switch to Health tab, start refreshHealth, run refreshInbox concurrently, then complete Health.
+            state.value = state.value.copy(fleet = state.value.fleet.copy(activeTab = FleetTab.HEALTH))
+            coordinator.refreshHealth(checkUpdates = false)
+            withTimeout(3_000L) { healthStarted.await() }
+            coordinator.refreshInbox()
+            withTimeout(3_000L) {
+                while (inboxCalls.get() == 0) kotlinx.coroutines.yield()
+            }
+            releaseHealth.complete(Unit)
+            withTimeout(3_000L) {
+                while (state.value.fleet.healthHosts.isEmpty()) kotlinx.coroutines.yield()
+            }
+            assertEquals(1, state.value.fleet.healthHosts.size)
+            assertEquals("Workstation", state.value.fleet.healthHosts[0].hostName)
+            assertTrue("Stale 'ab' search results must never overwrite cleared search", state.value.fleet.searchHits.isEmpty())
+            coordinator.clear()
+        } finally {
+            scope.cancel()
+            idx.close()
+        }
+    }
+
+    @Test
+    fun hostSwitchTeardownCancelsWakeAndPreventsStaleRefreshClobbering() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val idx = SessionSearchIndex(ctx)
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val hostAHealthStarted = CompletableDeferred<Unit>()
+            val releaseHostAHealth = CompletableDeferred<Unit>()
+            val probeStarted = CompletableDeferred<Unit>()
+            val releaseProbe = CompletableDeferred<Unit>()
+            val autoSelectedProfiles = CopyOnWriteArrayList<SavedHostProfile>()
+
+            val gpuProfile = SavedHostProfile(id = "h-gpu", name = "GPU Rig", baseUrl = "wss://gpu.ts.net/acp")
+            val hostBProfile = SavedHostProfile(id = "h-b", name = "Host B", baseUrl = "wss://host-b.ts.net/acp")
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    activeHostId = "h-a",
+                    hostName = "Host A",
+                    url = "wss://host-a.ts.net/acp",
+                    savedHosts = listOf(
+                        SavedHostProfile(id = "h-a", name = "Host A", baseUrl = "wss://host-a.ts.net/acp"),
+                        hostBProfile,
+                        gpuProfile,
+                    ),
+                    fleet = FleetUiState(isOpen = true, activeTab = FleetTab.HEALTH),
+                ),
+            )
+            val coordinator = FleetCoordinator(
+                scope = scope,
+                state = state,
+                searchIndex = idx,
+                onSelectHostAndSession = { _, _, _ -> },
+                onSelectHostProfile = { autoSelectedProfiles.add(it) },
+                onSelectAgentAndSession = { _, _ -> },
+                onApplySyncedPrefs = {},
+                onSpeakDrivingAlert = {},
+                fetchHealthData = { snap, _ ->
+                    if (snap.activeHostId == "h-a") {
+                        hostAHealthStarted.complete(Unit)
+                        releaseHostAHealth.await()
+                        listOf(
+                            FleetHostHealthUi(
+                                peerId = "self-a",
+                                hostId = "self-a",
+                                hostName = "Stale Host A",
+                                webUrl = "https://host-a.ts.net/",
+                                wsUrl = "wss://host-a.ts.net/acp",
+                                isSelf = true,
+                                online = true,
+                            ),
+                        ) to emptyList()
+                    } else {
+                        listOf(
+                            FleetHostHealthUi(
+                                peerId = "self-b",
+                                hostId = "self-b",
+                                hostName = "Fresh Host B",
+                                webUrl = "https://host-b.ts.net/",
+                                wsUrl = "wss://host-b.ts.net/acp",
+                                isSelf = true,
+                                online = true,
+                            ),
+                        ) to emptyList()
+                    }
+                },
+                wakePeer = { _, _ -> Result.success(FleetWakeApiResult(ok = true, detail = "WoL sent", relayedVia = null)) },
+                probeWakeHealth = { _, _ ->
+                    probeStarted.complete(Unit)
+                    releaseProbe.await()
+                    true
+                },
+                wakePollDelayMs = 1L,
+            )
+
+            // 1. On Host A, start both a slow refreshHealth and a WoL poll for gpu-rig.
+            coordinator.refreshHealth(checkUpdates = false)
+            coordinator.wakeHost(
+                FleetHostHealthUi(
+                    peerId = "peer-gpu",
+                    hostId = "h-gpu",
+                    hostName = "GPU Rig",
+                    webUrl = "https://gpu.ts.net/",
+                    wsUrl = "wss://gpu.ts.net/acp",
+                    isSelf = false,
+                    online = false,
+                    canWake = true,
+                ),
+            )
+            withTimeout(3_000L) { hostAHealthStarted.await() }
+            withTimeout(3_000L) { probeStarted.await() }
+
+            // 2. Switch to Host B -> teardown resets FleetUiState and invalidates Host A's jobs.
+            coordinator.clear()
+            state.value = state.value.copy(
+                activeHostId = hostBProfile.id,
+                hostName = hostBProfile.name,
+                url = hostBProfile.baseUrl,
+            )
+            assertFalse(state.value.fleet.isOpen)
+            assertFalse(state.value.fleet.loading)
+            assertTrue(state.value.fleet.healthHosts.isEmpty())
+            assertTrue(state.value.fleet.wakingHostIds.isEmpty())
+
+            // 3. Complete Host A's in-flight health refresh and WoL probe (reporting reachable).
+            releaseHostAHealth.complete(Unit)
+            releaseProbe.complete(Unit)
+
+            // 4. Refresh Host B and verify Host A's stale refresh and WoL auto-switch never took effect.
+            coordinator.open(FleetTab.HEALTH)
+            withTimeout(3_000L) {
+                while (state.value.fleet.healthHosts.isEmpty()) kotlinx.coroutines.yield()
+            }
+            assertEquals(1, state.value.fleet.healthHosts.size)
+            assertEquals("Fresh Host B", state.value.fleet.healthHosts[0].hostName)
+            assertTrue("Host A WoL must not hijack connection after host switch", autoSelectedProfiles.isEmpty())
+            coordinator.clear()
+        } finally {
+            scope.cancel()
+            idx.close()
+        }
+    }
+
+    @Test
+    fun drivingModeFleetAlertsReArmAfterHostSwitchAndPreserveDedupeOnSameHostReconnect() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val idx = SessionSearchIndex(ctx)
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val hostAPollCount = AtomicInteger(0)
+            val hostBPollCount = AtomicInteger(0)
+            val spoken = CopyOnWriteArrayList<String>()
+            val hostASpoke = CompletableDeferred<Unit>()
+            val hostBSpoke = CompletableDeferred<Unit>()
+
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    activeHostId = "h-a",
+                    hostName = "Host A",
+                    url = "wss://host-a.ts.net/acp",
+                    isConnected = true,
+                    isDrivingMode = false,
+                ),
+            )
+            val coordinator = FleetCoordinator(
+                scope = scope,
+                state = state,
+                searchIndex = idx,
+                onSelectHostAndSession = { _, _, _ -> },
+                onSelectHostProfile = {},
+                onSelectAgentAndSession = { _, _ -> },
+                onApplySyncedPrefs = {},
+                onSpeakDrivingAlert = { msg ->
+                    spoken.add(msg)
+                    if (msg.contains("Remote A")) hostASpoke.complete(Unit)
+                    if (msg.contains("Remote B")) hostBSpoke.complete(Unit)
+                },
+                fetchInbox = { snap ->
+                    if (snap.activeHostId == "h-a") {
+                        hostAPollCount.incrementAndGet()
+                        FleetInboxApiResult(
+                            items = listOf(
+                                FleetAttentionItemUi(
+                                    hostId = "remote-a",
+                                    hostName = "Remote A",
+                                    hostWebUrl = "https://remote-a.ts.net/",
+                                    hostWsUrl = "wss://remote-a.ts.net/acp",
+                                    isSelf = false,
+                                    item = AttentionItemUi(
+                                        id = "u-a",
+                                        kind = AttentionKind.UNREAD_TURN,
+                                        priority = 3,
+                                        agentId = "claude",
+                                        agentLabel = "Claude",
+                                        sessionId = "s-a",
+                                        sessionTitle = "Build A",
+                                        cwd = null,
+                                        scheduleName = null,
+                                        summary = "Done on A",
+                                        status = null,
+                                        createdAtMs = 1_700_000_000_000L,
+                                    ),
+                                ),
+                            ),
+                            hostCount = 2,
+                            reachableHosts = 2,
+                        )
+                    } else {
+                        hostBPollCount.incrementAndGet()
+                        FleetInboxApiResult(
+                            items = listOf(
+                                FleetAttentionItemUi(
+                                    hostId = "remote-b",
+                                    hostName = "Remote B",
+                                    hostWebUrl = "https://remote-b.ts.net/",
+                                    hostWsUrl = "wss://remote-b.ts.net/acp",
+                                    isSelf = false,
+                                    item = AttentionItemUi(
+                                        id = "u-b",
+                                        kind = AttentionKind.UNREAD_TURN,
+                                        priority = 3,
+                                        agentId = "claude",
+                                        agentLabel = "Claude",
+                                        sessionId = "s-b",
+                                        sessionTitle = "Build B",
+                                        cwd = null,
+                                        scheduleName = null,
+                                        summary = "Done on B",
+                                        status = null,
+                                        createdAtMs = 1_700_000_000_000L,
+                                    ),
+                                ),
+                            ),
+                            hostCount = 2,
+                            reachableHosts = 2,
+                        )
+                    }
+                },
+            )
+
+            // 1. Guard: arming while not in Driving Mode must be a no-op.
+            coordinator.setDrivingModeFleetAlertsActive(true)
+            assertEquals(0, hostAPollCount.get())
+
+            // 2. Enter Driving Mode on Host A -> polls and speaks Remote A once.
+            state.value = state.value.copy(isDrivingMode = true)
+            coordinator.setDrivingModeFleetAlertsActive(true)
+            withTimeout(3_000L) { hostASpoke.await() }
+            assertEquals(1, spoken.size)
+
+            // 3. Same-host reconnect without clear() -> resumeDrivingModeFleetAlertsIfEligible is a no-op (no duplicate speech).
+            coordinator.resumeDrivingModeFleetAlertsIfEligible()
+            assertEquals(1, hostAPollCount.get())
+            assertEquals(1, spoken.size)
+
+            // 4. Switch to Host B -> clear() cancels Host A's poller while isDrivingMode remains true.
+            coordinator.clear()
+            state.value = state.value.copy(
+                activeHostId = "h-b",
+                hostName = "Host B",
+                url = "wss://host-b.ts.net/acp",
+                isConnected = true,
+            )
+
+            // 5. Stale epoch resume must NOT start polling.
+            coordinator.resumeDrivingModeFleetAlertsIfEligible(isStillCurrent = { false })
+            assertEquals(0, hostBPollCount.get())
+
+            // 6. Current Host B connect commit re-arms Driving Mode fleet alerts on Host B.
+            coordinator.resumeDrivingModeFleetAlertsIfEligible(isStillCurrent = { true })
+            withTimeout(3_000L) { hostBSpoke.await() }
+            assertEquals(2, spoken.size)
+            assertTrue(spoken.last().contains("Remote B"))
+
+            // 7. Exit Driving Mode cleans up polling.
+            state.value = state.value.copy(isDrivingMode = false)
+            coordinator.setDrivingModeFleetAlertsActive(false)
+            coordinator.clear()
+        } finally {
+            scope.cancel()
+            idx.close()
+        }
+    }
+}

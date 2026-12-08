@@ -5,7 +5,7 @@ use redstart_protocol::{
     build_permission_response_raw_id_with_answers, parse_elicitation_request,
     parse_permission_request,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::agent_interactive::{InteractiveKind, build_interactive_resolved_frame};
@@ -20,7 +20,7 @@ const MAX_ELICITATION_ARRAY_LEN: usize = 64;
 const MAX_ELICITATION_CONTENT_BYTES: usize = 32 * 1024;
 
 /// Request payload for resolving a pending permission directly from the Inbox.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvePermissionInput {
     pub agent_id: String,
     pub session_id: String,
@@ -32,7 +32,7 @@ pub struct ResolvePermissionInput {
 }
 
 /// Request payload for resolving a pending elicitation directly from the Inbox.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolveElicitationInput {
     pub agent_id: String,
     pub session_id: String,
