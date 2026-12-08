@@ -22,11 +22,9 @@ use crate::web_auth::{
 use crate::web_host_partial::{
     collect_host_stats_with_charts, query_metric_window, query_prefers_dark_theme,
 };
-use crate::web_partials::{
-    render_dirs_partial, render_git_changes_panel, render_git_history_panel, render_host_panel,
-};
+use crate::web_partials::{render_dirs_partial, render_git_history_panel, render_host_panel};
 use crate::web_schedules::{render_schedule_error, render_schedules_list};
-use crate::workspace::{git_status_summary, list_host_directories};
+use crate::workspace::list_host_directories;
 
 #[derive(Debug, Deserialize)]
 struct AuthLoginForm {
@@ -259,8 +257,7 @@ async fn partial_git_changes_handler(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
-    let status = git_status_summary(&cwd).await;
-    render_git_changes_panel(&status).into_response()
+    crate::git_status::git_changes_partial_response(&headers, &cwd).await
 }
 
 async fn partial_git_history_handler(

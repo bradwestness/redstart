@@ -187,6 +187,20 @@ fn maud_git_changes_partial_renders_semantic_icons_and_summary() {
         .next()
         .expect("OOB branch pill");
     assert!(branch_pill.text().collect::<String>().contains("main* 2"));
+    let git_hdr = git_doc
+        .select(&sel(r#".rs-git-header[data-git-is-repo="1"]"#))
+        .next()
+        .expect("git header repo metadata");
+    assert_eq!(git_hdr.value().attr("data-git-branch"), Some("main"));
+    assert_eq!(git_hdr.value().attr("data-git-ahead"), Some("1"));
+    assert_eq!(git_hdr.value().attr("data-git-behind"), Some("0"));
+    assert!(
+        git_doc
+            .select(&sel(r#"button.rs-git-branch[data-git-action="branches"]"#))
+            .next()
+            .is_some(),
+        "branch header should be an interactive branches button"
+    );
     assert_eq!(
         git_doc
             .select(&sel(".rs-git-summary .rs-diffstat-blocks .rs-diffstat-blk"))

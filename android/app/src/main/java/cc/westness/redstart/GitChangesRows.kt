@@ -49,6 +49,7 @@ internal fun GitChangesBranchHeader(
     addColor: Color,
     modColor: Color,
     onOpenAllChanges: (String) -> Unit,
+    onOpenBranches: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -57,19 +58,29 @@ internal fun GitChangesBranchHeader(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = GitBranchIcon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = gitStatus.branch ?: "HEAD",
-            style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        val branchClickModifier = if (onOpenBranches != null) {
+            Modifier.weight(1f).clickable(onClick = onOpenBranches)
+        } else {
+            Modifier.weight(1f)
+        }
+        Row(
+            modifier = branchClickModifier,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = GitBranchIcon,
+                contentDescription = if (onOpenBranches != null) "Switch or create branch" else null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = gitStatus.branch ?: "HEAD",
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (gitStatus.ahead > 0) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -175,12 +186,15 @@ internal fun GitChangesFilterToolbar(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 internal fun GitChangeSectionHeader(
     label: String,
     count: Int,
     isCollapsed: Boolean,
     onToggle: () -> Unit,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -213,11 +227,19 @@ internal fun GitChangeSectionHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+                    HeaderCompactButton(label = actionLabel, onClick = onActionClick)
+                }
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -322,6 +344,7 @@ internal fun GitChangeTreeFileRow(
     addColor: Color,
     delColor: Color,
     onClick: () -> Unit,
+    trailingActions: (@Composable () -> Unit)? = null,
 ) {
     val isDeleted = classifyGitStatus(row.displayStatus) == GitChangeKind.DELETED
     val indentDp = (row.depth * 14).dp
@@ -346,9 +369,11 @@ internal fun GitChangeTreeFileRow(
             modifier = Modifier.weight(1f),
         )
         GitFileStatTrailing(file = row.file, addColor = addColor, delColor = delColor)
+        trailingActions?.invoke()
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 internal fun GitChangeFileRow(
     file: GitFileChangeUi,
@@ -356,6 +381,7 @@ internal fun GitChangeFileRow(
     addColor: Color,
     delColor: Color,
     onClick: () -> Unit,
+    trailingActions: (@Composable () -> Unit)? = null,
 ) {
     val isDeleted = classifyGitStatus(displayStatus) == GitChangeKind.DELETED
     Row(
@@ -387,6 +413,7 @@ internal fun GitChangeFileRow(
             }
         }
         GitFileStatTrailing(file = file, addColor = addColor, delColor = delColor)
+        trailingActions?.invoke()
     }
 }
 

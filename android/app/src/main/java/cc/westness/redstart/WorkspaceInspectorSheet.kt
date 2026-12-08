@@ -106,6 +106,7 @@ fun WorkspaceInspectorBottomSheet(
     onDownloadFile: (String) -> Unit = {},
     onPollHostStats: ((isDark: Boolean, window: String) -> HostStatsUi?)? = null,
     reviewActions: InlineDiffReviewActions? = null,
+    gitActionsHost: GitActionsHost? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -246,6 +247,7 @@ fun WorkspaceInspectorBottomSheet(
                         onOpenDiff = onOpenDiff,
                         onOpenAllChanges = onOpenAllChanges,
                         tabState = changesTabState,
+                        gitActionsHost = gitActionsHost,
                     )
                     1 -> WorkspaceFilesTab(
                         cwd = cwd,

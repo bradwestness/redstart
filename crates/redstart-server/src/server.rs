@@ -42,8 +42,7 @@ use crate::web_auth::{
 };
 use crate::web_routes;
 use crate::workspace::{
-    git_file_diff, git_status_summary, list_host_directories, list_workspace_files,
-    read_workspace_file,
+    git_file_diff, list_host_directories, list_workspace_files, read_workspace_file,
 };
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -773,7 +772,7 @@ async fn workspace_git_handler(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
-    Json(git_status_summary(&cwd).await).into_response()
+    crate::git_status::git_status_json_response(&headers, &cwd).await
 }
 
 async fn workspace_history_handler(

@@ -172,6 +172,32 @@ export function buildChangesTree(items: readonly ChangeFileItem[]): ChangeTreeNo
   return finalize(root, true);
 }
 
+function renderFileActionButtonsHtml(f: ChangeFileItem, sectionKey: string): string {
+  const isStagedRow = sectionKey === 'staged' ||
+    (sectionKey === 'all' && f.staged && !f.worktreeStatus && f.status !== '??');
+  const ep = escapeHtml(f.path);
+  if (isStagedRow) {
+    return (
+      `<span class="rs-file-row-actions">` +
+      `<button type="button" class="rs-mini-icon-btn" data-git-file-action="unstage"` +
+      ` data-git-path="${ep}" title="Unstage file" aria-label="Unstage ${ep}">${
+        lucideSvg('minus', 12)
+      }</button></span>`
+    );
+  }
+  return (
+    `<span class="rs-file-row-actions">` +
+    `<button type="button" class="rs-mini-icon-btn" data-git-file-action="discard"` +
+    ` data-git-path="${ep}" title="Discard changes" aria-label="Discard ${ep}">${
+      lucideSvg('undo2', 12)
+    }</button>` +
+    `<button type="button" class="rs-mini-icon-btn" data-git-file-action="stage"` +
+    ` data-git-path="${ep}" title="Stage file" aria-label="Stage ${ep}">${
+      lucideSvg('plus', 12)
+    }</button></span>`
+  );
+}
+
 function renderFlatRowHtml(f: ChangeFileItem, sectionKey: string): string {
   const statusForSection = sectionKey === 'staged'
     ? (f.indexStatus || f.status)
@@ -186,7 +212,9 @@ function renderFlatRowHtml(f: ChangeFileItem, sectionKey: string): string {
     f.staged ? '1' : '0'
   }"${oldAttr}>${renderGitFileIconHtml(statusForSection, 14)}${
     renderLeadingPathHtml(f.path)
-  }<span class="rs-file-stats">${countsHtml}</span></div>`;
+  }<span class="rs-file-stats">${countsHtml}</span>${
+    renderFileActionButtonsHtml(f, sectionKey)
+  }</div>`;
 }
 
 function renderTreeNodesHtml(
@@ -231,7 +259,9 @@ function renderTreeNodesHtml(
       renderGitFileIconHtml(statusForSection, 14)
     }</span><span class="rs-tree-label">${
       escapeHtml(leaf)
-    }</span><span class="rs-file-stats">${countsHtml}</span></div>`;
+    }</span><span class="rs-file-stats">${countsHtml}</span>${
+      renderFileActionButtonsHtml(f, sectionKey)
+    }</div>`;
   }
   return out;
 }
@@ -261,13 +291,21 @@ function renderEnhancedListHtml(
           renderTreeNodesHtml(buildChangesTree(sec.items), 0, sec.key, Boolean(q))
         }</div>`
         : sec.items.map((f) => renderFlatRowHtml(f, sec.key)).join('');
-      if (sections.length === 1) return bodyHtml;
+      const allStaged = sec.key === 'staged' ||
+        (sec.key === 'all' &&
+          sec.items.every((f) => f.staged && !f.worktreeStatus && f.status !== '??'));
+      const bulkAction = allStaged ? 'unstage-all' : 'stage-all';
+      const bulkTitle = allStaged ? 'Unstage all changes' : 'Stage all changes';
+      const bulkIcon = allStaged ? 'minus' : 'plus';
       const chev = lucideSvg(collapsed ? 'chevronRight' : 'chevronDown', 13);
-      return `<div class="rs-changes-section"><button type="button" class="rs-changes-sec-hdr" data-changes-sec="${sec.key}" aria-expanded="${
+      return `<div class="rs-changes-section"><div class="rs-changes-sec-row"><button type="button" class="rs-changes-sec-hdr" data-changes-sec="${sec.key}" aria-expanded="${
         collapsed ? 'false' : 'true'
       }"><span>${chev} ${
         escapeHtml(sec.label)
-      }</span><span class="rs-tree-count">${sec.items.length}</span></button>${bodyHtml}</div>`;
+      }</span><span class="rs-tree-count">${sec.items.length}</span></button>` +
+        `<button type="button" class="rs-mini-icon-btn" data-git-bulk="${bulkAction}" title="${bulkTitle}" aria-label="${bulkTitle}">${
+          lucideSvg(bulkIcon, 12)
+        }</button></div>${bodyHtml}</div>`;
     })
     .join('');
 }

@@ -1,6 +1,8 @@
 package cc.westness.redstart
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -9,17 +11,27 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 
 private const val CHANGES_TREE_VIEW_PREF_KEY = "changes_tree_view"
 
@@ -64,12 +76,30 @@ internal fun rememberGitChangesTabState(cwd: String): GitChangesTabState {
     }
 }
 
+private fun countChangeBuckets(files: List<GitFileChangeUi>): Pair<Int, Boolean> {
+    var staged = 0
+    var hasUnstaged = false
+    for (f in files) {
+        if (f.status == "??") {
+            hasUnstaged = true
+            continue
+        }
+        val hasIdx = !f.indexStatus.isNullOrBlank() || f.staged
+        val hasWt = !f.worktreeStatus.isNullOrBlank() || !hasIdx
+        if (hasIdx) staged += 1
+        if (hasWt) hasUnstaged = true
+    }
+    return staged to hasUnstaged
+}
+
+@Suppress("LongMethod", "CyclomaticComplexMethod")
 @Composable
 internal fun GitChangesTab(
     gitStatus: GitStatusUi?,
     onOpenDiff: (String) -> Unit,
     onOpenAllChanges: (String) -> Unit = {},
     tabState: GitChangesTabState = rememberGitChangesTabState(cwd = ""),
+    gitActionsHost: GitActionsHost? = null,
 ) {
     if (gitStatus == null) {
         Text(
@@ -90,10 +120,64 @@ internal fun GitChangesTab(
         return
     }
 
+    val context = LocalContext.current
+    val fallbackScope = rememberCoroutineScope()
+    val currentHostState = rememberUpdatedState(gitActionsHost)
+    val fallbackCoordinator = remember(gitActionsHost == null, gitActionsHost?.coordinator == null) {
+        if (gitActionsHost != null && gitActionsHost.coordinator == null) {
+            GitActionsCoordinator.forStandaloneHost(
+                scope = fallbackScope,
+                hostProvider = { requireNotNull(currentHostState.value) },
+            )
+        } else {
+            null
+        }
+    }
+    val coordinator = gitActionsHost?.coordinator ?: fallbackCoordinator
+    val emptyActionsState = remember { MutableStateFlow(GitActionsUiState()) }
+    val actionsUiState by (coordinator?.uiState ?: emptyActionsState).collectAsState()
+    val cwdKey = gitActionsHost?.cwd.orEmpty()
+    val hostKey = gitActionsHost?.wsUrl?.trim().orEmpty()
+    val tokenKey = gitActionsHost?.token?.trim().orEmpty()
+    val actionBusy = actionsUiState.isBusyFor(cwdKey)
+    val banner = actionsUiState.bannerFor(cwdKey)
+    val activeDialog = actionsUiState.dialogFor(cwdKey)
+    val dialogError = actionsUiState.dialogErrorFor(cwdKey)
+    var polledStatus by remember(hostKey, tokenKey, cwdKey, gitStatus) { mutableStateOf(gitStatus) }
+    val displayStatus = polledStatus ?: gitStatus
+    val currentDisplayStatus by rememberUpdatedState(displayStatus)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(lifecycleOwner, coordinator, hostKey, tokenKey, cwdKey) {
+        val activeCoord = coordinator ?: return@LaunchedEffect
+        if (cwdKey.isBlank()) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                delay(activeCoord.currentPollIntervalMs())
+                val fresh = activeCoord.pollChangesOnce(cwdKey, currentDisplayStatus)
+                if (fresh != null) polledStatus = fresh
+            }
+        }
+    }
+
+    fun runGitOp(
+        closeDialogOnSuccess: Boolean = false,
+        op: () -> Result<GitActionResultUi>,
+    ) {
+        val host = gitActionsHost ?: return
+        coordinator?.runAction(cwd = host.cwd, closeDialogOnSuccess = closeDialogOnSuccess) { _, _ -> op() }
+    }
+
+    fun openMetaDialog(onLoaded: (GitRepoMetaUi) -> GitActionDialogState) {
+        val host = gitActionsHost ?: return
+        coordinator?.openMetaDialog(cwd = host.cwd, buildDialog = onLoaded)
+    }
+
     val filterQuery = tabState.filterQuery
     val treeView = tabState.treeView
     val collapsedSections = tabState.collapsedSections
     val collapsedTreeDirs = tabState.collapsedTreeDirs
+    val (stagedCount, hasUnstaged) = remember(displayStatus.files) { countChangeBuckets(displayStatus.files) }
 
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val addColor = gitChangeColor(GitChangeKind.ADDED, isDark, MaterialTheme.colorScheme.onSurfaceVariant)
@@ -104,112 +188,234 @@ internal fun GitChangesTab(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         GitChangesBranchHeader(
-            gitStatus = gitStatus,
+            gitStatus = displayStatus,
             addColor = addColor,
             modColor = modColor,
             onOpenAllChanges = onOpenAllChanges,
+            onOpenBranches = gitActionsHost?.let {
+                { openMetaDialog { meta -> GitActionDialogState.BranchesStashes(meta, initialTab = 0) } }
+            },
         )
-        if (gitStatus.files.isEmpty()) {
+        if (gitActionsHost != null) {
+            GitQuickActionsBar(
+                stagedCount = stagedCount,
+                isDirty = displayStatus.files.isNotEmpty(),
+                ahead = displayStatus.ahead,
+                behind = displayStatus.behind,
+                busy = actionBusy,
+                onCommit = {
+                    coordinator?.openDialog(gitActionsHost.cwd, GitActionDialogState.Commit)
+                },
+                onStash = { openMetaDialog { meta -> GitActionDialogState.BranchesStashes(meta, initialTab = 1) } },
+                onFetch = {
+                    runGitOp {
+                        gitActionsHost.api.sync(
+                            gitActionsHost.wsUrl,
+                            gitActionsHost.token,
+                            gitActionsHost.cwd,
+                            "fetch",
+                            null,
+                            false,
+                            false,
+                        )
+                    }
+                },
+                onPull = {
+                    runGitOp {
+                        gitActionsHost.api.sync(
+                            gitActionsHost.wsUrl,
+                            gitActionsHost.token,
+                            gitActionsHost.cwd,
+                            "pull",
+                            null,
+                            false,
+                            false,
+                        )
+                    }
+                },
+                onPush = { openMetaDialog { meta -> GitActionDialogState.Push(meta) } },
+            )
+            banner?.takeIf { it.cwd == gitActionsHost.cwd }?.let { activeBanner ->
+                GitActionResultBanner(
+                    banner = activeBanner,
+                    onOpenUrl = { url ->
+                        if (isSafeRemoteActionUrl(url)) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        }
+                    },
+                    onDismiss = { coordinator?.dismissBanner(gitActionsHost.cwd) },
+                )
+            }
+        }
+        if (displayStatus.files.isEmpty()) {
             Text(
                 text = "Working tree clean.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
-            return
-        }
-        GitChangesSummaryBar(
-            fileCount = gitStatus.files.size,
-            totalAdded = gitStatus.files.sumOf { it.added },
-            totalRemoved = gitStatus.files.sumOf { it.removed },
-            addColor = addColor,
-            delColor = delColor,
-        )
-        GitChangesFilterToolbar(
-            query = filterQuery,
-            treeView = treeView,
-            onQueryChange = { tabState.filterQuery = it },
-            onToggleTreeView = { tabState.toggleTreeView() },
-        )
-
-        val filtered = remember(gitStatus.files, filterQuery) { filterGitChanges(gitStatus.files, filterQuery) }
-        if (filtered.isEmpty()) {
-            Text(
-                text = "No matching changed files.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        } else {
+            GitChangesSummaryBar(
+                fileCount = displayStatus.files.size,
+                totalAdded = displayStatus.files.sumOf { it.added },
+                totalRemoved = displayStatus.files.sumOf { it.removed },
+                addColor = addColor,
+                delColor = delColor,
             )
-            return
-        }
+            GitChangesFilterToolbar(
+                query = filterQuery,
+                treeView = treeView,
+                onQueryChange = { tabState.filterQuery = it },
+                onToggleTreeView = { tabState.toggleTreeView() },
+            )
 
-        val sections = remember(filtered) { groupGitChangeSections(filtered) }
-        val isFiltering = filterQuery.isNotBlank()
-        LazyColumn(modifier = Modifier.fillMaxWidth()) {
-            sections.forEach { section ->
-                val isCollapsed = !isFiltering && section.key in collapsedSections
-                if (sections.size > 1) {
-                    item(key = "sec:${section.key}") {
-                        GitChangeSectionHeader(
-                            label = section.label,
-                            count = section.files.size,
-                            isCollapsed = isCollapsed,
-                            onToggle = {
-                                tabState.collapsedSections = if (isCollapsed) {
-                                    collapsedSections - section.key
-                                } else {
-                                    collapsedSections + section.key
+            val filtered = remember(displayStatus.files, filterQuery) { filterGitChanges(displayStatus.files, filterQuery) }
+            if (filtered.isEmpty()) {
+                Text(
+                    text = "No matching changed files.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            } else {
+                val sections = remember(filtered) { groupGitChangeSections(filtered) }
+                val isFiltering = filterQuery.isNotBlank()
+                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                    sections.forEach { section ->
+                        val isCollapsed = !isFiltering && section.key in collapsedSections
+                        if (sections.size > 1 || gitActionsHost != null) {
+                            item(key = "sec:${section.key}") {
+                                val sectionAllStaged = isChangeSectionStaged(section)
+                                val bulkLabel = gitActionsHost?.let {
+                                    if (sectionAllStaged) "Unstage all" else "Stage all"
                                 }
-                            },
-                        )
-                    }
-                }
-                if (!isCollapsed) {
-                    if (treeView) {
-                        val treeRows = flattenChangedFilesTree(
-                            files = section.files,
-                            collapsedDirs = collapsedTreeDirs,
-                            expandAll = isFiltering,
-                            sectionKey = section.key,
-                        )
-                        items(treeRows, key = { it.key }) { row ->
-                            when (row) {
-                                is ChangedTreeRow.DirRow -> GitChangeTreeDirRow(
-                                    row = row,
-                                    guideColor = guideColor,
-                                    folderTint = folderTint,
+                                GitChangeSectionHeader(
+                                    label = section.label,
+                                    count = section.files.size,
+                                    isCollapsed = isCollapsed,
                                     onToggle = {
-                                        tabState.collapsedTreeDirs = if (row.dirKey in collapsedTreeDirs) {
-                                            collapsedTreeDirs - row.dirKey
+                                        tabState.collapsedSections = if (isCollapsed) {
+                                            collapsedSections - section.key
                                         } else {
-                                            collapsedTreeDirs + row.dirKey
+                                            collapsedSections + section.key
+                                        }
+                                    },
+                                    actionLabel = bulkLabel,
+                                    onActionClick = gitActionsHost?.let { host ->
+                                        {
+                                            if (sectionAllStaged) {
+                                                runGitOp { host.api.unstage(host.wsUrl, host.token, host.cwd, emptyList(), true) }
+                                            } else {
+                                                runGitOp { host.api.stage(host.wsUrl, host.token, host.cwd, emptyList(), true) }
+                                            }
                                         }
                                     },
                                 )
-                                is ChangedTreeRow.FileRow -> GitChangeTreeFileRow(
-                                    row = row,
-                                    addColor = addColor,
-                                    delColor = delColor,
-                                    onClick = { onOpenDiff(row.file.path) },
-                                )
                             }
                         }
-                    } else {
-                        items(
-                            items = section.files,
-                            key = { "${section.key}:${it.path}:${it.status}" },
-                        ) { file ->
-                            GitChangeFileRow(
-                                file = file,
-                                displayStatus = statusForChangeSection(file, section.key),
-                                addColor = addColor,
-                                delColor = delColor,
-                                onClick = { onOpenDiff(file.path) },
-                            )
+                        if (!isCollapsed) {
+                            if (treeView) {
+                                val treeRows = flattenChangedFilesTree(
+                                    files = section.files,
+                                    collapsedDirs = collapsedTreeDirs,
+                                    expandAll = isFiltering,
+                                    sectionKey = section.key,
+                                )
+                                items(treeRows, key = { it.key }) { row ->
+                                    when (row) {
+                                        is ChangedTreeRow.DirRow -> GitChangeTreeDirRow(
+                                            row = row,
+                                            guideColor = guideColor,
+                                            folderTint = folderTint,
+                                            onToggle = {
+                                                tabState.collapsedTreeDirs = if (row.dirKey in collapsedTreeDirs) {
+                                                    collapsedTreeDirs - row.dirKey
+                                                } else {
+                                                    collapsedTreeDirs + row.dirKey
+                                                }
+                                            },
+                                        )
+                                        is ChangedTreeRow.FileRow -> GitChangeTreeFileRow(
+                                            row = row,
+                                            addColor = addColor,
+                                            delColor = delColor,
+                                            onClick = { onOpenDiff(row.file.path) },
+                                            trailingActions = gitActionsHost?.let { host ->
+                                                {
+                                                    GitFileQuickActionButtons(
+                                                        isStaged = isChangeRowStaged(row.file, section.key),
+                                                        busy = actionBusy,
+                                                        onStage = {
+                                                            runGitOp { host.api.stage(host.wsUrl, host.token, host.cwd, listOf(row.file.path), false) }
+                                                        },
+                                                        onUnstage = {
+                                                            runGitOp { host.api.unstage(host.wsUrl, host.token, host.cwd, listOf(row.file.path), false) }
+                                                        },
+                                                        onDiscard = {
+                                                            coordinator?.openDialog(
+                                                                host.cwd,
+                                                                GitActionDialogState.Discard(row.file.path),
+                                                            )
+                                                        },
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = section.files,
+                                    key = { "${section.key}:${it.path}:${it.status}" },
+                                ) { file ->
+                                    GitChangeFileRow(
+                                        file = file,
+                                        displayStatus = statusForChangeSection(file, section.key),
+                                        addColor = addColor,
+                                        delColor = delColor,
+                                        onClick = { onOpenDiff(file.path) },
+                                        trailingActions = gitActionsHost?.let { host ->
+                                            {
+                                                GitFileQuickActionButtons(
+                                                    isStaged = isChangeRowStaged(file, section.key),
+                                                    busy = actionBusy,
+                                                    onStage = {
+                                                        runGitOp { host.api.stage(host.wsUrl, host.token, host.cwd, listOf(file.path), false) }
+                                                    },
+                                                    onUnstage = {
+                                                        runGitOp { host.api.unstage(host.wsUrl, host.token, host.cwd, listOf(file.path), false) }
+                                                    },
+                                                    onDiscard = {
+                                                        coordinator?.openDialog(
+                                                            host.cwd,
+                                                            GitActionDialogState.Discard(file.path),
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (gitActionsHost != null) {
+        GitActionDialogHost(
+            activeDialog = activeDialog,
+            host = gitActionsHost,
+            stagedCount = stagedCount,
+            hasUnstaged = hasUnstaged,
+            busy = actionBusy,
+            error = dialogError,
+            onRunOp = { closeOnSuccess, op -> runGitOp(closeOnSuccess, op) },
+            onDismiss = { coordinator?.dismissDialog() },
+        )
     }
 }
