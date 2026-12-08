@@ -1,4 +1,4 @@
-"""Convergent multi-reviewer audit-and-fix workflow for `run_workflow`.
+"""Convergent multi-reviewer audit-and-fix workflow for `run_workflow` in Redstart.
 
 Iterates parallel fresh read-only reviewers -> structured severity filter ->
 single verifying fixer until no significant findings remain (or `max_rounds`).
@@ -7,13 +7,44 @@ single verifying fixer until no significant findings remain (or `max_rounds`).
 import asyncio
 import json
 
-DEFAULT_ANGLES = [
-    "Security & Input Validation",
-    "Concurrency, Lifecycle & State Races",
-    "Protocol, Edge Cases & Error Handling",
-    "Cross-Platform Parity & UX Regressions",
-]
+# === GOLDEN ENGINE VERSION (synced from agent-config/skills/repo-setup/templates/review-loop) ===
+GOLDEN_ENGINE_VERSION = "2.0.0"
 
+# === REPO_CONFIG (customize per repository) ===================================================
+REPO_CONFIG = {
+    "project_name": "Redstart",
+    "default_angles": [
+        "Security & Input Validation",
+        "Concurrency, Lifecycle & State Races",
+        "Protocol, Edge Cases & Error Handling",
+        "Cross-Platform Parity & UX Regressions",
+    ],
+    "bug_scope_summary": (
+        "real, concrete bugs, security issues, races, crashes, or broken invariants"
+    ),
+    "critical_criteria": (
+        "security bypass, data corruption/loss, crash/panic in production path, "
+        "or deterministic deadlock/hang"
+    ),
+    "high_criteria": (
+        "user-visible broken workflow, race condition under realistic load, "
+        "protocol violation, silent drop, or resource leak"
+    ),
+    "fixer_invariants": (
+        "Follow `AGENTS.md` strictly (zero `unsafe` in `redstart-protocol`/`redstart-server`, "
+        "clean modular decomposition, `./scripts/check-file-sizes.sh` compliance, Lucide SVG / "
+        "Material icons, Web <-> Android parity where applicable)."
+    ),
+    "default_gates": [
+        "./scripts/check-file-sizes.sh",
+        "(cd crates/redstart-server && deno task fmt:check && deno task lint && deno task check && deno task test)",
+        "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test",
+        "JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@17 ./android/gradlew -p android detekt testDebugUnitTest",
+    ],
+}
+
+# === GOLDEN ENGINE (do not fork below unless updating the golden copy in agent-config) ========
+DEFAULT_ANGLES = REPO_CONFIG["default_angles"]
 DEFAULT_REVIEWER_TIMEOUT_SECS = 300
 DEFAULT_FIXER_TIMEOUT_SECS = 900
 DEFAULT_REVIEWER_RETRIES = 1
@@ -104,10 +135,16 @@ def normalize_scope(raw_scope):
     return text
 
 
-def build_reviewer_prompt(angle, scope_text, focus, round_num, min_severity, prior_fixes, prior_rejected):
+def build_reviewer_prompt(
+    angle, scope_text, focus, round_num, min_severity, prior_fixes, prior_rejected
+):
+    project = REPO_CONFIG["project_name"]
     prior_fix_block = ""
     if prior_fixes:
-        lines = [f"- {f['title']} ({', '.join(f.get('files', []))}): {f['summary']}" for f in prior_fixes[-12:]]
+        lines = [
+            f"- {f['title']} ({', '.join(f.get('files', []))}): {f['summary']}"
+            for f in prior_fixes[-12:]
+        ]
         prior_fix_block = (
             "\n## Changes Applied in Earlier Rounds (audit these closely for regressions!)\n"
             + "\n".join(lines)
@@ -116,7 +153,10 @@ def build_reviewer_prompt(angle, scope_text, focus, round_num, min_severity, pri
 
     rejected_block = ""
     if prior_rejected:
-        lines = [f"- [{r['file']}] {r['title']} — rejected because: {r['reason']}" for r in prior_rejected[-16:]]
+        lines = [
+            f"- [{r['file']}] {r['title']} — rejected because: {r['reason']}"
+            for r in prior_rejected[-16:]
+        ]
         rejected_block = (
             "\n## Previously Verified Non-Issues (do NOT re-report unless you can concretely disprove the reason)\n"
             + "\n".join(lines)
@@ -125,29 +165,32 @@ def build_reviewer_prompt(angle, scope_text, focus, round_num, min_severity, pri
 
     focus_block = f"\n## Specific Focus\n{focus}\n" if focus else ""
 
-    return f"""You are an adversarial code reviewer conducting Round {round_num} from the angle: **{angle}**.
+    return f"""You are an adversarial code reviewer for {project} conducting Round {round_num} from the angle: **{angle}**.
 
 ## Target Scope
 {scope_text}
 {focus_block}{prior_fix_block}{rejected_block}
 ## Rules
-1. Read the actual source files (and any directly relevant callers/tests) before reporting anything.
-2. Only report **real, concrete bugs, security issues, races, crashes, or broken invariants**—never style nits, theoretical refactors, or speculative issues without a clear failure path.
+1. Read the actual source files (and any directly relevant callers/tests and `AGENTS.md`) before reporting anything.
+2. Only report **{REPO_CONFIG["bug_scope_summary"]}** — never style nits, theoretical refactors, or speculative issues without a clear failure path.
 3. Severity calibration:
-   - `critical`: security bypass, data corruption/loss, crash/panic in production path, or deterministic deadlock/hang.
-   - `high`: user-visible broken workflow, race condition under realistic load, protocol violation, silent drop, or resource leak.
-   - `medium`: real edge-case bug or UX defect with narrower blast radius.
+   - `critical`: {REPO_CONFIG["critical_criteria"]}.
+   - `high`: {REPO_CONFIG["high_criteria"]}.
+   - `medium`: real edge-case bug with narrower blast radius.
    - `low`: minor polish or defensive hardening (will NOT trigger another loop round when min_severity is `{min_severity}`).
 4. Every finding MUST cite exact file path, line range, concrete code evidence, a step-by-step failure scenario, and a minimal suggested fix.
 5. If no real issues remain from your angle, return `{{"findings": []}}` — do NOT invent findings to fill the list.
-6. Stay focused on the listed Target Scope files and their direct callers/tests—do not roam unrelated subsystems or read large swaths of the repository outside scope.
+6. Stay focused on the listed Target Scope files and their direct callers/tests — do not roam unrelated subsystems or read large swaths of the repository outside scope.
 """
 
 
-def build_fixer_prompt(scope_text, focus, round_num, min_severity, significant_findings, gates_text):
+def build_fixer_prompt(
+    scope_text, focus, round_num, min_severity, significant_findings, gates_text
+):
+    project = REPO_CONFIG["project_name"]
     findings_json = json.dumps(significant_findings, indent=2)
     focus_block = f"\n## Specific Focus\n{focus}\n" if focus else ""
-    return f"""You are the Fix & Verify engineer for Round {round_num} of a convergent review loop.
+    return f"""You are the Fix & Verify engineer for Round {round_num} of a {project} convergent review loop.
 
 ## Target Scope
 {scope_text}
@@ -159,11 +202,11 @@ def build_fixer_prompt(scope_text, focus, round_num, min_severity, significant_f
 
 ## Instructions
 1. **Verify every finding directly in the codebase.** Deduplicate overlapping reports across angles.
-2. **Reject false positives cleanly:** If a finding misreads the code or violates an intentional invariant, do NOT make churn edits; record it in `rejected` with the exact file and a concise factual reason.
+2. **Reject false positives cleanly:** If a finding misreads the code or contradicts an intentional invariant, do NOT make churn edits; record it in `rejected` with the exact file and a concise factual reason.
 3. **Fix every confirmed bug cleanly:**
-   - Follow `AGENTS.md` strictly (zero `unsafe` in `redstart-protocol`/`redstart-server`, clean modular decomposition, `./scripts/check-file-sizes.sh` compliance, Lucide SVG / Material icons, Web ↔ Android parity where applicable).
+   - {REPO_CONFIG["fixer_invariants"]}
    - Add or extend targeted unit/integration regression tests for each meaningful fix.
-   - Do NOT commit, push, or restart services—leave verified edits in the working tree.
+   - Do NOT commit, push, or restart services — leave verified edits in the working tree.
 4. **Run verification gates before finishing:**
 {gates_text}
 5. Set `gates_passed: true` ONLY if every relevant gate exited with status 0. Summarize exact commands run in `gates_summary`.
@@ -171,10 +214,7 @@ def build_fixer_prompt(scope_text, focus, round_num, min_severity, significant_f
 
 
 def default_gates_instructions():
-    return """   - Always run `./scripts/check-file-sizes.sh`.
-   - If any TypeScript under `crates/redstart-server/assets/ts/` changed: `(cd crates/redstart-server && deno task fmt:check && deno task lint && deno task check && deno task test)` (ensure zero `any`, zero `as unknown`, zero `// deno-lint-ignore`).
-   - If any Rust code changed: `cargo fmt`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` (or targeted tests + full `cargo test`).
-   - If any Kotlin/Android code changed: `JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@17 ./android/gradlew -p android detekt testDebugUnitTest` (and regenerate UniFFI bindings if `crates/redstart-core/src/lib.rs` exports changed)."""
+    return "\n".join(f"   - `{cmd}`" for cmd in REPO_CONFIG["default_gates"])
 
 
 def clamp_int(raw, default, lo, hi):
@@ -201,7 +241,11 @@ async def run_reviewer_isolated(
     last_error = "unknown reviewer error"
     total_attempts = max_retries + 1
     for attempt in range(1, total_attempts + 1):
-        role = f"R{round_num}: {angle}" if attempt == 1 else f"R{round_num}: {angle} (retry {attempt - 1})"
+        role = (
+            f"R{round_num}: {angle}"
+            if attempt == 1
+            else f"R{round_num}: {angle} (retry {attempt - 1})"
+        )
 
         async def _invoke(r=role):
             return await agent(
@@ -275,8 +319,9 @@ async def main():
     status = "MAX_ROUNDS_REACHED"
 
     log(
-        f"Starting review loop: min_severity={min_severity}, max_rounds={max_rounds}, "
-        f"angles={len(angles)}, dry_run={dry_run}, reviewer_timeout={reviewer_timeout_secs}s, "
+        f"Starting {REPO_CONFIG['project_name']} review loop (engine v{GOLDEN_ENGINE_VERSION}): "
+        f"min_severity={min_severity}, max_rounds={max_rounds}, angles={len(angles)}, "
+        f"dry_run={dry_run}, reviewer_timeout={reviewer_timeout_secs}s, "
         f"fixer_timeout={fixer_timeout_secs}s, reviewer_model={reviewer_model}"
     )
 
@@ -324,7 +369,9 @@ async def main():
                 all_findings.append(enriched)
 
         significant = [
-            f for f in all_findings if SEVERITY_RANK.get(f.get("severity", "low"), 0) >= min_rank
+            f
+            for f in all_findings
+            if SEVERITY_RANK.get(f.get("severity", "low"), 0) >= min_rank
         ]
         significant.sort(key=lambda f: -SEVERITY_RANK.get(f.get("severity", "low"), 0))
         low_count = len(all_findings) - len(significant)
@@ -387,7 +434,9 @@ async def main():
             if failed_angles:
                 entry["failed_angles"] = failed_angles
             round_summaries.append(entry)
-            log(f"Stopping loop: Round {round_num} Fix & Verify timed out after {fixer_timeout_secs}s.")
+            log(
+                f"Stopping loop: Round {round_num} Fix & Verify timed out after {fixer_timeout_secs}s."
+            )
             break
 
         fixed = fix_result.get("fixed", [])
@@ -424,6 +473,7 @@ async def main():
 
     summary = {
         "status": status,
+        "engine_version": GOLDEN_ENGINE_VERSION,
         "rounds_executed": len(round_summaries),
         "total_fixed": len(prior_fixes),
         "total_rejected": len(prior_rejected),
