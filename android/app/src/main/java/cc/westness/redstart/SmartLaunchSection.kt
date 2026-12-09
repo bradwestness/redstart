@@ -179,9 +179,9 @@ internal fun handleSmartLaunchOrFallback(
     onSetError: (String?) -> Unit,
     onDismiss: () -> Unit,
 ): Boolean {
+    if (onSmartLaunch == null) return false
     val switchingLocalAgent = !selectedAgentId.isNullOrBlank() && selectedAgentId != activeAgentId
-    val needsSmartLaunch = onSmartLaunch != null && (!isSelfTarget || (!worktreeMode && switchingLocalAgent))
-    if (!needsSmartLaunch || onSmartLaunch == null) return false
+    if (isSelfTarget && (worktreeMode || !switchingLocalAgent)) return false
     onSetBusy(true)
     onSetError(null)
     sheetScope.launch {
