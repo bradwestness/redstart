@@ -194,6 +194,7 @@ async function captureWebScreenshots(baseUrl, outDir) {
       const tl = document.getElementById('rs-timeline');
       if (tl) tl.scrollTop = tl.scrollHeight;
       localStorage.setItem('rs_pair_onboarded', '1');
+      document.querySelectorAll('.rs-nudge-popover').forEach((n) => n.remove());
     `);
     await sleep(500);
 
@@ -238,6 +239,12 @@ async function main() {
 
   const demoRepo = path.join(opts.demoRoot, 'projects', 'beacon-api');
   const demoXdg = path.join(opts.demoRoot, 'xdg');
+  const demoXdgConfig = path.join(opts.demoRoot, 'xdg-config');
+  const demoBin = path.join(opts.demoRoot, 'bin');
+  fs.mkdirSync(demoXdgConfig, { recursive: true });
+  fs.mkdirSync(demoBin, { recursive: true });
+  const tailscaleStub = path.join(demoBin, 'tailscale');
+  fs.writeFileSync(tailscaleStub, '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
   const agyLauncher = path.join(opts.demoRoot, 'agy');
   fs.writeFileSync(
     agyLauncher,
@@ -258,7 +265,12 @@ async function main() {
     '--agent', `claude:Claude Code=python3 ${mockAgent} claude ${demoRepo}`,
     '--agent', `qwen:Qwen Code=python3 ${mockAgent} qwen ${demoRepo}`,
   ], {
-    env: { ...process.env, XDG_DATA_HOME: demoXdg },
+    env: {
+      ...process.env,
+      PATH: `${demoBin}:${process.env.PATH || ''}`,
+      XDG_DATA_HOME: demoXdg,
+      XDG_CONFIG_HOME: demoXdgConfig,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
