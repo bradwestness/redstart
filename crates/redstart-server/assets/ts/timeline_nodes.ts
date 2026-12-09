@@ -18,6 +18,7 @@ import type {
   TimelineItem,
   ToolTimelineItem,
 } from '@rs/types';
+import { renderUserAttachmentsHtml, resolveUserDisplay } from '@rs/user_attachments';
 import { teardownMediaElements } from '@rs/workspace_media';
 
 export type { RedstartDetailsElement };
@@ -412,9 +413,13 @@ export function buildSingleTimelineNode(
   if (item.type === 'user') {
     const div = document.createElement('div');
     div.className = 'rs-user-msg';
-    div.innerHTML = `<span class="rs-user-chev">${lucideSvg('chevronRight', 15)}</span><span>${
-      escapeHtml(item.body)
-    }</span>`;
+    const resolved = resolveUserDisplay(item.body || '', item.attachments);
+    const textHtml = resolved.text
+      ? `<div class="rs-user-text">${escapeHtml(resolved.text)}</div>`
+      : '';
+    const attHtml = renderUserAttachmentsHtml(resolved.attachments);
+    div.innerHTML = `<span class="rs-user-chev">${lucideSvg('chevronRight', 15)}</span>` +
+      `<div class="rs-user-content">${textHtml}${attHtml}</div>`;
     return div;
   }
   if (item.type === 'tool') {

@@ -53,7 +53,8 @@ export interface SessionRecord {
 }
 
 import type { SessionMetaRecord } from '@rs/session_badges';
-export type { SessionMetaRecord };
+import type { UserAttachment } from '@rs/user_attachments';
+export type { SessionMetaRecord, UserAttachment };
 
 export interface ConfigOptionChoice {
   value: string;
@@ -157,11 +158,15 @@ export interface ToolUiCard {
 export interface UserTimelineItem {
   type: 'user';
   body: string;
+  attachments?: UserAttachment[];
   images?: PendingImage[];
   files?: PendingFile[];
   _optimisticId?: number;
   _steered?: boolean;
   _dispatchToken?: number;
+  _fromUserChunk?: boolean;
+  _echoTextCursor?: number;
+  _echoAttCount?: number;
 }
 
 export interface AgentTimelineItem {

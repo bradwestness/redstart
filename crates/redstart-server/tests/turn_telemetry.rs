@@ -90,6 +90,7 @@ async fn indexer_captures_exact_and_estimated_turn_telemetry_and_serves_authenti
     indexer.send(IndexEvent::InboundPrompt {
         session_id: sid.to_owned(),
         body: "Analyze throughput".to_owned(),
+        raw_json: None,
     });
     tokio::time::sleep(Duration::from_millis(60)).await;
 
@@ -188,6 +189,7 @@ async fn indexer_captures_exact_and_estimated_turn_telemetry_and_serves_authenti
     indexer.send(IndexEvent::InboundPrompt {
         session_id: sid.to_owned(),
         body: "Short follow-up".to_owned(),
+        raw_json: None,
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
     indexer.send(outbound(
@@ -298,6 +300,7 @@ async fn telemetry_skips_tool_only_orphans_and_persists_cancelled_partial_turns(
     indexer.send(IndexEvent::InboundPrompt {
         session_id: sid.to_owned(),
         body: "Run silent check".to_owned(),
+        raw_json: None,
     });
     indexer.send(outbound(
         &json!({
@@ -326,6 +329,7 @@ async fn telemetry_skips_tool_only_orphans_and_persists_cancelled_partial_turns(
     indexer.send(IndexEvent::InboundPrompt {
         session_id: sid.to_owned(),
         body: "Start long reply".to_owned(),
+        raw_json: None,
     });
     indexer.send(outbound(
         &json!({
@@ -355,6 +359,7 @@ async fn telemetry_skips_tool_only_orphans_and_persists_cancelled_partial_turns(
     indexer.send(IndexEvent::InboundPrompt {
         session_id: sid.to_owned(),
         body: "Crash mid-reply".to_owned(),
+        raw_json: None,
     });
     indexer.send(outbound(
         &json!({
@@ -408,6 +413,7 @@ fn prompt_ev(sid: &str, body: &str) -> IndexEvent {
     IndexEvent::InboundPrompt {
         session_id: sid.to_owned(),
         body: body.to_owned(),
+        raw_json: None,
     }
 }
 

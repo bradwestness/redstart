@@ -222,7 +222,13 @@ object SessionForegroundSync {
 
     private fun itemRegressed(cur: TimelineItem, nxt: TimelineItem): Boolean = when {
         cur is TimelineItem.Chat && nxt is TimelineItem.Chat && cur.sender == nxt.sender ->
-            nxt.body.length < cur.body.length || nxt.thought.length < cur.thought.length
+            if (cur.sender == "You") {
+                UserAttachments.stripAttachmentTrailers(nxt.body).length <
+                    UserAttachments.stripAttachmentTrailers(cur.body).length ||
+                    nxt.attachments.size < cur.attachments.size
+            } else {
+                nxt.body.length < cur.body.length || nxt.thought.length < cur.thought.length
+            }
         cur is TimelineItem.Tool && nxt is TimelineItem.Tool && cur.toolCallId == nxt.toolCallId ->
             (nxt.detail?.length ?: 0) < (cur.detail?.length ?: 0) ||
                 (isTerminalToolStatus(cur.status) && !isTerminalToolStatus(nxt.status))
@@ -321,7 +327,14 @@ object SessionForegroundSync {
 
     private fun itemsSignature(items: List<TimelineItem>): String = items.joinToString("|") { item ->
         when (item) {
-            is TimelineItem.Chat -> "c:${item.sender}:${item.body.length}:${item.thought.length}"
+            is TimelineItem.Chat -> {
+                val attSig = if (item.sender == "You") {
+                    ":${UserAttachments.attachmentsSignature(item.attachments)}"
+                } else {
+                    ""
+                }
+                "c:${item.sender}:${item.body.length}:${item.thought.length}$attSig"
+            }
             is TimelineItem.Tool -> "t:${item.toolCallId}:${item.status}:${item.detail?.length ?: 0}"
             is TimelineItem.Subagent -> "s:${item.subagentId}:${item.status}:${item.role}:${item.summary?.length ?: 0}"
             is TimelineItem.Permission -> "p:${item.requestId}:${item.title}:${item.resolvedLabel.orEmpty()}"

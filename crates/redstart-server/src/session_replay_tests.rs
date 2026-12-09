@@ -332,7 +332,14 @@ fn replay_accumulator_hides_followup_checklist_updates_and_clears_plan_on_nontex
         "non-text user_message_chunk must clear prior turn's plan"
     );
     let items = acc.into_items();
-    assert_eq!(items.len(), 1);
+    assert_eq!(items.len(), 2);
     assert_eq!(items[0].kind, "agent");
     assert_eq!(items[0].body, "Planning. Done.");
+    assert_eq!(items[1].kind, "user");
+    assert_eq!(items[1].attachments.len(), 1);
+    assert_eq!(items[1].attachments[0].kind, "image");
+    assert_eq!(
+        items[1].attachments[0].mime_type.as_deref(),
+        Some("image/png")
+    );
 }

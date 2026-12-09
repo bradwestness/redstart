@@ -49,21 +49,70 @@ internal object ElicitationStateReducers {
         }
     }
 
+    private fun hasFollowingTurnBody(list: List<TimelineItem>, idx: Int): Boolean {
+        for (k in (idx + 1) until list.size) {
+            val next = list[k]
+            if (next is TimelineItem.Tool ||
+                next is TimelineItem.Subagent ||
+                (next is TimelineItem.Chat && next.sender != "You")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun matchesQueuedPromptCandidate(
+        list: List<TimelineItem>,
+        idx: Int,
+        trimmed: String,
+        attachments: List<UserAttachmentUi>,
+    ): Boolean {
+        val cur = list[idx] as? TimelineItem.Chat ?: return false
+        if (cur.sender != "You") return false
+        val curTrimmed = UserAttachments.stripAttachmentTrailers(cur.body)
+        if (trimmed.isNotEmpty()) return curTrimmed == trimmed
+        if (!cur.steered || curTrimmed.isNotEmpty() || hasFollowingTurnBody(list, idx)) return false
+        return if (attachments.isEmpty()) {
+            cur.attachments.isNotEmpty()
+        } else {
+            cur.attachments.isNotEmpty() && cur.attachments.first().kind == attachments.first().kind
+        }
+    }
+
     fun dedupeAndAppendQueuedPrompt(
         list: MutableList<TimelineItem>,
         id: String,
         body: String,
+        attachments: List<UserAttachmentUi> = emptyList(),
     ) {
-        val trimmed = body.trim()
-        if (trimmed.isEmpty()) return
+        val trimmed = UserAttachments.stripAttachmentTrailers(body)
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
         val tailStart = (list.size - 4).coerceAtLeast(0)
-        for (i in list.lastIndex downTo tailStart) {
-            val cur = list[i]
-            if (cur is TimelineItem.Chat && cur.sender == "You" && cur.body.trim() == trimmed) {
-                return
-            }
+        val matchIdx = (list.lastIndex downTo tailStart).firstOrNull { i ->
+            matchesQueuedPromptCandidate(list, i, trimmed, attachments)
         }
-        list.add(TimelineItem.Chat(id = id, sender = "You", body = body))
+        if (matchIdx != null) {
+            val cur = list[matchIdx] as TimelineItem.Chat
+            val merged = UserAttachments.mergeAttachments(cur.attachments, attachments)
+            if (merged != cur.attachments || cur.steered) {
+                list[matchIdx] = cur.copy(
+                    steered = false,
+                    attachments = merged,
+                    imageCount = merged.count { it.kind == "image" }.coerceAtLeast(cur.imageCount),
+                )
+            }
+            return
+        }
+        list.add(
+            TimelineItem.Chat(
+                id = id,
+                sender = "You",
+                body = body,
+                imageCount = attachments.count { it.kind == "image" },
+                attachments = attachments,
+            ),
+        )
     }
 
     fun resolveElicitation(

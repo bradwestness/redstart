@@ -7,6 +7,12 @@ use crate::db::truncate_utf8_bytes;
 use crate::db_events::{MAX_BODY_BYTES, MAX_THOUGHT_BYTES};
 use crate::db_types::PersistedSessionEvent;
 use crate::tool_classify::{ToolUiCard, classify_tool_card};
+#[cfg(test)]
+use crate::user_attachments::strip_attachment_trailers;
+use crate::user_attachments::{
+    UserAttachment, decode_user_raw_json, enrich_replayed_user_attachments,
+    enrich_user_snapshot_item, infer_legacy_attachments, user_items_match,
+};
 
 /// Canonical reconciled timeline item returned by `POST /api/sessions/{id}/open` and
 /// `GET /api/sessions/{id}/snapshot`.
@@ -32,6 +38,8 @@ pub struct SnapshotItem {
     pub raw_json: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_card: Option<ToolUiCard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<UserAttachment>,
 }
 
 pub(crate) fn user_item(id: String, body: String) -> SnapshotItem {
@@ -64,7 +72,16 @@ pub fn is_terminal_tool_status(status: Option<&str>) -> bool {
 #[must_use]
 pub fn persisted_event_to_snapshot_item(ev: &PersistedSessionEvent) -> Option<SnapshotItem> {
     match ev.kind.as_str() {
-        "user" => Some(user_item(format!("db-{}", ev.item_key), ev.body.clone())),
+        "user" => {
+            let mut item = user_item(format!("db-{}", ev.item_key), ev.body.clone());
+            let decoded = decode_user_raw_json(ev.raw_json.as_deref());
+            item.attachments = if decoded.is_empty() {
+                infer_legacy_attachments(&ev.body)
+            } else {
+                decoded
+            };
+            Some(item)
+        }
         "agent" => Some(agent_item(
             format!("db-{}", ev.item_key),
             ev.thought.clone(),
@@ -109,6 +126,7 @@ pub fn persisted_event_to_snapshot_item(ev: &PersistedSessionEvent) -> Option<Sn
                 detail,
                 raw_json: ev.raw_json.clone(),
                 ui_card,
+                attachments: Vec::new(),
             })
         }
         _ => None,
@@ -119,28 +137,9 @@ const MIN_AGENT_PREFIX_MATCH_BYTES: usize = 16;
 const ANCHOR_CONTEXT_WINDOW: usize = 16;
 const REMAINDER_LOOKAHEAD_WINDOW: usize = 16;
 
+#[cfg(test)]
 fn strip_user_attachments(body: &str) -> &str {
-    let mut s = body.trim_end_matches(['\r', '\n']);
-    loop {
-        let (head, last) = match s.rsplit_once('\n') {
-            Some((h, l)) => (h, l),
-            None => ("", s),
-        };
-        let trimmed = last.trim();
-        if trimmed.starts_with("[Attached ") && trimmed.ends_with(']') {
-            s = head.trim_end_matches('\r');
-            if s.is_empty() {
-                return "";
-            }
-        } else {
-            break;
-        }
-    }
-    s.trim()
-}
-
-fn eq_prefix_chars(a: &str, b: &str, max_chars: usize) -> bool {
-    a.chars().take(max_chars).eq(b.chars().take(max_chars))
+    strip_attachment_trailers(body)
 }
 
 fn items_exact_or_user_match(base: &SnapshotItem, extra: &SnapshotItem) -> bool {
@@ -153,14 +152,7 @@ fn items_exact_or_user_match(base: &SnapshotItem, extra: &SnapshotItem) -> bool 
             .as_deref()
             .filter(|s| !s.is_empty())
             .is_some_and(|id| extra.tool_call_id.as_deref() == Some(id)),
-        "user" => {
-            if eq_prefix_chars(base.body.trim(), extra.body.trim(), 160) {
-                return true;
-            }
-            let bu = strip_user_attachments(&base.body);
-            let eu = strip_user_attachments(&extra.body);
-            !bu.is_empty() && !eu.is_empty() && eq_prefix_chars(bu, eu, 160)
-        }
+        "user" => user_items_match(base, extra),
         "agent" => {
             let bb = base.body.trim();
             let eb = extra.body.trim();
@@ -280,12 +272,8 @@ fn enrich_matched_item(target: &mut SnapshotItem, persisted: &SnapshotItem) {
         if persisted.thought.len() > target.thought.len() {
             target.thought.clone_from(&persisted.thought);
         }
-    } else if target.kind == "user"
-        && persisted.kind == "user"
-        && persisted.body.len() > target.body.len()
-        && strip_user_attachments(&target.body) == strip_user_attachments(&persisted.body)
-    {
-        target.body.clone_from(&persisted.body);
+    } else if target.kind == "user" && persisted.kind == "user" {
+        enrich_user_snapshot_item(target, persisted);
     }
 }
 
@@ -332,6 +320,8 @@ fn merge_tail_items(base: &[SnapshotItem], extra: &[SnapshotItem]) -> Vec<Snapsh
             }
         }
     }
+
+    enrich_replayed_user_attachments(&mut out, extra);
 
     let Some((b_idx, e_idx)) = find_best_anchor(&out, extra) else {
         return out;

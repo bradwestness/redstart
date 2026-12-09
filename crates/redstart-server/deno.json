@@ -82,6 +82,7 @@
     "@rs/push_prefs": "./assets/ts/push_prefs.ts",
     "@rs/pwa": "./assets/ts/pwa.ts",
     "@rs/attachments": "./assets/ts/attachments.ts",
+    "@rs/user_attachments": "./assets/ts/user_attachments.ts",
     "@rs/attention": "./assets/ts/attention.ts",
     "@rs/multi_host_scopes": "./assets/ts/multi_host_scopes.ts",
     "@rs/nudge_dom": "./assets/ts/nudge_dom.ts",

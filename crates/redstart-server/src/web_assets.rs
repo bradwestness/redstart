@@ -95,6 +95,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "ui",
     "usage",
     "usage_parse",
+    "user_attachments",
     "viewer",
     "voice",
     "workspace_download",
