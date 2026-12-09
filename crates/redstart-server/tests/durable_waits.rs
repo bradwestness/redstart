@@ -544,7 +544,18 @@ async fn rehydration_handoff_and_correlation_and_timer_sweep() {
     .expect("json");
     let wait_id = sleep_data["wait_id"].as_str().expect("wait_id");
 
-    // Force wake_at_ms into the past and verify sweep_due_waits_now wakes it.
+    // Before backdating, the future timer must remain pending.
+    let pending_wait = get_durable_wait(db.pool(), wait_id)
+        .await
+        .expect("get pending")
+        .expect("pending exists");
+    assert_eq!(pending_wait.status, WaitStatus::Pending);
+
+    // Force wake_at_ms into the past and verify the timer sweeper wakes it.
+    // Note: park_run() notifies the background sweeper loop, which may race with
+    // sweep_due_waits_now() right after the UPDATE commits; either sweep wins the
+    // atomic SQLite claim exactly once, so assert <= 1 manual claim plus the
+    // persisted Resolved + source == "timer" state.
     let past = now_epoch_millis() - 5000;
     sqlx::query("UPDATE durable_waits SET wake_at_ms = ? WHERE wait_id = ?")
         .bind(past)
@@ -552,13 +563,22 @@ async fn rehydration_handoff_and_correlation_and_timer_sweep() {
         .execute(db.pool())
         .await
         .expect("backdate");
-    assert_eq!(waits.sweep_due_waits_now().await, 1);
+    let manual_woken = waits.sweep_due_waits_now().await;
+    assert!(manual_woken <= 1);
 
     let mut resolved_wait = get_durable_wait(db.pool(), wait_id)
         .await
         .expect("get")
         .expect("exists");
     assert_eq!(resolved_wait.status, WaitStatus::Resolved);
+    let timer_payload: WaitWakePayload = serde_json::from_str(
+        resolved_wait
+            .resolved_payload_json
+            .as_deref()
+            .expect("timer wake payload"),
+    )
+    .expect("parse timer payload");
+    assert_eq!(timer_payload.source, "timer");
     resolved_wait.resolved_payload_json = Some(
         serde_json::to_string(&WaitWakePayload {
             source: "human".to_owned(),
