@@ -170,6 +170,7 @@ fn push_capped(dst: &mut String, delta: &str, max_bytes: usize) {
 pub(crate) struct IndexerBuffer {
     sessions: HashMap<String, SessionBuffer>,
     open_bg_tools: HashMap<String, VecDeque<String>>,
+    pub(crate) telemetry: crate::turn_telemetry::TurnTelemetryTracker,
     touch_seq: u64,
 }
 
@@ -198,10 +199,20 @@ impl IndexerBuffer {
     }
 
     pub(crate) async fn mark_inbound_user_prompt(&mut self, db: &ServerDb, sid: &str) {
+        let prev_agent = self.sessions.get(sid).and_then(|e| e.agent_id.clone());
         self.flush_session(db, sid, true).await;
         let entry = self.touch_or_evict(db, sid).await;
+        if entry.agent_id.is_none() {
+            entry.agent_id = prev_agent;
+        }
         entry.hidden_tool_ids.clear();
         entry.suppress_user_echo = true;
+        let aid = entry.agent_id.clone();
+        self.telemetry.on_prompt_started(
+            sid,
+            aid.as_deref(),
+            crate::db_attention::now_epoch_millis(),
+        );
     }
 
     pub(crate) fn is_hidden_checklist_tool(&self, sid: &str, tool_call_id: &str) -> bool {
@@ -281,6 +292,13 @@ impl IndexerBuffer {
         if thought.is_empty() {
             return;
         }
+        let aid = self.session_agent(sid).map(str::to_owned);
+        self.telemetry.on_thought_chunk(
+            sid,
+            aid.as_deref(),
+            thought,
+            crate::db_attention::now_epoch_millis(),
+        );
         self.clear_user_echo_suppression(sid);
         self.flush_user_segment(db, sid, true).await;
         let need_flush = {
@@ -298,6 +316,13 @@ impl IndexerBuffer {
         if text.is_empty() {
             return;
         }
+        let aid = self.session_agent(sid).map(str::to_owned);
+        self.telemetry.on_text_chunk(
+            sid,
+            aid.as_deref(),
+            text,
+            crate::db_attention::now_epoch_millis(),
+        );
         self.clear_user_echo_suppression(sid);
         self.flush_user_segment(db, sid, true).await;
         let need_flush = {
@@ -392,6 +417,7 @@ impl IndexerBuffer {
 
     pub(crate) fn clear_bg_tools(&mut self, sid: &str) {
         self.open_bg_tools.remove(sid);
+        self.telemetry.clear_session(sid);
     }
 
     /// Tracks open background-capable tools (`run_workflow`, `invoke_subagent`, `schedule`)

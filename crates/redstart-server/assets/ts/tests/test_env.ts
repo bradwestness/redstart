@@ -23,6 +23,8 @@ import { type AppHooks, appHooks, resetState } from '@rs/state';
 import { resetSvgCachesForTest } from '@rs/svg_cards';
 import { resetSvgExportStateForTest } from '@rs/svg_export';
 import { resetTabStatusForTest } from '@rs/tab_status';
+import { resetStreamSmoother } from '@rs/stream_smooth';
+import { clearTurnTelemetryCache } from '@rs/turn_telemetry';
 import { resetPrefsForTest, resetTtsForTest } from '@rs/tts';
 import { resetAgentQuotaState } from '@rs/usage';
 import { resetPttForTest } from '@rs/voice';
@@ -66,6 +68,8 @@ export function resetAllClientState(envOverride: EnvConfigOverride | null = null
   resetTtsForTest();
   resetPttForTest();
   resetWorktreesForTest();
+  resetStreamSmoother();
+  clearTurnTelemetryCache();
   resetAgentQuotaState();
 }
 

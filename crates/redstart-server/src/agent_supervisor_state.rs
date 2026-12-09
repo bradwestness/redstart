@@ -287,3 +287,114 @@ impl SupervisorState {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use tokio::sync::OnceCell;
+
+    use super::*;
+    use crate::db::ServerDb;
+    use crate::indexer::{IndexEvent, spawn_indexer};
+    use crate::turn_telemetry_store::list_session_turn_telemetry;
+
+    #[tokio::test]
+    async fn handle_stdout_line_preserves_exact_prompt_response_usage_and_model_id() {
+        let dir = std::env::temp_dir().join(format!(
+            "redstart-sup-telem-{}-{}",
+            std::process::id(),
+            crate::db_attention::now_epoch_millis()
+        ));
+        std::fs::create_dir_all(&dir).expect("tempdir");
+        let db = ServerDb::open(&dir.join("sup.db")).await.expect("open db");
+        let db_cell = Arc::new(OnceCell::new());
+        let _ = db_cell.set(db.clone());
+        let (phone_tx, _phone_rx) = broadcast::channel(16);
+        let indexer = spawn_indexer(Arc::clone(&db_cell), phone_tx);
+        let indexer_slot: IndexerSlot = Arc::new(Mutex::new(Some(indexer.clone())));
+        let interactive = AgentInteractiveTracker::default();
+        interactive.set_agent_id("claude".to_owned());
+        let active_turns = ActiveTurnTracker::with_deps(indexer_slot.clone(), interactive.clone());
+        let (stdin_tx, _stdin_rx) = mpsc::channel(16);
+        let (stdout_tx, _stdout_rx) = broadcast::channel(16);
+        let (child_gen_tx, _child_gen_rx) = watch::channel(1u64);
+        let sup = SupervisorState {
+            stdin_tx,
+            stdout_tx,
+            running: Arc::new(AtomicBool::new(true)),
+            child_gen_tx,
+            init_cache: InitCache::default(),
+            live_empty: LiveEmptySessionCache::default(),
+            canonical: CanonicalSessionTracker::default(),
+            replay_ring: EventRingBuffer::default(),
+            active_turns,
+            interactive,
+            pending_rpcs: PendingRpcMap::default(),
+            preempt: SessionPreemptTracker::default(),
+            indexer_tx: indexer_slot,
+            auto_close: AutoCloseCoordinator::default(),
+        };
+        let terminals = TerminalManager::default();
+        let sid = "sess-sup-exact-1";
+        let prompt_req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "Summarize" }]
+            }
+        })
+        .to_string();
+        sup.active_turns.observe_stdin_line(&prompt_req);
+        indexer.send(IndexEvent::Inbound(prompt_req));
+        sup.handle_stdout_line(
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Here is the exact summary." }
+                    }
+                }
+            })
+            .to_string(),
+            &terminals,
+        );
+        sup.handle_stdout_line(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 42,
+                "result": {
+                    "stopReason": "end_turn",
+                    "modelId": "claude-sonnet-4",
+                    "usage": {
+                        "inputTokens": 2400,
+                        "outputTokens": 115,
+                        "cachedReadTokens": 1800,
+                        "cost": { "amount": 0.015, "currency": "USD" }
+                    }
+                }
+            })
+            .to_string(),
+            &terminals,
+        );
+        indexer.flush().await;
+
+        let rows = list_session_turn_telemetry(db.pool(), sid, 10)
+            .await
+            .expect("list telemetry");
+        assert_eq!(rows.len(), 1);
+        let rec = &rows[0];
+        assert!(!rec.is_estimated, "exact ACP usage must not fall back");
+        assert_eq!(rec.model_id.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(rec.input_tokens, Some(2400));
+        assert_eq!(rec.output_tokens, 115);
+        assert_eq!(rec.cached_read_tokens, Some(1800));
+        assert_eq!(rec.cost_amount, Some(0.015));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

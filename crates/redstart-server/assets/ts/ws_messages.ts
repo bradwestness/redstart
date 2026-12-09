@@ -18,6 +18,7 @@ import {
 } from '@rs/state';
 import { getSessionDisplayTitle, notifyBrowserAttention, syncTabStatus } from '@rs/tab_status';
 import { setLiveActivity } from '@rs/timeline';
+import { recordLiveTurnTelemetry } from '@rs/turn_telemetry';
 import { extractToolDetail, isAskQuestionTitle, parseAskQuestionTool } from '@rs/tools';
 import type {
   ConfigOption,
@@ -228,6 +229,8 @@ function handlePhoneAction(params: Record<string, unknown>): void {
     const finishedSid = str(params.sessionId) || null;
     plan.finishTurnForSession(finishedSid, str(params.stopReason) || undefined);
     appHooks.handleAttentionTurnFinished(finishedSid);
+  } else if (action === 'turn_telemetry') {
+    recordLiveTurnTelemetry(str(params.sessionId) || null, params.telemetry);
   } else if (action === 'active_turns_changed') {
     void plan.syncActiveTurns();
     appHooks.refreshAttentionInbox();

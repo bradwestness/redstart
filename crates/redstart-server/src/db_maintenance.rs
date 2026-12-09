@@ -431,6 +431,7 @@ async fn prune_expired_sessions(
                     .execute(&mut *tx)
                     .await?;
             crate::run_store::delete_terminal_runs_for_session(&mut tx, sid).await?;
+            crate::turn_telemetry_store::delete_turn_telemetry_for_session(&mut tx, sid).await?;
 
             if ev_res.rows_affected() > 0
                 || fts_res.rows_affected() > 0

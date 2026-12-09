@@ -365,6 +365,25 @@ pub(crate) fn enrich_tool_update_meta(update: &mut Map<String, Value>) -> bool {
     true
 }
 
+/// Extracts the current in-progress (or latest) plan step content for durable run progress logs.
+#[must_use]
+pub(crate) fn extract_active_plan_step_label(update: &serde_json::Value) -> Option<String> {
+    let entries = update
+        .get("entries")
+        .and_then(serde_json::Value::as_array)?;
+    let chosen = entries
+        .iter()
+        .find(|e| e.get("status").and_then(serde_json::Value::as_str) == Some("in_progress"))
+        .or_else(|| entries.last())?;
+    chosen
+        .get("content")
+        .or_else(|| chosen.get("title"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -365,11 +365,13 @@ object SessionHistoryReconciler {
         computedThoughtMs: Long?,
     ): RedstartUiState {
         val list = current.items.toMutableList()
+        val lastUserIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
         val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
+            .takeIf { it > lastUserIdx } ?: -1
         if (lastAgentIdx >= 0) {
             val agentItem = list[lastAgentIdx] as TimelineItem.Chat
             list[lastAgentIdx] = agentItem.copy(
-                stats = completedStats,
+                stats = TurnTelemetryApi.mergeCompletedStatsPreservingTelemetry(agentItem.stats, completedStats),
                 thoughtDurationMs = agentItem.thoughtDurationMs ?: computedThoughtMs,
             )
         }
