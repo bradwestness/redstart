@@ -27,6 +27,7 @@ interface FleetHealthJson {
 
 interface FleetPrefsJson {
   prefs?: Record<string, string>;
+  has_multiple_hosts?: boolean;
 }
 
 const WOL_POLL_INTERVAL_MS = 3000;
@@ -262,8 +263,9 @@ export async function syncFleetPrefsFromHost(
     const res = await apiGet<FleetPrefsJson>('/api/fleet/prefs');
     if (myGen !== prefsSyncGen) return;
     const map = res?.prefs;
+    const hasMultipleHosts = Boolean(res?.has_multiple_hosts);
     if (!map) {
-      applySyncedNudgePrefs(null);
+      applySyncedNudgePrefs(null, { hasMultipleHosts });
       return;
     }
     if (
@@ -316,7 +318,7 @@ export async function syncFleetPrefsFromHost(
       }
     }
     appHooks.applyPrefsUI();
-    applySyncedNudgePrefs(map);
+    applySyncedNudgePrefs(map, { hasMultipleHosts });
   } catch {
     if (myGen !== prefsSyncGen) return;
     applySyncedNudgePrefs(null);

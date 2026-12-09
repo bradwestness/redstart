@@ -19,6 +19,7 @@ import {
   observeWebBlockingOverlays,
   POPOVER_ID,
   positionNudgePopover,
+  setHasMultipleHosts,
   WEB_NUDGES,
   type WebNudgeSpec,
 } from '@rs/nudge_dom';
@@ -122,8 +123,14 @@ export function syncTipsPrefControl(): void {
 }
 
 /** Applies LWW-synced tip preferences fetched from `/api/fleet/prefs`. */
-export function applySyncedNudgePrefs(map: Record<string, string> | null | undefined): void {
+export function applySyncedNudgePrefs(
+  map: Record<string, string> | null | undefined,
+  opts?: { hasMultipleHosts?: boolean },
+): void {
   loadLocalCacheOnce();
+  if (typeof opts?.hasMultipleHosts === 'boolean') {
+    setHasMultipleHosts(opts.hasMultipleHosts);
+  }
   if (map) {
     if (map.tips_enabled === 'true' || map.tips_enabled === 'false') {
       tipsEnabled = map.tips_enabled === 'true';
@@ -443,6 +450,7 @@ export function resetNudgesForTest(): void {
   tipsEnabled = true;
   tipStates.clear();
   dismissedUpdateVersion = '';
+  setHasMultipleHosts(false);
   cacheLoaded = false;
   prefsSynced = false;
   lastDismissedAt = 0;

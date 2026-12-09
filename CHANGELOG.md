@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Multi-Host-Only `host_switcher` Nudge (`redstart-server`, Web UI & Android):**
+  - Gated the `host_switcher` feature-discovery coach mark so it only appears when multiple hosts/peers are present (`GET /api/fleet/prefs` now reports `has_multiple_hosts` from trusted peers or non-self saved bookmarks in [fleet_routes.rs](crates/redstart-server/src/fleet_routes.rs), consumed by [fleet.ts](crates/redstart-server/assets/ts/fleet.ts), [nudge_dom.ts](crates/redstart-server/assets/ts/nudge_dom.ts), and [nudges.ts](crates/redstart-server/assets/ts/nudges.ts); Android checks saved/trusted/health/discovered host counts in [FeatureNudges.kt](android/app/src/main/java/cc/westness/redstart/FeatureNudges.kt) and [FeatureNudgeOverlay.kt](android/app/src/main/java/cc/westness/redstart/FeatureNudgeOverlay.kt)) so single-host users aren't nudged about host switching.
+
 ### Fixed
 - **Scheduled Task Archived Session Rotation & Android Cross-Agent Notification Routing (`redstart-server` & Android, 2-round converged `review-loop` hardened, 3 fixes + regression suites):**
   - Updated [scheduler.rs](crates/redstart-server/src/scheduler.rs) and [db.rs](crates/redstart-server/src/db.rs) (`ServerDb::is_session_archived`, `resolve_reusable_session_id`) so `reuse_session: true` scheduled tasks no longer reuse an archived `last_session_id` (rotating cleanly to a fresh, unarchived session while leaving the old archived thread untouched) and explicitly mark newly completed scheduled sessions unarchived (`archived = Some(false)`) in `record_schedule_success`.

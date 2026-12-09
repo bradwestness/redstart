@@ -176,6 +176,10 @@ internal fun RedstartNudgeOverlayHost(
         availableAnchors = anchorRegistry.availableIds(),
         availableServerUpdate = availableServerUpdate,
         isUpdatingServer = state.isUpdatingServer,
+        hasMultipleHosts = state.savedHosts.size > 1 ||
+            state.fleet.trustedPeers.isNotEmpty() ||
+            state.fleet.healthHosts.size > 1 ||
+            state.discoveredHosts.size > 1,
     )
     FeatureNudgeCoachMarkHost(
         prefs = nudgePrefs,
