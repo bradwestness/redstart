@@ -67,10 +67,8 @@ internal object SessionLifecycleReducers {
         current: RedstartUiState,
         success: Boolean,
         message: String,
-    ): RedstartUiState = current.copy(
+    ): RedstartUiState = current.withBanner(message).copy(
         pendingAuthPrompt = if (success) null else current.pendingAuthPrompt,
-        bannerMessage = message,
-        bannerSessionId = null,
     )
 
     fun applyToggleVoiceReplies(current: RedstartUiState, next: Boolean): RedstartUiState = current.copy(
@@ -84,11 +82,9 @@ internal object SessionLifecycleReducers {
         sessionId: String,
         errorMessage: String?,
     ): RedstartUiState = if (current.sessionId == sessionId) {
-        current.copy(
+        current.withBanner(errorMessage ?: current.bannerMessage).copy(
             isGenerating = false,
             activityLabel = null,
-            bannerMessage = errorMessage ?: current.bannerMessage,
-            bannerSessionId = null,
         )
     } else {
         current
@@ -99,11 +95,9 @@ internal object SessionLifecycleReducers {
         sessionId: String,
         errorMessage: String,
     ): RedstartUiState = if (sessionId.isBlank() || sessionId == current.sessionId) {
-        current.copy(
+        current.withBanner("Interrupt prompt failed: $errorMessage").copy(
             isGenerating = false,
             activityLabel = null,
-            bannerMessage = "Interrupt prompt failed: $errorMessage",
-            bannerSessionId = null,
         )
     } else {
         current
@@ -121,7 +115,7 @@ internal object SessionLifecycleReducers {
             "Couldn't send queued prompt — check connection and retry"
         }
         if (current.sessionId != sessionId) {
-            return current.copy(bannerMessage = banner, bannerSessionId = null)
+            return current.withBanner(banner)
         }
         val activeTurn = current.activeTurns[sessionId]
         val keepGenerating = syncedWithServer && activeTurn != null
@@ -130,12 +124,10 @@ internal object SessionLifecycleReducers {
             current.activityLabel == "Steering…" -> null
             else -> current.activityLabel
         }
-        return current.copy(
+        return current.withBanner(banner).copy(
             queuedPrompts = updatedQueue ?: current.queuedPrompts,
             isGenerating = if (current.activityLabel == "Steering…") keepGenerating else current.isGenerating,
             activityLabel = nextActivity,
-            bannerMessage = banner,
-            bannerSessionId = null,
         )
     }
 
@@ -176,14 +168,12 @@ internal object SessionLifecycleReducers {
             isLoadingSession = !isAutoReconnect && (authCleared.items.isEmpty() || switchingTarget),
             showConnectionEditor = if (isAutoReconnect) authCleared.showConnectionEditor else false,
             agentCapabilities = if (isAutoReconnect) authCleared.agentCapabilities else null,
-            bannerMessage = null,
-            bannerSessionId = null,
             errorDialogMessage = if (isAutoReconnect) null else authCleared.errorDialogMessage,
-        )
+        ).clearBanner()
     }
 
     private fun clearHostScopedState(current: RedstartUiState): RedstartUiState =
-        current.clearUsage().copy(
+        current.clearUsage().clearBanner().copy(
             sessionId = null,
             sessions = emptyList(),
             items = emptyList(),
@@ -209,7 +199,6 @@ internal object SessionLifecycleReducers {
             pendingHumanOps = emptyList(),
             resolvedHumanOpIds = emptyList(),
             pendingMcpReconnect = null,
-            bannerHostId = null,
             gitStatus = null,
             gitHistory = null,
             gitHistoryPath = null,
@@ -360,13 +349,11 @@ internal object SessionLifecycleReducers {
     ): RedstartUiState = if (current.sessionId != sessionId) {
         current
     } else {
-        current.copy(
+        current.withBanner("Couldn't queue follow-up — check connection and retry").copy(
             queuedPrompts = remainingQueue,
             composerDraft = current.composerDraft.ifBlank { trimmed },
             pendingImages = current.pendingImages.ifEmpty { imagesToSend },
             pendingResources = current.pendingResources.ifEmpty { resourcesToSend },
-            bannerMessage = "Couldn't queue follow-up — check connection and retry",
-            bannerSessionId = null,
         )
     }
 

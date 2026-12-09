@@ -341,12 +341,10 @@ internal class WorktreeCoordinator(
                     val shouldSwitch = cleaned.mainRepoPath.isNotBlank() &&
                         (curCwdNorm == removedNorm || curCwdNorm.startsWith("$removedNorm/"))
                     if (shouldSwitch) switchedBack = true
-                    cur.copy(
+                    cur.withBanner(banner).copy(
                         worktrees = nextWts,
                         archivedSessionIds = nextArchived,
                         cwd = if (shouldSwitch) cleaned.mainRepoPath else cur.cwd,
-                        bannerMessage = banner,
-                        bannerSessionId = null,
                     )
                 }
             }

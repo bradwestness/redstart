@@ -255,12 +255,8 @@ object SessionHistoryReconciler {
     }
 
     fun clearSessionAttention(current: RedstartUiState, sessionId: String): RedstartUiState {
-        val clearBanner = current.bannerSessionId == sessionId
-        return current.copy(
-            sessionsAwaitingAttention = current.sessionsAwaitingAttention - sessionId,
-            bannerMessage = if (clearBanner) null else current.bannerMessage,
-            bannerSessionId = if (clearBanner) null else current.bannerSessionId,
-        )
+        val base = if (current.bannerSessionId == sessionId) current.clearBanner() else current
+        return base.copy(sessionsAwaitingAttention = current.sessionsAwaitingAttention - sessionId)
     }
 
     fun applyResumedHistory(
@@ -401,9 +397,7 @@ object SessionHistoryReconciler {
         pendingImages = previousState.pendingImages,
         pendingResources = previousState.pendingResources,
         queuedPrompts = previousState.queuedPrompts,
-        bannerMessage = "Failed to load session: $errorMessage",
-        bannerSessionId = null,
-    )
+    ).withBanner("Failed to load session: $errorMessage")
 
     fun isTransientBusyError(rawMessage: String?): Boolean {
         val low = rawMessage?.lowercase().orEmpty()
@@ -439,10 +433,8 @@ object SessionHistoryReconciler {
         sessionCostAmount = null,
         sessionCostCurrency = null,
         sessionUsage = null,
-        bannerMessage = bannerMessage ?: current.bannerMessage,
-        bannerSessionId = if (bannerMessage != null) null else current.bannerSessionId,
         sessionRenderRevision = current.sessionRenderRevision + 1,
-    )
+    ).let { if (bannerMessage != null) it.withBanner(bannerMessage) else it }
 
     fun applyTurnFinished(current: RedstartUiState, stopReason: String?): RedstartUiState {
         val reason = stopReason?.takeIf { it.isNotBlank() && it != "end_turn" }

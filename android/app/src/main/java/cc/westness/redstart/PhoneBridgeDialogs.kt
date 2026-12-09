@@ -116,7 +116,7 @@ fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? = when (params.
 
 fun applyPhoneBridgeEventToState(current: RedstartUiState, ev: PhoneBridgeEvent): RedstartUiState = when (ev) {
     is PhoneBridgeEvent.OpenUrl -> current.copy(pendingPhoneUrl = ev.url, hapticEventSeq = current.hapticEventSeq + 1)
-    is PhoneBridgeEvent.Speak -> current.copy(bannerMessage = ev.text, bannerSessionId = null)
+    is PhoneBridgeEvent.Speak -> current.withBanner(ev.text)
     is PhoneBridgeEvent.CopyClipboard -> current.copy(pendingPhoneClipboard = ev.clip, hapticEventSeq = current.hapticEventSeq + 1)
     is PhoneBridgeEvent.ReceiveFile -> current.copy(pendingPhoneFile = ev.file, hapticEventSeq = current.hapticEventSeq + 1)
     is PhoneBridgeEvent.HumanOpRequested -> {

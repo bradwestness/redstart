@@ -88,6 +88,7 @@ data class RedstartUiState(
     val showConnectionEditor: Boolean = false,
     val bannerMessage: String? = null,
     val bannerSessionId: String? = null,
+    val bannerAgentId: String? = null,
     val bannerHostId: String? = null,
     val errorDialogMessage: String? = null,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
@@ -135,5 +136,24 @@ data class RedstartUiState(
         sessionCostAmount = null,
         sessionCostCurrency = null,
         sessionUsage = null,
+    )
+
+    fun clearBanner(): RedstartUiState = copy(
+        bannerMessage = null,
+        bannerSessionId = null,
+        bannerAgentId = null,
+        bannerHostId = null,
+    )
+
+    fun withBanner(
+        message: String?,
+        sessionId: String? = null,
+        agentId: String? = null,
+        hostId: String? = null,
+    ): RedstartUiState = copy(
+        bannerMessage = message,
+        bannerSessionId = sessionId,
+        bannerAgentId = if (sessionId != null) agentId else null,
+        bannerHostId = if (sessionId != null) hostId else null,
     )
 }

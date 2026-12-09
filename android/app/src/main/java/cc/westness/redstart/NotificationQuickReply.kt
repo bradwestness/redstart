@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -35,6 +34,7 @@ internal object NotificationQuickReply {
     private const val INTERNAL_URI_SCHEME = "redstart-internal"
     private const val INTERNAL_URI_AUTHORITY = "quick-reply"
     private const val QUERY_HOST_ID = "host"
+    private const val QUERY_AGENT_ID = "agent"
     private const val QUERY_SESSION_ID = "session"
     private const val QUERY_NOTIFICATION_ID = "notifId"
     private const val QUERY_SIGNATURE = "sig"
@@ -54,21 +54,40 @@ internal object NotificationQuickReply {
         val onBackgroundFinished: () -> Unit,
     )
 
+    private data class VerifiedQuickReplyTarget(
+        val hostId: String,
+        val agentId: String,
+        val sessionId: String,
+        val notifId: Int,
+    )
+
+    private fun isValidTargetId(value: String): Boolean =
+        value.isEmpty() || !IntentSecurityHelper.containsForbiddenChars(value, allowNewlines = false)
+
+    private fun buildHmacPayload(hostId: String, agentId: String, sessionId: String, notifId: Int): String =
+        "v2\u0000$hostId\u0000$agentId\u0000$sessionId\u0000$notifId"
+
     internal fun buildQuickReplyIntent(
         context: Context,
         notifId: Int,
         sessionId: String,
         hostId: String = "",
+        agentId: String = "",
     ): Intent {
+        val cleanSession = sessionId.trim()
         val cleanHost = hostId.trim()
-        val hmacPayload = if (cleanHost.isEmpty()) "$sessionId\u0000$notifId" else "$cleanHost\u0000$sessionId\u0000$notifId"
-        val sig = IntentSecurityHelper.hmacTag(context, hmacPayload)
+        val cleanAgent = agentId.trim()
+        val valid = cleanSession.isNotEmpty() && isValidTargetId(cleanSession) && isValidTargetId(cleanHost) &&
+            (cleanAgent.isEmpty() || ServerUrlResolver.isValidAgentSegment(cleanAgent))
+        if (!valid) return Intent(context, NotificationActionReceiver::class.java).setAction(ACTION_QUICK_REPLY)
+        val sig = IntentSecurityHelper.hmacTag(context, buildHmacPayload(cleanHost, cleanAgent, cleanSession, notifId))
         val uriBuilder = Uri.Builder()
             .scheme(INTERNAL_URI_SCHEME)
             .authority(INTERNAL_URI_AUTHORITY)
-            .appendQueryParameter(QUERY_SESSION_ID, sessionId)
+            .appendQueryParameter(QUERY_SESSION_ID, cleanSession)
             .appendQueryParameter(QUERY_NOTIFICATION_ID, notifId.toString())
         if (cleanHost.isNotEmpty()) uriBuilder.appendQueryParameter(QUERY_HOST_ID, cleanHost)
+        if (cleanAgent.isNotEmpty()) uriBuilder.appendQueryParameter(QUERY_AGENT_ID, cleanAgent)
         val uri = uriBuilder.appendQueryParameter(QUERY_SIGNATURE, sig).build()
         return Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUICK_REPLY
@@ -83,9 +102,10 @@ internal object NotificationQuickReply {
         replyLabel: String = "Reply",
         replyHint: String = "Reply to agent…",
         hostId: String = "",
+        agentId: String = "",
     ): NotificationCompat.Action {
         val remoteInput = RemoteInput.Builder(KEY_QUICK_REPLY_TEXT).setLabel(replyHint).build()
-        val replyIntent = buildQuickReplyIntent(context, notifId, sessionId, hostId)
+        val replyIntent = buildQuickReplyIntent(context, notifId, sessionId, hostId, agentId)
         val mutabilityFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_MUTABLE
         } else {
@@ -130,17 +150,19 @@ internal object NotificationQuickReply {
         sanitizeReplyText(results.getCharSequence(KEY_QUICK_REPLY_TEXT))
     }.getOrNull()
 
-    private fun parseVerifiedTarget(context: Context, intent: Intent): Triple<String, String, Int>? {
+    private fun parseVerifiedTarget(context: Context, intent: Intent): VerifiedQuickReplyTarget? {
         val uri = runCatching { intent.data }.getOrNull() ?: return null
         if (uri.scheme != INTERNAL_URI_SCHEME || uri.authority != INTERNAL_URI_AUTHORITY) return null
         val sessionId = uri.getQueryParameter(QUERY_SESSION_ID)?.trim().orEmpty()
-        if (sessionId.isEmpty()) return null
+        if (sessionId.isEmpty() || !isValidTargetId(sessionId)) return null
         val notifId = uri.getQueryParameter(QUERY_NOTIFICATION_ID)?.toIntOrNull() ?: return null
         val hostId = uri.getQueryParameter(QUERY_HOST_ID)?.trim().orEmpty()
+        if (!isValidTargetId(hostId)) return null
+        val agentId = uri.getQueryParameter(QUERY_AGENT_ID)?.trim().orEmpty()
+        if (agentId.isNotEmpty() && !ServerUrlResolver.isValidAgentSegment(agentId)) return null
         val sig = uri.getQueryParameter(QUERY_SIGNATURE) ?: return null
-        val payload = if (hostId.isEmpty()) "$sessionId\u0000$notifId" else "$hostId\u0000$sessionId\u0000$notifId"
-        if (!IntentSecurityHelper.hasValidHmacTag(context, payload, sig)) return null
-        return Triple(hostId, sessionId, notifId)
+        if (!IntentSecurityHelper.hasValidHmacTag(context, buildHmacPayload(hostId, agentId, sessionId, notifId), sig)) return null
+        return VerifiedQuickReplyTarget(hostId, agentId, sessionId, notifId)
     }
 
     internal fun handleReceiverBroadcast(receiver: BroadcastReceiver, context: Context, intent: Intent) {
@@ -156,13 +178,13 @@ internal object NotificationQuickReply {
     ) {
         val settled = AtomicBoolean(false)
         val settleOnce: () -> Unit = { if (settled.compareAndSet(false, true)) onDispatchSettled() }
-        val (hostId, sessionId, notifId) = parseVerifiedTarget(context, intent) ?: run {
+        val (hostId, agentId, sessionId, notifId) = parseVerifiedTarget(context, intent) ?: run {
             settleOnce()
             return
         }
         if (IntentSecurityHelper.isActionBlockedByLockscreen(context)) {
             postReconnectFallback(
-                context = context, notifId = notifId, sessionId = sessionId, hostId = hostId,
+                context = context, notifId = notifId, sessionId = sessionId, hostId = hostId, agentId = agentId,
                 replyText = null, title = "Redstart · Unlock required",
                 message = "Unlock your device to reply to this session.",
             )
@@ -171,13 +193,13 @@ internal object NotificationQuickReply {
         }
         val replyText = extractReplyText(intent)
         if (replyText == null) {
-            postEmptyReplyRetry(context, notifId, sessionId, hostId)
+            postEmptyReplyRetry(context, notifId, sessionId, hostId, agentId)
             settleOnce()
             return
         }
         val handler = TurnActionBridge.onQuickReply
         if (handler == null) {
-            postReconnectFallback(context, notifId, sessionId, hostId, replyText = replyText)
+            postReconnectFallback(context, notifId, sessionId, hostId, agentId, replyText = replyText)
             settleOnce()
             return
         }
@@ -190,14 +212,14 @@ internal object NotificationQuickReply {
         }
         val dispatched = handler.invoke(
             QuickReplyBroadcast(
-                sessionId = sessionId, replyText = replyText, notifId = notifId, hostId = hostId,
+                sessionId = sessionId, replyText = replyText, notifId = notifId, hostId = hostId, agentId = agentId,
                 onDispatchSettled = settleOnce, onClearNotification = clearOnce,
             ),
         )
         if (dispatched) {
             clearOnce()
         } else {
-            postReconnectFallback(context, notifId, sessionId, hostId, replyText = replyText)
+            postReconnectFallback(context, notifId, sessionId, hostId, agentId, replyText = replyText)
             settleOnce()
         }
     }
@@ -207,12 +229,14 @@ internal object NotificationQuickReply {
         resolvedId: Int,
         sessionId: String,
         hostId: String,
+        agentId: String,
         replyText: String?,
     ): PendingIntent {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(RedstartNotifications.EXTRA_SESSION_ID, sessionId)
             if (hostId.isNotBlank()) putExtra(RedstartNotifications.EXTRA_HOST_ID, hostId)
+            if (agentId.isNotBlank()) putExtra(RedstartNotifications.EXTRA_AGENT_ID, agentId)
             if (!replyText.isNullOrBlank()) putExtra(EXTRA_QUICK_REPLY_DRAFT, replyText)
             IntentSecurityHelper.stampInternalIntent(context, this)
         }
@@ -222,18 +246,14 @@ internal object NotificationQuickReply {
         )
     }
 
-    private fun postEmptyReplyRetry(context: Context, notifId: Int, sessionId: String, hostId: String = "") {
-        val resolvedId = if (notifId != 0) notifId else RedstartNotifications.waitingNotificationId(sessionId, hostId.ifBlank { null })
+    private fun postEmptyReplyRetry(context: Context, notifId: Int, sessionId: String, hostId: String = "", agentId: String = "") {
+        val resolvedId = if (notifId != 0) notifId else RedstartNotifications.waitingNotificationId(sessionId, hostId.ifBlank { null }, agentId.ifBlank { null })
         if (!RedstartNotifications.hasNotificationPermission(context)) {
             runCatching { NotificationManagerCompat.from(context).cancel(resolvedId) }
             return
         }
         RedstartNotifications.ensureChannels(context)
-        val openPending = buildOpenSessionPendingIntent(context, resolvedId, sessionId, hostId, replyText = null)
-        val extras = Bundle().apply {
-            putString(RedstartNotifications.EXTRA_SESSION_ID, sessionId)
-            if (hostId.isNotBlank()) putString(RedstartNotifications.EXTRA_HOST_ID, hostId)
-        }
+        val openPending = buildOpenSessionPendingIntent(context, resolvedId, sessionId, hostId, agentId, replyText = null)
         val retry = NotificationCompat.Builder(context, RedstartNotifications.CHANNEL_ALERTS)
             .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.AWAITING_INPUT))
             .setContentTitle("Redstart · Empty reply")
@@ -241,8 +261,8 @@ internal object NotificationQuickReply {
             .setAutoCancel(true).setSilent(true).setOnlyAlertOnce(true)
             .setContentIntent(openPending).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(RedstartNotifications.buildPublicAlert(context, RedstartNotifications.CHANNEL_ALERTS, "Redstart", "Agent is waiting for input", RedstartStatusBarState.AWAITING_INPUT))
-            .addAction(buildQuickReplyAction(context, resolvedId, sessionId, hostId = hostId))
-            .addExtras(extras)
+            .addAction(buildQuickReplyAction(context, resolvedId, sessionId, hostId = hostId, agentId = agentId))
+            .addExtras(RedstartNotifications.sessionExtras(sessionId, hostId, agentId))
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(resolvedId, retry) }
     }
@@ -252,28 +272,25 @@ internal object NotificationQuickReply {
         notifId: Int,
         sessionId: String,
         hostId: String = "",
+        agentId: String = "",
         replyText: String? = null,
         title: String = "Redstart · Not connected",
         message: String = "Tap to open Redstart and send your reply.",
     ) {
-        val resolvedId = if (notifId != 0) notifId else RedstartNotifications.waitingNotificationId(sessionId, hostId.ifBlank { null })
+        val resolvedId = if (notifId != 0) notifId else RedstartNotifications.waitingNotificationId(sessionId, hostId.ifBlank { null }, agentId.ifBlank { null })
         if (!RedstartNotifications.hasNotificationPermission(context)) {
             runCatching { NotificationManagerCompat.from(context).cancel(resolvedId) }
             return
         }
         RedstartNotifications.ensureChannels(context)
-        val openPending = buildOpenSessionPendingIntent(context, resolvedId, sessionId, hostId, replyText)
-        val extras = Bundle().apply {
-            putString(RedstartNotifications.EXTRA_SESSION_ID, sessionId)
-            if (hostId.isNotBlank()) putString(RedstartNotifications.EXTRA_HOST_ID, hostId)
-        }
+        val openPending = buildOpenSessionPendingIntent(context, resolvedId, sessionId, hostId, agentId, replyText)
         val fallback = NotificationCompat.Builder(context, RedstartNotifications.CHANNEL_ALERTS)
             .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.AWAITING_INPUT))
             .setContentTitle(title).setContentText(message)
             .setAutoCancel(true).setSilent(true).setOnlyAlertOnce(true)
             .setContentIntent(openPending).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(RedstartNotifications.buildPublicAlert(context, RedstartNotifications.CHANNEL_ALERTS, "Redstart", "Open Redstart to continue", RedstartStatusBarState.AWAITING_INPUT))
-            .addExtras(extras)
+            .addExtras(RedstartNotifications.sessionExtras(sessionId, hostId, agentId))
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(resolvedId, fallback) }
     }
@@ -324,19 +341,14 @@ internal object NotificationQuickReply {
         if (!env.state.isConnected || env.state.isHardIncompatibleHost() || env.sendBackgroundPrompt == null) {
             return false
         }
-        if (req.hostId.isNotBlank() && req.hostId != env.state.activeHostId) {
-            return false
-        }
+        if (req.hostId.isNotBlank() && req.hostId != env.state.activeHostId) return false
+        if (req.agentId.isNotBlank() && !req.agentId.equals(env.state.activeAgentId, ignoreCase = true)) return false
         val clean = sanitizeReplyText(req.replyText) ?: return false
         if (env.state.sessionId == req.sessionId) {
             if (env.state.isLoadingSession) return false
             val ctx = ActiveQuickReplyContext(
-                sessionId = req.sessionId,
-                notifId = req.notifId,
-                replyText = clean,
-                hostId = req.hostId,
-                onClearNotification = req.onClearNotification,
-                onDispatchSettled = req.onDispatchSettled,
+                sessionId = req.sessionId, notifId = req.notifId, replyText = clean, hostId = req.hostId, agentId = req.agentId,
+                onClearNotification = req.onClearNotification, onDispatchSettled = req.onDispatchSettled,
             )
             return env.sendActiveSessionText(clean, ctx)
         }
@@ -411,11 +423,12 @@ internal object NotificationQuickReply {
         replyText: String,
         err: Throwable?,
         hostId: String = "",
+        agentId: String = "",
     ) {
         val safeErr = IntentSecurityHelper.sanitizeNotificationLine(err?.message.orEmpty())
             .ifBlank { "could not send" }
         postReconnectFallback(
-            context = context, notifId = notifId, sessionId = sessionId, hostId = hostId,
+            context = context, notifId = notifId, sessionId = sessionId, hostId = hostId, agentId = agentId,
             replyText = replyText, title = "Redstart · Quick reply failed",
             message = "Tap to open Redstart and retry ($safeErr).",
         )
@@ -427,7 +440,7 @@ internal object NotificationQuickReply {
         err: Throwable?,
     ) {
         if (!TurnActionBridge.isAppInForeground) {
-            postQuickReplyFailureFallback(context, qr.notifId, qr.sessionId, qr.replyText, err, qr.hostId)
+            postQuickReplyFailureFallback(context, qr.notifId, qr.sessionId, qr.replyText, err, qr.hostId, qr.agentId)
         }
     }
 
@@ -441,7 +454,7 @@ internal object NotificationQuickReply {
             .ifBlank { "could not send" }
         env.onBackgroundError("Quick reply failed: $safeErr")
         if (!TurnActionBridge.isAppInForeground) {
-            postQuickReplyFailureFallback(env.appContext, req.notifId, req.sessionId, clean, err, req.hostId)
+            postQuickReplyFailureFallback(env.appContext, req.notifId, req.sessionId, clean, err, req.hostId, req.agentId)
         }
     }
 }

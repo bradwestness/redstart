@@ -16,6 +16,7 @@ internal data class QuickReplyBroadcast(
     val replyText: String,
     val notifId: Int,
     val hostId: String = "",
+    val agentId: String = "",
     val onDispatchSettled: () -> Unit = {},
     val onClearNotification: () -> Unit = {},
 )
@@ -25,6 +26,7 @@ internal data class ActiveQuickReplyContext(
     val notifId: Int,
     val replyText: String,
     val hostId: String = "",
+    val agentId: String = "",
     val onClearNotification: () -> Unit,
     val onDispatchSettled: () -> Unit,
 )
@@ -64,6 +66,9 @@ object TurnActionBridge {
     internal var onPermissionDecisionForHost: ((hostId: String?, requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit)? = null
 
     @Volatile
+    internal var onPermissionDecisionForTarget: ((hostId: String?, agentId: String?, requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit)? = null
+
+    @Volatile
     internal var onQuickReply: ((QuickReplyBroadcast) -> Boolean)? = null
 
     @Volatile
@@ -71,6 +76,9 @@ object TurnActionBridge {
 
     @Volatile
     internal var activeHostIdProvider: (() -> String)? = null
+
+    @Volatile
+    internal var activeAgentIdProvider: (() -> String?)? = null
 
     fun onActivityStarted(token: Any) {
         synchronized(lock) {
@@ -146,11 +154,14 @@ object TurnActionBridge {
                 onPermissionDecision(id, opt)
                 settle()
             }
+            this.onPermissionDecisionForTarget = null
             this.onQuickReply = onQuickReply
             this.isTurnGenerating = null
+            this.activeAgentIdProvider = null
         }
     }
 
+    @Suppress("LongParameterList")
     internal fun registerNotificationHandlers(
         owner: Any,
         onCancelTurn: (onSettled: () -> Unit) -> Unit,
@@ -158,8 +169,10 @@ object TurnActionBridge {
         onQuickReply: ((QuickReplyBroadcast) -> Boolean)?,
         isTurnGenerating: (() -> Boolean)? = null,
         activeHostIdProvider: (() -> String)? = null,
+        activeAgentIdProvider: (() -> String?)? = null,
         onCancelTurnForHost: ((hostId: String?, onSettled: () -> Unit) -> Unit)? = null,
         onPermissionDecisionForHost: ((hostId: String?, requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit)? = null,
+        onPermissionDecisionForTarget: ((hostId: String?, agentId: String?, requestId: ULong, optionId: String?, onSettled: () -> Unit) -> Unit)? = null,
     ) {
         synchronized(lock) {
             handlerOwner = owner
@@ -170,9 +183,11 @@ object TurnActionBridge {
             this.onPermissionDecisionAsync = onPermissionDecision
             this.onPermissionDecisionForHost = onPermissionDecisionForHost
                 ?: { _, id, opt, settle -> onPermissionDecision(id, opt, settle) }
+            this.onPermissionDecisionForTarget = onPermissionDecisionForTarget
             this.onQuickReply = onQuickReply
             this.isTurnGenerating = isTurnGenerating
             this.activeHostIdProvider = activeHostIdProvider
+            this.activeAgentIdProvider = activeAgentIdProvider
         }
     }
 
@@ -189,9 +204,11 @@ object TurnActionBridge {
         onPermissionDecision = null
         onPermissionDecisionAsync = null
         onPermissionDecisionForHost = null
+        onPermissionDecisionForTarget = null
         onQuickReply = null
         isTurnGenerating = null
         activeHostIdProvider = null
+        activeAgentIdProvider = null
         true
     }
 
@@ -206,9 +223,11 @@ object TurnActionBridge {
             onPermissionDecision = null
             onPermissionDecisionAsync = null
             onPermissionDecisionForHost = null
+            onPermissionDecisionForTarget = null
             onQuickReply = null
             isTurnGenerating = null
             activeHostIdProvider = null
+            activeAgentIdProvider = null
         }
     }
 }

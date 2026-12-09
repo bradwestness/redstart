@@ -73,6 +73,11 @@ object ServerUrlResolver {
         return true
     }
 
+    internal fun sanitizeAgentId(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        return trimmed.takeIf(::isValidAgentSegment)
+    }
+
     /**
      * If [curPath] ends with `/acp/<single-agent-segment>` (where `<single-agent-segment>` does
      * not contain `/`), returns `Pair(prefixEndingInAcp, agentSegment)`. Otherwise returns `null`.

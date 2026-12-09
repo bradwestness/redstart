@@ -353,6 +353,20 @@ impl ServerDb {
             .collect())
     }
 
+    /// Returns whether `session_id` is marked archived in `session_meta`.
+    pub async fn is_session_archived(&self, session_id: &str) -> Result<bool> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let archived: Option<i64> =
+            sqlx::query_scalar("SELECT archived FROM session_meta WHERE session_id = ?")
+                .bind(trimmed)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(archived.is_some_and(|v| v != 0))
+    }
+
     /// Upserts pin/archive/title/cwd flags for `session_id` and returns the updated record.
     pub async fn upsert_meta(
         &self,

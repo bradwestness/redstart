@@ -1293,8 +1293,8 @@ fun RedstartApp(
                 }
 
                 state.bannerMessage?.let { msg ->
-                    val targetSid = state.bannerSessionId?.takeIf { it.isNotBlank() && it != state.sessionId }
-                    ErrorBannerCard(msg, targetSid, vm::selectSessionById, vm::dismissBanner)
+                    val targetSid = state.bannerSessionId?.takeIf { it.isNotBlank() && (it != state.sessionId || (!state.bannerAgentId.isNullOrBlank() && !state.bannerAgentId.equals(state.activeAgentId, ignoreCase = true))) }
+                    ErrorBannerCard(msg, targetSid, { sid -> vm.selectAgentAndSession(state.bannerAgentId, sid) }, vm::dismissBanner)
                 }
 
                 HostAndFleetSheets(state = state, vm = vm, onScanQr = onScanQr)

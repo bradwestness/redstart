@@ -396,7 +396,7 @@ internal class VoiceSessionCoordinator(
     private fun handleSpeechError(myListenGen: Long, pttCtx: PttSessionContext, errMsg: String) {
         if (myListenGen != listeningGen.get() || !isPttContextActive(pttCtx)) return
         if (errMsg == "Microphone permission required" && state.value.isDrivingMode) exitDrivingMode()
-        state.update { it.copy(bannerMessage = errMsg, isListening = false, isPttLatched = false) }
+        state.update { it.withBanner(errMsg).copy(isListening = false, isPttLatched = false) }
         drivingV2.syncBargeInState()
     }
 
@@ -489,7 +489,7 @@ internal class VoiceSessionCoordinator(
 
     private fun handleMissingRecordAudioPermission() {
         if (state.value.isDrivingMode) exitDrivingMode()
-        state.update { it.copy(bannerMessage = "Microphone permission required", isListening = false, isPttLatched = false) }
+        state.update { it.withBanner("Microphone permission required").copy(isListening = false, isPttLatched = false) }
     }
 
     private fun isPttContextActive(ctx: PttSessionContext): Boolean =

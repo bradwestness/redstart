@@ -162,7 +162,7 @@ internal class FleetCoordinator(
             return true
         }
         val msg = "Save this host in Hosts to jump directly."
-        state.update { it.copy(bannerMessage = msg, bannerSessionId = null, fleet = it.fleet.copy(feedback = msg)) }
+        state.update { it.withBanner(msg).copy(fleet = it.fleet.copy(feedback = msg)) }
         return false
     }
 

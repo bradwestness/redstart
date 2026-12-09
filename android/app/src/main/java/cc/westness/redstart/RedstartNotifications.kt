@@ -35,6 +35,7 @@ object RedstartNotifications {
     const val EXTRA_OPTION_ID = "extra_option_id"
     const val EXTRA_SESSION_ID = "extra_session_id"
     const val EXTRA_HOST_ID = "extra_host_id"
+    const val EXTRA_AGENT_ID = "extra_agent_id"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -147,17 +148,46 @@ object RedstartNotifications {
             .setAuthenticationRequired(true)
             .build()
 
+    private fun alertBuilder(
+        context: Context,
+        iconState: RedstartStatusBarState,
+        title: String,
+        text: String,
+        bigText: String,
+        openPending: PendingIntent,
+        publicText: String,
+        badgeCount: Int = 1,
+        hostSubText: String? = null,
+    ): NotificationCompat.Builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+        .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(iconState))
+        .setContentTitle(title)
+        .setContentText(text)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
+        .setAutoCancel(true)
+        .setNumber(badgeCount.coerceAtLeast(1))
+        .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
+        .setContentIntent(openPending)
+        .setDefaults(NotificationCompat.DEFAULT_ALL)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setPublicVersion(buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", publicText, iconState))
+        .apply { if (hostSubText != null) setSubText(hostSubText) }
+
     private fun openSessionPendingIntent(
         context: Context,
         notifId: Int,
         sessionId: String?,
         hostId: String? = null,
+        agentId: String? = null,
     ): PendingIntent {
+        val validAgent = ServerUrlResolver.sanitizeAgentId(agentId)
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (!sessionId.isNullOrBlank()) {
                 putExtra(EXTRA_SESSION_ID, sessionId)
                 if (!hostId.isNullOrBlank()) putExtra(EXTRA_HOST_ID, hostId)
+                if (validAgent != null) putExtra(EXTRA_AGENT_ID, validAgent)
                 IntentSecurityHelper.stampInternalIntent(context, this)
             }
         }
@@ -177,6 +207,7 @@ object RedstartNotifications {
         wasStillActive: Boolean,
         hostId: String? = null,
         hostName: String? = null,
+        agentId: String? = null,
     ) {
         val replyText = if (wasStillActive) {
             (items.lastOrNull() as? TimelineItem.Chat)?.takeIf { it.sender == "Agent" }?.body.orEmpty()
@@ -192,6 +223,7 @@ object RedstartNotifications {
                 isActiveSession = wasStillActive,
                 hostId = hostId,
                 hostName = hostName,
+                agentId = agentId,
             )
         }
     }
@@ -205,6 +237,7 @@ object RedstartNotifications {
         badgeCount: Int = 1,
         hostId: String? = null,
         hostName: String? = null,
+        agentId: String? = null,
     ) {
         if (TurnActionBridge.isAppInForeground && isActiveSession) {
             RedstartHaptics.vibrateSoftComplete(context)
@@ -214,43 +247,28 @@ object RedstartNotifications {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
+        val validAgent = ServerUrlResolver.sanitizeAgentId(agentId)
         val notifId = if (!sessionId.isNullOrBlank()) {
-            waitingNotificationId(sessionId, hostId)
+            waitingNotificationId(sessionId, hostId, validAgent)
         } else {
             COMPLETION_NOTIFICATION_ID
         }
-        val openPending = openSessionPendingIntent(context, notifId, sessionId, hostId)
-
+        val openPending = openSessionPendingIntent(context, notifId, sessionId, hostId, validAgent)
         val safeSessionTitle = IntentSecurityHelper.sanitizeNotificationLine(sessionTitle).ifBlank { "Redstart" }
         val cleanSnippet = IntentSecurityHelper.sanitizeNotificationLine(
             replyPreview.replace(Regex("""```[\s\S]*?```"""), "[code]"),
         ).ifBlank { "Waiting for your response." }.take(180)
         val safeHostSubText = hostName?.let(IntentSecurityHelper::sanitizeNotificationLine)?.takeIf { it.isNotBlank() }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.TURN_READY))
-            .setContentTitle("$safeSessionTitle · Ready")
-            .setContentText(cleanSnippet)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanSnippet))
-            .setAutoCancel(true)
-            .setNumber(badgeCount.coerceAtLeast(1))
-            .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
-            .setContentIntent(openPending)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(
-                buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Agent reply ready", RedstartStatusBarState.TURN_READY),
-            )
-            .apply {
-                if (safeHostSubText != null) setSubText(safeHostSubText)
-                if (!sessionId.isNullOrBlank()) {
-                    addAction(NotificationQuickReply.buildQuickReplyAction(context, notifId, sessionId, hostId = hostId.orEmpty()))
-                    addExtras(sessionExtras(sessionId, hostId))
-                }
+        val notification = alertBuilder(
+            context, RedstartStatusBarState.TURN_READY, "$safeSessionTitle · Ready",
+            cleanSnippet, cleanSnippet, openPending, "Agent reply ready", badgeCount, safeHostSubText,
+        ).apply {
+            if (!sessionId.isNullOrBlank()) {
+                addAction(NotificationQuickReply.buildQuickReplyAction(context, notifId, sessionId, hostId = hostId.orEmpty(), agentId = validAgent.orEmpty()))
+                addExtras(sessionExtras(sessionId, hostId, validAgent))
             }
-            .build()
+        }.build()
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notification)
@@ -269,15 +287,16 @@ object RedstartNotifications {
         allowQuickReply: Boolean = true,
         hostId: String? = null,
         hostName: String? = null,
+        agentId: String? = null,
     ) {
         RedstartHaptics.vibrateAttention(context)
         val shouldNotify = !TurnActionBridge.isAppInForeground || !isActiveSession
         if (!shouldNotify || !hasNotificationPermission(context)) return
         ensureChannels(context)
 
-        val notifId = waitingNotificationId(sessionId, hostId)
-        val openPending = openSessionPendingIntent(context, notifId, sessionId, hostId)
-
+        val validAgent = ServerUrlResolver.sanitizeAgentId(agentId)
+        val notifId = waitingNotificationId(sessionId, hostId, validAgent)
+        val openPending = openSessionPendingIntent(context, notifId, sessionId, hostId, validAgent)
         val safeSessionTitle = IntentSecurityHelper.sanitizeNotificationLine(sessionTitle).ifBlank { "Redstart" }
         val titleSuffix = if (isQuestion) "Needs your answer" else "Waiting for response"
         val cleanPreview = IntentSecurityHelper.sanitizeNotificationLine(messagePreview)
@@ -285,37 +304,21 @@ object RedstartNotifications {
             .take(180)
         val safeHostSubText = hostName?.let(IntentSecurityHelper::sanitizeNotificationLine)?.takeIf { it.isNotBlank() }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.AWAITING_INPUT))
-            .setContentTitle("$safeSessionTitle · $titleSuffix")
-            .setContentText(cleanPreview)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanPreview))
-            .setAutoCancel(true)
-            .setNumber(badgeCount.coerceAtLeast(1))
-            .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
-            .setContentIntent(openPending)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(
-                buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Agent is waiting for input", RedstartStatusBarState.AWAITING_INPUT),
-            )
-            .apply {
-                if (safeHostSubText != null) setSubText(safeHostSubText)
-                if (allowQuickReply) {
-                    addAction(
-                        NotificationQuickReply.buildQuickReplyAction(
-                            context = context, notifId = notifId, sessionId = sessionId,
-                            replyLabel = if (isQuestion) "Answer" else "Reply",
-                            replyHint = if (isQuestion) "Type your answer…" else "Reply to agent…",
-                            hostId = hostId.orEmpty(),
-                        ),
-                    )
-                }
+        val notification = alertBuilder(
+            context, RedstartStatusBarState.AWAITING_INPUT, "$safeSessionTitle · $titleSuffix",
+            cleanPreview, cleanPreview, openPending, "Agent is waiting for input", badgeCount, safeHostSubText,
+        ).apply {
+            if (allowQuickReply) {
+                addAction(
+                    NotificationQuickReply.buildQuickReplyAction(
+                        context = context, notifId = notifId, sessionId = sessionId,
+                        replyLabel = if (isQuestion) "Answer" else "Reply",
+                        replyHint = if (isQuestion) "Type your answer…" else "Reply to agent…",
+                        hostId = hostId.orEmpty(), agentId = validAgent.orEmpty(),
+                    ),
+                )
             }
-            .addExtras(sessionExtras(sessionId, hostId))
-            .build()
+        }.addExtras(sessionExtras(sessionId, hostId, validAgent)).build()
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notification)
@@ -335,14 +338,16 @@ object RedstartNotifications {
         badgeCount: Int = 1,
         hostId: String? = null,
         hostName: String? = null,
+        agentId: String? = null,
     ) {
         RedstartHaptics.vibrateAttention(context)
         val shouldNotify = !TurnActionBridge.isAppInForeground || !isActiveSession
         if (!shouldNotify || !hasNotificationPermission(context)) return
         ensureChannels(context)
 
-        val notifId = permissionNotificationId(requestId, hostId)
-        val openPending = openSessionPendingIntent(context, notifId, sessionId, hostId)
+        val validAgent = ServerUrlResolver.sanitizeAgentId(agentId)
+        val notifId = permissionNotificationId(requestId, hostId, validAgent)
+        val openPending = openSessionPendingIntent(context, notifId, sessionId, hostId, validAgent)
 
         val safeSessionTitle = sessionTitle
             ?.let(IntentSecurityHelper::sanitizeNotificationLine)
@@ -351,68 +356,49 @@ object RedstartNotifications {
         val safeBigText = IntentSecurityHelper.sanitizeMultiLineDisplay(title).ifBlank { "Permission requested" }
         val safeApproveLabel = IntentSecurityHelper.sanitizeNotificationLine(approveLabel).ifBlank { "Approve" }
         val safeHostSubText = hostName?.let(IntentSecurityHelper::sanitizeNotificationLine)?.takeIf { it.isNotBlank() }
+        val notifTitle = if (safeSessionTitle != null) "$safeSessionTitle · Permission requested" else "Permission requested"
 
-        val notifTitle = if (safeSessionTitle != null) {
-            "$safeSessionTitle · Permission requested"
-        } else {
-            "Permission requested"
-        }
-        val builder = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(NotificationLiveUpdates.statusBarIconRes(RedstartStatusBarState.AWAITING_INPUT))
-            .setContentTitle(notifTitle)
-            .setContentText(safeTitleLine)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(safeBigText))
-            .setAutoCancel(true)
-            .setNumber(badgeCount.coerceAtLeast(1))
-            .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
-            .setContentIntent(openPending)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(
-                buildPublicAlert(context, CHANNEL_ALERTS, "Redstart", "Permission requested", RedstartStatusBarState.AWAITING_INPUT),
-            )
-        if (safeHostSubText != null) builder.setSubText(safeHostSubText)
+        val builder = alertBuilder(
+            context, RedstartStatusBarState.AWAITING_INPUT, notifTitle,
+            safeTitleLine, safeBigText, openPending, "Permission requested", badgeCount, safeHostSubText,
+        )
 
         if (approveOptionId != null) {
-            val approveIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-                action = ACTION_PERMISSION_APPROVE
-                putExtra(EXTRA_REQUEST_ID, requestId.toLong())
-                putExtra(EXTRA_OPTION_ID, approveOptionId)
-                if (!hostId.isNullOrBlank()) putExtra(EXTRA_HOST_ID, hostId)
-            }
-            val approvePending = PendingIntent.getBroadcast(
-                context, notifId * 10 + 1, approveIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            val approvePending = permissionActionPendingIntent(
+                context, ACTION_PERMISSION_APPROVE, notifId * 10 + 1, requestId, approveOptionId, hostId, validAgent,
             )
             builder.addAction(buildSecureAction(android.R.drawable.ic_input_add, safeApproveLabel, approvePending))
         }
-
-        val denyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-            action = ACTION_PERMISSION_DENY
-            putExtra(EXTRA_REQUEST_ID, requestId.toLong())
-            if (!hostId.isNullOrBlank()) putExtra(EXTRA_HOST_ID, hostId)
-        }
-        val denyPending = PendingIntent.getBroadcast(
-            context, notifId * 10 + 2, denyIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        val denyPending = permissionActionPendingIntent(
+            context, ACTION_PERMISSION_DENY, notifId * 10 + 2, requestId, null, hostId, validAgent,
         )
         builder.addAction(buildSecureAction(android.R.drawable.ic_delete, "Deny", denyPending))
 
-        if (!sessionId.isNullOrBlank() || !hostId.isNullOrBlank()) {
-            builder.addExtras(sessionExtras(sessionId, hostId))
-        }
+        val extras = sessionExtras(sessionId, hostId, validAgent)
+        if (!extras.isEmpty) builder.addExtras(extras)
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
             trackSessionNotification(sessionId, notifId, hostId)
         }
     }
 
-    fun dismissPermissionNotification(context: Context, requestId: ULong, hostId: String? = null) {
-        runCatching {
-            NotificationManagerCompat.from(context).cancel(permissionNotificationId(requestId, hostId))
+    private fun permissionActionPendingIntent(
+        context: Context, action: String, requestCode: Int, requestId: ULong,
+        optionId: String? = null, hostId: String? = null, agentId: String? = null,
+    ): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_REQUEST_ID, requestId.toLong())
+            if (optionId != null) putExtra(EXTRA_OPTION_ID, optionId)
+            if (!hostId.isNullOrBlank()) putExtra(EXTRA_HOST_ID, hostId)
+            if (!agentId.isNullOrBlank()) putExtra(EXTRA_AGENT_ID, agentId)
         }
+        return PendingIntent.getBroadcast(context, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun dismissPermissionNotification(context: Context, requestId: ULong, hostId: String? = null, agentId: String? = null) {
+        val id = permissionNotificationId(requestId, hostId, ServerUrlResolver.sanitizeAgentId(agentId))
+        runCatching { NotificationManagerCompat.from(context).cancel(id) }
     }
 
     fun clearSessionNotification(context: Context, sessionId: String, hostId: String? = null) {
@@ -459,9 +445,11 @@ object RedstartNotifications {
         }
     }
 
-    private fun sessionExtras(sessionId: String?, hostId: String?): Bundle = Bundle().apply {
+    internal fun sessionExtras(sessionId: String?, hostId: String?, agentId: String? = null): Bundle = Bundle().apply {
+        val validAgent = ServerUrlResolver.sanitizeAgentId(agentId)
         if (!sessionId.isNullOrBlank()) putString(EXTRA_SESSION_ID, sessionId)
         if (!hostId.isNullOrBlank()) putString(EXTRA_HOST_ID, hostId)
+        if (validAgent != null) putString(EXTRA_AGENT_ID, validAgent)
     }
 
     private fun sessionTrackKey(hostId: String?, sessionId: String): String =
@@ -480,13 +468,25 @@ object RedstartNotifications {
         }
     }
 
-    internal fun permissionNotificationId(requestId: ULong, hostId: String? = null): Int {
-        val mixed = if (hostId.isNullOrBlank()) requestId.toInt() else (requestId.toInt() xor (hostId.hashCode() * 31))
+    internal fun permissionNotificationId(requestId: ULong, hostId: String? = null, agentId: String? = null): Int {
+        val cleanHost = hostId?.trim().orEmpty()
+        val cleanAgent = agentId?.trim().orEmpty()
+        val mixed = when {
+            cleanHost.isEmpty() && cleanAgent.isEmpty() -> requestId.toInt()
+            cleanAgent.isEmpty() -> requestId.toInt() xor (cleanHost.hashCode() * 31)
+            else -> requestId.toInt() xor ("$cleanHost\u0000$cleanAgent".hashCode() * 31)
+        }
         return PERMISSION_NOTIFICATION_BASE + (mixed and 0x7FFF)
     }
 
-    internal fun waitingNotificationId(sessionId: String, hostId: String? = null): Int {
-        val key = if (hostId.isNullOrBlank()) sessionId else "$hostId\u0000$sessionId"
+    internal fun waitingNotificationId(sessionId: String, hostId: String? = null, agentId: String? = null): Int {
+        val cleanHost = hostId?.trim().orEmpty()
+        val cleanAgent = agentId?.trim().orEmpty()
+        val key = when {
+            cleanHost.isEmpty() && cleanAgent.isEmpty() -> sessionId
+            cleanAgent.isEmpty() -> "$cleanHost\u0000$sessionId"
+            else -> "$cleanHost\u0000$cleanAgent\u0000$sessionId"
+        }
         return WAITING_NOTIFICATION_BASE + (key.hashCode() and 0x7FFF)
     }
 }

@@ -30,9 +30,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
         return activeHost.isEmpty() || targetHost != activeHost
     }
 
+    private fun isAgentMismatch(intent: Intent): Boolean {
+        val targetAgent = intent.getStringExtra(RedstartNotifications.EXTRA_AGENT_ID)?.trim().orEmpty()
+        if (targetAgent.isEmpty()) return false
+        if (!ServerUrlResolver.isValidAgentSegment(targetAgent)) return true
+        val activeAgent = TurnActionBridge.activeAgentIdProvider?.invoke()?.trim().orEmpty()
+        return activeAgent.isEmpty() || !targetAgent.equals(activeAgent, ignoreCase = true)
+    }
+
     private fun handleStopTurn(context: Context, intent: Intent) {
         if (IntentSecurityHelper.isActionBlockedByLockscreen(context)) return
-        if (isHostMismatch(intent)) return
+        if (isHostMismatch(intent) || isAgentMismatch(intent)) return
         val targetHost = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)?.trim()?.takeIf { it.isNotEmpty() }
         val stopFgsIfIdle = {
             RedstartTurnService.stopIf(context) {
@@ -63,13 +71,22 @@ class NotificationActionReceiver : BroadcastReceiver() {
     private fun handlePermissionAction(context: Context, intent: Intent, approve: Boolean) {
         if (IntentSecurityHelper.isActionBlockedByLockscreen(context)) return
         if (!intent.hasExtra(RedstartNotifications.EXTRA_REQUEST_ID)) return
-        if (isHostMismatch(intent)) return
+        if (isHostMismatch(intent) || isAgentMismatch(intent)) return
         val targetHost = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        val targetAgent = ServerUrlResolver.sanitizeAgentId(intent.getStringExtra(RedstartNotifications.EXTRA_AGENT_ID))
         val uId = intent.getLongExtra(RedstartNotifications.EXTRA_REQUEST_ID, 0L).toULong()
         val optionId = if (approve) intent.getStringExtra(RedstartNotifications.EXTRA_OPTION_ID) else null
+        val targetAsyncHandler = TurnActionBridge.onPermissionDecisionForTarget
+        if (targetAsyncHandler != null) {
+            RedstartNotifications.dismissPermissionNotification(context, uId, targetHost, targetAgent)
+            runGoAsync(this) { settleOnce ->
+                targetAsyncHandler(targetHost, targetAgent, uId, optionId, settleOnce)
+            }
+            return
+        }
         val hostAsyncHandler = TurnActionBridge.onPermissionDecisionForHost
         if (hostAsyncHandler != null) {
-            RedstartNotifications.dismissPermissionNotification(context, uId, targetHost)
+            RedstartNotifications.dismissPermissionNotification(context, uId, targetHost, targetAgent)
             runGoAsync(this) { settleOnce ->
                 hostAsyncHandler(targetHost, uId, optionId, settleOnce)
             }
@@ -77,14 +94,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
         val asyncHandler = TurnActionBridge.onPermissionDecisionAsync
         if (asyncHandler != null) {
-            RedstartNotifications.dismissPermissionNotification(context, uId, targetHost)
+            RedstartNotifications.dismissPermissionNotification(context, uId, targetHost, targetAgent)
             runGoAsync(this) { settleOnce ->
                 asyncHandler(uId, optionId, settleOnce)
             }
             return
         }
         val legacyHandler = TurnActionBridge.onPermissionDecision ?: return
-        RedstartNotifications.dismissPermissionNotification(context, uId, targetHost)
+        RedstartNotifications.dismissPermissionNotification(context, uId, targetHost, targetAgent)
         legacyHandler.invoke(uId, optionId)
     }
 
