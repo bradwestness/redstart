@@ -399,4 +399,173 @@ class DurableRunsInboxTest {
             server.close()
         }
     }
+
+    @Test
+    fun fleetInboxTabRendersParkedWaitActionsAndInvokesCallback() {
+        val actions = mutableListOf<Pair<String, ParkedWaitActionRequest>>()
+        val humanItem = AttentionItemUi(
+            id = "wait:wait-human-1",
+            kind = AttentionKind.PARKED_WAIT,
+            priority = 2,
+            agentId = "agy",
+            agentLabel = "Antigravity",
+            sessionId = "sess-w1",
+            sessionTitle = "Approve prod rollout",
+            cwd = "/repo/app",
+            scheduleName = null,
+            summary = "Deploy v0.5 to prod?",
+            status = "parked",
+            createdAtMs = 3_000L,
+            parkedWait = AttentionParkedWaitUi(
+                waitId = "wait-human-1",
+                runId = "run-w1",
+                waitKind = "human",
+                title = "Approve prod rollout",
+                prompt = "Deploy v0.5 to prod?",
+                inputKind = "confirm",
+                options = emptyList(),
+                topic = null,
+                wakeAtMs = System.currentTimeMillis() + 600_000L,
+                hibernated = true,
+            ),
+        )
+        val timerItem = AttentionItemUi(
+            id = "wait:wait-timer-1",
+            kind = AttentionKind.PARKED_WAIT,
+            priority = 3,
+            agentId = "agy",
+            agentLabel = "Antigravity",
+            sessionId = "sess-w2",
+            sessionTitle = "Canary bake",
+            cwd = "/repo/app",
+            scheduleName = null,
+            summary = "Waiting for 10m bake",
+            status = "parked",
+            createdAtMs = 2_000L,
+            parkedWait = AttentionParkedWaitUi(
+                waitId = "wait-timer-1",
+                runId = "run-w2",
+                waitKind = "timer",
+                title = "Canary bake",
+                prompt = "Waiting for 10m bake",
+                inputKind = null,
+                options = emptyList(),
+                topic = null,
+                wakeAtMs = System.currentTimeMillis() + 600_000L,
+                hibernated = false,
+            ),
+        )
+        val fleet = FleetUiState(
+            inboxItems = listOf(
+                FleetAttentionItemUi(
+                    hostId = "peer-gpu",
+                    hostName = "gpu-rig",
+                    hostWebUrl = "https://gpu-rig.ts.net/ui",
+                    hostWsUrl = "wss://gpu-rig.ts.net/ws",
+                    isSelf = false,
+                    item = humanItem,
+                ),
+                FleetAttentionItemUi(
+                    hostId = "peer-gpu",
+                    hostName = "gpu-rig",
+                    hostWebUrl = "https://gpu-rig.ts.net/ui",
+                    hostWsUrl = "wss://gpu-rig.ts.net/ws",
+                    isSelf = false,
+                    item = timerItem,
+                ),
+            ),
+            inboxHostCount = 2,
+            inboxReachableHosts = 2,
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                FleetInboxTabContent(
+                    fleet = fleet,
+                    onApprovePermission = { _, _ -> },
+                    onDenyPermission = {},
+                    onDeclineElicitation = {},
+                    onMarkRead = {},
+                    onJump = {},
+                    onResolveParkedWait = { e, req -> actions.add(e.item.parkedWait!!.waitId to req) },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("hibernated").assertIsDisplayed()
+        composeRule.onNodeWithText("Approve").performClick()
+        composeRule.onNodeWithText("Decline").performClick()
+        composeRule.onNodeWithText("Wake now").performClick()
+
+        assertEquals(
+            listOf(
+                "wait-human-1" to ParkedWaitActionRequest(action = "respond", approved = true),
+                "wait-human-1" to ParkedWaitActionRequest(action = "respond", approved = false),
+                "wait-timer-1" to ParkedWaitActionRequest(action = "wake"),
+            ),
+            actions,
+        )
+    }
+
+    @Test
+    fun fleetApiClientResolveFleetWaitPostsExpectedPayload() = runBlocking {
+        val capturedLine = AtomicReference<String>()
+        val capturedBody = AtomicReference<String>()
+        val ready = CountDownLatch(1)
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val worker = thread(isDaemon = true) {
+            ready.countDown()
+            val sock = server.accept()
+            sock.use { s ->
+                val reader = s.getInputStream().bufferedReader()
+                capturedLine.set(reader.readLine())
+                var contentLen = 0
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    if (line.lowercase().startsWith("content-length:")) {
+                        contentLen = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                    }
+                }
+                if (contentLen > 0) {
+                    val buf = CharArray(contentLen)
+                    reader.read(buf, 0, contentLen)
+                    capturedBody.set(String(buf))
+                }
+                val respBody = """{"ok":true}"""
+                val resp = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Content-Length: ${respBody.toByteArray().size}\r\n" +
+                    "Connection: close\r\n\r\n$respBody"
+                s.getOutputStream().write(resp.toByteArray())
+                s.getOutputStream().flush()
+            }
+        }
+        assertTrue(ready.await(3, TimeUnit.SECONDS))
+        try {
+            val res = FleetApiClient.resolveFleetWait(
+                wsUrl = "ws://127.0.0.1:$port/ws",
+                token = "tok-fleet",
+                hostId = "peer-1",
+                waitId = "wait-xyz",
+                request = ParkedWaitActionRequest(
+                    action = "respond",
+                    approved = true,
+                    selectedOption = "Staging",
+                ),
+            )
+            worker.join(3000)
+            assertTrue(res.isSuccess)
+            assertEquals("POST /api/fleet/inbox/wait HTTP/1.1", capturedLine.get())
+            val json = JSONObject(capturedBody.get())
+            assertEquals("peer-1", json.getString("host_id"))
+            assertEquals("wait-xyz", json.getString("wait_id"))
+            assertEquals("respond", json.getString("action"))
+            assertEquals(true, json.getBoolean("approved"))
+            assertEquals("Staging", json.getString("selected_option"))
+        } finally {
+            server.close()
+        }
+    }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -41,6 +42,7 @@ internal fun AllHostsInboxContent(
     onMarkRead: (FleetAttentionItemUi) -> Unit,
     onJump: (FleetAttentionItemUi) -> Unit,
     onResolveInterruptedRun: (FleetAttentionItemUi, String) -> Unit = { _, _ -> },
+    onResolveParkedWait: (FleetAttentionItemUi, ParkedWaitActionRequest) -> Unit = { _, _ -> },
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -57,6 +59,7 @@ internal fun AllHostsInboxContent(
                 onMarkRead = onMarkRead,
                 onJump = onJump,
                 onResolveInterruptedRun = onResolveInterruptedRun,
+                onResolveParkedWait = onResolveParkedWait,
             )
         }
     }
@@ -72,6 +75,7 @@ internal fun FleetInboxTabContent(
     onMarkRead: (FleetAttentionItemUi) -> Unit,
     onJump: (FleetAttentionItemUi) -> Unit,
     onResolveInterruptedRun: (FleetAttentionItemUi, String) -> Unit = { _, _ -> },
+    onResolveParkedWait: (FleetAttentionItemUi, ParkedWaitActionRequest) -> Unit = { _, _ -> },
 ) {
     if (fleet.inboxItems.isEmpty()) {
         Text(
@@ -93,6 +97,7 @@ internal fun FleetInboxTabContent(
                 onMarkRead = onMarkRead,
                 onJump = onJump,
                 onResolveInterruptedRun = onResolveInterruptedRun,
+                onResolveParkedWait = onResolveParkedWait,
             )
         }
     }
@@ -109,6 +114,7 @@ private fun FleetInboxEntryCard(
     onMarkRead: (FleetAttentionItemUi) -> Unit,
     onJump: (FleetAttentionItemUi) -> Unit,
     onResolveInterruptedRun: (FleetAttentionItemUi, String) -> Unit,
+    onResolveParkedWait: (FleetAttentionItemUi, ParkedWaitActionRequest) -> Unit,
 ) {
     FleetCardSurface {
         Row(
@@ -149,6 +155,9 @@ private fun FleetInboxEntryCard(
                 }
             }
         }
+        entry.item.parkedWait?.let { wait ->
+            ParkedWaitMetadataChips(wait)
+        }
         FleetInboxEntryActions(
             entry = entry,
             busy = busy,
@@ -157,6 +166,7 @@ private fun FleetInboxEntryCard(
             onDeclineElicitation = onDeclineElicitation,
             onMarkRead = onMarkRead,
             onResolveInterruptedRun = onResolveInterruptedRun,
+            onResolveParkedWait = onResolveParkedWait,
         )
     }
 }
@@ -171,6 +181,7 @@ private fun FleetInboxEntryActions(
     onDeclineElicitation: (FleetAttentionItemUi) -> Unit,
     onMarkRead: (FleetAttentionItemUi) -> Unit,
     onResolveInterruptedRun: (FleetAttentionItemUi, String) -> Unit,
+    onResolveParkedWait: (FleetAttentionItemUi, ParkedWaitActionRequest) -> Unit,
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -179,6 +190,7 @@ private fun FleetInboxEntryActions(
         val perm = entry.item.permission
         val elicit = entry.item.elicitation
         val run = entry.item.interruptedRun
+        val wait = entry.item.parkedWait
         when {
             perm != null -> {
                 perm.options.firstOrNull()?.let { opt ->
@@ -217,6 +229,15 @@ private fun FleetInboxEntryActions(
                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp))
                     Text(" Cancel")
                 }
+            }
+            wait != null -> {
+                ParkedWaitInlineButtons(
+                    wait = wait,
+                    compact = false,
+                    enabled = !busy,
+                    btnPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    onResolve = { req -> onResolveParkedWait(entry, req) },
+                )
             }
             else -> {
                 OutlinedButton(onClick = { onMarkRead(entry) }, enabled = !busy) {

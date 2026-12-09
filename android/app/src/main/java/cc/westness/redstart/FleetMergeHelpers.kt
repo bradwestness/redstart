@@ -254,98 +254,12 @@ internal object FleetMergeHelpers {
         return mergeSavedHostsIntoHealth(snap, hosts, checkUpdates) to peers
     }
 
-    suspend fun dispatchPermission(
-        snap: RedstartUiState,
-        entry: FleetAttentionItemUi,
-        requestIdJson: String,
-        optionId: String?,
-        cancelled: Boolean,
-    ): Boolean {
-        val directHost = findSavedHost(snap, entry.hostId, entry.hostWsUrl, entry.hostWebUrl)
-        return if (directHost != null && !entry.isSelf) {
-            AttentionInboxApi.respondPermission(
-                wsUrl = directHost.baseUrl,
-                token = directHost.token,
-                agentId = entry.item.agentId,
-                sessionId = entry.item.sessionId,
-                requestIdJson = requestIdJson,
-                optionId = optionId,
-                cancelled = cancelled,
-            ) != AttentionActionOutcome.FAILED
-        } else {
-            FleetApiClient.respondFleetPermission(
-                wsUrl = snap.url,
-                token = snap.token,
-                payload = FleetPermissionPayload(
-                    hostId = entry.hostId,
-                    agentId = entry.item.agentId,
-                    sessionId = entry.item.sessionId,
-                    requestIdJson = requestIdJson,
-                    optionId = optionId,
-                    cancelled = cancelled,
-                ),
-            ).isSuccess
-        }
-    }
-
-    suspend fun dispatchElicitation(
-        snap: RedstartUiState,
-        entry: FleetAttentionItemUi,
-        requestIdJson: String,
-        action: String,
-    ): Boolean {
-        val directHost = findSavedHost(snap, entry.hostId, entry.hostWsUrl, entry.hostWebUrl)
-        return if (directHost != null && !entry.isSelf) {
-            AttentionInboxApi.respondElicitation(
-                wsUrl = directHost.baseUrl,
-                token = directHost.token,
-                agentId = entry.item.agentId,
-                sessionId = entry.item.sessionId,
-                requestIdJson = requestIdJson,
-                action = action,
-            ) != AttentionActionOutcome.FAILED
-        } else {
-            FleetApiClient.respondFleetElicitation(
-                wsUrl = snap.url,
-                token = snap.token,
-                hostId = entry.hostId,
-                agentId = entry.item.agentId,
-                sessionId = entry.item.sessionId,
-                requestIdJson = requestIdJson,
-                action = action,
-            ).isSuccess
-        }
-    }
-
-    suspend fun dispatchMarkRead(snap: RedstartUiState, entry: FleetAttentionItemUi) {
-        val directHost = findSavedHost(snap, entry.hostId, entry.hostWsUrl, entry.hostWebUrl)
-        if (directHost != null && !entry.isSelf) {
-            AttentionInboxApi.markSessionRead(directHost.baseUrl, directHost.token, entry.item.sessionId)
-        } else {
-            FleetApiClient.markFleetRead(snap.url, snap.token, entry.hostId, entry.item.sessionId)
-        }
-    }
-
-    suspend fun dispatchInterruptedRun(
-        snap: RedstartUiState,
-        entry: FleetAttentionItemUi,
-        runId: String,
-        action: String,
-    ): Boolean {
-        val directHost = findSavedHost(snap, entry.hostId, entry.hostWsUrl, entry.hostWebUrl)
-        return if (directHost != null && !entry.isSelf) {
-            AttentionInboxApi.resolveInterruptedRun(directHost.baseUrl, directHost.token, runId, action) !=
-                AttentionActionOutcome.FAILED
-        } else {
-            FleetApiClient.resolveFleetRun(snap.url, snap.token, entry.hostId, runId, action).isSuccess
-        }
-    }
-
     fun formatDrivingAlert(entry: FleetAttentionItemUi): String {
         val hint = when (entry.item.kind) {
             AttentionKind.PERMISSION -> "needs approval"
             AttentionKind.ELICITATION -> "needs your input"
             AttentionKind.INTERRUPTED_RUN -> "had an interrupted run"
+            AttentionKind.PARKED_WAIT -> "is waiting on a durable task"
             AttentionKind.UNREAD_TURN -> "finished a turn"
         }
         return "On ${entry.hostName}, ${entry.item.agentLabel} $hint."

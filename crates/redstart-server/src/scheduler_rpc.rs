@@ -36,6 +36,7 @@ pub(crate) enum SessionLoadPolicy {
 /// generation observed during initialization so no concurrent turn or restart can race it.
 pub(crate) struct PreparedAgentSession {
     pub(crate) session_id: String,
+    pub(crate) loaded_existing: bool,
     pub(crate) reservation: SteerTransitionGuard,
     gen_rx: watch::Receiver<u64>,
     start_gen: u64,
@@ -171,6 +172,7 @@ async fn prepare_agent_session_with_timeout(
         {
             return Ok(PreparedAgentSession {
                 session_id: prev_sid,
+                loaded_existing: true,
                 reservation,
                 gen_rx,
                 start_gen,
@@ -193,6 +195,7 @@ async fn prepare_agent_session_with_timeout(
                 rpc_guard.disarm();
                 return Ok(PreparedAgentSession {
                     session_id: prev_sid,
+                    loaded_existing: true,
                     reservation,
                     gen_rx,
                     start_gen,
@@ -261,6 +264,7 @@ async fn create_new_agent_session(
     drop(bg_create_guard);
     Ok(PreparedAgentSession {
         session_id,
+        loaded_existing: false,
         reservation,
         gen_rx,
         start_gen,
@@ -281,6 +285,7 @@ pub(crate) async fn start_agent_prompt(
     );
     let PreparedAgentSession {
         session_id,
+        loaded_existing: _,
         reservation,
         gen_rx,
         start_gen,

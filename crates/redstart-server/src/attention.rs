@@ -10,6 +10,7 @@ pub use crate::attention_resolve::{
 pub(crate) use crate::attention_resolve::{
     resolve_attention_elicitation, resolve_attention_permission,
 };
+pub use crate::attention_waits::AttentionParkedWaitData;
 use crate::db_attention::{SessionAttentionContext, sanitize_attention_preview};
 use crate::run_store::list_agent_runs;
 use crate::run_types::{AgentRunRecord, RunStatus};
@@ -27,6 +28,10 @@ pub struct AttentionCounts {
     pub elicitations: usize,
     #[serde(default)]
     pub interrupted_runs: usize,
+    #[serde(default)]
+    pub parked_waits: usize,
+    #[serde(default)]
+    pub waiting_human: usize,
     pub unread_turns: usize,
 }
 
@@ -101,6 +106,8 @@ pub struct AttentionItem {
     pub elicitation: Option<AttentionElicitationData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_run: Option<AttentionInterruptedRunData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_wait: Option<AttentionParkedWaitData>,
 }
 
 /// Response payload for `GET /api/attention`.
@@ -146,6 +153,13 @@ pub(crate) async fn collect_attention_inbox(state: &RouterState) -> AttentionInb
 
     if let Some(db) = db_opt {
         append_interrupted_run_items(state, db, &mut live_interactive_sids, &mut items).await;
+        crate::attention_waits::append_parked_wait_items(
+            state,
+            db,
+            &mut live_interactive_sids,
+            &mut items,
+        )
+        .await;
         append_unread_attention_items(state, db, &live_interactive_sids, &mut items).await;
     }
 
@@ -164,6 +178,12 @@ pub(crate) async fn collect_attention_inbox(state: &RouterState) -> AttentionInb
             "permission" => counts.permissions += 1,
             "elicitation" => counts.elicitations += 1,
             "interrupted_run" => counts.interrupted_runs += 1,
+            "parked_wait" => {
+                counts.parked_waits += 1;
+                if item.priority <= 2 {
+                    counts.waiting_human += 1;
+                }
+            }
             _ => counts.unread_turns += 1,
         }
     }
@@ -225,6 +245,7 @@ fn build_live_attention_item(
                 }),
                 elicitation: None,
                 interrupted_run: None,
+                parked_wait: None,
             }
         }
         InteractiveKind::Elicitation => {
@@ -266,6 +287,7 @@ fn build_live_attention_item(
                     required_fields_count,
                 }),
                 interrupted_run: None,
+                parked_wait: None,
             }
         }
     }
@@ -329,6 +351,7 @@ async fn append_unread_attention_items(
             permission: None,
             elicitation: None,
             interrupted_run: None,
+            parked_wait: None,
         });
     }
 }
@@ -415,6 +438,7 @@ fn build_interrupted_run_item(
             worktree_path: run.worktree_path,
             attempt_count: u32::try_from(run.attempt_count).unwrap_or(0),
         }),
+        parked_wait: None,
     }
 }
 
@@ -446,7 +470,7 @@ fn format_interrupted_run_summary(run: &AgentRunRecord) -> String {
     "Interrupted before turn finished".to_owned()
 }
 
-fn resolve_session_title(
+pub(crate) fn resolve_session_title(
     title: Option<&str>,
     schedule_name: Option<&str>,
     session_id: &str,

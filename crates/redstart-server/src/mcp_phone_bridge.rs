@@ -345,6 +345,8 @@ mod tests {
             host_metrics: None,
             fleet_hop: 0,
             pending_ops: None,
+            waits: None,
+            correlation: None,
         };
 
         let speak_res = try_call_extra_tool(
@@ -432,6 +434,8 @@ mod tests {
             host_metrics: None,
             fleet_hop: 0,
             pending_ops: None,
+            waits: None,
+            correlation: None,
         };
 
         let abs_via_symlink = link_repo

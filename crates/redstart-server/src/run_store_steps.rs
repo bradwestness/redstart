@@ -124,6 +124,44 @@ pub async fn append_run_step(
     Ok(next_step)
 }
 
+/// Inserts a bounded step row inside an already-open `BEGIN IMMEDIATE` transaction.
+pub(crate) async fn insert_step_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    run_id: &str,
+    kind: &str,
+    summary: &str,
+    detail_json: Option<&str>,
+    checkpoint_ref: Option<&str>,
+    now_ms: i64,
+) -> Result<i64> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_steps WHERE run_id = ?")
+        .bind(run_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let clean_summary = sanitize_run_summary(summary, MAX_STEP_SUMMARY_BYTES);
+    let clean_detail = detail_json.map(|s| truncate_utf8_bytes(s, MAX_STEP_DETAIL_BYTES));
+    let clean_ref = checkpoint_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_utf8_bytes(s, MAX_CHECKPOINT_REF_BYTES));
+    if usize::try_from(count).unwrap_or(usize::MAX) < MAX_STEPS_PER_RUN {
+        sqlx::query(
+            "INSERT INTO run_steps (run_id, step_index, kind, summary, detail_json, checkpoint_ref, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(run_id)
+        .bind(count)
+        .bind(kind)
+        .bind(&clean_summary)
+        .bind(clean_detail)
+        .bind(clean_ref)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(count)
+}
+
 /// Records the pre-turn or post-turn hidden Git checkpoint ref & commit SHA on a run.
 pub async fn record_run_checkpoint(
     pool: &SqlitePool,

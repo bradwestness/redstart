@@ -14,6 +14,7 @@ pub const MAX_AUTO_RECOVERY_ATTEMPTS: i64 = 2;
 #[serde(rename_all = "lowercase")]
 pub enum RunStatus {
     Running,
+    Parked,
     Interrupted,
     Completed,
     Failed,
@@ -25,6 +26,7 @@ impl RunStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
+            Self::Parked => "parked",
             Self::Interrupted => "interrupted",
             Self::Completed => "completed",
             Self::Failed => "failed",
@@ -35,6 +37,7 @@ impl RunStatus {
     pub fn parse(raw: &str) -> Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "running" => Ok(Self::Running),
+            "parked" => Ok(Self::Parked),
             "interrupted" => Ok(Self::Interrupted),
             "completed" => Ok(Self::Completed),
             "failed" => Ok(Self::Failed),

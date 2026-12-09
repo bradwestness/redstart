@@ -1287,7 +1287,7 @@ fun RedstartApp(
                     AttentionStripBanner(
                         inbox = state.attentionInbox, activeSessionId = state.sessionId, busyIds = state.attentionBusyIds,
                         onJump = vm::jumpToAttentionItem, onRespondPermission = vm::respondAttentionPermission,
-                        onRespondElicitation = vm::respondAttentionElicitation, onDismissUnread = vm::markAttentionSessionRead, onResolveInterruptedRun = vm.attentionCoordinator::resolveInterruptedRun,
+                        onRespondElicitation = vm::respondAttentionElicitation, onDismissUnread = vm::markAttentionSessionRead, onResolveInterruptedRun = vm.attentionCoordinator::resolveInterruptedRun, onResolveParkedWait = vm.attentionCoordinator::resolveParkedWait,
                         onOpenInbox = { vm.refreshAttentionInbox(); showAttentionSheet = true },
                     )
                 }

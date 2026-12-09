@@ -166,6 +166,9 @@ async fn run_db_sweep_step(db_ref: &ServerDb, registry: &AgentRegistry, policy: 
             "Pruned expired Git checkpoint refs"
         );
     }
+    let wait_cutoff_ms = crate::db_attention::now_epoch_millis()
+        .saturating_sub(i64::try_from(policy.session_retention_days).unwrap_or(90) * 86_400_000);
+    let _ = crate::run_waits_store::prune_terminal_waits(db_ref.pool(), wait_cutoff_ms, 200).await;
 }
 
 async fn run_scheduled_sweep(
@@ -248,7 +251,7 @@ async fn collect_protected_sessions(
         "SELECT value FROM client_state WHERE key = 'active_session_id' OR key LIKE 'last_session:%'",
         "SELECT last_session_id FROM scheduled_tasks WHERE reuse_session = 1 AND last_session_id IS NOT NULL",
         "SELECT DISTINCT session_id FROM queued_prompts",
-        "SELECT DISTINCT session_id FROM agent_runs WHERE status IN ('running', 'interrupted')",
+        "SELECT DISTINCT session_id FROM agent_runs WHERE status IN ('running', 'interrupted', 'parked')",
     ];
     for q in queries {
         let rows: Vec<String> = sqlx::query_scalar(q).fetch_all(db.pool()).await?;
@@ -396,7 +399,7 @@ async fn prune_expired_sessions(
                      OR EXISTS (SELECT 1 FROM queued_prompts WHERE session_id = ?1)
                      OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE last_session_id = ?1 AND reuse_session = 1)
                      OR EXISTS (SELECT 1 FROM client_state WHERE (key = 'active_session_id' OR key LIKE 'last_session:%') AND value = ?1)
-                     OR EXISTS (SELECT 1 FROM agent_runs WHERE session_id = ?1 AND status IN ('running', 'interrupted'))
+                     OR EXISTS (SELECT 1 FROM agent_runs WHERE session_id = ?1 AND status IN ('running', 'interrupted', 'parked'))
                  )",
             )
             .bind(sid)

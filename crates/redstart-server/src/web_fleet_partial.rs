@@ -71,6 +71,7 @@ fn render_fleet_inbox_card(entry: &FleetAttentionItem, base_prefix: &str) -> Mar
         "permission" => "Approval",
         "elicitation" => "Input",
         "interrupted_run" => "Interrupted",
+        "parked_wait" => crate::web_attention_waits::parked_wait_kind_label(it),
         _ => "Finished",
     };
 
@@ -106,6 +107,12 @@ fn render_fleet_inbox_card(entry: &FleetAttentionItem, base_prefix: &str) -> Mar
                         }
                     }
                 }
+            }
+            @if let Some(wait) = it.parked_wait.as_ref() {
+                (crate::web_attention_waits::render_parked_wait_meta(
+                    wait,
+                    crate::db_attention::now_epoch_millis(),
+                ))
             }
             div class="rs-fleet-card-actions" {
                 (render_fleet_inbox_card_actions(entry, base_prefix))
@@ -183,6 +190,12 @@ fn render_fleet_inbox_card_actions(entry: &FleetAttentionItem, base_prefix: &str
                     (lucide(ICON_X, 12)) " Cancel"
                 }
             }
+        } @else if let Some(wait) = it.parked_wait.as_ref() {
+            (crate::web_attention_waits::render_fleet_parked_wait_actions(
+                &entry.host_id,
+                wait,
+                base_prefix,
+            ))
         } @else {
             form hx-post=(read_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
                 input type="hidden" name="host_id" value=(entry.host_id);

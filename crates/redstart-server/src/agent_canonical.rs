@@ -18,10 +18,13 @@ use crate::agent_dialect_config::{
 };
 use crate::agent_elicitation::{PendingNativeSteer, build_pending_native_steer};
 use crate::agent_frame_security::{is_reserved_host_method, rpc_ids_equal};
-use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp, local_mcp_url};
+use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp};
 use crate::agent_phase2::{Phase2State, SystemPromptMode};
 use crate::agent_phase3::Phase3State;
 use crate::agent_turn_coord::SteerTransitionGuard;
+use crate::mcp_context_tokens::{
+    McpContextTokenStore, RpcPrefixCtxTokenGuard, SessionCtxTokenBinding,
+};
 use crate::session_cwd::{
     SessionCwdCache, collect_known_session_cwds, rewrite_session_rpc_cwd_with_lookup,
 };
@@ -51,6 +54,7 @@ pub(crate) struct CanonicalState {
     pub(crate) pending_steer_ids: Vec<PendingNativeSteer>,
     pub(crate) pending_prompt_ids: Vec<(Value, String, bool)>,
     pub(crate) configs: SessionConfigCache,
+    pub(crate) ctx_binding: SessionCtxTokenBinding,
 }
 
 /// Stateful host-side ACP canonicalizer attached to each [`AgentHandle`].
@@ -279,11 +283,28 @@ impl CanonicalSessionTracker {
         self.lock().supports_session_close
     }
 
+    pub(crate) fn attach_ctx_tokens(&self, agent_id: String, store: McpContextTokenStore) {
+        self.lock().ctx_binding.attach(agent_id, store);
+    }
+
+    #[must_use]
+    pub(crate) fn bind_rpc_prefix_ctx_token(
+        &self,
+        prefix: &str,
+        token: &str,
+    ) -> RpcPrefixCtxTokenGuard {
+        self.lock().ctx_binding.bind_rpc_prefix(prefix, token)
+    }
+
     #[must_use]
     pub(crate) fn rewrite_inbound_phase2(&self, line: String) -> String {
         let mut guard = self.lock();
         let allow_hint = guard.phase2.system_prompt_mode != SystemPromptMode::PromptFallback;
-        let url = local_mcp_url();
+        let url = guard.ctx_binding.resolve_mcp_url(
+            &line,
+            guard.default_cwd.as_deref(),
+            MAX_PENDING_CONFIG_REQS,
+        );
         let exe = std::env::current_exe().ok();
         let with_mcp = inject_redstart_mcp(
             line,
@@ -328,6 +349,7 @@ impl CanonicalSessionTracker {
             guard.pending_load_ids.clear();
             guard.pending_config_reqs.clear();
             guard.pending_auth_ids.clear();
+            guard.ctx_binding.reset_pending();
             let fallbacks: Vec<Value> = guard
                 .pending_prompt_ids
                 .drain(..)
@@ -407,6 +429,11 @@ fn track_inbound_rpc(
                     (req_id, sid, notify_prompt_on_reset),
                     MAX_PENDING_CONFIG_REQS,
                 );
+            }
+        }
+        "session/close" => {
+            if let Some(sid) = extract_sid() {
+                guard.ctx_binding.revoke_for_session(&sid);
             }
         }
         "authenticate" => {

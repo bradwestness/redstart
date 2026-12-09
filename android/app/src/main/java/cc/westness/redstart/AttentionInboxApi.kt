@@ -11,6 +11,7 @@ enum class AttentionKind(val wireValue: String) {
     PERMISSION("permission"),
     ELICITATION("elicitation"),
     INTERRUPTED_RUN("interrupted_run"),
+    PARKED_WAIT("parked_wait"),
     UNREAD_TURN("unread_turn");
 
     companion object {
@@ -18,6 +19,7 @@ enum class AttentionKind(val wireValue: String) {
             "permission" -> PERMISSION
             "elicitation" -> ELICITATION
             "interrupted_run" -> INTERRUPTED_RUN
+            "parked_wait" -> PARKED_WAIT
             else -> UNREAD_TURN
         }
     }
@@ -34,9 +36,11 @@ data class AttentionCountsUi(
     val permissions: Int = 0,
     val elicitations: Int = 0,
     val interruptedRuns: Int = 0,
+    val parkedWaits: Int = 0,
+    val waitingHuman: Int = 0,
     val unreadTurns: Int = 0,
 ) {
-    val blockingCount: Int get() = permissions + elicitations + interruptedRuns
+    val blockingCount: Int get() = permissions + elicitations + interruptedRuns + waitingHuman
 }
 
 data class AttentionPermissionOptionUi(
@@ -84,6 +88,19 @@ data class AttentionInterruptedRunUi(
     val attemptCount: Int,
 )
 
+data class AttentionParkedWaitUi(
+    val waitId: String,
+    val runId: String,
+    val waitKind: String,
+    val title: String,
+    val prompt: String,
+    val inputKind: String?,
+    val options: List<String>,
+    val topic: String?,
+    val wakeAtMs: Long?,
+    val hibernated: Boolean,
+)
+
 data class AttentionItemUi(
     val id: String,
     val kind: AttentionKind,
@@ -100,6 +117,7 @@ data class AttentionItemUi(
     val permission: AttentionPermissionUi? = null,
     val elicitation: AttentionElicitationUi? = null,
     val interruptedRun: AttentionInterruptedRunUi? = null,
+    val parkedWait: AttentionParkedWaitUi? = null,
 ) {
     val isBlocking: Boolean get() = priority <= 2
     val isError: Boolean
@@ -192,6 +210,30 @@ object AttentionInboxApi {
         return postActionOutcome(wsUrl, token, "/api/runs/$encoded/$cleanAction", "{}")
     }
 
+    fun resolveParkedWait(
+        wsUrl: String,
+        token: String?,
+        waitId: String,
+        request: ParkedWaitActionRequest,
+    ): AttentionActionOutcome {
+        val cleanAction = request.action.trim().lowercase()
+        if (cleanAction !in setOf("respond", "wake", "cancel")) {
+            return AttentionActionOutcome.FAILED
+        }
+        val encoded = ServerUrlResolver.encodePathSegment(waitId.trim())
+        if (encoded.isEmpty()) return AttentionActionOutcome.FAILED
+        val body = if (cleanAction == "respond") {
+            JSONObject().apply {
+                request.approved?.let { put("approved", it) }
+                request.text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
+                request.selectedOption?.takeIf { it.isNotBlank() }?.let { put("selected_option", it) }
+            }.toString()
+        } else {
+            "{}"
+        }
+        return postActionOutcome(wsUrl, token, "/api/runs/waits/$encoded/$cleanAction", body)
+    }
+
     private fun postActionOutcome(
         wsUrl: String,
         token: String?,
@@ -275,6 +317,8 @@ object AttentionInboxApi {
                 permissions = countsObj.optInt("permissions", 0).coerceAtLeast(0),
                 elicitations = countsObj.optInt("elicitations", 0).coerceAtLeast(0),
                 interruptedRuns = countsObj.optInt("interrupted_runs", 0).coerceAtLeast(0),
+                parkedWaits = countsObj.optInt("parked_waits", 0).coerceAtLeast(0),
+                waitingHuman = countsObj.optInt("waiting_human", 0).coerceAtLeast(0),
                 unreadTurns = countsObj.optInt("unread_turns", 0).coerceAtLeast(0),
             )
         } else {
@@ -287,12 +331,18 @@ object AttentionInboxApi {
         var permissions = 0
         var elicitations = 0
         var interrupted = 0
+        var parked = 0
+        var waitingHuman = 0
         var unread = 0
         for (item in items) {
             when (item.kind) {
                 AttentionKind.PERMISSION -> permissions++
                 AttentionKind.ELICITATION -> elicitations++
                 AttentionKind.INTERRUPTED_RUN -> interrupted++
+                AttentionKind.PARKED_WAIT -> {
+                    parked++
+                    if (item.priority <= 2) waitingHuman++
+                }
                 AttentionKind.UNREAD_TURN -> unread++
             }
         }
@@ -301,6 +351,8 @@ object AttentionInboxApi {
             permissions = permissions,
             elicitations = elicitations,
             interruptedRuns = interrupted,
+            parkedWaits = parked,
+            waitingHuman = waitingHuman,
             unreadTurns = unread,
         )
     }
@@ -346,6 +398,7 @@ object AttentionInboxApi {
             permission = obj.optJSONObject("permission")?.let(::parsePermissionJson),
             elicitation = obj.optJSONObject("elicitation")?.let(::parseElicitationJson),
             interruptedRun = obj.optJSONObject("interrupted_run")?.let(::parseInterruptedRunJson),
+            parkedWait = obj.optJSONObject("parked_wait")?.let(::parseParkedWaitJson),
         )
     }
 
@@ -404,6 +457,35 @@ object AttentionInboxApi {
             recoveryPolicy = obj.optString("recovery_policy", "ask").trim().ifEmpty { "ask" },
             worktreePath = obj.optNullableString("worktree_path"),
             attemptCount = obj.optInt("attempt_count", 1).coerceAtLeast(1),
+        )
+    }
+
+    private fun parseParkedWaitJson(obj: JSONObject): AttentionParkedWaitUi? {
+        val waitId = obj.optString("wait_id").trim()
+        val runId = obj.optString("run_id").trim()
+        if (waitId.isEmpty() || runId.isEmpty()) return null
+        val optsArr = obj.optJSONArray("options")
+        val opts = if (optsArr != null) {
+            List(optsArr.length()) { idx -> optsArr.optString(idx).trim() }.filter { it.isNotEmpty() }
+        } else {
+            emptyList()
+        }
+        val wakeAt = if (obj.has("wake_at_ms") && !obj.isNull("wake_at_ms")) {
+            obj.optLong("wake_at_ms").takeIf { it > 0L }
+        } else {
+            null
+        }
+        return AttentionParkedWaitUi(
+            waitId = waitId,
+            runId = runId,
+            waitKind = obj.optString("wait_kind", "human").trim().ifEmpty { "human" },
+            title = obj.optString("title").trim(),
+            prompt = obj.optString("prompt").trim(),
+            inputKind = obj.optNullableString("input_kind"),
+            options = opts,
+            topic = obj.optNullableString("topic"),
+            wakeAtMs = wakeAt,
+            hibernated = obj.optBoolean("hibernated", false),
         )
     }
 

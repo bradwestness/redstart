@@ -228,6 +228,7 @@ impl ServerDb {
         crate::fleet_store::migrate_fleet_tables(&self.pool).await?;
         crate::push_store::migrate_push_tables(&self.pool).await?;
         crate::run_store::migrate_run_tables(&self.pool).await?;
+        crate::run_waits_store::migrate_wait_tables(&self.pool).await?;
         crate::db_attention::migrate_attention_columns(&self.pool).await?;
         Ok(())
     }

@@ -122,7 +122,7 @@ impl SessionPreemptTracker {
         let tx = guard
             .entry(session_id.to_owned())
             .or_insert_with(|| watch::channel(next).0);
-        let _ = tx.send(next);
+        let _ = tx.send_replace(next);
         next
     }
 
@@ -135,7 +135,7 @@ impl SessionPreemptTracker {
         let tx = guard
             .entry(session_id.to_owned())
             .or_insert_with(|| watch::channel(next).0);
-        let _ = tx.send(next);
+        let _ = tx.send_replace(next);
         (next, tx.subscribe())
     }
 

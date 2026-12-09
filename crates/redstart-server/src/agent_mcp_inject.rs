@@ -23,6 +23,12 @@ pub(crate) fn local_mcp_url() -> Option<String> {
     (port != 0).then(|| format!("http://127.0.0.1:{port}/mcp"))
 }
 
+#[must_use]
+pub(crate) fn local_mcp_ctx_url(token: &str) -> Option<String> {
+    let port = LOCAL_MCP_PORT.load(Ordering::Relaxed);
+    (port != 0 && !token.is_empty()).then(|| format!("http://127.0.0.1:{port}/mcp/ctx/{token}"))
+}
+
 /// Preferred MCP transport when injecting `redstart-server` into an ACP agent session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum McpTransport {
@@ -117,7 +123,7 @@ pub(crate) fn inject_redstart_mcp(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let proxy_base = url.strip_suffix("/mcp");
+    let proxy_base = url.split_once("/mcp").map(|(base, _)| base);
     let hub_servers = crate::mcp_hub_store::snapshot_injectable_hub_servers(session_id.as_deref());
     let servers = params
         .entry("mcpServers")

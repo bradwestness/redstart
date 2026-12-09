@@ -32,6 +32,7 @@ pub(crate) fn routes() -> Router<RouterState> {
         .route("/{run_id}/rewind-retry", post(rewind_retry_run_handler))
         .route("/{run_id}/cancel", post(cancel_run_handler))
         .route("/{run_id}/policy", post(update_policy_handler))
+        .merge(crate::run_waits_routes::routes())
         .layer(DefaultBodyLimit::max(RUN_JSON_LIMIT));
 
     Router::new()

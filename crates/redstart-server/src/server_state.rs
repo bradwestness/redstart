@@ -32,7 +32,9 @@ pub(crate) struct RouterState {
     pub(crate) host_metrics: crate::host_metrics::HostMetricsHistory,
     pub(crate) pending_ops: crate::mcp_ops::PendingHumanOpsStore,
     pub(crate) pending_oauth: crate::mcp_hub_oauth::PendingOAuthStore,
+    pub(crate) ctx_tokens: crate::mcp_context_tokens::McpContextTokenStore,
     pub(crate) runs: crate::run_coord::DurableRunCoordinator,
+    pub(crate) waits: crate::run_waits::DurableWaitCoordinator,
     pub(crate) _watcher: crate::mcp_watch::ThresholdWatcherHandle,
     pub(crate) _maintenance: crate::db_maintenance::MaintenanceHandle,
 }
@@ -67,12 +69,14 @@ pub(crate) fn init_router_state(
     let db = Arc::new(OnceCell::new_with(db_override));
     let queue_wake = Arc::new(tokio::sync::Notify::new());
     let push = crate::push_dispatch::PushDispatcher::spawn(Arc::clone(&db), &phone_action_tx);
+    let ctx_tokens = crate::mcp_context_tokens::McpContextTokenStore::default();
     let runs = crate::run_coord::DurableRunCoordinator::new(
         Arc::clone(&db),
         state.registry.clone(),
         phone_action_tx.clone(),
         push.clone(),
-    );
+    )
+    .with_ctx_tokens(ctx_tokens.clone());
     runs.spawn_boot_reconciliation();
     let indexer_tx = crate::indexer::spawn_indexer_with_runtime(
         Arc::clone(&db),
@@ -84,6 +88,7 @@ pub(crate) fn init_router_state(
     state.registry.attach_indexer(&indexer_tx);
     state.registry.attach_phone_action(&phone_action_tx);
     state.registry.attach_push_dispatcher(&push);
+    state.registry.attach_ctx_tokens(&ctx_tokens);
     let scheduler =
         SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
     let prompt_queue = PromptQueueHandle::spawn_with_wake(
@@ -92,12 +97,22 @@ pub(crate) fn init_router_state(
         db.clone(),
         queue_wake,
     );
+    let waits = crate::run_waits::DurableWaitCoordinator::spawn(
+        Arc::clone(&db),
+        state.registry.clone(),
+        phone_action_tx.clone(),
+        push.clone(),
+        runs.clone(),
+        Arc::clone(&state.connected_clients),
+        ctx_tokens.clone(),
+    );
     let host_metrics = crate::host_metrics::HostMetricsHistory::spawn();
     let watcher = crate::mcp_watch::ThresholdWatcherHandle::spawn(
         state.registry.clone(),
         phone_action_tx.clone(),
         db.clone(),
         host_metrics.clone(),
+        Some(waits.clone()),
     );
     let maintenance = crate::db_maintenance::MaintenanceHandle::spawn(
         db.clone(),
@@ -116,7 +131,9 @@ pub(crate) fn init_router_state(
         host_metrics,
         pending_ops: crate::mcp_ops::PendingHumanOpsStore::default(),
         pending_oauth: crate::mcp_hub_oauth::PendingOAuthStore::default(),
+        ctx_tokens,
         runs,
+        waits,
         _watcher: watcher,
         _maintenance: maintenance,
     }

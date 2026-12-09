@@ -478,7 +478,7 @@ pub async fn list_checkpoint_pruning_context(
     let ref_rows = sqlx::query(
         "SELECT pre_turn_checkpoint_ref, post_turn_checkpoint_ref
          FROM agent_runs
-         WHERE status IN ('running', 'interrupted')",
+         WHERE status IN ('running', 'interrupted', 'parked')",
     )
     .fetch_all(pool)
     .await?;

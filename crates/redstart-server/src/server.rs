@@ -159,6 +159,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .route("/acp/api/schedules/{id}", delete(delete_schedule_handler))
         .route("/acp/api/schedules/{id}/run", post(run_schedule_handler))
         .route("/acp/mcp", post(mcp_handler))
+        .route("/acp/mcp/ctx/{ctx_token}", post(mcp_ctx_handler))
         .route("/acp/host/stats", get(host_stats_handler))
         .route("/acp/{agent}", get(ws_named_handler))
         .route("/ui", get(web_ui_root_handler))
@@ -183,6 +184,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .route("/api/schedules/{id}", delete(delete_schedule_handler))
         .route("/api/schedules/{id}/run", post(run_schedule_handler))
         .route("/mcp", post(mcp_handler))
+        .route("/mcp/ctx/{ctx_token}", post(mcp_ctx_handler))
         .route("/host/stats", get(host_stats_handler))
         .route("/pair", get(pair_html_handler))
         .route("/pair.svg", get(pair_svg_handler))
@@ -476,18 +478,43 @@ async fn mcp_handler(
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> impl IntoResponse {
+    handle_mcp_http(&state, &headers, &query, &body, None).await
+}
+
+async fn mcp_ctx_handler(
+    State(state): State<RouterState>,
+    AxumPath(ctx_token): AxumPath<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let Some(corr) = state.ctx_tokens.resolve(&ctx_token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    handle_mcp_http(&state, &headers, &query, &body, Some(corr)).await
+}
+
+async fn handle_mcp_http(
+    state: &RouterState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    body: &Bytes,
+    correlation: Option<crate::mcp_context_tokens::McpCorrelationContext>,
+) -> axum::response::Response {
     // Reject cross-origin browser requests (DNS rebinding / CSRF protection per MCP spec).
     if headers.contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let is_direct_local_agent = is_strict_loopback_host(&headers) && !has_proxy_headers(&headers);
-    if !is_direct_local_agent && !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    let is_direct_local_agent = is_strict_loopback_host(headers) && !has_proxy_headers(headers);
+    if !is_direct_local_agent && !is_authorized(state.app.token.as_deref(), headers, query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(payload) = serde_json::from_slice::<Value>(body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON payload").into_response();
     };
-    let default_cwd = resolve_query_cwd(&query);
+    let default_cwd = correlation
+        .as_ref()
+        .map_or_else(|| resolve_query_cwd(query), |c| PathBuf::from(&c.cwd));
     let running_agents = state
         .app
         .registry
@@ -497,7 +524,7 @@ async fn mcp_handler(
         .filter(|a| a.running)
         .map(|a| a.label)
         .collect();
-    let db = if crate::mcp_fleet::mcp_request_needs_db(&payload) {
+    let db = if correlation.is_some() || crate::mcp_fleet::mcp_request_needs_db(&payload) {
         state.db().await
     } else {
         None
@@ -510,8 +537,10 @@ async fn mcp_handler(
         scheduler: Some(&state.scheduler),
         registry: Some(&state.app.registry),
         host_metrics: Some(&state.host_metrics),
-        fleet_hop: crate::mcp_fleet::parse_fleet_hop(&headers),
+        fleet_hop: crate::mcp_fleet::parse_fleet_hop(headers),
         pending_ops: Some(&state.pending_ops),
+        waits: Some(&state.waits),
+        correlation,
     };
     match handle_mcp_request(&payload, &mcp_ctx).await {
         Some(resp) => Json(resp).into_response(),

@@ -168,6 +168,30 @@ internal object FleetApiClient {
         return postJson(wsUrl, token, "/api/fleet/inbox/run", body).map { }
     }
 
+    suspend fun resolveFleetWait(
+        wsUrl: String,
+        token: String?,
+        hostId: String,
+        waitId: String,
+        request: ParkedWaitActionRequest,
+    ): Result<Unit> {
+        val cleanAction = request.action.trim().lowercase()
+        if (cleanAction !in setOf("respond", "wake", "cancel")) {
+            return Result.failure(IllegalArgumentException("Invalid wait action"))
+        }
+        val body = JSONObject().apply {
+            put("host_id", hostId)
+            put("wait_id", waitId.trim())
+            put("action", cleanAction)
+            if (cleanAction == "respond") {
+                request.approved?.let { put("approved", it) }
+                request.text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
+                request.selectedOption?.takeIf { it.isNotBlank() }?.let { put("selected_option", it) }
+            }
+        }
+        return postJson(wsUrl, token, "/api/fleet/inbox/wait", body).map { }
+    }
+
     suspend fun fetchFleetSchedules(wsUrl: String, token: String?): FleetSchedulesApiResult? =
         getJson(wsUrl, token, "/api/fleet/schedules")?.let(FleetJsonParsers::parseFleetSchedules)
 

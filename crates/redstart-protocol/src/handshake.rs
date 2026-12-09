@@ -32,6 +32,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "fleet",
     "push_notifications",
     "durable_runs",
+    "durable_waits",
 ];
 
 const MAX_CAPABILITIES: usize = 64;
