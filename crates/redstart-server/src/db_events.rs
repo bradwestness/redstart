@@ -5,6 +5,7 @@ use sqlx::Row;
 
 use crate::db::{ServerDb, now_epoch_secs, truncate_utf8_bytes};
 use crate::db_types::PersistedSessionEvent;
+use crate::user_attachments::merge_user_raw_json;
 
 static EVENT_KEY_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -24,13 +25,28 @@ impl ServerDb {
         thought: &str,
         body: &str,
     ) -> Result<()> {
+        self.insert_session_message_with_raw(session_id, kind, thought, body, None)
+            .await
+    }
+
+    /// Inserts a brand-new `session_events` row carrying optional structured `raw_json` metadata
+    /// (e.g., compact user prompt attachment descriptors).
+    pub async fn insert_session_message_with_raw(
+        &self,
+        session_id: &str,
+        kind: &str,
+        thought: &str,
+        body: &str,
+        raw_json: Option<&str>,
+    ) -> Result<()> {
         let sid = session_id.trim();
-        if sid.is_empty() || (thought.is_empty() && body.is_empty()) {
+        let raw = raw_json.map(str::trim).filter(|s| !s.is_empty());
+        if sid.is_empty() || (thought.is_empty() && body.is_empty() && raw.is_none()) {
             return Ok(());
         }
         let now = now_epoch_secs();
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
-        insert_message_row_tx(&mut tx, sid, kind, thought, body, now).await?;
+        insert_message_row_tx(&mut tx, sid, kind, thought, body, raw, now).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -50,18 +66,41 @@ impl ServerDb {
         body_delta: &str,
         dedupe_exact_body: bool,
     ) -> Result<()> {
+        self.append_session_message_with_raw(
+            session_id,
+            kind,
+            thought_delta,
+            body_delta,
+            None,
+            dedupe_exact_body,
+        )
+        .await
+    }
+
+    /// Appends or coalesces a `user` or `agent` chunk into `session_events`, optionally merging
+    /// structured user attachment `raw_json` metadata onto the coalesced row.
+    pub async fn append_session_message_with_raw(
+        &self,
+        session_id: &str,
+        kind: &str,
+        thought_delta: &str,
+        body_delta: &str,
+        raw_json: Option<&str>,
+        dedupe_exact_body: bool,
+    ) -> Result<()> {
         let sid = session_id.trim();
-        if sid.is_empty() || (thought_delta.is_empty() && body_delta.is_empty()) {
+        let raw = raw_json.map(str::trim).filter(|s| !s.is_empty());
+        if sid.is_empty() || (thought_delta.is_empty() && body_delta.is_empty() && raw.is_none()) {
             return Ok(());
         }
         let now = now_epoch_secs();
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let latest_sql = if kind == "user" {
-            "SELECT id, kind, thought, body FROM session_events
+            "SELECT id, kind, thought, body, raw_json FROM session_events
              WHERE session_id = ?
              ORDER BY id DESC LIMIT 1"
         } else {
-            "SELECT id, kind, thought, body FROM session_events
+            "SELECT id, kind, thought, body, raw_json FROM session_events
              WHERE session_id = ? AND kind != 'plan'
              ORDER BY id DESC LIMIT 1"
         };
@@ -76,41 +115,57 @@ impl ServerDb {
                 let row_id: i64 = row.get("id");
                 let prev_thought: String = row.get("thought");
                 let prev_body: String = row.get("body");
-                if dedupe_exact_body {
-                    if !body_delta.is_empty() && prev_body.trim() == body_delta.trim() {
-                        tx.commit().await?;
-                        return Ok(());
+                let prev_raw: Option<String> = row.get("raw_json");
+                if dedupe_exact_body
+                    && !body_delta.is_empty()
+                    && prev_body.trim() == body_delta.trim()
+                {
+                    if kind == "user"
+                        && let Some(m) = merge_user_raw_json(prev_raw.as_deref(), raw)
+                    {
+                        sqlx::query(
+                            "UPDATE session_events SET raw_json = ?, updated_at = ? WHERE id = ?",
+                        )
+                        .bind(truncate_utf8_bytes(&m, MAX_TOOL_FIELD_BYTES))
+                        .bind(now)
+                        .bind(row_id)
+                        .execute(&mut *tx)
+                        .await?;
                     }
-                    if kind == "user" {
-                        insert_message_row_tx(&mut tx, sid, kind, thought_delta, body_delta, now)
-                            .await?;
-                        tx.commit().await?;
-                        return Ok(());
+                    tx.commit().await?;
+                    return Ok(());
+                }
+                if !(dedupe_exact_body && kind == "user") {
+                    let mut next_thought = prev_thought;
+                    if !thought_delta.is_empty() && next_thought.len() < MAX_THOUGHT_BYTES {
+                        next_thought.push_str(thought_delta);
                     }
+                    let mut next_body = prev_body;
+                    if !body_delta.is_empty() && next_body.len() < MAX_BODY_BYTES {
+                        next_body.push_str(body_delta);
+                    }
+                    let merged_raw = if kind == "user" {
+                        merge_user_raw_json(prev_raw.as_deref(), raw)
+                    } else {
+                        raw.map(str::to_owned)
+                    };
+                    sqlx::query(
+                        "UPDATE session_events SET thought = ?, body = ?, raw_json = COALESCE(?, raw_json), updated_at = ? WHERE id = ?",
+                    )
+                    .bind(truncate_utf8_bytes(&next_thought, MAX_THOUGHT_BYTES))
+                    .bind(truncate_utf8_bytes(&next_body, MAX_BODY_BYTES))
+                    .bind(merged_raw.as_deref().map(|s| truncate_utf8_bytes(s, MAX_TOOL_FIELD_BYTES)))
+                    .bind(now)
+                    .bind(row_id)
+                    .execute(&mut *tx)
+                    .await?;
+                    tx.commit().await?;
+                    return Ok(());
                 }
-                let mut next_thought = prev_thought;
-                if !thought_delta.is_empty() && next_thought.len() < MAX_THOUGHT_BYTES {
-                    next_thought.push_str(thought_delta);
-                }
-                let mut next_body = prev_body;
-                if !body_delta.is_empty() && next_body.len() < MAX_BODY_BYTES {
-                    next_body.push_str(body_delta);
-                }
-                sqlx::query(
-                    "UPDATE session_events SET thought = ?, body = ?, updated_at = ? WHERE id = ?",
-                )
-                .bind(truncate_utf8_bytes(&next_thought, MAX_THOUGHT_BYTES))
-                .bind(truncate_utf8_bytes(&next_body, MAX_BODY_BYTES))
-                .bind(now)
-                .bind(row_id)
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                return Ok(());
             }
         }
 
-        insert_message_row_tx(&mut tx, sid, kind, thought_delta, body_delta, now).await?;
+        insert_message_row_tx(&mut tx, sid, kind, thought_delta, body_delta, raw, now).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -308,6 +363,7 @@ async fn insert_message_row_tx(
     kind: &str,
     thought: &str,
     body: &str,
+    raw_json: Option<&str>,
     now: i64,
 ) -> Result<()> {
     let seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) + 1 FROM session_events")
@@ -317,14 +373,15 @@ async fn insert_message_row_tx(
     let item_key = format!("{kind}:{seq}:{nonce}");
     sqlx::query(
         "INSERT INTO session_events
-            (session_id, item_key, kind, thought, body, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (session_id, item_key, kind, thought, body, raw_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(sid)
     .bind(&item_key)
     .bind(kind)
     .bind(truncate_utf8_bytes(thought, MAX_THOUGHT_BYTES))
     .bind(truncate_utf8_bytes(body, MAX_BODY_BYTES))
+    .bind(raw_json.map(|s| truncate_utf8_bytes(s, MAX_TOOL_FIELD_BYTES)))
     .bind(now)
     .bind(now)
     .execute(&mut **tx)

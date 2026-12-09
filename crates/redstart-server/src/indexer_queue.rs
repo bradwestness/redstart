@@ -7,7 +7,7 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::db::truncate_utf8_bytes;
 use crate::db_events::MAX_BODY_BYTES;
-use crate::indexer_state::extract_prompt_display_body;
+use crate::user_attachments::{encode_user_raw_json, extract_prompt_body_and_attachments};
 
 pub(crate) const INDEXER_QUEUE_CAPACITY: usize = 4096;
 const MAX_INDEXER_QUEUED_BYTES: usize = 16 * 1024 * 1024;
@@ -23,6 +23,7 @@ pub enum IndexEvent {
     InboundPrompt {
         session_id: String,
         body: String,
+        raw_json: Option<String>,
     },
     InboundCancel {
         session_id: String,
@@ -73,15 +74,17 @@ impl IndexEvent {
                 if crate::agent_prompt_retry::is_internal_prompt_retry_id(val.get("id")) {
                     return None;
                 }
-                let raw_body = extract_prompt_display_body(params);
+                let (raw_body, attachments) = extract_prompt_body_and_attachments(params);
                 let body = if raw_body.len() > MAX_BODY_BYTES {
                     truncate_utf8_bytes(&raw_body, MAX_BODY_BYTES).to_owned()
                 } else {
                     raw_body
                 };
+                let raw_json = encode_user_raw_json(&attachments);
                 Some(Self::InboundPrompt {
                     session_id: sid.to_owned(),
                     body,
+                    raw_json,
                 })
             }
             "session/cancel" => Some(Self::InboundCancel {
@@ -141,7 +144,11 @@ impl IndexEvent {
     fn estimated_bytes(&self) -> usize {
         match self {
             Self::Inbound(s) => s.len(),
-            Self::InboundPrompt { session_id, body } => session_id.len() + body.len(),
+            Self::InboundPrompt {
+                session_id,
+                body,
+                raw_json,
+            } => session_id.len() + body.len() + raw_json.as_ref().map_or(0, String::len),
             Self::InboundCancel { session_id } => session_id.len(),
             Self::SessionAgent {
                 session_id,

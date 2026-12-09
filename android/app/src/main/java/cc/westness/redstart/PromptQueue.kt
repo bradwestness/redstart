@@ -67,6 +67,10 @@ sealed interface TimelineItem {
         val thoughtDurationMs: Long? = null,
         val stats: TurnStats? = null,
         val imageCount: Int = 0,
+        val attachments: List<UserAttachmentUi> = emptyList(),
+        val fromUserChunk: Boolean = false,
+        val steered: Boolean = false,
+        val echoTextCursor: Int = 0,
     ) : TimelineItem
 
     data class Tool(

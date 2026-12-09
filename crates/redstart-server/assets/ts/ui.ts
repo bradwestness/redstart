@@ -16,6 +16,13 @@ import { handleMcpHubPhoneAction, initMcpHub } from '@rs/mcp_hub';
 import { startNewSession } from '@rs/history';
 import * as hostStats from '@rs/host_stats';
 import * as inspector from '@rs/inspector';
+import {
+  applyOpenWorkspaceInspectorClasses,
+  clearStaleDrawerClasses,
+  initPanelResizers,
+  isTabletOrMobileViewport,
+  type PanelResizersController,
+} from '@rs/panel_resizers';
 import * as plan from '@rs/plan';
 import { applyPrefsUI, bindPrefsEvents } from '@rs/prefs';
 import { bindScheduleEvents } from '@rs/schedules';
@@ -42,6 +49,8 @@ export interface PhoneBridgeToastOptions {
 }
 
 let webUiInitialized = false;
+let activePanelResizers: PanelResizersController | null = null;
+let viewportResizeListener: (() => void) | null = null;
 const onClick = (id: string, fn: () => void): void => {
   const el = $(id);
   if (el) el.onclick = fn;
@@ -66,17 +75,27 @@ function triggerDownload(href: string, filename: string, revokeAfterMs?: number)
   if (revokeAfterMs !== undefined) setTimeout(() => URL.revokeObjectURL(href), revokeAfterMs);
 }
 
-export function syncWorkspaceToggleIcon(): void {
-  const btn = $('rs-ws-toggle-btn');
+export function syncWorkspaceToggleIcon(skipPolling = false): void {
   const shell = getShellEl();
-  if (!btn || !shell) return;
-  const open = globalThis.innerWidth <= 1024
-    ? shell.classList.contains('show-mobile-inspector')
-    : !shell.classList.contains('hide-inspector');
-  btn.innerHTML = lucideSvg(open ? 'panelRightClose' : 'panelRightOpen', 18);
-  btn.title = open ? 'Hide workspace panel' : 'Show workspace panel';
-  btn.setAttribute('aria-label', btn.title);
-  hostStats.syncHostLivePolling();
+  if (!shell) return;
+  const btn = $('rs-ws-toggle-btn');
+  if (btn) {
+    const open = isTabletOrMobileViewport()
+      ? shell.classList.contains('show-mobile-inspector')
+      : !shell.classList.contains('hide-inspector');
+    btn.innerHTML = lucideSvg(open ? 'panelRightClose' : 'panelRightOpen', 18);
+    btn.title = open ? 'Hide workspace panel' : 'Show workspace panel';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  if (!skipPolling) hostStats.syncHostLivePolling();
+}
+
+export function openWorkspaceInspector(skipPolling = false): void {
+  const shell = getShellEl();
+  if (!shell) return;
+  const isDesktop = applyOpenWorkspaceInspectorClasses(shell);
+  if (isDesktop) activePanelResizers?.sync();
+  syncWorkspaceToggleIcon(skipPolling);
 }
 
 export function getStoredThemePref(): ThemePref {
@@ -195,72 +214,6 @@ export function handlePhoneBridgeAction(
   return false;
 }
 
-function initInspectorResizer(shell: HTMLElement): void {
-  const resizer = $('rs-inspector-resizer');
-  if (!resizer) return;
-  const [DEFAULT_W, MIN_W, MAX_W, KEY] = [340, 260, 680, 'rs_inspector_width'] as const;
-  const saved = Number(storage(KEY));
-  let preferred = Number.isFinite(saved) && saved >= MIN_W && saved <= MAX_W
-    ? Math.round(saved)
-    : DEFAULT_W;
-  const applyW = (rawPx: number, persist = false): number => {
-    const vw = globalThis.innerWidth || 1280;
-    const max = Math.max(MIN_W, Math.min(MAX_W, Math.floor(vw * 0.5), vw - 700));
-    const w = Math.max(MIN_W, Math.min(max, Math.round(rawPx)));
-    shell.style.setProperty('--rs-inspector-width', `${w}px`);
-    for (const [k, v] of [['min', MIN_W], ['max', max], ['now', w]] as const) {
-      resizer.setAttribute(`aria-value${k}`, String(v));
-    }
-    if (persist) storage(KEY, String(preferred = w));
-    return w;
-  };
-  applyW(preferred, false);
-  globalThis.addEventListener(
-    'resize',
-    () => globalThis.innerWidth > 1024 && applyW(preferred, false),
-  );
-  let dragId: number | null = null;
-  let lastW = preferred;
-  const setDrag = (on: boolean): void => {
-    shell.classList.toggle('is-resizing', on);
-    resizer.classList.toggle('is-dragging', on);
-  };
-  const endPointer = (commit: boolean) => (ev: PointerEvent): void => {
-    if (ev.pointerId !== dragId) return;
-    try {
-      resizer.releasePointerCapture(dragId);
-    } catch { /* ignore */ }
-    dragId = null;
-    setDrag(false);
-    if (commit) applyW(lastW, true);
-  };
-  const on = resizer.addEventListener.bind(resizer);
-  on('pointerdown', (ev: PointerEvent) => {
-    if (globalThis.innerWidth <= 1024 || ev.button !== 0) return;
-    ev.preventDefault();
-    resizer.setPointerCapture(dragId = ev.pointerId);
-    setDrag(true);
-    lastW = applyW(globalThis.innerWidth - ev.clientX, false);
-  });
-  on('pointermove', (ev: PointerEvent) => {
-    if (ev.pointerId === dragId) lastW = applyW(globalThis.innerWidth - ev.clientX, false);
-  });
-  on('pointerup', endPointer(true));
-  on('pointercancel', endPointer(false));
-  on('dblclick', () => globalThis.innerWidth > 1024 && applyW(DEFAULT_W, true));
-  on('keydown', (ev: KeyboardEvent) => {
-    if (globalThis.innerWidth <= 1024) return;
-    const step = ev.shiftKey ? 40 : 20;
-    const cur = Number(resizer.getAttribute('aria-valuenow')) || preferred;
-    const delta = ev.key === 'ArrowLeft' ? step : ev.key === 'ArrowRight' ? -step : 0;
-    const next = delta ? cur + delta : (ev.key === 'Home' || ev.key === 'Enter' ? DEFAULT_W : null);
-    if (next !== null) {
-      ev.preventDefault();
-      applyW(next, true);
-    }
-  });
-}
-
 function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
   const newDlg = $<HTMLDialogElement>('rs-new-session-dialog');
   const cwdInp = $<HTMLInputElement>('rs-new-cwd-input');
@@ -334,12 +287,22 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
   initFleetCommandCenter((theme) => applyThemePref(theme as ThemePref));
 }
 
-function bindShellControls(shell: HTMLElement): void {
+export function bindShellControls(shell: HTMLElement): () => void {
+  activePanelResizers?.dispose();
+  if (viewportResizeListener) {
+    globalThis.removeEventListener('resize', viewportResizeListener);
+    viewportResizeListener = null;
+  }
+  const panelResizers = initPanelResizers(shell);
+  activePanelResizers = panelResizers;
   const toggleWs = (): void => {
-    if (globalThis.innerWidth <= 1024) {
+    if (isTabletOrMobileViewport()) {
       shell.classList.remove('show-mobile-sidebar');
       shell.classList.toggle('show-mobile-inspector');
-    } else shell.classList.toggle('hide-inspector');
+    } else {
+      shell.classList.toggle('hide-inspector');
+      panelResizers.sync();
+    }
     syncWorkspaceToggleIcon();
   };
   onClicks(['rs-topbar-cwd', 'rs-ws-toggle-btn'], toggleWs);
@@ -354,9 +317,13 @@ function bindShellControls(shell: HTMLElement): void {
     shell.classList.remove('show-mobile-sidebar', 'show-mobile-inspector');
     syncWorkspaceToggleIcon();
   });
-  globalThis.addEventListener('resize', syncWorkspaceToggleIcon);
-  syncWorkspaceToggleIcon();
-  initInspectorResizer(shell);
+  const onViewportResize = (): void => {
+    clearStaleDrawerClasses(shell);
+    syncWorkspaceToggleIcon();
+  };
+  viewportResizeListener = onViewportResize;
+  globalThis.addEventListener('resize', onViewportResize);
+  onViewportResize();
   const bindChips = (id: string, fn: (btn: HTMLElement) => void, sel = '.rs-chip'): void =>
     $(id)?.querySelectorAll<HTMLElement>(sel).forEach((b) => (b.onclick = () => fn(b)));
   bindChips('rs-theme-chips', (b) => {
@@ -420,6 +387,14 @@ function bindShellControls(shell: HTMLElement): void {
     plan.updateJumpLatestBtn();
     tl?.scrollTo({ top: tl.scrollHeight, behavior: 'smooth' });
   });
+  return () => {
+    if (activePanelResizers === panelResizers) activePanelResizers = null;
+    panelResizers.dispose();
+    if (viewportResizeListener === onViewportResize) {
+      globalThis.removeEventListener('resize', onViewportResize);
+      viewportResizeListener = null;
+    }
+  };
 }
 
 async function handleVisibilityChange(): Promise<void> {
@@ -495,4 +470,5 @@ export function initWebUi(): void {
 
 appHooks.exportCurrentSessionMarkdown = exportCurrentTranscript;
 appHooks.handlePhoneBridgeAction = handlePhoneBridgeAction;
+appHooks.openWorkspaceInspector = openWorkspaceInspector;
 if (typeof document !== 'undefined' && document.querySelector('.rs-shell')) initWebUi();

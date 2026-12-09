@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use redstart_protocol::{
     parse_session_info_update, parse_session_text_delta, parse_session_thought_delta,
-    parse_stop_reason, parse_tool_call_update, parse_user_text_delta,
+    parse_stop_reason, parse_tool_call_update,
 };
 use serde_json::Value;
 use tokio::sync::{Notify, OnceCell, broadcast};
@@ -156,16 +156,24 @@ async fn process_event(
     };
     match ev {
         IndexEvent::Inbound(raw) => match IndexEvent::from_inbound_line(&raw) {
-            Some(IndexEvent::InboundPrompt { session_id, body }) => {
-                index_inbound_prompt(db, deps, buf, &session_id, &body).await;
+            Some(IndexEvent::InboundPrompt {
+                session_id,
+                body,
+                raw_json,
+            }) => {
+                index_inbound_prompt(db, deps, buf, &session_id, &body, raw_json.as_deref()).await;
             }
             Some(IndexEvent::InboundCancel { session_id }) => {
                 index_inbound_cancel(db, deps, buf, &session_id).await;
             }
             _ => {}
         },
-        IndexEvent::InboundPrompt { session_id, body } => {
-            index_inbound_prompt(db, deps, buf, &session_id, &body).await;
+        IndexEvent::InboundPrompt {
+            session_id,
+            body,
+            raw_json,
+        } => {
+            index_inbound_prompt(db, deps, buf, &session_id, &body, raw_json.as_deref()).await;
         }
         IndexEvent::InboundCancel { session_id } => {
             index_inbound_cancel(db, deps, buf, &session_id).await;
@@ -212,30 +220,7 @@ async fn process_event(
             )
             .await;
         }
-        IndexEvent::ChildExited(sids) => {
-            for sid in sids {
-                let aid = buf.session_agent(&sid).map(str::to_owned);
-                buf.finish_session(db, &sid).await;
-                persist_and_broadcast_turn_telemetry(
-                    &mut buf.telemetry,
-                    db,
-                    deps.phone_action_tx,
-                    &sid,
-                    aid.as_deref(),
-                    "cancelled",
-                )
-                .await;
-                buf.clear_bg_tools(&sid);
-                let _ = db.finalize_in_progress_tools(&sid, "cancelled").await;
-                let _ = db.finalize_plan_event(&sid, "cancelled").await;
-                broadcast_turn_finished(deps.phone_action_tx, &sid, "cancelled", aid.as_deref());
-                if let Some(runs) = deps.runs {
-                    runs.on_session_interrupted(&sid, "ACP agent process exited unexpectedly")
-                        .await;
-                }
-            }
-            deps.notify_wake();
-        }
+        IndexEvent::ChildExited(sids) => handle_child_exited(db, deps, buf, sids).await,
         IndexEvent::Barrier(acks) => {
             buf.flush_all_deltas(db).await;
             for ack in acks {
@@ -245,12 +230,43 @@ async fn process_event(
     }
 }
 
+async fn handle_child_exited(
+    db: &ServerDb,
+    deps: IndexerDeps<'_>,
+    buf: &mut IndexerBuffer,
+    sids: Vec<String>,
+) {
+    for sid in sids {
+        let aid = buf.session_agent(&sid).map(str::to_owned);
+        buf.finish_session(db, &sid).await;
+        persist_and_broadcast_turn_telemetry(
+            &mut buf.telemetry,
+            db,
+            deps.phone_action_tx,
+            &sid,
+            aid.as_deref(),
+            "cancelled",
+        )
+        .await;
+        buf.clear_bg_tools(&sid);
+        let _ = db.finalize_in_progress_tools(&sid, "cancelled").await;
+        let _ = db.finalize_plan_event(&sid, "cancelled").await;
+        broadcast_turn_finished(deps.phone_action_tx, &sid, "cancelled", aid.as_deref());
+        if let Some(runs) = deps.runs {
+            runs.on_session_interrupted(&sid, "ACP agent process exited unexpectedly")
+                .await;
+        }
+    }
+    deps.notify_wake();
+}
+
 async fn index_inbound_prompt(
     db: &ServerDb,
     deps: IndexerDeps<'_>,
     buf: &mut IndexerBuffer,
     sid: &str,
     body: &str,
+    raw_json: Option<&str>,
 ) {
     let prev_agent = buf.session_agent(sid).map(str::to_owned);
     buf.flush_session(db, sid, true).await;
@@ -268,8 +284,10 @@ async fn index_inbound_prompt(
     }
     buf.mark_inbound_user_prompt(db, sid).await;
     let _ = db.clear_plan_event(sid).await;
-    if !body.is_empty() {
-        let _ = db.insert_session_message(sid, "user", "", body).await;
+    if !body.is_empty() || raw_json.is_some() {
+        let _ = db
+            .insert_session_message_with_raw(sid, "user", "", body, raw_json)
+            .await;
         if body.trim().len() >= MIN_INBOUND_FTS_BYTES {
             let _ = db.index_turn(sid, "You", body).await;
         }
@@ -414,8 +432,22 @@ async fn index_live_session_update(
     {
         buf.telemetry.on_usage_frame(sid, val);
     }
-    if let Some((sid, text)) = parse_user_text_delta(val) {
-        buf.push_user_chunk(db, &sid, &text).await;
+    if val.get("method").and_then(Value::as_str) == Some("session/update")
+        && let Some(params) = val.get("params")
+        && let Some(sid) = params.get("sessionId").and_then(Value::as_str)
+        && let Some(update) = params.get("update")
+        && update.get("sessionUpdate").and_then(Value::as_str) == Some("user_message_chunk")
+    {
+        for chunk in crate::user_attachments::extract_user_chunk_contents(update) {
+            match chunk {
+                crate::user_attachments::UserChunkContent::Text(text) => {
+                    buf.push_user_chunk(db, sid, &text).await;
+                }
+                crate::user_attachments::UserChunkContent::Attachment(att) => {
+                    buf.push_user_attachment(db, sid, att).await;
+                }
+            }
+        }
         return;
     }
     if let Some((sid, thought)) = parse_session_thought_delta(val) {

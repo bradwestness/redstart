@@ -289,18 +289,26 @@ object SessionHostApi {
     ): List<TimelineItem> {
         if (deltas.isEmpty()) return base
         val out = base.toMutableList()
-        deltas.forEach { mergeLiveDelta(out, it) }
+        var activeTurnOutIdx: Int? = null
+        for (di in deltas.indices) {
+            val d = deltas[di]
+            if (d is TimelineItem.Chat) {
+                activeTurnOutIdx = UserAttachmentsReconcile.mergeLiveDeltaChat(out, deltas, di, d, activeTurnOutIdx)
+            } else {
+                mergeLiveNonChatDelta(out, d)
+            }
+        }
         return out
     }
 
-    private fun mergeLiveDelta(out: MutableList<TimelineItem>, d: TimelineItem) {
+    private fun mergeLiveNonChatDelta(out: MutableList<TimelineItem>, d: TimelineItem) {
         when (d) {
             is TimelineItem.Tool -> mergeLiveTool(out, d)
             is TimelineItem.Subagent -> mergeLiveSubagent(out, d)
             is TimelineItem.Permission -> mergeLivePermission(out, d)
             is TimelineItem.Elicitation -> mergeLiveElicitation(out, d)
-            is TimelineItem.Chat -> mergeLiveChat(out, d)
             is TimelineItem.SystemDivider -> out.add(d)
+            is TimelineItem.Chat -> Unit
         }
     }
 
@@ -356,21 +364,6 @@ object SessionHostApi {
         }
     }
 
-    private fun mergeLiveChat(out: MutableList<TimelineItem>, d: TimelineItem.Chat) {
-        val last = out.lastOrNull() as? TimelineItem.Chat
-        if (d.sender == "You") {
-            if (last?.sender != "You" || last.body.trim() != d.body.trim()) out.add(d)
-            return
-        }
-        if (last?.sender == d.sender) {
-            val mergedBody = if (d.body.isNotEmpty() && !last.body.endsWith(d.body)) last.body + d.body else last.body
-            val mergedThought = if (d.thought.isNotEmpty() && !last.thought.endsWith(d.thought)) last.thought + d.thought else last.thought
-            out[out.lastIndex] = last.copy(body = mergedBody, thought = mergedThought)
-        } else {
-            out.add(d)
-        }
-    }
-
     fun applySnapshotToState(
         current: RedstartUiState,
         snapshot: SessionSnapshotUi,
@@ -417,7 +410,7 @@ object SessionHostApi {
                 val kind = row.optCleanString("kind") ?: continue
                 val id = row.optCleanString("id") ?: "snap-$kind-$i"
                 when (kind) {
-                    "user" -> add(TimelineItem.Chat(id = id, sender = "You", body = row.optNonNullString("body")))
+                    "user" -> add(UserAttachments.userChatFromSnapshot(id, row))
                     "agent" -> add(
                         TimelineItem.Chat(
                             id = id,

@@ -5,56 +5,13 @@ use tokio::sync::broadcast;
 
 use crate::db::{ServerDb, truncate_utf8_bytes};
 use crate::db_events::{MAX_BODY_BYTES, MAX_FTS_BODY_BYTES, MAX_THOUGHT_BYTES};
+use crate::user_attachments::{MAX_USER_ATTACHMENTS, UserAttachment, encode_user_raw_json};
 
 const MAX_BUFFERED_SESSIONS: usize = 512;
 const MAX_HIDDEN_TOOLS_PER_SESSION: usize = 64;
 const MAX_BG_TOOLS_PER_SESSION: usize = 32;
 const FLUSH_THRESHOLD_BYTES: usize = 16 * 1024;
 const MIN_FTS_TEXT_BYTES: usize = 2;
-
-pub(crate) fn extract_prompt_display_body(params: &Value) -> String {
-    let mut text_parts = Vec::new();
-    let mut resource_parts = Vec::new();
-    let mut image_count = 0usize;
-    let mut audio_count = 0usize;
-    if let Some(blocks) = params.get("prompt").and_then(Value::as_array) {
-        for block in blocks {
-            match block.get("type").and_then(Value::as_str) {
-                Some("text") => {
-                    if let Some(t) = block.get("text").and_then(Value::as_str)
-                        && !t.trim().is_empty()
-                    {
-                        text_parts.push(t.to_owned());
-                    }
-                }
-                Some("image") => image_count += 1,
-                Some("audio") => audio_count += 1,
-                Some("resource") => {
-                    if let Some(uri) = block
-                        .get("resource")
-                        .and_then(|r| r.get("uri"))
-                        .and_then(Value::as_str)
-                    {
-                        resource_parts.push(format!("[Attached {uri}]"));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    text_parts.extend(resource_parts);
-    if !text_parts.is_empty() {
-        text_parts.join("\n")
-    } else if audio_count > 0 {
-        "[Voice clip]".to_owned()
-    } else if image_count == 1 {
-        "[Image attached]".to_owned()
-    } else if image_count > 1 {
-        format!("[{image_count} images attached]")
-    } else {
-        String::new()
-    }
-}
 
 pub(crate) fn broadcast_active_turns_changed(
     phone_action_tx: &broadcast::Sender<String>,
@@ -131,6 +88,7 @@ struct SessionBuffer {
     pending_fts_agent_body: String,
     pending_user_body: String,
     pending_fts_user_body: String,
+    pending_user_attachments: Vec<UserAttachment>,
     hidden_tool_ids: VecDeque<String>,
     user_row_started: bool,
     suppress_user_echo: bool,
@@ -143,6 +101,7 @@ impl SessionBuffer {
         !self.pending_agent_thought.is_empty()
             || !self.pending_agent_body.is_empty()
             || !self.pending_user_body.is_empty()
+            || !self.pending_user_attachments.is_empty()
     }
 
     fn is_idle(&self) -> bool {
@@ -270,10 +229,11 @@ impl IndexerBuffer {
             return;
         }
         self.flush_agent_segment(db, sid, true).await;
-        let should_clear_plan = self
-            .sessions
-            .get(sid)
-            .is_none_or(|entry| !entry.user_row_started && entry.pending_user_body.is_empty());
+        let should_clear_plan = self.sessions.get(sid).is_none_or(|entry| {
+            !entry.user_row_started
+                && entry.pending_user_body.is_empty()
+                && entry.pending_user_attachments.is_empty()
+        });
         if should_clear_plan {
             let _ = db.clear_plan_event(sid).await;
         }
@@ -285,6 +245,34 @@ impl IndexerBuffer {
         };
         if need_flush {
             self.flush_user_segment(db, sid, false).await;
+        }
+    }
+
+    pub(crate) async fn push_user_attachment(
+        &mut self,
+        db: &ServerDb,
+        sid: &str,
+        attachment: UserAttachment,
+    ) {
+        if self
+            .sessions
+            .get(sid)
+            .is_some_and(|entry| entry.suppress_user_echo)
+        {
+            return;
+        }
+        self.flush_agent_segment(db, sid, true).await;
+        let should_clear_plan = self.sessions.get(sid).is_none_or(|entry| {
+            !entry.user_row_started
+                && entry.pending_user_body.is_empty()
+                && entry.pending_user_attachments.is_empty()
+        });
+        if should_clear_plan {
+            let _ = db.clear_plan_event(sid).await;
+        }
+        let entry = self.touch_or_evict(db, sid).await;
+        if entry.pending_user_attachments.len() < MAX_USER_ATTACHMENTS {
+            entry.pending_user_attachments.push(attachment);
         }
     }
 
@@ -342,24 +330,39 @@ impl IndexerBuffer {
             return;
         };
         let body_delta = std::mem::take(&mut entry.pending_user_body);
+        let attachments = std::mem::take(&mut entry.pending_user_attachments);
+        let raw_json = encode_user_raw_json(&attachments);
         let started = entry.user_row_started;
         let fts_body = if commit_fts {
             entry.user_row_started = false;
             std::mem::take(&mut entry.pending_fts_user_body)
         } else {
-            if !body_delta.is_empty() {
+            if !body_delta.is_empty() || raw_json.is_some() {
                 entry.user_row_started = true;
             }
             String::new()
         };
-        if !body_delta.is_empty() {
+        if !body_delta.is_empty() || raw_json.is_some() {
             if started {
                 let _ = db
-                    .append_session_message(sid, "user", "", &body_delta, false)
+                    .append_session_message_with_raw(
+                        sid,
+                        "user",
+                        "",
+                        &body_delta,
+                        raw_json.as_deref(),
+                        false,
+                    )
                     .await;
             } else {
                 let _ = db
-                    .insert_session_message(sid, "user", "", &body_delta)
+                    .insert_session_message_with_raw(
+                        sid,
+                        "user",
+                        "",
+                        &body_delta,
+                        raw_json.as_deref(),
+                    )
                     .await;
             }
         }

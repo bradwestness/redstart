@@ -28,6 +28,7 @@ fn tool_snap(tcid: &str, title: &str, status: &str) -> SnapshotItem {
         detail: None,
         raw_json: None,
         ui_card: None,
+        attachments: Vec::new(),
     }
 }
 

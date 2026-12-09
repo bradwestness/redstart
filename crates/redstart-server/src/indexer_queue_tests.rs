@@ -82,6 +82,7 @@ async fn barrier_coalescing_and_turn_finish_compaction_never_starve_inbound_prom
     handle.send(IndexEvent::InboundPrompt {
         session_id: "s-big".to_owned(),
         body: "Must not be starved".to_owned(),
+        raw_json: None,
     });
     handle.send(IndexEvent::InboundCancel {
         session_id: "s-big".to_owned(),

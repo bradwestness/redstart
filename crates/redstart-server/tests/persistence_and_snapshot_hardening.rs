@@ -54,6 +54,7 @@ fn snap_item(id: &str, kind: &str, body: &str) -> SnapshotItem {
         detail: None,
         raw_json: None,
         ui_card: None,
+        attachments: Vec::new(),
     }
 }
 
@@ -722,7 +723,23 @@ fn snap_tool_item(tool_id: &str, title: &str, status: &str) -> SnapshotItem {
         detail: None,
         raw_json: None,
         ui_card: None,
+        attachments: Vec::new(),
     }
+}
+
+fn assert_compacted_image_prompt(raw: &str) {
+    let compacted = IndexEvent::from_inbound_line(raw).expect("image prompt kept");
+    let IndexEvent::InboundPrompt {
+        session_id,
+        body,
+        raw_json,
+    } = compacted
+    else {
+        panic!("expected InboundPrompt");
+    };
+    assert_eq!(session_id, "s-img");
+    assert_eq!(body, "[Image attached]");
+    assert!(raw_json.as_deref().is_some_and(|r| r.contains("\"image\"")));
 }
 
 #[tokio::test]
@@ -745,12 +762,7 @@ async fn indexer_single_fifo_preserves_order_barrier_and_compacts_large_inbound_
         }
     })
     .to_string();
-    let compacted = IndexEvent::from_inbound_line(&huge_img_prompt).expect("image prompt kept");
-    assert!(matches!(
-        compacted,
-        IndexEvent::InboundPrompt { ref session_id, ref body }
-            if session_id == "s-img" && body == "[Image attached]"
-    ));
+    assert_compacted_image_prompt(&huge_img_prompt);
 
     // 2. Huge 17 MiB raw Inbound image prompt must NOT blow the 16 MiB byte budget or drop
     // immediately following non-critical outbound chunks (even with zero yield in between).

@@ -3,6 +3,7 @@ import { isRecord, lucideSvg } from '@rs/dom';
 import { appHooks } from '@rs/state';
 import { parseAskQuestionTool } from '@rs/tools';
 import type { AgentTimelineItem, AskQuestionItem, TimelineItem, ToolTimelineItem } from '@rs/types';
+import { userAttachmentsSignature } from '@rs/user_attachments';
 
 export type WebToolCategory = 'edit' | 'read' | 'cmd' | 'other';
 export type ToolGroupStatus = 'active' | 'error' | 'done';
@@ -219,7 +220,8 @@ export function timelineItemKeyAndSig(
 ): [string, string] {
   if (item.type === 'user') {
     const b = item.body || '';
-    return [`u:${idx}`, `${b.length}:${b.slice(-24)}`];
+    const attSig = userAttachmentsSignature(item.attachments);
+    return [`u:${idx}`, `${b.length}:${b.slice(-24)}:${attSig}`];
   }
   if (item.type === 'tool') {
     const qState = getAskQuestionToolState(item, idx, lastUserIdx);

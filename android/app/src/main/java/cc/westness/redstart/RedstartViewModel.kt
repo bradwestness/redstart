@@ -2095,6 +2095,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 activeClient, sessionId, sessionCwd, trimmed, imagesToSend, audioClip, resourcesToSend, myTurnGen, myEpoch, queueMode,
             )
             if (outcome.error != null) qrTracker?.reportFailure(outcome.error) else qrTracker?.markSucceeded()
+            if (!outcome.acceptedAsync && myEpoch == connectionEpoch.get()) {
+                _state.update { SessionLifecycleReducers.clearSteeredFlag(it, sessionId, msgId) }
+            }
             if (isStaleTurn(myTurnGen, myEpoch) || outcome.acceptedAsync) return@launch
             val succeeded = handlePromptErrorIfAny(outcome.error, sessionId, msgId, trimmed, imagesToSend, resourcesToSend, myTurnGen, myEpoch)
             finalizePromptTurn(owner, succeeded, outcome.stopReason, myEpoch)
@@ -2133,8 +2136,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         thoughtStartedAtMs.set(0L)
         val label = if (wasGenerating) "Steering…" else "Thinking…"
         val displayBody = SessionHistoryReconciler.buildPromptDisplayBody(trimmed, audioClip, imagesToSend, resourcesToSend)
+        val promptAttachments = UserAttachments.fromComposer(imagesToSend, audioClip, resourcesToSend)
         if (clearComposerDraft) removeDraft(sessionId)
-        _state.update { SessionLifecycleReducers.applyOptimisticPromptTurn(it, label, msgId, displayBody, imagesToSend.size, clearComposerDraft) }
+        _state.update {
+            SessionLifecycleReducers.applyOptimisticPromptTurn(
+                it, label, msgId, displayBody, imagesToSend.size, clearComposerDraft, promptAttachments, wasGenerating,
+            )
+        }
         startTurnService(label, allowFromNotificationAction = !clearComposerDraft)
         voiceCoordinator.syncDrivingModeState()
     }
@@ -2566,12 +2574,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     epoch = epoch,
                     eventSessionId = event.sessionId,
                     mutator = { list ->
-                        val last = list.lastOrNull()
-                        if (last is TimelineItem.Chat && last.sender == "You") {
-                            list[list.lastIndex] = last.copy(body = last.body + event.text)
-                        } else {
+                        UserAttachments.appendUserTextDelta(list, newId, event.text, true) {
                             replayBuffer.clearBufferedPlanIfBuffering { epoch == connectionEpoch.get() }
-                            list.add(TimelineItem.Chat(id = newId, sender = "You", body = event.text))
                         }
                     },
                 )
@@ -2928,11 +2932,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (sid.isBlank() || sid != _state.value.sessionId) return
         voiceCoordinator.clearTurnSpeechSuppression()
         val body = params.optString("text").ifBlank { params.optString("displayLabel") }
-        if (body.isNotBlank()) {
+        val attachments = UserAttachments.parseJsonArray(params.optJSONArray("attachments"))
+        if (body.isNotBlank() || attachments.isNotEmpty()) {
             val msgId = "u-${nextLocalId.getAndIncrement()}"
             mutateTimeline(
                 epoch = epoch, eventSessionId = sid, clearsBufferedTurnFinished = true,
-                mutator = { ElicitationStateReducers.dedupeAndAppendQueuedPrompt(it, msgId, body) },
+                mutator = { ElicitationStateReducers.dedupeAndAppendQueuedPrompt(it, msgId, body, attachments) },
                 uiUpdater = { cur, list -> cur.copy(isGenerating = true, activityLabel = "Thinking…", planSteps = emptyList(), items = list) },
             )
         }

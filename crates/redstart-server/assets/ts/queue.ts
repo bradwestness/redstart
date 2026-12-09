@@ -10,7 +10,18 @@ import {
 } from '@rs/plan';
 import { appHooks, scheduleRenderTimeline, showTransientNotice, state } from '@rs/state';
 import { setLiveActivity } from '@rs/timeline';
-import type { PendingFile, PendingImage, QueuedPrompt, TimelineItem } from '@rs/types';
+import type {
+  PendingFile,
+  PendingImage,
+  QueuedPrompt,
+  TimelineItem,
+  UserAttachment,
+} from '@rs/types';
+import {
+  mergeUserAttachments,
+  parseUserAttachments,
+  stripAttachmentTrailers,
+} from '@rs/user_attachments';
 
 export interface QueuePromptEntry {
   text?: string;
@@ -298,17 +309,45 @@ export function drainPromptQueue(sid: string | null): void {
   if (sid) void fetchSessionQueue(sid);
 }
 
+function hasFollowingTurnBody(list: readonly TimelineItem[], idx: number): boolean {
+  for (let k = idx + 1; k < list.length; k += 1) {
+    const next = list[k];
+    if (next && (next.type === 'agent' || next.type === 'tool' || next.type === 'subagent')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesQueuedPromptCandidate(
+  list: readonly TimelineItem[],
+  idx: number,
+  trimmed: string,
+  attachments?: readonly UserAttachment[],
+): boolean {
+  const it = list[idx];
+  if (!it || it.type !== 'user') return false;
+  const itTrimmed = stripAttachmentTrailers(String(it.body || ''));
+  if (trimmed) return itTrimmed === trimmed;
+  if (!it._steered || itTrimmed || hasFollowingTurnBody(list, idx)) return false;
+  if (!attachments?.length) return Boolean(it.attachments?.length);
+  return Boolean(it.attachments?.length) && it.attachments?.[0]?.kind === attachments[0]?.kind;
+}
+
 export function dedupeSteeredUserBubble(
   list: TimelineItem[] | null | undefined,
   body: string,
+  attachments?: readonly UserAttachment[],
 ): boolean {
   if (!Array.isArray(list)) return false;
-  const trimmed = String(body || '').trim();
+  const trimmed = stripAttachmentTrailers(String(body || ''));
   const tailStart = Math.max(0, list.length - 4);
   for (let i = list.length - 1; i >= tailStart; i -= 1) {
     const it = list[i];
-    if (it && it.type === 'user' && (it._steered || String(it.body || '').trim() === trimmed)) {
+    if (it && it.type === 'user' && matchesQueuedPromptCandidate(list, i, trimmed, attachments)) {
       it._steered = false;
+      const merged = mergeUserAttachments(it.attachments, attachments);
+      if (merged.length) it.attachments = merged;
       return true;
     }
   }
@@ -319,6 +358,7 @@ export function handleQueuedDispatchedAction(params: Record<string, unknown>): v
   const targetSid = typeof params.sessionId === 'string' ? params.sessionId : '';
   const body = (typeof params.text === 'string' ? params.text : '') ||
     (typeof params.displayLabel === 'string' ? params.displayLabel : '');
+  const attachments = parseUserAttachments(params.attachments);
   if (targetSid) setSessionActiveTurn(targetSid, 'Thinking…', state.activeAgentId);
   if (targetSid && targetSid === state.sessionId) {
     const targetItems = state.isReplaying && Array.isArray(state.replayBuffer)
@@ -332,11 +372,17 @@ export function handleQueuedDispatchedAction(params: Record<string, unknown>): v
       renderPlanBar();
       setLiveActivity('Thinking…');
     }
-    if (body && !dedupeSteeredUserBubble(targetItems, body)) {
-      targetItems.push({ type: 'user', body });
+    if ((body || attachments.length) && !dedupeSteeredUserBubble(targetItems, body, attachments)) {
+      targetItems.push({
+        type: 'user',
+        body,
+        ...(attachments.length ? { attachments } : {}),
+      });
       if (!state.isReplaying && state.isPinnedToBottom) {
         state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
       }
+      scheduleRenderTimeline();
+    } else if (attachments.length) {
       scheduleRenderTimeline();
     }
     void fetchSessionQueue(targetSid);
@@ -345,8 +391,14 @@ export function handleQueuedDispatchedAction(params: Record<string, unknown>): v
     const bgCache = state.sessionCache.get(targetSid);
     if (bgCache) {
       bgCache.planSteps = [];
-      if (body && !dedupeSteeredUserBubble(bgCache.items, body)) {
-        bgCache.items.push({ type: 'user', body });
+      if (
+        (body || attachments.length) && !dedupeSteeredUserBubble(bgCache.items, body, attachments)
+      ) {
+        bgCache.items.push({
+          type: 'user',
+          body,
+          ...(attachments.length ? { attachments } : {}),
+        });
       }
     }
   }
