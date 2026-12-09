@@ -1258,3 +1258,24 @@ fn attention_partial_renders_parked_wait_human_and_event_cards() {
     assert!(endpoints.contains(&"/acp/partials/attention/wait/wait-e1/wake"));
     assert!(endpoints.contains(&"/acp/partials/attention/wait/wait-e1/cancel"));
 }
+
+#[test]
+fn quota_host_suppresses_pico_aria_busy_spinner_and_nowrap() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
+
+    let host_rule = css_rule_body(&css, ".rs-usage-quota-host[aria-busy=\"true\"] {");
+    assert!(
+        host_rule.contains("white-space: normal"),
+        "quota host must override Pico [aria-busy=true] nowrap: {host_rule}"
+    );
+
+    let before_rule = css_rule_body(
+        &css,
+        ".rs-usage-quota-host[aria-busy=\"true\"]::before,\n.rs-usage-quota-host[aria-busy=\"true\"]:not(:empty)::before {",
+    );
+    assert!(
+        before_rule.contains("display: none") && before_rule.contains("content: none"),
+        "quota host must suppress Pico [aria-busy=true]::before loading spinner: {before_rule}"
+    );
+}
