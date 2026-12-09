@@ -179,6 +179,7 @@ class AgentQuotaClientTest {
 
         composeRule.onNodeWithTag("accountQuotaLoadingShimmer").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Checking account quota").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Refresh account quota").assertIsDisplayed()
 
         // Loaded state replaces shimmer with quota content.
         composeRule.runOnIdle {
@@ -188,10 +189,11 @@ class AgentQuotaClientTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Quota healthy").assertIsDisplayed()
 
-        // Subsequent manual refresh displays the loading shimmer again.
+        // Subsequent manual refresh displays the loading shimmer again without swapping in a spinner.
         composeRule.runOnIdle { loading = 1 }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("accountQuotaLoadingShimmer").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Refresh account quota").assertIsDisplayed()
     }
 
     @Test

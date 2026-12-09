@@ -364,6 +364,15 @@ html, body {
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
 }
 .rs-quota-shimmer-track { height: 7px; width: 100%; border-radius: 999px; }
+/* Suppress Pico CSS's [aria-busy="true"]::before spinner and nowrap on the shimmered quota host. */
+.rs-usage-quota-host[aria-busy="true"] {
+  white-space: normal;
+}
+.rs-usage-quota-host[aria-busy="true"]::before,
+.rs-usage-quota-host[aria-busy="true"]:not(:empty)::before {
+  display: none;
+  content: none;
+}
 .rs-usage-quota-host.is-quota-loading .rs-quota-agent {
   position: relative; opacity: 0.52; overflow: hidden; border-radius: 0.45rem;
   transition: opacity var(--rs-dur-fast) ease;
