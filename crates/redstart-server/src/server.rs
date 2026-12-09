@@ -206,6 +206,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::agent_quota_routes::routes())
         .merge(crate::attention_routes::routes())
         .merge(crate::push_routes::routes())
+        .merge(crate::turn_telemetry_routes::routes())
         .merge(crate::web_attention::routes())
         .layer(axum::middleware::from_fn(csrf_origin_guard))
         .with_state(router_state)

@@ -2,13 +2,16 @@
 import { $, escapeHtml } from '@rs/dom';
 import { renderChangesPill } from '@rs/changes_pill';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
+import { getSmoothedStreamBody, resetStreamSmoother } from '@rs/stream_smooth';
 import {
   type AgentMessageElement,
   buildSingleTimelineNode,
   patchAgentNode,
 } from '@rs/timeline_nodes';
+import { closeTurnTelemetryPopover, mapTurnTelemetryToAssistantIndices } from '@rs/turn_telemetry';
 import {
   captureTimelineAnchor,
+  collectFinalAssistantTurnIndices,
   getAskQuestionToolState,
   groupWebTimelineEntries,
   renderGroupStatusIconHtml,
@@ -68,6 +71,8 @@ export function renderTimeline(forceReset = false): void {
   const seenTimelineKeys = getSeenTimelineKeys();
   if (forceReset) {
     appHooks.hideActiveNudge();
+    resetStreamSmoother();
+    closeTurnTelemetryPopover();
     teardownMediaElements(el);
     el.innerHTML = '';
     seenTimelineKeys.clear();
@@ -109,6 +114,15 @@ export function renderTimeline(forceReset = false): void {
     }
   };
 
+  const displayEntries = groupWebTimelineEntries(state.items, state.isGenerating, lastUserIdx);
+  const turnTelemetryByIdx = mapTurnTelemetryToAssistantIndices(
+    state.sessionId,
+    collectFinalAssistantTurnIndices(displayEntries),
+    state.isGenerating,
+    lastUserIdx,
+  );
+  let sawActiveStreaming = false;
+
   const reconcileSingleNode = (
     container: Element,
     slotIdx: number,
@@ -121,8 +135,29 @@ export function renderTimeline(forceReset = false): void {
       state.isGenerating && isTopLevel && item.type === 'agent' && idx === state.items.length - 1,
     );
     const [key, rawSig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
+    const telemetry = isTopLevel && item.type === 'agent' && !isStreaming
+      ? (turnTelemetryByIdx.get(idx) ?? null)
+      : null;
+    let renderedBody: string | undefined;
+    if (item.type === 'agent' && isStreaming && item.body) {
+      sawActiveStreaming = true;
+      renderedBody = getSmoothedStreamBody(
+        `${state.sessionId || ''}:${key}`,
+        item.body,
+        true,
+        () => scheduleRenderTimeline(),
+      );
+    }
+    const telemSig = telemetry
+      ? `tm${telemetry.id}:${telemetry.output_tokens}:${telemetry.active_tps_x10 ?? 0}`
+      : 'tm0';
+    const smoothSig = renderedBody !== undefined ? `:dl${renderedBody.length}` : '';
     const sig = item.type === 'agent'
-      ? `${rawSig}:${isTopLevel ? `st${isStreaming ? 1 : 0}` : `gt${groupHasTools ? 1 : 0}`}`
+      ? `${rawSig}:${
+        isTopLevel
+          ? `st${isStreaming ? 1 : 0}:${telemSig}${smoothSig}`
+          : `gt${groupHasTools ? 1 : 0}`
+      }`
       : rawSig;
     const existing = container.children[slotIdx] as HTMLElement | undefined;
     if (existing && existing.dataset.rsKey === key) {
@@ -136,6 +171,8 @@ export function renderTimeline(forceReset = false): void {
           groupHasTools,
           isStreaming,
           animateNew,
+          renderedBody,
+          telemetry,
         );
         existing.dataset.rsSig = sig;
         return;
@@ -162,12 +199,19 @@ export function renderTimeline(forceReset = false): void {
       slotIdx,
       key,
       sig,
-      buildSingleTimelineNode(item, idx, lastUserIdx, isTopLevel, groupHasTools, isStreaming),
+      buildSingleTimelineNode(
+        item,
+        idx,
+        lastUserIdx,
+        isTopLevel,
+        groupHasTools,
+        isStreaming,
+        renderedBody,
+        telemetry,
+      ),
       animateNew,
     );
   };
-
-  const displayEntries = groupWebTimelineEntries(state.items, state.isGenerating, lastUserIdx);
 
   displayEntries.forEach((entry, renderIdx) => {
     if (entry.kind === 'group') {
@@ -234,6 +278,7 @@ export function renderTimeline(forceReset = false): void {
     }
     reconcileSingleNode(el, renderIdx, entry.item, entry.idx, true);
   });
+  if (!sawActiveStreaming) resetStreamSmoother();
 
   while (el.children.length > displayEntries.length) {
     const last = el.lastElementChild;
@@ -271,7 +316,10 @@ export function setLiveActivity(label: string | null): void {
   }
   if (bar) bar.hidden = !nextGen;
   if (nextGen) appHooks.hideActiveNudge();
-  else if (changed) appHooks.evaluateNudgesSoon(1200);
+  else {
+    resetStreamSmoother();
+    if (changed) appHooks.evaluateNudgesSoon(1200);
+  }
   appHooks.syncComposerActionButton();
   if (pill) {
     if (nextLabel) {

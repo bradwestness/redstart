@@ -719,7 +719,70 @@ html, body {
 .rs-math-sqrt-wrap { display: inline-flex; align-items: baseline; }
 .rs-math-sqrt { border-top: 1px solid currentColor; padding: 0 0.12em; margin-left: 0.04em; }
 .rs-agent-body hr { border: 0; border-top: 1px solid var(--rs-border); margin: 0.6rem 0; }
-.rs-agent-footer { display: flex; align-items: center; justify-content: space-between; font-size: 0.74rem; color: var(--rs-muted); }
+.rs-agent-footer { display: flex; align-items: center; justify-content: space-between; font-size: 0.74rem; color: var(--rs-muted); gap: 0.5rem; }
+.rs-tok-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--rs-muted);
+  cursor: pointer;
+  font-size: 0.73rem;
+  line-height: 1.2;
+  margin: 0;
+  padding: 0.18rem 0.42rem;
+  width: auto;
+  transition: background 140ms var(--rs-ease), border-color 140ms var(--rs-ease), color 140ms var(--rs-ease);
+}
+.rs-tok-btn:hover,
+.rs-tok-btn:focus-visible {
+  background: var(--rs-surface-alt);
+  border-color: var(--rs-border);
+  color: var(--rs-text);
+}
+.rs-telemetry-popover {
+  position: fixed;
+  z-index: 1200;
+  width: min(312px, calc(100vw - 24px));
+  background: var(--rs-surface);
+  border: 1px solid var(--rs-border-strong, var(--rs-border));
+  border-radius: 6px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  color: var(--rs-text);
+  animation: rs-reveal 160ms var(--rs-ease) both;
+}
+.rs-telem-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.rs-telem-title-row { display: flex; align-items: center; gap: 0.38rem; min-width: 0; color: var(--rs-muted); }
+.rs-telem-model { font-size: 0.76rem; color: var(--rs-text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-telem-badge { font-size: 0.65rem; padding: 0.08rem 0.36rem; border-radius: 4px; background: color-mix(in srgb, var(--rs-accent) 16%, transparent); color: var(--rs-accent); white-space: nowrap; }
+.rs-telem-badge.is-est { background: var(--rs-surface-alt); color: var(--rs-muted); }
+.rs-telem-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.42rem; }
+.rs-telem-kpi { background: var(--rs-surface-alt); border: 1px solid var(--rs-border); border-radius: 4px; padding: 0.4rem 0.5rem; display: flex; flex-direction: column; gap: 0.12rem; }
+.rs-telem-kpi > span { font-size: 0.66rem; color: var(--rs-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.rs-telem-kpi > strong { font-size: 0.84rem; color: var(--rs-text); font-weight: 600; }
+.rs-telem-section { display: flex; flex-direction: column; gap: 0.32rem; }
+.rs-telem-section-title,
+.rs-telem-section-head { display: flex; align-items: center; justify-content: space-between; font-size: 0.68rem; color: var(--rs-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.rs-telem-phase-bar { display: flex; height: 7px; border-radius: 4px; overflow: hidden; background: var(--rs-surface-alt); gap: 1px; }
+.rs-telem-seg-prefill { background: #64748b; }
+.rs-telem-seg-thinking { background: #f59e0b; }
+.rs-telem-seg-decode { background: #38bdf8; }
+.rs-telem-seg-tools { background: #a855f7; }
+.rs-telem-legend { display: flex; flex-wrap: wrap; gap: 0.35rem 0.6rem; font-size: 0.7rem; color: var(--rs-muted); }
+.rs-telem-leg-item { display: inline-flex; align-items: center; gap: 0.25rem; }
+.rs-telem-dot { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
+.rs-telem-spark-svg { width: 100%; height: 44px; display: block; border-radius: 4px; background: var(--rs-surface-alt); border: 1px solid var(--rs-border); }
+.rs-telem-spark-line { fill: none; stroke: var(--rs-accent); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.rs-telem-spark-fill { fill: color-mix(in srgb, var(--rs-accent) 18%, transparent); stroke: none; }
+.rs-telem-tokens { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.25rem 0.55rem; border-top: 1px solid var(--rs-border); padding-top: 0.5rem; font-size: 0.72rem; }
+.rs-telem-tok-cell { display: flex; align-items: center; justify-content: space-between; color: var(--rs-muted); }
+.rs-telem-tok-cell > strong { color: var(--rs-text); font-weight: 600; }
 .rs-composer-dock {
   position: relative; overflow: hidden;
   margin: 0 1rem 0.9rem; padding: 0.6rem 0.75rem; border-radius: 1rem;
@@ -1615,7 +1678,7 @@ dialog.rs-viewer-dialog::backdrop { background: rgba(2, 6, 23, 0.72); backdrop-f
   animation: rs-stream-block-in 220ms var(--rs-ease) both;
 }
 .rs-token-fade {
-  animation: rs-token-fade 280ms ease-out both;
+  animation: rs-token-fade 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .rs-agent-body.rs-streaming > p:last-child::after,
 .rs-agent-body.rs-streaming > h1:last-child::after,

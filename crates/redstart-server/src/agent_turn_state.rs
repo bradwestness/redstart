@@ -22,6 +22,7 @@ pub(crate) struct SuppressedTurnFinish {
     pub(crate) stop_reason: String,
     pub(crate) is_error: bool,
     pub(crate) suppress_push: bool,
+    pub(crate) finish_meta: Option<crate::turn_telemetry::TurnFinishMeta>,
 }
 
 impl SuppressedTurnFinish {
@@ -30,7 +31,41 @@ impl SuppressedTurnFinish {
             stop_reason,
             is_error,
             suppress_push,
+            finish_meta: None,
         }
+    }
+
+    pub(crate) fn with_finish_meta(
+        mut self,
+        finish_meta: Option<crate::turn_telemetry::TurnFinishMeta>,
+    ) -> Self {
+        self.finish_meta = finish_meta;
+        self
+    }
+
+    pub(crate) fn emit_index_events(
+        self,
+        indexer_tx: &crate::indexer_queue::IndexerSlot,
+        session_id: String,
+    ) {
+        if let Some(meta) = self.finish_meta {
+            crate::indexer_queue::emit_index(
+                indexer_tx,
+                crate::indexer::IndexEvent::TurnUsage {
+                    session_id: session_id.clone(),
+                    meta: Box::new(meta),
+                },
+            );
+        }
+        crate::indexer_queue::emit_index(
+            indexer_tx,
+            crate::indexer::IndexEvent::TurnFinished {
+                session_id,
+                stop_reason: self.stop_reason,
+                is_error: self.is_error,
+                suppress_push: self.suppress_push,
+            },
+        );
     }
 }
 
@@ -174,6 +209,65 @@ mod tests {
                 is_error: false,
                 suppress_push: true,
             } if session_id == "s-sched" && stop_reason == "end_turn"
+        ));
+    }
+
+    #[test]
+    fn prompt_response_emits_turn_usage_before_turn_finished_immediately_and_when_deferred() {
+        let (tx, mut rx) = IndexerHandle::test_channel();
+        let tracker = ActiveTurnTracker::with_deps(
+            Arc::new(Mutex::new(Some(tx))),
+            AgentInteractiveTracker::default(),
+        );
+
+        // Immediate completion emits TurnUsage before TurnFinished.
+        tracker.observe_stdin_line(
+            r#"{"jsonrpc":"2.0","id":11,"method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
+        );
+        let (fin, _) = tracker.observe_stdout_line(
+            r#"{"jsonrpc":"2.0","id":11,"result":{"stopReason":"end_turn","modelId":"claude-sonnet-4","usage":{"inputTokens":1500,"outputTokens":95,"cachedReadTokens":1200,"cost":{"amount":0.01,"currency":"USD"}}}}"#,
+        );
+        assert_eq!(fin.as_deref(), Some("s-1"));
+        match rx.try_recv().expect("TurnUsage before TurnFinished") {
+            IndexEvent::TurnUsage { session_id, meta } => {
+                assert_eq!(session_id, "s-1");
+                assert_eq!(meta.model_id.as_deref(), Some("claude-sonnet-4"));
+                let usage = meta.usage.expect("exact usage");
+                assert_eq!(usage.input_tokens, Some(1500));
+                assert_eq!(usage.output_tokens, Some(95));
+                assert_eq!(usage.cached_read_tokens, Some(1200));
+            }
+            other => panic!("expected TurnUsage, got {other:?}"),
+        }
+        assert!(matches!(
+            rx.try_recv().expect("TurnFinished after TurnUsage"),
+            IndexEvent::TurnFinished { session_id, stop_reason, .. }
+                if session_id == "s-1" && stop_reason == "end_turn"
+        ));
+
+        // Deferred behind SteerTransitionGuard still emits TurnUsage before TurnFinished.
+        let guard = tracker
+            .try_begin_dispatch_reservation("s-2")
+            .expect("reserve s-2");
+        tracker.observe_stdin_line(
+            r#"{"jsonrpc":"2.0","id":12,"method":"session/prompt","params":{"sessionId":"s-2","prompt":[]}}"#,
+        );
+        let (fin2, _) = tracker.observe_stdout_line(
+            r#"{"jsonrpc":"2.0","id":12,"result":{"stopReason":"end_turn","modelId":"gpt-5","usage":{"inputTokens":800,"outputTokens":64}}}"#,
+        );
+        assert!(fin2.is_none());
+        drop(guard);
+        match rx.try_recv().expect("deferred TurnUsage") {
+            IndexEvent::TurnUsage { session_id, meta } => {
+                assert_eq!(session_id, "s-2");
+                assert_eq!(meta.model_id.as_deref(), Some("gpt-5"));
+                assert_eq!(meta.usage.and_then(|u| u.output_tokens), Some(64));
+            }
+            other => panic!("expected deferred TurnUsage, got {other:?}"),
+        }
+        assert!(matches!(
+            rx.try_recv().expect("deferred TurnFinished"),
+            IndexEvent::TurnFinished { session_id, .. } if session_id == "s-2"
         ));
     }
 }

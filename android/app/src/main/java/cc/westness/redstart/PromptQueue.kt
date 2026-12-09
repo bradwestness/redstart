@@ -53,6 +53,7 @@ data class TurnStats(
     val toolCalls: Int = 0,
     val exactDeltaTokens: Int? = null,
     val stopReason: String? = null,
+    val telemetry: TurnTelemetryUi? = null,
 )
 
 sealed interface TimelineItem {

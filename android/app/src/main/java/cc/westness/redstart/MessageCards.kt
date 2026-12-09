@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -286,7 +287,7 @@ fun ChatMessageCard(
                             item.body.isBlank() &&
                             item.stats == null
                         val thoughtLabel = when {
-                            item.thoughtDurationMs != null -> "Thought for ${formatCompactDuration(item.thoughtDurationMs)}"
+                            item.thoughtDurationMs != null -> "Thought for ${TurnTelemetryApi.formatDurationMs(item.thoughtDurationMs)}"
                             !isActivelyThinking -> "Thought"
                             else -> "Thinking…"
                         }
@@ -371,16 +372,25 @@ private fun AgentTurnFooter(
     val outRatio = (1f - thinkRatio).coerceIn(0f, 1f)
 
     val parts = buildList {
-        stats.durationMs?.let { ms -> add(formatCompactDuration(ms)) }
-        if (stats.thoughtTokens > 0) add("~${stats.thoughtTokens} think")
-        if (stats.outputTokens > 0) add("~${stats.outputTokens} out")
-        if (stats.toolCalls > 0) {
-            add(if (stats.toolCalls == 1) "1 tool" else "${stats.toolCalls} tools")
+        val telem = stats.telemetry
+        if (telem != null) {
+            add(TurnTelemetryApi.formatTurnPillSummary(stats))
+            if (telem.toolCount > 0) {
+                add(if (telem.toolCount == 1) "1 tool" else "${telem.toolCount} tools")
+            }
+        } else {
+            stats.durationMs?.let { ms -> add(TurnTelemetryApi.formatDurationMs(ms)) }
+            if (stats.thoughtTokens > 0) add("~${stats.thoughtTokens} think")
+            if (stats.outputTokens > 0) add("~${stats.outputTokens} out")
+            if (stats.toolCalls > 0) {
+                add(if (stats.toolCalls == 1) "1 tool" else "${stats.toolCalls} tools")
+            }
         }
         stats.stopReason?.takeIf { it.isNotBlank() && it != "end_turn" }?.let { reason ->
             add(reason)
         }
     }
+    var showTelemetrySheet by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
@@ -389,40 +399,45 @@ private fun AgentTurnFooter(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (stats.thoughtTokens > 0 || stats.outputTokens > 0) {
-            Row(
-                modifier = Modifier
-                    .width(44.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                if (thinkRatio > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .weight(thinkRatio)
-                            .fillMaxHeight()
-                            .background(Color(0xFFF59E0B)),
-                    )
-                }
-                if (outRatio > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .weight(outRatio)
-                            .fillMaxHeight()
-                            .background(Color(0xFF38BDF8)),
-                    )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(4.dp))
+                .clickable { showTelemetrySheet = true }
+                .padding(vertical = 3.dp, horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Speed,
+                contentDescription = "Inspect turn telemetry",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.size(13.dp),
+            )
+            if (stats.thoughtTokens > 0 || stats.outputTokens > 0) {
+                Row(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    if (thinkRatio > 0f) {
+                        Box(modifier = Modifier.weight(thinkRatio).fillMaxHeight().background(Color(0xFFF59E0B)))
+                    }
+                    if (outRatio > 0f) {
+                        Box(modifier = Modifier.weight(outRatio).fillMaxHeight().background(Color(0xFF38BDF8)))
+                    }
                 }
             }
+            Text(
+                text = parts.joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Text(
-            text = parts.joinToString(" · "),
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
         if (onToggleSpeak != null) {
             IconButton(
                 onClick = onToggleSpeak,
@@ -452,13 +467,8 @@ private fun AgentTurnFooter(
             )
         }
     }
-}
-
-private fun formatCompactDuration(ms: Long): String {
-    return if (ms >= 60_000L) {
-        "${ms / 60_000L}m ${(ms % 60_000L) / 1000L}s"
-    } else {
-        String.format("%.1fs", ms / 1000.0)
+    if (showTelemetrySheet) {
+        TurnTelemetrySheet(stats = stats, onDismiss = { showTelemetrySheet = false })
     }
 }
 

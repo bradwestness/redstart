@@ -331,6 +331,24 @@ export function groupWebTimelineEntries(
   return out;
 }
 
+export function collectFinalAssistantTurnIndices(entries: readonly TimelineEntry[]): number[] {
+  const indices: number[] = [];
+  let lastAgentIdxInTurn = -1;
+  for (const entry of entries) {
+    if (entry.kind !== 'single') continue;
+    if (entry.item.type === 'user') {
+      if (lastAgentIdxInTurn >= 0) {
+        indices.push(lastAgentIdxInTurn);
+        lastAgentIdxInTurn = -1;
+      }
+    } else if (entry.item.type === 'agent' && entry.item.body.trim().length > 0) {
+      lastAgentIdxInTurn = entry.idx;
+    }
+  }
+  if (lastAgentIdxInTurn >= 0) indices.push(lastAgentIdxInTurn);
+  return indices;
+}
+
 function readElementRsKey(el: Element): string | null {
   if ('dataset' in el && isRecord(el.dataset) && typeof el.dataset.rsKey === 'string') {
     return el.dataset.rsKey || null;

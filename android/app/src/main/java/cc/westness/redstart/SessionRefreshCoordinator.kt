@@ -6,7 +6,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import uniffi.redstart_core.SessionInfo
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class SessionRefreshApi(
     val fetchCatalog: (url: String, token: String?, agentId: String?) -> SessionCatalogUi? = SessionHostApi::fetchCatalog,
@@ -14,6 +17,7 @@ internal data class SessionRefreshApi(
     val fetchQueue: (url: String, token: String?, sessionId: String) -> List<QueuedFollowUp>? = PromptQueueApi::fetchQueue,
     val fetchActiveTurns: (url: String, token: String?) -> List<ActiveTurnUi>? = WorkspaceClient::fetchActiveTurns,
     val fetchSnapshot: (url: String, token: String?, sessionId: String, agentId: String?) -> SessionSnapshotUi? = SessionHostApi::fetchSnapshot,
+    val fetchTelemetry: (url: String, token: String?, sessionId: String) -> List<TurnTelemetryUi>? = TurnTelemetryApi::fetchSessionTelemetry,
 )
 
 internal data class SessionRefreshCallbacks(
@@ -37,6 +41,68 @@ internal class SessionRefreshCoordinator<C : Any>(
     private val callbacks: SessionRefreshCallbacks,
     private val api: SessionRefreshApi = SessionRefreshApi(),
 ) {
+    private val telemetryFetchSeq = ConcurrentHashMap<String, AtomicLong>()
+    private val pendingTelemetryCatchUp = ConcurrentHashMap.newKeySet<String>()
+    private val telemetryCacheLock = Any()
+    private val telemetryCache = object : LinkedHashMap<String, List<TurnTelemetryUi>>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, List<TurnTelemetryUi>>?,
+        ): Boolean = size > MAX_CACHED_TELEMETRY_SESSIONS
+    }
+
+    private data class SilentSnapshotApplyResult(
+        val wasGenerating: Boolean,
+        val itemsToIndex: List<TimelineItem>,
+        val needsTelemetryRefresh: Boolean,
+    )
+
+    private fun telemetryKey(hostId: String, sid: String): String = "$hostId\u0000$sid"
+
+    private fun markPendingTelemetryCatchUp(hostId: String, sid: String) {
+        if (pendingTelemetryCatchUp.size >= MAX_CACHED_TELEMETRY_SESSIONS) {
+            pendingTelemetryCatchUp.clear()
+        }
+        pendingTelemetryCatchUp.add(telemetryKey(hostId, sid))
+    }
+
+    private fun hasUnmatchedSlotAfterAnchor(
+        items: List<TimelineItem>,
+        completedIndices: List<Int>,
+    ): Boolean {
+        val firstMatchedPos = completedIndices.indexOfFirst {
+            (items[it] as? TimelineItem.Chat)?.stats?.telemetry != null
+        }
+        if (firstMatchedPos < 0) return false
+        return ((firstMatchedPos + 1) until completedIndices.size).any { pos ->
+            (items[completedIndices[pos]] as? TimelineItem.Chat)?.stats?.telemetry == null
+        }
+    }
+
+    private fun getCachedTelemetry(hostId: String, sid: String): List<TurnTelemetryUi> =
+        synchronized(telemetryCacheLock) { telemetryCache[telemetryKey(hostId, sid)].orEmpty() }
+
+    private fun mergeFetchedIntoTelemetryCache(
+        hostId: String,
+        sid: String,
+        fetched: List<TurnTelemetryUi>,
+    ): List<TurnTelemetryUi> = synchronized(telemetryCacheLock) {
+        val key = telemetryKey(hostId, sid)
+        val merged = TurnTelemetryApi.mergeTurnTelemetryLists(fetched, telemetryCache[key].orEmpty())
+        telemetryCache[key] = merged
+        merged
+    }
+
+    private fun upsertLiveIntoTelemetryCache(
+        hostId: String,
+        sid: String,
+        record: TurnTelemetryUi,
+    ): List<TurnTelemetryUi> = synchronized(telemetryCacheLock) {
+        val key = telemetryKey(hostId, sid)
+        val updated = TurnTelemetryApi.upsertLiveTurnTelemetry(telemetryCache[key].orEmpty(), record)
+        telemetryCache[key] = updated
+        updated
+    }
+
     private fun currentEpoch(): Long = callbacks.currentEpoch()
     private fun hasActiveLocalPromptFor(sessionId: String?): Boolean = callbacks.hasActiveLocalPromptFor(sessionId)
     private fun onTurnStateSynced(wasGenerating: Boolean, isGenerating: Boolean) =
@@ -66,12 +132,14 @@ internal class SessionRefreshCoordinator<C : Any>(
             var wasGenerating = false
             var isGenAfter = false
             var applied = false
+            var curSid: String? = null
             state.update { cur ->
                 if (!isCurrentHostUrl(cur, myEpoch, reqHostId, reqUrl)) {
                     applied = false
                     cur
                 } else {
                     applied = true
+                    curSid = cur.sessionId
                     wasGenerating = cur.isGenerating
                     val res = SessionForegroundSync.applyActiveTurnsResult(cur, turnMap, hasActiveLocalPromptFor(cur.sessionId))
                     shouldCatchUp = res.shouldSilentCatchUp
@@ -82,6 +150,10 @@ internal class SessionRefreshCoordinator<C : Any>(
             if (!applied) return@launch
             onTurnStateSynced(wasGenerating, isGenAfter)
             if (shouldCatchUp && myEpoch == currentEpoch()) {
+                val cleanSid = curSid?.trim().orEmpty()
+                if (wasGenerating && !isGenAfter && cleanSid.isNotEmpty()) {
+                    markPendingTelemetryCatchUp(reqHostId, cleanSid)
+                }
                 refreshCurrentSessionSnapshotSilently(expectedEpoch = myEpoch)
             }
         }
@@ -93,20 +165,93 @@ internal class SessionRefreshCoordinator<C : Any>(
         sid: String,
         snap: SessionSnapshotUi,
         preFetchPending: Set<String>,
-    ): Pair<Boolean, List<TimelineItem>>? {
-        var wasGenerating = false
-        var appliedItems: List<TimelineItem>? = null
+        hadPendingActiveCatchUp: Boolean,
+    ): SilentSnapshotApplyResult? {
+        var result: SilentSnapshotApplyResult? = null
+        val cachedTurns = getCachedTelemetry(reqHostId, sid)
         state.update { cur ->
             if (!isCurrentHostSession(cur, myEpoch, reqHostId, sid)) {
-                appliedItems = null
+                result = null
                 cur
             } else {
-                wasGenerating = cur.isGenerating
-                SessionForegroundSync.applySilentSnapshot(cur, snap, hasActiveLocalPromptFor(cur.sessionId), preFetchPending)
-                    .also { appliedItems = it.items }
+                val prevCompleted = TurnTelemetryApi.completedAssistantTurnIndices(cur.items, cur.isGenerating)
+                val snapped = SessionForegroundSync.applySilentSnapshot(
+                    cur,
+                    snap,
+                    hasActiveLocalPromptFor(cur.sessionId),
+                    preFetchPending,
+                )
+                val nextCompleted = TurnTelemetryApi.completedAssistantTurnIndices(snapped.items, snapped.isGenerating)
+                val addedCompleted = (nextCompleted.size - prevCompleted.size).coerceAtLeast(0)
+                val activeTurnFinished = hadPendingActiveCatchUp || (cur.isGenerating && !snapped.isGenerating)
+                val hasAnchoredSlot = nextCompleted.any {
+                    (snapped.items[it] as? TimelineItem.Chat)?.stats?.telemetry != null
+                }
+                val canMergeCached = cachedTurns.isNotEmpty() && (
+                    hasAnchoredSlot ||
+                        cachedTurns.size >= nextCompleted.size ||
+                        (addedCompleted == 0 && !activeTurnFinished)
+                    )
+                val finalState = if (canMergeCached) {
+                    snapped.copy(
+                        items = TurnTelemetryApi.mergeTurnTelemetryIntoTimeline(
+                            snapped.items,
+                            cachedTurns,
+                            isGenerating = snapped.isGenerating,
+                        ),
+                    )
+                } else {
+                    snapped
+                }
+                val lastSlotMissingTelemetry = nextCompleted.isNotEmpty() &&
+                    (finalState.items[nextCompleted.last()] as? TimelineItem.Chat)?.stats?.telemetry == null
+                val needsRefresh = (addedCompleted > 0 || activeTurnFinished) &&
+                    (lastSlotMissingTelemetry || hasUnmatchedSlotAfterAnchor(finalState.items, nextCompleted))
+                result = SilentSnapshotApplyResult(
+                    wasGenerating = cur.isGenerating,
+                    itemsToIndex = finalState.items,
+                    needsTelemetryRefresh = needsRefresh,
+                )
+                finalState
             }
         }
-        return appliedItems?.let { wasGenerating to it }
+        return result
+    }
+
+    private fun runSilentSnapshotFetch(
+        myEpoch: Long,
+        reqHostId: String,
+        reqUrl: String,
+        token: String?,
+        sid: String,
+        activeAgentId: String?,
+        isRefreshCurrent: () -> Boolean,
+    ) {
+        if (!isRefreshCurrent()) return
+        val preFetchPending = SessionForegroundSync.unresolvedInteractiveKeys(state.value.items)
+        val hadPendingCatchUp = pendingTelemetryCatchUp.remove(telemetryKey(reqHostId, sid))
+        val snap = api.fetchSnapshot(reqUrl, token, sid, activeAgentId)
+        if (snap == null) {
+            if (hadPendingCatchUp && isRefreshCurrent()) {
+                markPendingTelemetryCatchUp(reqHostId, sid)
+            }
+            return
+        }
+        val applied = applySilentSnapshotIfCurrent(
+            myEpoch,
+            reqHostId,
+            sid,
+            snap,
+            preFetchPending,
+            hadPendingCatchUp,
+        ) ?: return
+        onTurnStateSynced(applied.wasGenerating, state.value.isGenerating)
+        if (myEpoch == currentEpoch() && state.value.activeHostId == reqHostId) {
+            searchIndex.indexSession(sid, applied.itemsToIndex, reqHostId)
+            if (applied.needsTelemetryRefresh) {
+                refreshTelemetryForSession(sid, expectedEpoch = myEpoch)
+            }
+        }
     }
 
     fun refreshCurrentSessionSnapshotSilently(expectedEpoch: Long? = null) {
@@ -126,16 +271,15 @@ internal class SessionRefreshCoordinator<C : Any>(
         ) { onFinally ->
             scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 try {
-                    if (!isRefreshCurrent()) return@launch
-                    val preFetchPending = SessionForegroundSync.unresolvedInteractiveKeys(state.value.items)
-                    val snap = api.fetchSnapshot(reqUrl, s.token, sid, s.activeAgentId) ?: return@launch
-                    val (wasGenerating, itemsToIndex) = applySilentSnapshotIfCurrent(
-                        myEpoch, reqHostId, sid, snap, preFetchPending,
-                    ) ?: return@launch
-                    onTurnStateSynced(wasGenerating, state.value.isGenerating)
-                    if (myEpoch == currentEpoch() && state.value.activeHostId == reqHostId) {
-                        searchIndex.indexSession(sid, itemsToIndex, reqHostId)
-                    }
+                    runSilentSnapshotFetch(
+                        myEpoch,
+                        reqHostId,
+                        reqUrl,
+                        s.token,
+                        sid,
+                        s.activeAgentId,
+                        isRefreshCurrent,
+                    )
                 } finally {
                     if (onFinally()) {
                         refreshCurrentSessionSnapshotSilently()
@@ -203,6 +347,51 @@ internal class SessionRefreshCoordinator<C : Any>(
         }
     }
 
+    private fun applyFetchedTelemetryIfCurrent(
+        myEpoch: Long,
+        reqHostId: String,
+        url: String,
+        sid: String,
+        myTelemSeq: Long,
+        turns: List<TurnTelemetryUi>,
+    ) {
+        val cacheKey = telemetryKey(reqHostId, sid)
+        if (turns.isEmpty() || telemetryFetchSeq[cacheKey]?.get() != myTelemSeq) return
+        if (!isCurrentHostUrl(state.value, myEpoch, reqHostId, url)) return
+        val mergedTurns = mergeFetchedIntoTelemetryCache(reqHostId, sid, turns)
+        state.update { cur ->
+            if (!isCurrentHostSession(cur, myEpoch, reqHostId, sid) ||
+                telemetryFetchSeq[cacheKey]?.get() != myTelemSeq
+            ) {
+                cur
+            } else {
+                cur.copy(
+                    items = TurnTelemetryApi.mergeTurnTelemetryIntoTimeline(
+                        cur.items,
+                        mergedTurns,
+                        isGenerating = cur.isGenerating,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun refreshTelemetryForSession(sessionId: String, expectedEpoch: Long? = null) {
+        val sid = sessionId.trim().takeIf { it.isNotEmpty() } ?: return
+        val myEpoch = resolveActiveEpoch(expectedEpoch) ?: return
+        val snap = state.value
+        val url = snap.url.trim().takeIf { it.isNotEmpty() } ?: return
+        val reqHostId = snap.activeHostId
+        val tok = snap.token
+        if (myEpoch != currentEpoch()) return
+        val cacheKey = telemetryKey(reqHostId, sid)
+        val myTelemSeq = telemetryFetchSeq.computeIfAbsent(cacheKey) { AtomicLong(0L) }.incrementAndGet()
+        scope.launch(Dispatchers.IO) {
+            val turns = api.fetchTelemetry(url, tok, sid) ?: return@launch
+            applyFetchedTelemetryIfCurrent(myEpoch, reqHostId, url, sid, myTelemSeq, turns)
+        }
+    }
+
     fun refreshQueueForSession(sessionId: String?, expectedEpoch: Long? = null) {
         val sid = sessionId?.takeIf { it.isNotBlank() } ?: return
         val myEpoch = resolveActiveEpoch(expectedEpoch) ?: return
@@ -212,14 +401,44 @@ internal class SessionRefreshCoordinator<C : Any>(
         val tok = snap.token
         if (myEpoch != currentEpoch()) return
         val mySeq = promptQueueStore.beginFetchSeq(sid)
+        val cacheKey = telemetryKey(reqHostId, sid)
+        val myTelemSeq = telemetryFetchSeq.computeIfAbsent(cacheKey) { AtomicLong(0L) }.incrementAndGet()
         scope.launch(Dispatchers.IO) {
-            val remote = api.fetchQueue(url, tok, sid) ?: return@launch
-            if (!isCurrentHostUrl(state.value, myEpoch, reqHostId, url)) return@launch
-            val synced = promptQueueStore.replaceSessionIfSeqMatches(sid, mySeq, remote) ?: return@launch
-            state.update { cur ->
-                if (!isCurrentHostSession(cur, myEpoch, reqHostId, sid)) cur
-                else cur.copy(queuedPrompts = synced)
+            val remote = api.fetchQueue(url, tok, sid)
+            if (remote != null && isCurrentHostUrl(state.value, myEpoch, reqHostId, url)) {
+                val synced = promptQueueStore.replaceSessionIfSeqMatches(sid, mySeq, remote)
+                if (synced != null) {
+                    state.update { cur ->
+                        if (!isCurrentHostSession(cur, myEpoch, reqHostId, sid)) cur
+                        else cur.copy(queuedPrompts = synced)
+                    }
+                }
+            }
+            val turns = api.fetchTelemetry(url, tok, sid) ?: return@launch
+            applyFetchedTelemetryIfCurrent(myEpoch, reqHostId, url, sid, myTelemSeq, turns)
+        }
+    }
+
+    fun applyLiveTurnTelemetry(epoch: Long, params: JSONObject) {
+        if (epoch != currentEpoch()) return
+        val sid = params.optString("sessionId").trim()
+        val raw = params.optJSONObject("telemetry") ?: return
+        val record = TurnTelemetryApi.parseTurnTelemetryRecord(raw) ?: return
+        val targetSid = sid.ifEmpty { record.sessionId }
+        if (targetSid.isEmpty()) return
+        val hostId = state.value.activeHostId
+        if (epoch != currentEpoch()) return
+        upsertLiveIntoTelemetryCache(hostId, targetSid, record)
+        state.update { cur ->
+            if (epoch != currentEpoch() || cur.activeHostId != hostId || cur.sessionId != targetSid) {
+                cur
+            } else {
+                cur.copy(items = TurnTelemetryApi.applyLiveTurnTelemetry(cur.items, record))
             }
         }
+    }
+
+    private companion object {
+        const val MAX_CACHED_TELEMETRY_SESSIONS = 32
     }
 }

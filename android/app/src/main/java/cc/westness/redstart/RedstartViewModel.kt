@@ -2826,6 +2826,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             "attention_changed" -> if (epoch == connectionEpoch.get()) attentionCoordinator.refresh(expectedEpoch = epoch)
             "notify" -> { handlePhoneNotifyAction(epoch, connHostId, params); attentionCoordinator.refresh(expectedEpoch = epoch) }
             "turn_finished" -> { onRemoteTurnFinished(epoch, params); attentionCoordinator.markActiveSessionReadIfForeground(params.optString("sessionId"), expectedEpoch = epoch) }
+            "turn_telemetry" -> sessionRefresher.applyLiveTurnTelemetry(epoch, params)
             "active_turns_changed" -> { handleActiveTurnsChanged(epoch, params); attentionCoordinator.refresh(expectedEpoch = epoch) }
             "refresh_sessions" -> if (epoch == connectionEpoch.get()) { refreshSessions(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch) }
             "refresh_schedules" -> if (epoch == connectionEpoch.get()) workspaceInspector.refreshSchedules(expectedEpoch = epoch)

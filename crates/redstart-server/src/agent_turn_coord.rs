@@ -82,15 +82,7 @@ impl ActiveTurnTracker {
     fn emit_turn_finished(&self, session_id: String, finish: SuppressedTurnFinish) {
         self.interactive
             .emit_session_agent(&self.indexer_tx, &session_id);
-        emit_index(
-            &self.indexer_tx,
-            IndexEvent::TurnFinished {
-                session_id,
-                stop_reason: finish.stop_reason,
-                is_error: finish.is_error,
-                suppress_push: finish.suppress_push,
-            },
-        );
+        finish.emit_index_events(&self.indexer_tx, session_id);
     }
 
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, ActiveTurnState> {
@@ -391,8 +383,10 @@ impl ActiveTurnTracker {
 
     fn complete_prompt_response(&self, resp_id: &Value, value: &Value) -> Option<String> {
         let suppress_push = is_scheduled_prompt_id(Some(resp_id));
-        let finish_info = extract_turn_finish_info(value)
-            .map(|(reason, is_error)| SuppressedTurnFinish::new(reason, is_error, suppress_push));
+        let finish_meta = crate::turn_telemetry::TurnFinishMeta::from_rpc_frame(value);
+        let finish_info = extract_turn_finish_info(value).map(|(reason, is_error)| {
+            SuppressedTurnFinish::new(reason, is_error, suppress_push).with_finish_meta(finish_meta)
+        });
         let outcome = {
             let mut state = self.lock_inner();
             let outcome = state.complete_prompt(resp_id, finish_info.as_ref());

@@ -10,6 +10,12 @@ import * as snap from '@rs/snapshot_merge';
 import * as st from '@rs/state';
 import * as tabStatus from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
+import {
+  countCompletedAssistantTurns,
+  ensureTurnTelemetryAnchor,
+  fetchSessionTelemetry,
+  needsSessionTelemetryRefresh,
+} from '@rs/turn_telemetry';
 import type { ConfigOption, PlanStep, SessionRecord, TimelineItem } from '@rs/types';
 import { applyUsageUpdate, renderUsagePill } from '@rs/usage';
 import { teardownMediaElements } from '@rs/workspace_media';
@@ -195,10 +201,16 @@ export async function selectSession(
   const cached = state.sessionCache.get(sid) || null;
   const cachedItems = cached ? cached.items.map((it) => ({ ...it })) : [];
   const knownTurn = state.activeTurns.get(sid) || null;
+  const cachedCompleted = countCompletedAssistantTurns(cachedItems, Boolean(knownTurn));
+  ensureTurnTelemetryAnchor(sid, cachedCompleted);
   clearReplayState(false, []);
   resetSessionView(false);
   plan.restoreDraft(sid);
   void appHooks.fetchSessionQueue(sid);
+  let telemetrySettled = false;
+  void fetchSessionTelemetry(sid).finally(() => {
+    telemetrySettled = true;
+  });
   state.isReplaying = true;
   setLiveActivity(knownTurn ? (knownTurn.label || 'Working…') : null);
   const titleEl = $('rs-session-title');
@@ -309,7 +321,17 @@ export async function selectSession(
       curTitleEl.textContent = (title || tabStatus.getSessionDisplayTitle(sid)) ||
         (state.items.length ? sid.slice(0, 12) : 'New session');
     }
+    const shouldRefreshTelemetry = Boolean(
+      snapshot &&
+        telemetrySettled &&
+        needsSessionTelemetryRefresh(
+          sid,
+          cachedCompleted,
+          countCompletedAssistantTurns(state.items, state.isGenerating),
+        ),
+    );
     plan.renderPlanBar();
+    if (shouldRefreshTelemetry) void fetchSessionTelemetry(sid);
     renderTimeline(!cached);
     appHooks.syncComposerActionButton();
     plan.saveSessionCache();
@@ -406,6 +428,8 @@ export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
       !snapshot || state.sessionId !== sid || state.loadSeq !== seq || state.isReplaying ||
       state.ws !== ws || !isWsOpen(ws)
     ) return;
+    const prevCompleted = countCompletedAssistantTurns(state.items, state.isGenerating);
+    ensureTurnTelemetryAnchor(sid, prevCompleted);
     const pruned = hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchPending);
     const snapItems = parseSnapshotItems(snapshot.items);
     const eph = snap.extractAnchoredEphemerals(state.items);
@@ -442,6 +466,9 @@ export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
       if (state.activeTurns.has(sid)) plan.clearSessionActiveTurn(sid);
       setLiveActivity(null);
     }
+    const nextCompleted = countCompletedAssistantTurns(state.items, state.isGenerating);
+    const shouldRefreshTelemetry = needsSessionTelemetryRefresh(sid, prevCompleted, nextCompleted);
+    if (shouldRefreshTelemetry) void fetchSessionTelemetry(sid);
     if (changed) {
       st.scheduleRenderTimeline();
       plan.saveSessionCache();

@@ -4,6 +4,11 @@ import { patchMarkdownBlocksInPlace } from '@rs/markdown';
 import { appHooks } from '@rs/state';
 import { getAskQuestionToolState, webItemDetailKey } from '@rs/tool_groups';
 import { bindDetailsToggle, patchToolDetailsNode, type RedstartDetailsElement } from '@rs/tools';
+import {
+  formatTurnPillLabel,
+  openTurnTelemetryPopover,
+  type TurnTelemetryRecord,
+} from '@rs/turn_telemetry';
 import type {
   AgentTimelineItem,
   AskQuestionItem,
@@ -42,6 +47,8 @@ export function patchAgentNode(
   groupHasTools = false,
   isStreaming = false,
   animateNewBlocks = false,
+  renderedBody?: string,
+  telemetry: TurnTelemetryRecord | null = null,
 ): void {
   if (!isTopLevel && item.thought && !item.body) {
     div.classList.add('rs-group-thought');
@@ -106,6 +113,7 @@ export function patchAgentNode(
   }
 
   if (item.body) {
+    const bodyText = renderedBody !== undefined ? renderedBody : item.body;
     let body = div.querySelector<HTMLElement>(':scope > .rs-agent-body');
     if (!body) {
       body = document.createElement('div');
@@ -114,27 +122,39 @@ export function patchAgentNode(
     }
     const wasStreaming = body.classList.contains('rs-streaming');
     body.classList.toggle('rs-streaming', Boolean(isStreaming));
-    if (div._rsBody !== item.body || (wasStreaming && !isStreaming)) {
-      div._rsBody = item.body;
-      patchMarkdownBlocksInPlace(body, item.body, Boolean(isStreaming), animateNewBlocks);
+    if (div._rsBody !== bodyText || (wasStreaming && !isStreaming)) {
+      div._rsBody = bodyText;
+      patchMarkdownBlocksInPlace(body, bodyText, Boolean(isStreaming), animateNewBlocks);
     }
     let footer = div.querySelector<HTMLElement>(':scope > .rs-agent-footer');
     if (!footer) {
       footer = document.createElement('div');
       footer.className = 'rs-agent-footer';
-      const tokSpan = document.createElement('span');
-      tokSpan.className = 'rs-mono rs-tok-span';
+      const tokBtn = document.createElement('button');
+      tokBtn.type = 'button';
+      tokBtn.className = 'rs-mono rs-tok-span rs-tok-btn';
+      tokBtn.title = 'Inspect turn telemetry (tok/s, TTFT, phases, tokens)';
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.className = 'rs-mini-icon-btn';
+      copyBtn.className = 'rs-mini-icon-btn rs-copy-reply-btn';
       copyBtn.title = 'Copy reply';
       copyBtn.innerHTML = lucideSvg('copy', 14);
-      footer.append(tokSpan, copyBtn);
+      footer.append(tokBtn, copyBtn);
       div.appendChild(footer);
     }
-    const tokSpan = footer.querySelector<HTMLElement>('.rs-tok-span');
-    if (tokSpan) tokSpan.textContent = `~${Math.max(1, Math.floor(item.body.length / 4))} out`;
-    const copyBtn = footer.querySelector<HTMLButtonElement>('button');
+    const tokBtn = footer.querySelector<HTMLElement>('.rs-tok-span');
+    if (tokBtn) {
+      const label = formatTurnPillLabel(item.body.length, telemetry);
+      const nextHtml = `${lucideSvg('activity', 12)}<span>${escapeHtml(label)}</span>`;
+      if (tokBtn.innerHTML !== nextHtml) tokBtn.innerHTML = nextHtml;
+      tokBtn.dataset.telemAnchor = `turn-${idx}`;
+      tokBtn.onclick = (e: MouseEvent) => {
+        e.stopPropagation();
+        openTurnTelemetryPopover(tokBtn, item.body.length, item.thought.length, telemetry);
+      };
+    }
+    const copyBtn = footer.querySelector<HTMLButtonElement>('.rs-copy-reply-btn') ??
+      footer.querySelector<HTMLButtonElement>('button:last-of-type');
     if (copyBtn) {
       copyBtn.onclick = () => {
         globalThis.navigator?.clipboard?.writeText(item.body).catch(() => {});
@@ -386,6 +406,8 @@ export function buildSingleTimelineNode(
   isTopLevel = true,
   groupHasTools = false,
   isStreaming = false,
+  renderedBody?: string,
+  telemetry: TurnTelemetryRecord | null = null,
 ): HTMLElement {
   if (item.type === 'user') {
     const div = document.createElement('div');
@@ -405,7 +427,17 @@ export function buildSingleTimelineNode(
   if (item.type === 'permission') return buildPermissionCardNode(item);
   const div: AgentMessageElement = document.createElement('div');
   div.className = 'rs-agent-msg';
-  patchAgentNode(div, item, idx, isTopLevel, groupHasTools, isStreaming, false);
+  patchAgentNode(
+    div,
+    item,
+    idx,
+    isTopLevel,
+    groupHasTools,
+    isStreaming,
+    false,
+    renderedBody,
+    telemetry,
+  );
   return div;
 }
 

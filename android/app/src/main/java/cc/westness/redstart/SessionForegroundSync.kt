@@ -184,9 +184,12 @@ object SessionForegroundSync {
         val ephemerals = current.items.filter {
             it is TimelineItem.SystemDivider || it is TimelineItem.Subagent
         } + midFetchPending
-        val mergedItems = preserveLocallyResolvedInteractive(
+        val mergedItems = TurnTelemetryApi.preserveChatStatsAcrossSnapshot(
             current = current.items,
-            candidate = SessionHostApi.appendLiveDeltas(snapshot.items, ephemerals),
+            candidate = preserveLocallyResolvedInteractive(
+                current = current.items,
+                candidate = SessionHostApi.appendLiveDeltas(snapshot.items, ephemerals),
+            ),
         )
         val nextItems = if (shouldReplaceItems(current.items, mergedItems)) {
             mergedItems
