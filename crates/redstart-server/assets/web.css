@@ -1016,6 +1016,19 @@ button.rs-stop-btn.is-visible {
   display: flex; align-items: flex-start; gap: 0.45rem;
 }
 .rs-user-chev { color: var(--rs-accent); display: inline-flex; align-items: center; height: 1.5em; flex-shrink: 0; }
+.rs-user-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.35rem; }
+.rs-user-text { white-space: pre-wrap; word-break: break-word; }
+.rs-user-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.rs-user-att-chip {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  padding: 0.14rem 0.5rem; border-radius: 999px;
+  font-size: 0.74rem; line-height: 1.35; color: var(--rs-accent);
+  background: rgba(var(--rs-accent-rgb), 0.1);
+  border: 1px solid rgba(var(--rs-accent-rgb), 0.28);
+  max-width: 100%; overflow: hidden;
+}
+.rs-user-att-chip svg { flex-shrink: 0; }
+.rs-user-att-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rs-mini-icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 26px; height: 26px; padding: 0; margin: 0; border-radius: 0.4rem;

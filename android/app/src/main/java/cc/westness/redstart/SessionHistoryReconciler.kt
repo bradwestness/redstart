@@ -49,11 +49,7 @@ object SessionHistoryReconciler {
     }
 
     private fun toTimelineItem(ev: PersistedEventUi): TimelineItem? = when (ev.kind) {
-        "user" -> TimelineItem.Chat(
-            id = "db-${ev.itemKey}",
-            sender = "You",
-            body = ev.body,
-        )
+        "user" -> UserAttachments.userChatFromPersisted("db-${ev.itemKey}", ev.body, ev.rawJson)
         "agent" -> TimelineItem.Chat(
             id = "db-${ev.itemKey}",
             sender = "Agent",
@@ -86,17 +82,24 @@ object SessionHistoryReconciler {
         is TimelineItem.Permission -> "perm:${item.requestId}"
         is TimelineItem.SystemDivider -> "divider:${item.label}"
         is TimelineItem.Chat -> if (item.sender == "You") {
-            "user:${item.body.trim().take(160)}"
+            ""
         } else {
-            val bodyKey = item.body.trim().take(160)
-            val thoughtKey = item.thought.trim().take(80)
-            "agent:${bodyKey.ifEmpty { thoughtKey }}"
+            "agent:${item.body.trim().take(160).ifEmpty { item.thought.trim().take(80) }}"
         }
+    }
+
+    private fun itemsMatchForAnchor(baseItem: TimelineItem, extraItem: TimelineItem): Boolean {
+        if (baseItem is TimelineItem.Chat && extraItem is TimelineItem.Chat && baseItem.sender == "You") {
+            return UserAttachmentsReconcile.userItemsMatch(baseItem, extraItem)
+        }
+        val bk = itemMatchKey(baseItem)
+        val ek = itemMatchKey(extraItem)
+        return (bk.isNotEmpty() && bk == ek) || sameOrExtendedChat(baseItem, extraItem)
     }
 
     private fun sameOrExtendedChat(baseItem: TimelineItem, extraItem: TimelineItem): Boolean {
         if (baseItem !is TimelineItem.Chat || extraItem !is TimelineItem.Chat) return false
-        if (baseItem.sender != extraItem.sender) return false
+        if (baseItem.sender != extraItem.sender || baseItem.sender == "You") return false
         if (baseItem.id == extraItem.id) return true
         val bb = baseItem.body.trim()
         val eb = extraItem.body.trim()
@@ -106,13 +109,17 @@ object SessionHistoryReconciler {
             (bb.isEmpty() && bt.isNotEmpty() && et.isNotEmpty() && (et.startsWith(bt) || bt.startsWith(et)))
     }
 
-    private fun mergeChatInPlace(base: TimelineItem.Chat, incoming: TimelineItem.Chat): TimelineItem.Chat =
-        base.copy(
+    private fun mergeChatInPlace(base: TimelineItem.Chat, incoming: TimelineItem.Chat): TimelineItem.Chat {
+        val mergedAtts = UserAttachments.mergeAttachments(base.attachments, incoming.attachments)
+        return base.copy(
             body = if (incoming.body.length > base.body.length) incoming.body else base.body,
             thought = if (incoming.thought.length > base.thought.length) incoming.thought else base.thought,
             stats = base.stats ?: incoming.stats,
             thoughtDurationMs = base.thoughtDurationMs ?: incoming.thoughtDurationMs,
+            imageCount = mergedAtts.count { it.kind == "image" }.coerceAtLeast(maxOf(base.imageCount, incoming.imageCount)),
+            attachments = mergedAtts,
         )
+    }
 
     private fun mergeTailItems(
         base: List<TimelineItem>,
@@ -148,14 +155,13 @@ object SessionHistoryReconciler {
                 else -> Unit
             }
         }
+        UserAttachmentsReconcile.enrichReplayedUserAttachments(out, extra)
         val tailStart = (out.size - 6).coerceAtLeast(0)
         var anchorBaseIdx = -1
         var anchorExtraIdx = -1
         for (b in out.lastIndex downTo tailStart) {
-            val bk = itemMatchKey(out[b])
             for (e in extra.lastIndex downTo 0) {
-                val ek = itemMatchKey(extra[e])
-                if ((bk.isNotEmpty() && bk == ek) || sameOrExtendedChat(out[b], extra[e])) {
+                if (itemsMatchForAnchor(out[b], extra[e])) {
                     anchorBaseIdx = b
                     anchorExtraIdx = e
                     break
@@ -333,7 +339,7 @@ object SessionHistoryReconciler {
         when {
             audioClip != null -> "[Voice clip · ${(audioClip.durationMs / 1000L).coerceAtLeast(1)}s]"
             images.isNotEmpty() -> if (images.size == 1) "[Image attached]" else "[${images.size} images attached]"
-            else -> resources.joinToString("\n") { it.uri }
+            else -> resources.joinToString("\n") { "[Attached ${it.uri}]" }
         }
     }
 

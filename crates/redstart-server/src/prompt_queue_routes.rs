@@ -250,13 +250,19 @@ pub(crate) async fn broadcast_queue_state(
 
 pub(crate) fn broadcast_dispatched_turn(tx: &broadcast::Sender<String>, item: &QueuedPromptRecord) {
     let text = truncate_chars(&item.text, MAX_QUEUE_SUMMARY_TEXT_CHARS);
-    send_queue_phone_action(
-        tx,
-        &json!({
-            "action": "queued_dispatched", "queueId": item.id, "sessionId": item.session_id,
-            "text": text, "displayLabel": item.display_label, "attachmentCount": item.attachment_count
-        }),
-    );
+    let attachments = serde_json::from_str::<Vec<Value>>(&item.blocks_json)
+        .map_or_default(|blocks| crate::user_attachments::extract_attachments_from_blocks(&blocks));
+    let mut payload = serde_json::Map::new();
+    payload.insert("action".to_owned(), json!("queued_dispatched"));
+    payload.insert("queueId".to_owned(), json!(item.id));
+    payload.insert("sessionId".to_owned(), json!(item.session_id));
+    payload.insert("text".to_owned(), json!(text));
+    payload.insert("displayLabel".to_owned(), json!(item.display_label));
+    payload.insert("attachmentCount".to_owned(), json!(item.attachment_count));
+    if !attachments.is_empty() {
+        payload.insert("attachments".to_owned(), json!(attachments));
+    }
+    send_queue_phone_action(tx, &Value::Object(payload));
 }
 
 pub(crate) fn broadcast_steer_error(

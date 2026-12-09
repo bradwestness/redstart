@@ -9,7 +9,16 @@ import type {
   TimelineItem,
   ToolTimelineItem,
   ToolUiCard,
+  UserAttachment,
+  UserTimelineItem,
 } from '@rs/types';
+import {
+  mergeUserAttachments,
+  parseUserAttachments,
+  sameUserTurnItem,
+  stripAttachmentTrailers,
+  userAttachmentsSignature,
+} from '@rs/user_attachments';
 
 export interface SnapshotEventRecord {
   kind?: string | null;
@@ -23,6 +32,7 @@ export interface SnapshotEventRecord {
   thought?: string | null;
   raw_json?: string | null;
   ui_card?: ToolUiCard | null;
+  attachments?: unknown;
 }
 
 export interface KmpMatchResult {
@@ -49,7 +59,14 @@ export function snapshotItemToTimelineItem(
   ev: SnapshotEventRecord | null | undefined,
 ): TimelineItem | null {
   if (!ev || !ev.kind) return null;
-  if (ev.kind === 'user') return { type: 'user', body: ev.body || '' };
+  if (ev.kind === 'user') {
+    const attachments: UserAttachment[] = parseUserAttachments(ev.attachments);
+    return {
+      type: 'user',
+      body: ev.body || '',
+      ...(attachments.length ? { attachments } : {}),
+    };
+  }
   if (ev.kind === 'agent') {
     return { type: 'agent', thought: ev.thought || '', body: ev.body || '' };
   }
@@ -172,12 +189,78 @@ export function findReplayToolAnchorIndex(
   return -1;
 }
 
+function agentTextOverlaps(base: string, delta: string, hasChunks: boolean): boolean {
+  if (!base || !delta) return false;
+  if (base === delta || base.startsWith(delta) || delta.startsWith(base) || base.endsWith(delta)) {
+    return true;
+  }
+  const minOverlap = hasChunks ? MIN_CHUNK_OVERLAP_CHARS : MIN_FALLBACK_OVERLAP_CHARS;
+  return computeSuffixPrefixMatchKmp(base, delta, MAX_FALLBACK_OVERLAP_WINDOW).matched >=
+    minOverlap;
+}
+
+function agentItemsOverlap(base: AgentTimelineItem, delta: AgentTimelineItem): boolean {
+  return agentTextOverlaps(base.body, delta.body, Boolean(delta._chunks?.length)) ||
+    agentTextOverlaps(base.thought, delta.thought, Boolean(delta._thoughtChunks?.length));
+}
+
+function mergeAgentDeltaInPlace(target: AgentTimelineItem, delta: AgentTimelineItem): void {
+  if (delta.thought) {
+    target.thought = mergeStreamingTextOverlap(target.thought, delta.thought, delta._thoughtChunks);
+  }
+  if (delta.body) {
+    target.body = mergeStreamingTextOverlap(target.body, delta.body, delta._chunks);
+  }
+}
+
+function hasMatchingToolOrSubagent(tail: readonly TimelineItem[], id: string): boolean {
+  return tail.some((o) =>
+    (o.type === 'tool' && o.toolCallId === id) || (o.type === 'subagent' && o.subagentId === id)
+  );
+}
+
+function isTurnBodyItem(item: TimelineItem): boolean {
+  return item.type === 'agent' || item.type === 'tool' || item.type === 'subagent';
+}
+
+function findMatchingTailUserIndex(
+  out: readonly TimelineItem[],
+  deltas: readonly TimelineItem[],
+  deltaIdx: number,
+  userDelta: UserTimelineItem,
+): number {
+  const lastUserIdx = out.findLastIndex((i) => i.type === 'user');
+  const candidate = lastUserIdx >= 0 ? out[lastUserIdx] : null;
+  if (!candidate || candidate.type !== 'user' || !sameUserTurnItem(candidate, userDelta)) {
+    return -1;
+  }
+  if (lastUserIdx === out.length - 1) return lastUserIdx;
+  const tailOut = out.slice(lastUserIdx + 1);
+  if (!tailOut.some(isTurnBodyItem)) return lastUserIdx;
+  for (let j = deltaIdx + 1; j < deltas.length; j += 1) {
+    const next = deltas[j];
+    if (!next) continue;
+    if (next.type === 'user') break;
+    if (next.type === 'tool' && next.toolCallId) {
+      if (hasMatchingToolOrSubagent(tailOut, next.toolCallId)) return lastUserIdx;
+    } else if (next.type === 'subagent' && next.subagentId) {
+      if (hasMatchingToolOrSubagent(tailOut, next.subagentId)) return lastUserIdx;
+    } else if (next.type === 'agent') {
+      if (tailOut.some((o) => o.type === 'agent' && agentItemsOverlap(o, next))) {
+        return lastUserIdx;
+      }
+    }
+  }
+  return -1;
+}
+
 export function appendLiveDeltaItems(
   base: readonly TimelineItem[],
   deltas: readonly TimelineItem[] | null | undefined,
 ): TimelineItem[] {
   if (!Array.isArray(deltas) || !deltas.length) return base.slice();
   const out: TimelineItem[] = base.map((it) => ({ ...it }));
+  let activeTurnOutIdx: number | null = null;
   for (let di = 0; di < deltas.length; di += 1) {
     const d = deltas[di];
     if (!d) continue;
@@ -208,34 +291,33 @@ export function appendLiveDeltaItems(
         else out.push({ ...d });
       }
     } else if (d.type === 'user') {
-      const last = out[out.length - 1];
-      if (
-        !last ||
-        last.type !== 'user' ||
-        String(last.body || '').trim() !== String(d.body || '').trim()
-      ) {
+      const matchedIdx = findMatchingTailUserIndex(out, deltas, di, d);
+      const matched = matchedIdx >= 0 ? out[matchedIdx] : null;
+      if (matched && matched.type === 'user') {
+        const merged = mergeUserAttachments(matched.attachments, d.attachments);
+        if (merged.length) matched.attachments = merged;
+        activeTurnOutIdx = matchedIdx;
+      } else {
         out.push({ ...d });
+        activeTurnOutIdx = null;
       }
     } else if (d.type === 'agent') {
       const anchorIdx = findReplayToolAnchorIndex(out, deltas, di);
       if (anchorIdx >= 0) {
         const before = anchorIdx > 0 ? out[anchorIdx - 1] : null;
-        if (before && before.type === 'agent') {
-          if (d.thought) {
-            before.thought = mergeStreamingTextOverlap(before.thought, d.thought, d._thoughtChunks);
-          }
-          if (d.body) before.body = mergeStreamingTextOverlap(before.body, d.body, d._chunks);
-        } else {
-          out.splice(anchorIdx, 0, stripReplayChunkMeta(d));
-        }
+        if (before && before.type === 'agent') mergeAgentDeltaInPlace(before, d);
+        else out.splice(anchorIdx, 0, stripReplayChunkMeta(d));
         continue;
       }
       const last = out[out.length - 1];
       if (last && last.type === 'agent') {
-        if (d.thought) {
-          last.thought = mergeStreamingTextOverlap(last.thought, d.thought, d._thoughtChunks);
-        }
-        if (d.body) last.body = mergeStreamingTextOverlap(last.body, d.body, d._chunks);
+        mergeAgentDeltaInPlace(last, d);
+      } else if (activeTurnOutIdx != null) {
+        const turnAgent = out.slice(activeTurnOutIdx + 1).find(
+          (o): o is AgentTimelineItem => o.type === 'agent' && agentItemsOverlap(o, d),
+        );
+        if (turnAgent) mergeAgentDeltaInPlace(turnAgent, d);
+        else out.push(stripReplayChunkMeta(d));
       } else {
         out.push(stripReplayChunkMeta(d));
       }
@@ -279,7 +361,8 @@ function timelineItemSignaturePart(it: TimelineItem): string {
   switch (it.type) {
     case 'user': {
       const blen = typeof it.body === 'string' ? it.body.length : 0;
-      return `user:::${blen}:0:0:0:0:0:`;
+      const attSig = userAttachmentsSignature(it.attachments);
+      return `user:::${blen}:0:0:0:0:0:${attSig}`;
     }
     case 'agent': {
       const blen = typeof it.body === 'string' ? it.body.length : 0;
@@ -395,7 +478,10 @@ export function shouldApplySilentSnapshotItems(
     const nxt = nxtList[i];
     if (!cur || !nxt) continue;
     if (cur.type === 'user' && nxt.type === 'user') {
-      if ((nxt.body || '').length < (cur.body || '').length) return false;
+      const curBodyLen = stripAttachmentTrailers(cur.body || '').length;
+      const nxtBodyLen = stripAttachmentTrailers(nxt.body || '').length;
+      if (nxtBodyLen < curBodyLen) return false;
+      if ((nxt.attachments?.length || 0) < (cur.attachments?.length || 0)) return false;
     } else if (cur.type === 'agent' && nxt.type === 'agent') {
       if ((nxt.body || '').length < (cur.body || '').length) return false;
       if ((nxt.thought || '').length < (cur.thought || '').length) return false;

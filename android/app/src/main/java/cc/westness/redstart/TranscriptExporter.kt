@@ -100,10 +100,12 @@ private fun StringBuilder.appendChatTranscriptItem(item: TimelineItem.Chat) {
     if (item.sender == "You") {
         appendLine("## You")
         appendLine()
-        if (item.body.isNotBlank()) appendLine(item.body.trim())
-        if (item.imageCount > 0) {
+        val (displayText, resolved) = UserAttachments.resolveForDisplay(item.body, item.attachments, item.imageCount)
+        if (displayText.isNotBlank()) appendLine(displayText.trim())
+        val chips = UserAttachments.summarizeChips(resolved)
+        if (chips.isNotEmpty()) {
             appendLine()
-            appendLine("_${if (item.imageCount == 1) "1 image attached" else "${item.imageCount} images attached"}_")
+            appendLine("_${chips.joinToString(" · ") { it.text }}_")
         }
         appendLine()
         return

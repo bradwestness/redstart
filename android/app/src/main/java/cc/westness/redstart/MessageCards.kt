@@ -211,30 +211,20 @@ fun ChatMessageCard(
                 )
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Text(
-                        text = item.body,
-                        style = MaterialTheme.typography.bodyMedium,
+                    val (displayText, resolvedAttachments) = UserAttachments.resolveForDisplay(
+                        body = item.body,
+                        attachments = item.attachments,
+                        legacyImageCount = item.imageCount,
                     )
-                    if (item.imageCount > 0) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Image,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = if (item.imageCount == 1) "1 image attached" else "${item.imageCount} images attached",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                    if (displayText.isNotBlank()) {
+                        Text(
+                            text = displayText,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
+                    UserAttachmentChipsRow(chips = UserAttachments.summarizeChips(resolvedAttachments))
                 }
             }
         }

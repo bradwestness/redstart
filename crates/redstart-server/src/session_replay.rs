@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use redstart_protocol::{
     parse_session_text_delta, parse_session_thought_delta, parse_tool_call_update,
-    parse_user_text_delta,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot, watch};
@@ -16,6 +15,9 @@ pub(crate) use crate::session_load_coord::MAX_IN_FLIGHT_LOADS;
 pub(crate) use crate::session_load_coord::{AgentLoadOutcome, SessionLoadCoordinator};
 use crate::session_reconcile::{SnapshotItem, agent_item, user_item};
 use crate::tool_classify::{ToolUiCard, classify_tool_card, is_checklist_tool_title};
+use crate::user_attachments::{
+    MAX_USER_ATTACHMENTS, UserChunkContent, extract_user_chunk_contents, infer_legacy_attachments,
+};
 
 pub(crate) const MAX_REPLAY_ITEMS: usize = 2000;
 const MAX_TITLE_BYTES: usize = 512;
@@ -69,7 +71,15 @@ impl ReplayAccumulator {
     }
 
     pub(crate) fn into_items(self) -> Vec<SnapshotItem> {
-        self.items.into_iter().collect()
+        self.items
+            .into_iter()
+            .map(|mut item| {
+                if item.kind == "user" && item.attachments.is_empty() {
+                    item.attachments = infer_legacy_attachments(&item.body);
+                }
+                item
+            })
+            .collect()
     }
 
     fn push_item(&mut self, item: SnapshotItem) -> usize {
@@ -118,14 +128,28 @@ impl ReplayAccumulator {
                 if self.items.back().is_none_or(|i| i.kind != "user") {
                     self.plan.clear();
                 }
-                if let Some((_, text)) = parse_user_text_delta(val)
-                    && !text.is_empty()
-                {
-                    if let Some(last) = self.items.back_mut().filter(|i| i.kind == "user") {
-                        push_capped(&mut last.body, &text, MAX_BODY_BYTES);
-                    } else {
-                        let id = self.alloc_id("rep-u");
-                        self.push_item(user_item(id, cap_string(text, MAX_BODY_BYTES)));
+                for chunk in extract_user_chunk_contents(update) {
+                    match chunk {
+                        UserChunkContent::Text(text) => {
+                            if let Some(last) = self.items.back_mut().filter(|i| i.kind == "user") {
+                                push_capped(&mut last.body, &text, MAX_BODY_BYTES);
+                            } else {
+                                let id = self.alloc_id("rep-u");
+                                self.push_item(user_item(id, cap_string(text, MAX_BODY_BYTES)));
+                            }
+                        }
+                        UserChunkContent::Attachment(att) => {
+                            if let Some(last) = self.items.back_mut().filter(|i| i.kind == "user") {
+                                if last.attachments.len() < MAX_USER_ATTACHMENTS {
+                                    last.attachments.push(att);
+                                }
+                            } else {
+                                let id = self.alloc_id("rep-u");
+                                let mut item = user_item(id, String::new());
+                                item.attachments.push(att);
+                                self.push_item(item);
+                            }
+                        }
                     }
                 }
             }
@@ -255,6 +279,7 @@ impl ReplayAccumulator {
                 detail,
                 raw_json,
                 ui_card,
+                attachments: Vec::new(),
             });
             self.tool_indices.insert(tcid, abs_idx);
         }

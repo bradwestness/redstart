@@ -15,7 +15,14 @@ import { appHooks, showTransientNotice, state } from '@rs/state';
 import { markSessionActiveStart, notifyTurnReady } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
 import { prefs, ttsFlush, ttsStop } from '@rs/tts';
-import type { PendingFile, PendingImage, TimelineItem, UserTimelineItem } from '@rs/types';
+import type {
+  PendingFile,
+  PendingImage,
+  TimelineItem,
+  UserAttachment,
+  UserTimelineItem,
+} from '@rs/types';
+import { extractComposerAttachments } from '@rs/user_attachments';
 import { pttState, stopPtt } from '@rs/voice';
 
 export const TRANSIENT_BUSY_RE =
@@ -93,11 +100,32 @@ export function removeOptimisticPromptItem(
   if (removedCur) renderTimeline();
 }
 
+function clearOptimisticSteeredFlag(
+  sid: string | null,
+  item: UserTimelineItem | null,
+  token: number | null = null,
+): void {
+  if (item) item._steered = false;
+  const clearIn = (list: TimelineItem[] | null | undefined): void => {
+    if (!Array.isArray(list)) return;
+    for (const e of list) {
+      if (e.type === 'user' && (e === item || (token != null && e._dispatchToken === token))) {
+        e._steered = false;
+      }
+    }
+  };
+  if (state.sessionId === sid) {
+    clearIn(state.items);
+    if (state.isReplaying) clearIn(state.replayBuffer);
+  }
+  if (sid) clearIn(state.sessionCache.get(sid)?.items);
+}
+
 function buildPromptPayload(
   text: string,
   images: readonly PendingImage[],
   files: readonly PendingFile[],
-): { blocks: PromptBlock[]; displayText: string } {
+): { blocks: PromptBlock[]; displayText: string; attachments: UserAttachment[] } {
   const blocks: PromptBlock[] = [];
   for (const i of images) blocks.push({ type: 'image', mimeType: i.mimeType, data: i.data });
   const labels: string[] = [];
@@ -119,13 +147,12 @@ function buildPromptPayload(
   }
   const combined = [text, ...notes].filter(Boolean).join('\n');
   if (combined) blocks.push({ type: 'text', text: combined });
+  const attachments = extractComposerAttachments(images, files);
   const fallback = labels.length
     ? `[Attached ${labels.join(', ')}]`
     : (images.length === 1 ? '[Image attached]' : `[${images.length} images attached]`);
-  const displayText = text
-    ? (labels.length ? `${text}\n[Attached: ${labels.join(', ')}]` : text)
-    : fallback;
-  return { blocks, displayText };
+  const displayText = text || fallback;
+  return { blocks, displayText, attachments };
 }
 
 export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void> {
@@ -143,13 +170,14 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
     return void enqueuePrompt(state.sessionId, { text, images, files });
   }
   const useSteerExt = Boolean(isBusyNow && (interrupt || prefs.busySendMode === 'interrupt'));
-  const { blocks, displayText } = buildPromptPayload(text, images, files);
+  const { blocks, displayText, attachments } = buildPromptPayload(text, images, files);
   if (!blocks.length) return restoreFailedComposerDraft(text, images, files);
   const [token, sid, promptCwd] = [++state.promptDispatchSeq, state.sessionId, state.cwd];
   const [savedImages, savedFiles] = [images.slice(), files.slice()];
   const optimisticItem: UserTimelineItem = {
     type: 'user',
     body: displayText,
+    ...(attachments.length ? { attachments } : {}),
     _steered: useSteerExt,
     _dispatchToken: token,
   };
@@ -195,13 +223,17 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
       switchedAway = true;
       if (stopReason === 'queued') removeOptimisticPromptItem(sid, optimisticItem, token);
       if (stopReason === 'steered' && state.sessionId === sid) setActive('Steering…');
-    } else if (isLatest()) {
-      if (state.sessionId === sid && state.planSteps.length) {
-        state.planSteps = plan.finalizePlanSteps(state.planSteps, stopReason);
+    } else {
+      clearOptimisticSteeredFlag(sid, optimisticItem, token);
+      if (isLatest()) {
+        if (state.sessionId === sid && state.planSteps.length) {
+          state.planSteps = plan.finalizePlanSteps(state.planSteps, stopReason);
+        }
+        notifyTurnReady(sid, stopReason);
       }
-      notifyTurnReady(sid, stopReason);
     }
   } catch (err) {
+    clearOptimisticSteeredFlag(sid, optimisticItem, token);
     const msg = getErrorMessage(err, '');
     if (msg === 'Connection switched' || msg === 'Disconnected' || msg === 'Reconnecting') {
       switchedAway = true;

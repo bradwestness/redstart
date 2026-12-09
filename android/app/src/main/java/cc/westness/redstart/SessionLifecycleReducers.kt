@@ -363,6 +363,7 @@ internal object SessionLifecycleReducers {
         )
     }
 
+    @Suppress("LongParameterList")
     fun applyOptimisticPromptTurn(
         current: RedstartUiState,
         label: String,
@@ -370,6 +371,8 @@ internal object SessionLifecycleReducers {
         displayBody: String,
         imageCount: Int,
         clearComposerDraft: Boolean,
+        attachments: List<UserAttachmentUi> = emptyList(),
+        steered: Boolean = false,
     ): RedstartUiState = current.copy(
         isGenerating = true,
         activityLabel = label,
@@ -378,6 +381,27 @@ internal object SessionLifecycleReducers {
         composerDraft = if (clearComposerDraft) "" else current.composerDraft,
         pendingImages = if (clearComposerDraft) emptyList() else current.pendingImages,
         pendingResources = if (clearComposerDraft) emptyList() else current.pendingResources,
-        items = current.items + TimelineItem.Chat(id = msgId, sender = "You", body = displayBody, imageCount = imageCount),
+        items = current.items + TimelineItem.Chat(
+            id = msgId,
+            sender = "You",
+            body = displayBody,
+            imageCount = imageCount,
+            attachments = attachments,
+            steered = steered,
+        ),
     )
+
+    fun clearSteeredFlag(
+        current: RedstartUiState,
+        sessionId: String,
+        msgId: String,
+    ): RedstartUiState {
+        if (current.sessionId != sessionId) return current
+        val idx = current.items.indexOfLast { it is TimelineItem.Chat && it.id == msgId && it.steered }
+        if (idx < 0) return current
+        val updated = current.items.toMutableList()
+        val cur = updated[idx] as TimelineItem.Chat
+        updated[idx] = cur.copy(steered = false)
+        return current.copy(items = updated)
+    }
 }

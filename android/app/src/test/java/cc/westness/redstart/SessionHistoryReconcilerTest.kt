@@ -216,4 +216,68 @@ class SessionHistoryReconcilerTest {
         assertEquals("", ev.body)
         assertEquals(null, ev.rawJson)
     }
+
+    @Test
+    fun reconcileEnrichesEarlierUserAttachmentsAndSeparatesAttachmentOnlyKinds() {
+        val replayed = buildList<TimelineItem> {
+            for (i in 0 until 10) {
+                add(TimelineItem.Chat("rep-u-$i", "You", "Prompt #$i"))
+                add(TimelineItem.Chat("rep-a-$i", "Agent", "Reply #$i"))
+            }
+        }
+        val persistedEvents = buildList {
+            for (i in 0 until 10) {
+                val raw = if (i == 0 || i == 2) {
+                    """{"attachments":[{"kind":"image","mime_type":"image/png"}]}"""
+                } else {
+                    null
+                }
+                add(PersistedEventUi("u-$i", "user", null, null, null, null, "", "Prompt #$i", raw))
+                add(PersistedEventUi("a-$i", "agent", null, null, null, null, "", "Reply #$i", null))
+            }
+        }
+        val merged = SessionHistoryReconciler.reconcile(
+            replayed,
+            SessionHistoryUi("s-att", persistedEvents, null, null),
+        )
+        val users = merged.filterIsInstance<TimelineItem.Chat>().filter { it.sender == "You" }
+        assertEquals(10, users.size)
+        assertEquals(1, users[0].attachments.size)
+        assertEquals("image", users[0].attachments[0].kind)
+        assertEquals(1, users[2].attachments.size)
+        assertEquals(0, users[5].attachments.size)
+
+        // Attachment-only turns of different kinds must not collide on anchor match.
+        val imgOnlyReplay = listOf<TimelineItem>(
+            TimelineItem.Chat(
+                id = "rep-img",
+                sender = "You",
+                body = "[Image attached]",
+                imageCount = 1,
+                attachments = listOf(UserAttachmentUi(kind = "image")),
+            ),
+        )
+        val fileOnlyPersisted = SessionHistoryUi(
+            sessionId = "s-kind",
+            items = listOf(
+                PersistedEventUi(
+                    itemKey = "u-file",
+                    kind = "user",
+                    toolCallId = null,
+                    title = null,
+                    toolKind = null,
+                    status = null,
+                    thought = "",
+                    body = "[Attached attachment://a.rs]",
+                    rawJson = """{"attachments":[{"kind":"file","label":"a.rs"}]}""",
+                ),
+            ),
+            planJson = null,
+            activeTurn = null,
+        )
+        val kindMerged = SessionHistoryReconciler.reconcile(imgOnlyReplay, fileOnlyPersisted)
+        assertEquals(1, kindMerged.size)
+        val first = kindMerged[0] as TimelineItem.Chat
+        assertEquals(listOf("image"), first.attachments.map { it.kind })
+    }
 }

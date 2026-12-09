@@ -19,6 +19,7 @@ import {
 import { getSessionDisplayTitle, notifyBrowserAttention, syncTabStatus } from '@rs/tab_status';
 import { setLiveActivity } from '@rs/timeline';
 import { recordLiveTurnTelemetry } from '@rs/turn_telemetry';
+import { applyUserChunkToTimeline } from '@rs/user_attachments';
 import { extractToolDetail, isAskQuestionTitle, parseAskQuestionTool } from '@rs/tools';
 import type {
   ConfigOption,
@@ -370,23 +371,18 @@ function handleSessionUpdate(sid: string, u: Record<string, unknown>): void {
   const items = isBg ? (bgCache?.items ?? null) : activeItems();
   const contentText = isRecord(u.content) ? str(u.content.text) : '';
   if (!isBg) state.wsLiveEventSeq += 1;
-  if (kind === 'user_message_chunk' && contentText && items) {
-    const last = items[items.length - 1];
-    if (last && last.type === 'user') {
-      if ((isBg || !state.isReplaying) && String(last.body || '').trim() === contentText.trim()) {
-        if (!isBg) return;
-      } else last.body += contentText;
-      if (bgCache) bgCache.planSteps = [];
-    } else {
-      if (bgCache) bgCache.planSteps = [];
-      else if (state.isReplaying) state.replayPlanSteps = null;
+  if (kind === 'user_message_chunk' && items) {
+    const res = applyUserChunkToTimeline(items, u.content, true);
+    if (res === 'ignored') return;
+    if (bgCache) bgCache.planSteps = [];
+    else if (res === 'appended') {
+      if (state.isReplaying) state.replayPlanSteps = null;
       else {
         state.planSteps = [];
         state.planVisibleOverride = null;
         plan.renderPlanBar();
       }
-      items.push({ type: 'user', body: contentText });
-      if (!isBg) plan.noteUnseenUpdate();
+      plan.noteUnseenUpdate();
     }
     if (!isBg) scheduleRenderTimeline();
   } else if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
