@@ -69,6 +69,7 @@ struct PendingInteractiveEntry {
 struct HostAttentionContext {
     agent_id: Option<String>,
     phone_action_tx: Option<broadcast::Sender<String>>,
+    push_dispatcher: Option<crate::push_dispatch::PushDispatcher>,
 }
 
 /// Bounded per-agent store for unresolved permission/elicitation prompts and host attention pushes.
@@ -97,6 +98,13 @@ impl PendingInteractiveStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .phone_action_tx = Some(tx);
+    }
+
+    pub(crate) fn set_push_dispatcher(&self, push: crate::push_dispatch::PushDispatcher) {
+        self.host_ctx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_dispatcher = Some(push);
     }
 
     #[must_use]
@@ -160,6 +168,28 @@ impl PendingInteractiveStore {
             });
         }
         self.notify_attention_changed(Some(&sid));
+        let (push, agent_id) = {
+            let guard = self
+                .host_ctx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (guard.push_dispatcher.clone(), guard.agent_id.clone())
+        };
+        if let Some(push) = push {
+            let (title, body) = crate::push_dispatch::extract_interactive_push_summary(kind, val);
+            let event = match kind {
+                InteractiveKind::Permission => crate::push_dispatch::PushEventKind::Permission,
+                InteractiveKind::Elicitation => crate::push_dispatch::PushEventKind::Elicitation,
+            };
+            push.dispatch(crate::push_dispatch::PushEventPayload {
+                event,
+                title,
+                body,
+                agent_id,
+                session_id: Some(sid),
+                priority: Some(crate::push_dispatch::PushPriority::High),
+            });
+        }
     }
 
     pub(crate) fn remove_by_elicitation_id(&self, eid: &str) {

@@ -41,6 +41,8 @@ pub(crate) fn apply_security_headers(headers: &mut HeaderMap) {
 pub fn render_unlock_page(host_name: &str, base_prefix: &str, error: Option<&str>) -> Markup {
     let assets = web_assets::urls(base_prefix);
     let favicon_href = format!("{base_prefix}/favicon.ico");
+    let manifest_href = format!("{base_prefix}/manifest.webmanifest");
+    let apple_icon_href = format!("{base_prefix}/pwa/icon-192.png");
     let login_action = format!("{base_prefix}/auth/login");
 
     html! {
@@ -49,8 +51,13 @@ pub fn render_unlock_page(host_name: &str, base_prefix: &str, error: Option<&str
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
+                meta name="theme-color" content="#1a1e26";
+                meta name="apple-mobile-web-app-capable" content="yes";
+                meta name="apple-mobile-web-app-title" content="Redstart";
                 title { "Unlock Redstart — " (host_name) }
                 link rel="icon" type="image/png" href=(favicon_href);
+                link rel="apple-touch-icon" href=(apple_icon_href);
+                link rel="manifest" href=(manifest_href);
                 link rel="stylesheet" href=(assets.pico_css);
                 link rel="stylesheet" href=(assets.web_css);
             }

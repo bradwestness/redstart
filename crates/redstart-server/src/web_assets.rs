@@ -68,6 +68,8 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "phase3_composer",
     "plan",
     "prefs",
+    "push_prefs",
+    "pwa",
     "queue",
     "schedules",
     "schedules_cron",

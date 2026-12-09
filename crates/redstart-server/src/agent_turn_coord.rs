@@ -11,7 +11,7 @@ pub use crate::agent_prompt_wait::ActiveTurnInfo;
 use crate::agent_rpc_waiter::{
     compute_update_activity_label, extract_param_session_id, extract_turn_finish_info,
 };
-use crate::agent_turn_state::ActiveTurnState;
+use crate::agent_turn_state::{ActiveTurnState, SuppressedTurnFinish, is_scheduled_prompt_id};
 use crate::indexer::IndexEvent;
 use crate::indexer_queue::{IndexerSlot, emit_index};
 
@@ -54,7 +54,11 @@ impl SteerTransitionGuard {
         self.tracker.set_suppressed_finish(
             &self.session_id,
             self.reset_gen,
-            Some((reason.to_owned(), is_error)),
+            Some(SuppressedTurnFinish::new(
+                reason.to_owned(),
+                is_error,
+                false,
+            )),
         );
     }
 }
@@ -75,15 +79,16 @@ impl ActiveTurnTracker {
         }
     }
 
-    fn emit_turn_finished(&self, session_id: String, stop_reason: String, is_error: bool) {
+    fn emit_turn_finished(&self, session_id: String, finish: SuppressedTurnFinish) {
         self.interactive
             .emit_session_agent(&self.indexer_tx, &session_id);
         emit_index(
             &self.indexer_tx,
             IndexEvent::TurnFinished {
                 session_id,
-                stop_reason,
-                is_error,
+                stop_reason: finish.stop_reason,
+                is_error: finish.is_error,
+                suppress_push: finish.suppress_push,
             },
         );
     }
@@ -139,7 +144,12 @@ impl ActiveTurnTracker {
         Some(self.make_guard(sid, state.reset_gen))
     }
 
-    fn set_suppressed_finish(&self, sid: &str, guard_gen: u64, finish: Option<(String, bool)>) {
+    fn set_suppressed_finish(
+        &self,
+        sid: &str,
+        guard_gen: u64,
+        finish: Option<SuppressedTurnFinish>,
+    ) {
         let mut state = self.lock_inner();
         if state.reset_gen == guard_gen
             && let Some(entry) = state.entries.get_mut(sid)
@@ -159,10 +169,9 @@ impl ActiveTurnTracker {
                 e.prompt_ids.is_empty() && e.steer_pending == 0
             });
             if remove
-                && let Some((reason, is_error)) =
-                    state.entries.remove(sid).and_then(|e| e.suppressed_finish)
+                && let Some(finish) = state.entries.remove(sid).and_then(|e| e.suppressed_finish)
             {
-                self.emit_turn_finished(sid.to_owned(), reason, is_error);
+                self.emit_turn_finished(sid.to_owned(), finish);
             }
             remove
         };
@@ -381,44 +390,26 @@ impl ActiveTurnTracker {
     }
 
     fn complete_prompt_response(&self, resp_id: &Value, value: &Value) -> Option<String> {
-        let finish_info = extract_turn_finish_info(value);
-        let mut finished_sid = None;
-        let mut clear_sids = Vec::new();
-        let mut notify_idle = false;
-        {
+        let suppress_push = is_scheduled_prompt_id(Some(resp_id));
+        let finish_info = extract_turn_finish_info(value)
+            .map(|(reason, is_error)| SuppressedTurnFinish::new(reason, is_error, suppress_push));
+        let outcome = {
             let mut state = self.lock_inner();
-            state.entries.retain(|sid, entry| {
-                if let Some(pos) = entry.prompt_ids.iter().position(|p| p == resp_id) {
-                    entry.prompt_ids.remove(pos);
-                    if entry.prompt_ids.is_empty() {
-                        notify_idle = true;
-                        if finish_info.is_some() || entry.steer_pending == 0 {
-                            clear_sids.push(sid.clone());
-                        }
-                        if entry.steer_pending == 0 {
-                            finished_sid = Some(sid.clone());
-                            return false;
-                        }
-                        if let Some(info) = finish_info.clone() {
-                            entry.suppressed_finish = Some(info);
-                        }
-                    }
-                }
-                true
-            });
-            if let Some(ref sid) = finished_sid
-                && let Some((reason, is_error)) = finish_info
+            let outcome = state.complete_prompt(resp_id, finish_info.as_ref());
+            if let Some(ref sid) = outcome.finished_sid
+                && let Some(finish) = finish_info
             {
-                self.emit_turn_finished(sid.clone(), reason, is_error);
+                self.emit_turn_finished(sid.clone(), finish);
             }
-        }
-        for sid in &clear_sids {
+            outcome
+        };
+        for sid in &outcome.clear_sids {
             self.interactive.clear_session_pending(sid);
         }
-        if notify_idle {
+        if outcome.notify_idle {
             self.idle_notify.notify_waiters();
         }
-        finished_sid
+        outcome.finished_sid
     }
 
     pub(crate) fn snapshot(&self) -> Vec<ActiveTurnInfo> {

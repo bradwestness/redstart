@@ -69,6 +69,38 @@ internal class SessionDraftStore {
  */
 internal object HostTargetResolver {
 
+    sealed interface HostSessionRoute {
+        data object ActiveHost : HostSessionRoute
+        data object MissingHost : HostSessionRoute
+        data class SwitchHost(val targetHost: SavedHostProfile) : HostSessionRoute
+    }
+
+    /**
+     * Resolves whether a host-scoped session request targets the currently active host (including
+     * when [requestedHostId] carries the active host's server UUID instead of its local profile ID),
+     * a different saved host, or a deleted/unknown host.
+     */
+    fun resolveHostSessionRoute(
+        savedHosts: List<SavedHostProfile>,
+        activeHostId: String,
+        requestedHostId: String?,
+    ): HostSessionRoute {
+        val targetHostId = requestedHostId?.trim().orEmpty()
+        if (targetHostId.isEmpty() || targetHostId == activeHostId) {
+            return HostSessionRoute.ActiveHost
+        }
+        val targetHost = HostProfileStore.findMatchingHost(
+            hosts = savedHosts,
+            hostId = targetHostId,
+            serverHostId = targetHostId,
+        ) ?: return HostSessionRoute.MissingHost
+        return if (targetHost.id == activeHostId) {
+            HostSessionRoute.ActiveHost
+        } else {
+            HostSessionRoute.SwitchHost(targetHost)
+        }
+    }
+
     fun resolveOrCreateTargetHost(
         hosts: List<SavedHostProfile>,
         url: String,

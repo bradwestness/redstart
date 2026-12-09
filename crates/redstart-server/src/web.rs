@@ -50,6 +50,8 @@ const ICON_GLOBE: &str = r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 
 pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> Markup {
     let assets = web_assets::urls(base_prefix);
     let favicon_href = format!("{base_prefix}/favicon.ico");
+    let manifest_href = format!("{base_prefix}/manifest.webmanifest");
+    let apple_icon_href = format!("{base_prefix}/pwa/icon-192.png");
     let schedules_post_url = format!("{base_prefix}/partials/schedules");
 
     html! {
@@ -58,8 +60,15 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content";
+                meta name="theme-color" id="rs-theme-color" content="#1a1e26";
+                meta name="mobile-web-app-capable" content="yes";
+                meta name="apple-mobile-web-app-capable" content="yes";
+                meta name="apple-mobile-web-app-status-bar-style" content="black-translucent";
+                meta name="apple-mobile-web-app-title" content="Redstart";
                 title { "Redstart — " (host_name) }
                 link id="rs-favicon" rel="icon" type="image/png" href=(favicon_href);
+                link rel="apple-touch-icon" href=(apple_icon_href);
+                link rel="manifest" href=(manifest_href);
                 link rel="stylesheet" href=(assets.pico_css);
                 link rel="stylesheet" href=(assets.web_css);
                 script type="importmap" { (PreEscaped(&assets.import_map_json)) }

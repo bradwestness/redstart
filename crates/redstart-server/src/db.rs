@@ -216,12 +216,18 @@ impl ServerDb {
         .execute(&self.pool)
         .await?;
 
+        self.migrate_companion_tables().await?;
+
+        Ok(())
+    }
+
+    async fn migrate_companion_tables(&self) -> Result<()> {
         self.migrate_fts_sessions().await?;
         crate::prompt_queue_store::migrate_queue_table(&self.pool).await?;
         crate::host_peers::migrate_saved_hosts_table(&self.pool).await?;
         crate::fleet_store::migrate_fleet_tables(&self.pool).await?;
+        crate::push_store::migrate_push_tables(&self.pool).await?;
         crate::db_attention::migrate_attention_columns(&self.pool).await?;
-
         Ok(())
     }
 

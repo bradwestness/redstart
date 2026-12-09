@@ -633,8 +633,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun startTurnService(status: String, allowFromNotificationAction: Boolean = false) {
-        val hostId = _state.value.activeHostId.ifBlank { null }
-        if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, allowFromNotificationAction = allowFromNotificationAction, hostId = hostId)) {
+        val s = _state.value
+        if (!UnifiedPushManager.shouldStartTurnService(getApplication(), s, allowFromNotificationAction)) return
+        if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, allowFromNotificationAction = allowFromNotificationAction, hostId = s.activeHostId.ifBlank { null })) {
             syncTurnServiceInteractiveStatus()
         }
     }
@@ -716,7 +717,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun onAppPausing() {
         voiceCoordinator.onAppLifecycleChanged(paused = true, backgrounded = false)
         val s = _state.value
-        if (s.isConnected && (s.isGenerating || NotificationQuickReply.hasActiveBackgroundReplies())) {
+        if (s.isConnected && (s.isGenerating || NotificationQuickReply.hasActiveBackgroundReplies()) && UnifiedPushManager.shouldStartTurnService(getApplication(), s)) {
             val status = if (s.isGenerating) NotificationLiveUpdates.resolveTurnStatusAfterInteractiveChange(s.items, s.activityLabel ?: "Thinking…") else "Thinking…"
             if (RedstartTurnService.startOrUpdate(getApplication(), activeSessionTitle(), status, showStopAction = s.isGenerating, hostId = s.activeHostId.ifBlank { null })) {
                 syncTurnServiceInteractiveStatus()
@@ -760,15 +761,16 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun selectHostAndSession(hostId: String?, sessionId: String, prefillDraft: String? = null, agentId: String? = null) {
         val rawAgent = agentId?.trim().orEmpty()
         val cleanAgent = if (rawAgent.isEmpty()) null else ServerUrlResolver.sanitizeAgentId(rawAgent) ?: return
-        val targetHostId = hostId?.trim().orEmpty()
-        if (targetHostId.isNotEmpty() && targetHostId != _state.value.activeHostId) {
-            val targetHost = HostProfileStore.findMatchingHost(_state.value.savedHosts, hostId = targetHostId, serverHostId = targetHostId)
-            if (targetHost == null) { RedstartNotifications.clearSessionNotification(getApplication(), sessionId, targetHostId); showBannerNotice("Saved host is no longer available"); return }
-            if (!prefillDraft.isNullOrBlank()) draftStore.mergeText(targetHost.id, sessionId, prefillDraft)
-            RedstartNotifications.clearSessionNotification(getApplication(), sessionId, targetHost.id)
-            val targetUrl = cleanAgent?.let { ServerUrlResolver.wsUrlForHostAndAgent(targetHost.url, it) } ?: targetHost.url
-            connectParams(HostConnectParams(url = targetUrl, cwd = targetHost.defaultCwd, token = targetHost.token, hostName = targetHost.name, preferredSessionId = sessionId, targetHostId = targetHost.id, serverHostId = targetHost.serverHostId, explicitSessionTarget = true))
-            return
+        when (val route = HostTargetResolver.resolveHostSessionRoute(_state.value.savedHosts, _state.value.activeHostId, hostId)) {
+            HostTargetResolver.HostSessionRoute.MissingHost -> { RedstartNotifications.clearSessionNotification(getApplication(), sessionId, hostId?.trim().orEmpty()); showBannerNotice("Saved host is no longer available"); return }
+            is HostTargetResolver.HostSessionRoute.SwitchHost -> {
+                val targetHost = route.targetHost
+                if (!prefillDraft.isNullOrBlank()) draftStore.mergeText(targetHost.id, sessionId, prefillDraft)
+                RedstartNotifications.clearSessionNotification(getApplication(), sessionId, targetHost.id)
+                val targetUrl = cleanAgent?.let { ServerUrlResolver.wsUrlForHostAndAgent(targetHost.url, it) } ?: targetHost.url
+                connectParams(HostConnectParams(url = targetUrl, cwd = targetHost.defaultCwd, token = targetHost.token, hostName = targetHost.name, preferredSessionId = sessionId, targetHostId = targetHost.id, serverHostId = targetHost.serverHostId, explicitSessionTarget = true)); return
+            }
+            HostTargetResolver.HostSessionRoute.ActiveHost -> Unit
         }
         if (cleanAgent != null && !cleanAgent.equals(_state.value.activeAgentId, ignoreCase = true)) {
             if (!prefillDraft.isNullOrBlank()) draftStore.stageFallback(_state, _state.value.activeHostId, sessionId, prefillDraft)
@@ -1276,7 +1278,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             expectedHostId = connHostId,
         )
         if (epoch != connectionEpoch.get()) return
-        refreshAvailableAgents(expectedEpoch = epoch); gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch); fleet.pullSyncedPrefsAsync()
+        refreshAvailableAgents(expectedEpoch = epoch); gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch); fleet.pullSyncedPrefsAsync(); UnifiedPushManager.refreshHostPushStatusAsync(viewModelScope, getApplication(), _state.value.activeHostId, _state.value.url, _state.value.token)
         refreshQueueForSession(activeSession, expectedEpoch = epoch); scheduleIdleBackgroundIndexing(expectedEpoch = epoch)
         if (lateAction != null) {
             dispatchPendingPostConnectAction(epoch, lateAction, activeSession)

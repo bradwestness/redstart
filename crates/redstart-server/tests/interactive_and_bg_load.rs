@@ -412,6 +412,7 @@ async fn indexer_broadcasts_active_turns_changed_on_partial_bg_tool_completion_a
         session_id: "s-bg".to_owned(),
         stop_reason: "end_turn".to_owned(),
         is_error: false,
+        suppress_push: false,
     });
     // 3. Detached workflow finishes with a partial tool_call_update omitting name/title.
     indexer.send(IndexEvent::Outbound {

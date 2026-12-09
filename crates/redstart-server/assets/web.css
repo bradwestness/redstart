@@ -3288,3 +3288,39 @@ dialog > article {
   box-shadow: 0 0 0 2px rgba(var(--rs-accent-rgb), 0.55), 0 0 0 5px rgba(var(--rs-accent-rgb), 0.14) !important;
   transition: box-shadow 180ms ease;
 }
+
+/* Zero-relay wake-up push notifications list */
+.rs-push-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--rs-border);
+  border-radius: 8px;
+  background: var(--rs-surface-2);
+}
+.rs-push-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.rs-push-title-line {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+.rs-push-info .rs-mono {
+  font-size: 0.72rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rs-err-text {
+  color: #f87171 !important;
+}

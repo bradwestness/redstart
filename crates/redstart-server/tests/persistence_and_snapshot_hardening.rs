@@ -145,6 +145,7 @@ async fn sqlite_wal_normal_sync_and_coalesced_fts5_search_across_bpe_chunks() {
         session_id: "s-bpe".to_owned(),
         stop_reason: "end_turn".to_owned(),
         is_error: false,
+        suppress_push: false,
     });
     indexer.flush().await;
 
@@ -1398,6 +1399,7 @@ async fn checklist_tool_does_not_split_sqlite_agent_rows_or_emit_phantom_tool() 
         session_id: "s-cl".to_owned(),
         stop_reason: "end_turn".to_owned(),
         is_error: false,
+        suppress_push: false,
     });
     indexer.flush().await;
 

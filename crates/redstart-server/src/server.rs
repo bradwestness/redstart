@@ -126,13 +126,16 @@ fn init_router_state(
     let (phone_action_tx, _) = broadcast::channel::<String>(256);
     let db = Arc::new(OnceCell::new_with(db_override));
     let queue_wake = Arc::new(tokio::sync::Notify::new());
-    let indexer_tx = crate::indexer::spawn_indexer_with_wake(
+    let push = crate::push_dispatch::PushDispatcher::spawn(Arc::clone(&db), &phone_action_tx);
+    let indexer_tx = crate::indexer::spawn_indexer_with_wake_and_push(
         Arc::clone(&db),
         phone_action_tx.clone(),
         Some(Arc::clone(&queue_wake)),
+        Some(push.clone()),
     );
     state.registry.attach_indexer(&indexer_tx);
     state.registry.attach_phone_action(&phone_action_tx);
+    state.registry.attach_push_dispatcher(&push);
     let scheduler =
         SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
     let prompt_queue = PromptQueueHandle::spawn_with_wake(
@@ -299,6 +302,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::agent_env::routes())
         .merge(crate::agent_quota_routes::routes())
         .merge(crate::attention_routes::routes())
+        .merge(crate::push_routes::routes())
         .merge(crate::web_attention::routes())
         .layer(axum::middleware::from_fn(csrf_origin_guard))
         .with_state(router_state)

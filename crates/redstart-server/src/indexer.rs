@@ -37,6 +37,17 @@ pub fn spawn_indexer_with_wake(
     phone_action_tx: broadcast::Sender<String>,
     on_turn_finished: Option<Arc<Notify>>,
 ) -> IndexerHandle {
+    spawn_indexer_with_wake_and_push(db_cell, phone_action_tx, on_turn_finished, None)
+}
+
+/// Spawns the sequential FIFO indexer task with optional wake notifier and push dispatcher.
+#[must_use]
+pub fn spawn_indexer_with_wake_and_push(
+    db_cell: Arc<OnceCell<ServerDb>>,
+    phone_action_tx: broadcast::Sender<String>,
+    on_turn_finished: Option<Arc<Notify>>,
+    push_dispatcher: Option<crate::push_dispatch::PushDispatcher>,
+) -> IndexerHandle {
     let (handle, mut rx) = IndexerHandle::channel();
     tokio::spawn(async move {
         let mut buf = IndexerBuffer::default();
@@ -64,6 +75,7 @@ pub fn spawn_indexer_with_wake(
                 &db_cell,
                 &phone_action_tx,
                 on_turn_finished.as_deref(),
+                push_dispatcher.as_ref(),
                 &mut buf,
                 first_ev,
             )
@@ -76,6 +88,7 @@ pub fn spawn_indexer_with_wake(
                     &db_cell,
                     &phone_action_tx,
                     on_turn_finished.as_deref(),
+                    push_dispatcher.as_ref(),
                     &mut buf,
                     ev,
                 )
@@ -113,6 +126,7 @@ async fn process_event(
     db_cell: &Arc<OnceCell<ServerDb>>,
     phone_action_tx: &broadcast::Sender<String>,
     on_turn_finished: Option<&Notify>,
+    push_dispatcher: Option<&crate::push_dispatch::PushDispatcher>,
     buf: &mut IndexerBuffer,
     ev: IndexEvent,
 ) {
@@ -156,6 +170,7 @@ async fn process_event(
                 db,
                 phone_action_tx,
                 on_turn_finished,
+                push_dispatcher,
                 buf,
                 &line,
                 finished_session_id.as_deref(),
@@ -167,15 +182,18 @@ async fn process_event(
             session_id,
             stop_reason,
             is_error,
+            suppress_push,
         } => {
             finalize_turn_finished(
                 db,
                 phone_action_tx,
                 on_turn_finished,
+                push_dispatcher,
                 buf,
                 &session_id,
                 &stop_reason,
                 is_error,
+                suppress_push,
             )
             .await;
         }
@@ -227,14 +245,17 @@ async fn index_inbound_cancel(db: &ServerDb, buf: &mut IndexerBuffer, sid: &str)
     let _ = db.finalize_plan_event(sid, "cancelled").await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finalize_turn_finished(
     db: &ServerDb,
     phone_action_tx: &broadcast::Sender<String>,
     on_turn_finished: Option<&Notify>,
+    push_dispatcher: Option<&crate::push_dispatch::PushDispatcher>,
     buf: &mut IndexerBuffer,
     sid: &str,
     reason_str: &str,
     is_error_resp: bool,
+    suppress_push: bool,
 ) {
     buf.finish_session(db, sid).await;
     let tool_status = if reason_str.eq_ignore_ascii_case("cancelled")
@@ -251,11 +272,13 @@ async fn finalize_turn_finished(
     let agent_id = buf.session_agent(sid).map(str::to_owned);
     db.record_turn_attention_and_broadcast(
         phone_action_tx,
+        push_dispatcher,
         sid,
         agent_id.as_deref(),
         reason_str,
         is_error_resp,
         tool_status,
+        suppress_push,
     )
     .await;
     if let Some(wake) = on_turn_finished {
@@ -263,10 +286,12 @@ async fn finalize_turn_finished(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn index_outbound_frame(
     db: &ServerDb,
     phone_action_tx: &broadcast::Sender<String>,
     on_turn_finished: Option<&Notify>,
+    push_dispatcher: Option<&crate::push_dispatch::PushDispatcher>,
     buf: &mut IndexerBuffer,
     raw: &str,
     finished_sid: Option<&str>,
@@ -292,6 +317,7 @@ async fn index_outbound_frame(
     // the session actually transitioned to idle (finished_sid.is_some()), including responses
     // that omit `stopReason` (such as `session/compact`).
     if let Some(sid) = finished_sid {
+        let is_scheduled_prompt = crate::agent_turn_state::is_scheduled_prompt_id(val.get("id"));
         let reason_str =
             stop_reason
                 .as_deref()
@@ -300,10 +326,12 @@ async fn index_outbound_frame(
             db,
             phone_action_tx,
             on_turn_finished,
+            push_dispatcher,
             buf,
             sid,
             reason_str,
             is_error_resp,
+            is_scheduled_prompt,
         )
         .await;
         return;

@@ -30,6 +30,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "phone_bridge",
     "multi_host",
     "fleet",
+    "push_notifications",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

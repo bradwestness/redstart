@@ -134,8 +134,12 @@ fn guard_defers_turn_finished_across_retries_and_aborted_steers_and_ignores_stal
     assert!(!tracker.has_active_turn("s-1"));
     assert!(matches!(
         rx.try_recv().expect("deferred TurnFinished"),
-        crate::indexer::IndexEvent::TurnFinished { session_id, stop_reason, is_error: false }
-            if session_id == "s-1" && stop_reason == "end_turn"
+        crate::indexer::IndexEvent::TurnFinished {
+            session_id,
+            stop_reason,
+            is_error: false,
+            suppress_push: false,
+        } if session_id == "s-1" && stop_reason == "end_turn"
     ));
 
     // Aborted steer emits suppressed Turn 1 finish; stale reset guard is ignored.

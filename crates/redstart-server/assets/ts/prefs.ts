@@ -13,6 +13,8 @@ import {
   setFeatureTipsEnabled,
   syncTipsPrefControl,
 } from '@rs/nudges';
+import { initPushPrefs, refreshPushEndpoints } from '@rs/push_prefs';
+import { initPwa } from '@rs/pwa';
 import { appHooks, persistClientState, state } from '@rs/state';
 import {
   getBrowserNotificationStatus,
@@ -250,6 +252,7 @@ export function openPrefsDialog(initialTab: PrefsTabId = 'general'): void {
   populateTtsVoices();
   applyPrefsUI();
   updateTtsSpeakingUi();
+  void refreshPushEndpoints();
   const prefsDialog = $<HTMLDialogElement>('rs-prefs-dialog');
   if (prefsDialog && !prefsDialog.open) prefsDialog.showModal();
 }
@@ -357,6 +360,8 @@ function bindClick(id: string, handler: () => void | Promise<void>): void {
 
 export function bindPrefsEvents(): void {
   initNudges();
+  initPushPrefs();
+  initPwa();
   bindActionButtonEvents();
   bindClick('rs-tts-btn', () => setVoiceRepliesEnabled(!prefs.voiceReplies));
   bindClick('rs-side-prefs-btn', () => {

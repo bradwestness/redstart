@@ -101,6 +101,7 @@ pub(crate) fn routes() -> Router<RouterState> {
             "/acp/partials/schedules/{id}/run",
             post(partial_run_schedule_handler),
         )
+        .merge(crate::web_pwa::routes())
 }
 
 fn prefix_from_uri(uri: &Uri) -> &'static str {
