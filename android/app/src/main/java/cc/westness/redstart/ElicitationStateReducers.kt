@@ -110,11 +110,9 @@ internal object ElicitationStateReducers {
         } else {
             current.activityLabel
         }
-        return current.copy(
+        return current.withBanner(errorBanner).copy(
             items = updated,
             activityLabel = nextActivity,
-            bannerMessage = errorBanner,
-            bannerSessionId = null,
         )
     }
 
@@ -212,11 +210,9 @@ internal object ElicitationStateReducers {
         } else {
             current.activityLabel
         }
-        return current.copy(
+        return current.withBanner(errorBanner).copy(
             items = updated,
             activityLabel = nextActivity,
-            bannerMessage = errorBanner,
-            bannerSessionId = null,
         )
     }
 
@@ -241,10 +237,13 @@ internal object ElicitationStateReducers {
         preview: String,
         showBanner: Boolean = true,
     ): RedstartUiState = if (showBanner) {
-        current.copy(
+        val msg = if (preview.isNotBlank()) "$sessionTitle $verb: ${preview.take(60)}" else "$sessionTitle $verb"
+        current.withBanner(
+            message = msg,
+            sessionId = sessionId,
+            agentId = ServerUrlResolver.sanitizeAgentId(current.activeAgentId),
+        ).copy(
             sessionsAwaitingAttention = current.sessionsAwaitingAttention + sessionId,
-            bannerMessage = if (preview.isNotBlank()) "$sessionTitle $verb: ${preview.take(60)}" else "$sessionTitle $verb",
-            bannerSessionId = sessionId,
             hapticEventSeq = current.hapticEventSeq + 1,
         )
     } else {

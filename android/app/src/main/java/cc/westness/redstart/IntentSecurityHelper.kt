@@ -123,12 +123,7 @@ object IntentSecurityHelper {
         try {
             val notifSessionId = intent.getStringExtra(RedstartNotifications.EXTRA_SESSION_ID)
             if (!notifSessionId.isNullOrBlank()) {
-                if (hasValidInternalNonce(activity, intent)) {
-                    val notifHostId = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)
-                    val replyDraft = intent.getStringExtra(NotificationQuickReply.EXTRA_QUICK_REPLY_DRAFT)
-                        ?.let(NotificationQuickReply::sanitizeReplyText)
-                    vm.selectHostAndSession(notifHostId, notifSessionId, replyDraft)
-                }
+                dispatchNotificationSessionIntent(activity, intent, notifSessionId, vm)
                 return
             }
             val data = intent.dataString
@@ -156,6 +151,22 @@ object IntentSecurityHelper {
         } finally {
             activity.setIntent(Intent(activity, MainActivity::class.java))
         }
+    }
+
+    private fun dispatchNotificationSessionIntent(
+        activity: Activity,
+        intent: Intent,
+        notifSessionId: String,
+        vm: RedstartViewModel,
+    ) {
+        if (!hasValidInternalNonce(activity, intent)) return
+        val notifHostId = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)
+        val rawAgentId = intent.getStringExtra(RedstartNotifications.EXTRA_AGENT_ID)?.trim()
+        if (!rawAgentId.isNullOrEmpty() && !ServerUrlResolver.isValidAgentSegment(rawAgentId)) return
+        val notifAgentId = rawAgentId?.takeIf { it.isNotEmpty() }
+        val replyDraft = intent.getStringExtra(NotificationQuickReply.EXTRA_QUICK_REPLY_DRAFT)
+            ?.let(NotificationQuickReply::sanitizeReplyText)
+        vm.selectHostAndSession(notifHostId, notifSessionId, replyDraft, notifAgentId)
     }
 
     private fun dispatchSendIntent(activity: Activity, intent: Intent, vm: RedstartViewModel) {

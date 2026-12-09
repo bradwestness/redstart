@@ -335,6 +335,7 @@ object SessionForegroundSync {
         isActiveSession: Boolean,
         isAppInForeground: Boolean,
         systemNotificationsEnabled: Boolean = false,
+        agentId: String? = null,
     ): RedstartUiState {
         val awaiting = if (sessionId != null && !isActiveSession) {
             current.sessionsAwaitingAttention + sessionId
@@ -345,10 +346,13 @@ object SessionForegroundSync {
             sessionId == null || (!isActiveSession && !systemNotificationsEnabled)
         )
         return if (showBanner) {
-            current.copy(
+            val safeAgent = ServerUrlResolver.sanitizeAgentId(agentId)
+            current.withBanner(
+                message = if (body.isNotBlank()) "$title: $body" else title,
+                sessionId = sessionId,
+                agentId = if (sessionId != null) safeAgent else null,
+            ).copy(
                 sessionsAwaitingAttention = awaiting,
-                bannerMessage = if (body.isNotBlank()) "$title: $body" else title,
-                bannerSessionId = sessionId ?: current.bannerSessionId,
                 hapticEventSeq = current.hapticEventSeq + 1,
             )
         } else {

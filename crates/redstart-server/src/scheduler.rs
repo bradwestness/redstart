@@ -222,7 +222,7 @@ impl SchedulerHandle {
         };
 
         let outcome = if let Some(agent_handle) = agent {
-            run_acp_prompt(&agent_handle, &task, run_seq).await
+            run_acp_prompt(&db, &agent_handle, &task, run_seq).await
         } else {
             Err(format!("unknown ACP agent `{agent_label}`"))
         };
@@ -279,7 +279,13 @@ impl SchedulerHandle {
     ) {
         let clean_snippet = clean_preview_snippet(reply_preview);
         let _ = db
-            .upsert_meta(session_id, None, None, Some(display_name), Some(&task.cwd))
+            .upsert_meta(
+                session_id,
+                None,
+                Some(false),
+                Some(display_name),
+                Some(&task.cwd),
+            )
             .await;
         let _ = db
             .record_turn_completed(
@@ -371,20 +377,36 @@ impl SchedulerHandle {
     }
 }
 
+async fn resolve_reusable_session_id(db: &ServerDb, task: &ScheduledTask) -> Option<String> {
+    if !task.reuse_session {
+        return None;
+    }
+    let sid = task.last_session_id.as_deref()?.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    if db.is_session_archived(sid).await.unwrap_or(false) {
+        info!(
+            task_id = %task.id,
+            archived_session_id = %sid,
+            "Scheduled task last session is archived; starting a fresh unarchived session"
+        );
+        return None;
+    }
+    Some(sid.to_owned())
+}
+
 async fn run_acp_prompt(
+    db: &ServerDb,
     agent: &AgentHandle,
     task: &ScheduledTask,
     run_seq: u64,
 ) -> Result<(String, String), String> {
     let prefix = format!("sched-{run_seq}");
-    let existing = if task.reuse_session {
-        task.last_session_id.as_deref()
-    } else {
-        None
-    };
+    let existing = resolve_reusable_session_id(db, task).await;
     let prepared = prepare_agent_session(
         agent,
-        existing,
+        existing.as_deref(),
         &task.cwd,
         &prefix,
         SessionLoadPolicy::FallbackToNew,
@@ -510,5 +532,44 @@ mod tests {
         let overdue_sched = sample_task(true, "*/5 * * * *", Some(now - 10));
         let recomputed = compute_post_run_next_run(&overdue_sched, true, now).expect("recompute");
         assert!(recomputed > now);
+    }
+
+    #[tokio::test]
+    async fn resolve_reusable_session_id_skips_archived_sessions() {
+        let db = ServerDb::open_in_memory().await.expect("open db");
+
+        let mut task = sample_task(true, "0 18 * * 2", None);
+        task.reuse_session = true;
+        task.last_session_id = Some("sess-roundup".to_owned());
+
+        // Active / unarchived session is reused.
+        db.upsert_meta(
+            "sess-roundup",
+            None,
+            Some(false),
+            Some("Weekly Roundup"),
+            Some("/tmp"),
+        )
+        .await
+        .expect("upsert unarchived");
+        assert!(!db.is_session_archived("sess-roundup").await.expect("check"));
+        assert_eq!(
+            resolve_reusable_session_id(&db, &task).await.as_deref(),
+            Some("sess-roundup")
+        );
+
+        // Archiving the session forces the next run to start a fresh session instead of reviving it.
+        db.upsert_meta("sess-roundup", None, Some(true), None, None)
+            .await
+            .expect("archive session");
+        assert!(db.is_session_archived("sess-roundup").await.expect("check"));
+        assert_eq!(resolve_reusable_session_id(&db, &task).await, None);
+
+        // Non-reusing task always starts fresh.
+        task.reuse_session = false;
+        db.upsert_meta("sess-roundup", None, Some(false), None, None)
+            .await
+            .expect("unarchive");
+        assert_eq!(resolve_reusable_session_id(&db, &task).await, None);
     }
 }

@@ -185,7 +185,7 @@ internal class DrivingModeCoordinator(
                 return@synchronized false
             }
             if (!cur.isConnected || cur.sessionId == null) {
-                state.update { it.copy(bannerMessage = "Connect to a host first to enter Driving Mode.") }
+                state.update { it.withBanner("Connect to a host first to enter Driving Mode.") }
                 return@synchronized false
             }
             if (cur.isDrivingMode) {
@@ -199,14 +199,12 @@ internal class DrivingModeCoordinator(
             shouldCancelPriorCapture = cur.isListening || cur.isRecordingAudioClip
             shouldStartListening = !cur.isGenerating && !cur.isSpeaking && !hasUnresolvedInteractiveItem(cur.items)
             state.update {
-                it.copy(
+                it.clearBanner().copy(
                     isDrivingMode = true,
                     drivingModePaused = false,
                     voiceRepliesEnabled = true,
                     handsFreeEnabled = true,
                     pttAutoSendEnabled = true,
-                    bannerMessage = null,
-                    bannerSessionId = null,
                 )
             }
             true

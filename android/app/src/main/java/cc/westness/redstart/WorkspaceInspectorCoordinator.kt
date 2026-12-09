@@ -431,7 +431,7 @@ internal class WorkspaceInspectorCoordinator(
                     ok = true
                     state.update { cur ->
                         if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur
-                        else cur.copy(scheduleError = null, bannerMessage = "Saved schedule \"${req.name}\"")
+                        else cur.withBanner("Saved schedule \"${req.name}\"").copy(scheduleError = null)
                     }
                     if (isStillCurrent(myEpoch, reqHostId, reqUrl)) refreshSchedules(expectedEpoch = myEpoch)
                 }.onFailure { err ->
@@ -483,7 +483,7 @@ internal class WorkspaceInspectorCoordinator(
             res.onSuccess { task ->
                 state.update { cur ->
                     if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur
-                    else cur.copy(scheduleError = null, bannerMessage = "Running \"${task.name}\"…")
+                    else cur.withBanner("Running \"${task.name}\"…").copy(scheduleError = null)
                 }
                 if (isStillCurrent(myEpoch, reqHostId, reqUrl)) refreshSchedules(expectedEpoch = myEpoch)
             }.onFailure { err ->

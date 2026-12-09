@@ -78,7 +78,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val attentionCoordinator = AttentionInboxCoordinator(
         scope = viewModelScope, state = _state, connectionEpoch = connectionEpoch,
         onJumpToAgentSession = ::selectAgentAndSession,
-        onActionError = { msg -> _state.update { it.copy(bannerMessage = msg, bannerSessionId = null) } },
+        onActionError = { msg -> _state.update { it.withBanner(msg) } },
     )
     private val voiceCoordinator: VoiceSessionCoordinator = VoiceSessionCoordinator(
         application = application,
@@ -148,9 +148,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             onQuickReply = ::handleNotificationQuickReply,
             isTurnGenerating = { val s = _state.value; s.isConnected && s.isGenerating },
             activeHostIdProvider = { _state.value.activeHostId },
+            activeAgentIdProvider = { _state.value.activeAgentId },
             onCancelTurnForHost = { hostId, settle -> cancelActiveTurn(settle, expectedHostId = hostId) },
             onPermissionDecisionForHost = { hostId, reqId, optId, settle ->
                 respondToPermissionById(reqId, optId, settle, expectedHostId = hostId)
+            },
+            onPermissionDecisionForTarget = { hostId, agentId, reqId, optId, settle ->
+                respondToPermissionById(reqId, optId, settle, expectedHostId = hostId, expectedAgentId = agentId)
             },
         )
         val initial = _state.value
@@ -303,7 +307,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val s = _state.value
         val sid = s.sessionId ?: return
         if (s.isGenerating || s.activeTurns.containsKey(sid) || activePromptJob?.isActive == true) {
-            _state.update { it.copy(bannerMessage = "Wait for the current turn to finish before compacting.", bannerSessionId = null) }
+            _state.update { it.withBanner("Wait for the current turn to finish before compacting.") }
             return
         }
         val myEpoch = connectionEpoch.get()
@@ -446,7 +450,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             if (encoded == null) {
-                _state.update { it.copy(bannerMessage = "Could not load selected image", bannerSessionId = null) }
+                _state.update { it.withBanner("Could not load selected image") }
             } else if (_state.value.activeHostId == targetHostId && _state.value.sessionId == targetSid) {
                 _state.update { it.copy(pendingImages = it.pendingImages + encoded) }
             } else if (targetSid != null) {
@@ -492,9 +496,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun showTransientBanner(message: String) {
-        _state.update { it.copy(bannerMessage = message, bannerSessionId = null) }
-    }
+    fun showTransientBanner(message: String) = _state.update { it.withBanner(message) }
 
     fun handleTriggerUri(rawUri: String) {
         val payload = DeviceCaptureHelpers.parseTriggerUri(rawUri) ?: return
@@ -523,7 +525,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             ),
         )
         payload.prompt?.let { appendDraftText(it) }
-        _state.update { it.copy(bannerMessage = "Switched to ${targetHost.name}; prompt staged", bannerSessionId = null) }
+        _state.update { it.withBanner("Switched to ${targetHost.name}; prompt staged") }
         return true
     }
 
@@ -539,7 +541,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             selectAgent(targetAgent)
             // After switching agents the new session connects asynchronously; stage prompt in composer.
             payload.prompt?.let { appendDraftText(it) }
-            _state.update { it.copy(bannerMessage = "Switched to ${targetAgent.label}; prompt staged", bannerSessionId = null) }
+            _state.update { it.withBanner("Switched to ${targetAgent.label}; prompt staged") }
             return
         }
 
@@ -755,28 +757,23 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun selectHostAndSession(hostId: String?, sessionId: String, prefillDraft: String? = null) {
+    fun selectHostAndSession(hostId: String?, sessionId: String, prefillDraft: String? = null, agentId: String? = null) {
+        val rawAgent = agentId?.trim().orEmpty()
+        val cleanAgent = if (rawAgent.isEmpty()) null else ServerUrlResolver.sanitizeAgentId(rawAgent) ?: return
         val targetHostId = hostId?.trim().orEmpty()
         if (targetHostId.isNotEmpty() && targetHostId != _state.value.activeHostId) {
             val targetHost = HostProfileStore.findMatchingHost(_state.value.savedHosts, hostId = targetHostId, serverHostId = targetHostId)
-            if (targetHost == null) {
-                RedstartNotifications.clearSessionNotification(getApplication(), sessionId, targetHostId)
-                showBannerNotice("Saved host is no longer available")
-                return
-            }
-            if (!prefillDraft.isNullOrBlank()) {
-                draftStore.mergeText(targetHost.id, sessionId, prefillDraft)
-            }
+            if (targetHost == null) { RedstartNotifications.clearSessionNotification(getApplication(), sessionId, targetHostId); showBannerNotice("Saved host is no longer available"); return }
+            if (!prefillDraft.isNullOrBlank()) draftStore.mergeText(targetHost.id, sessionId, prefillDraft)
             RedstartNotifications.clearSessionNotification(getApplication(), sessionId, targetHost.id)
-            connectParams(
-                HostConnectParams(
-                    url = targetHost.url, cwd = targetHost.defaultCwd, token = targetHost.token,
-                    hostName = targetHost.name, preferredSessionId = sessionId,
-                    targetHostId = targetHost.id, serverHostId = targetHost.serverHostId,
-                    explicitSessionTarget = true,
-                ),
-            )
+            val targetUrl = cleanAgent?.let { ServerUrlResolver.wsUrlForHostAndAgent(targetHost.url, it) } ?: targetHost.url
+            connectParams(HostConnectParams(url = targetUrl, cwd = targetHost.defaultCwd, token = targetHost.token, hostName = targetHost.name, preferredSessionId = sessionId, targetHostId = targetHost.id, serverHostId = targetHost.serverHostId, explicitSessionTarget = true))
             return
+        }
+        if (cleanAgent != null && !cleanAgent.equals(_state.value.activeAgentId, ignoreCase = true)) {
+            if (!prefillDraft.isNullOrBlank()) draftStore.stageFallback(_state, _state.value.activeHostId, sessionId, prefillDraft)
+            RedstartNotifications.clearSessionNotification(getApplication(), sessionId, _state.value.activeHostId.ifBlank { null })
+            selectAgentAndSession(cleanAgent, sessionId); return
         }
         selectSessionById(sessionId, prefillDraft)
     }
@@ -1005,17 +1002,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(showConnectionEditor = next) }
     }
 
-    fun dismissBanner() = _state.update { it.copy(bannerMessage = null, bannerSessionId = null, bannerHostId = null) }
+    fun dismissBanner() = _state.update { it.clearBanner() }
     fun dismissCompatibilityBanner() = _state.update(SessionLifecycleReducers::dismissCompatibilityBanner)
     fun dismissErrorDialog() = _state.update { it.copy(errorDialogMessage = null) }
 
     fun applyPairingPayload(raw: String) {
         val target = hostManager.resolvePairingPayloadConnect(raw)
-        if (target == null) {
-            _state.update { it.copy(bannerMessage = "Unrecognized QR code payload") }
-        } else {
-            connectParams(target)
-        }
+        if (target == null) _state.update { it.withBanner("Unrecognized QR code payload") } else connectParams(target)
     }
 
     fun connect(
@@ -1252,9 +1245,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update {
             if (!isSelectionCurrent(mySelectGen, epoch)) it
             else if (banner != null) {
-                it.copy(
+                it.withBanner(banner).copy(
                     sessionId = freshId, items = emptyList(), isLoadingSession = false,
-                    sessionRenderRevision = it.sessionRenderRevision + 1, bannerMessage = banner, bannerSessionId = null,
+                    sessionRenderRevision = it.sessionRenderRevision + 1,
                 )
             } else {
                 it.clearUsage().copy(
@@ -1532,12 +1525,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun selectAgent(agent: ServerAgentInfo, targetSessionId: String? = null, targetCwd: String? = null) {
         val s = _state.value
+        val validAgentId = ServerUrlResolver.sanitizeAgentId(agent.id) ?: return
         if (s.url.isBlank()) return
         stopActiveVoice()
         saveCurrentDraft(s)
         val nextUrl = ServerUrlResolver.buildAgentWsUrl(s.url, agent.wsPath)
         val desiredSid = targetSessionId?.takeIf { it.isNotBlank() }
-            ?: hostManager.savedSessionForAgent(s.activeHostId, agent.id)?.takeIf { it !in s.archivedSessionIds }
+            ?: hostManager.savedSessionForAgent(s.activeHostId, validAgentId)?.takeIf { it !in s.archivedSessionIds }
         val effectiveCwd = targetCwd?.takeIf { it.isNotBlank() } ?: s.cwd
         s.activeAgentId?.let { curId ->
             s.sessionId?.let { sid -> hostManager.rememberAgentSession(s.activeHostId, curId, sid) }
@@ -1545,7 +1539,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val restoredDraft = draftFor(desiredSid, s.activeHostId)
         _state.update {
             it.clearUsage().copy(
-                activeAgentId = agent.id,
+                activeAgentId = validAgentId,
                 items = emptyList(),
                 planSteps = emptyList(),
                 configOptions = emptyList(),
@@ -1569,10 +1563,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectAgentAndSession(agentId: String?, sessionId: String, cwd: String? = null) {
-        val cleanAgent = agentId?.trim().orEmpty()
-        if (cleanAgent.isEmpty() || cleanAgent.equals(_state.value.activeAgentId, ignoreCase = true)) {
+        val rawAgent = agentId?.trim().orEmpty()
+        if (rawAgent.isEmpty() || rawAgent.equals(_state.value.activeAgentId, ignoreCase = true)) {
             selectSessionById(sessionId, fallbackCwd = cwd); return
         }
+        val cleanAgent = ServerUrlResolver.sanitizeAgentId(rawAgent) ?: return
         val matched = _state.value.availableAgents.firstOrNull { it.id.equals(cleanAgent, ignoreCase = true) }
             ?: ServerAgentInfo(id = cleanAgent, label = cleanAgent, command = "", running = true, wsPath = "/acp/${ServerUrlResolver.encodePathSegment(cleanAgent)}")
         selectAgent(matched, targetSessionId = sessionId, targetCwd = cwd)
@@ -1712,9 +1707,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         startNewSessionInCwd(_state.value.cwd)
     }
 
-    fun showBannerNotice(message: String) {
-        _state.update { it.copy(bannerMessage = message, bannerSessionId = null) }
-    }
+    fun showBannerNotice(message: String) = _state.update { it.withBanner(message) }
 
     fun clearCurrentSession() {
         val s = _state.value
@@ -1773,7 +1766,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }.onFailure { err ->
                 result?.complete(Result.failure(err))
                 if (err is CancellationException) throw err
-                _state.update { s -> if (!isSelectionCurrent(myGen, myEpoch)) s else s.copy(isLoadingSession = false, bannerMessage = "Failed to create session: ${formatError(err)}", bannerSessionId = null) }
+                _state.update { s -> if (!isSelectionCurrent(myGen, myEpoch)) s else s.withBanner("Failed to create session: ${formatError(err)}").copy(isLoadingSession = false) }
             }
         }.also { job -> result?.let { d -> job.invokeOnCompletion { e -> d.complete(Result.failure(e ?: IllegalStateException("Cancelled"))) } } }
     }
@@ -1796,10 +1789,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 committed = true
                 val sessions = mergeSessionsPreservingActive(remoteSessions, state.sessions, forkedId, targetCwd)
                 if (sameSession) {
-                    state.copy(
+                    state.withBanner("Forked session").copy(
                         sessionId = forkedId, cwd = targetCwd, sessions = sessions, isLoadingSession = false,
                         isGenerating = false, activityLabel = null, queuedPrompts = emptyList(),
-                        bannerMessage = "Forked session", bannerSessionId = null,
                     )
                 } else {
                     SessionHistoryReconciler.resetForFreshSession(state, forkedId, targetCwd, sessions, "Forked session")
@@ -1847,7 +1839,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (err is CancellationException) throw err
                 _state.update { state ->
                     if (!isSelectionCurrent(myGen, myEpoch)) state
-                    else state.copy(isLoadingSession = false, bannerMessage = "Couldn't fork session: ${formatError(err)}", bannerSessionId = null)
+                    else state.withBanner("Couldn't fork session: ${formatError(err)}").copy(isLoadingSession = false)
                 }
             }
         }
@@ -1865,7 +1857,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 if (myEpoch == connectionEpoch.get()) {
-                    _state.update { it.copy(bannerMessage = "Couldn't close session: ${formatError(err)}", bannerSessionId = null) }
+                    _state.update { it.withBanner("Couldn't close session: ${formatError(err)}") }
                 }
                 return@launch
             }
@@ -1893,7 +1885,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             if (!PromptQueueApi.deleteQueuedPrompt(url, token, id) && myEpoch == connectionEpoch.get()) {
                 refreshQueueForSession(sid, expectedEpoch = myEpoch)
                 if (resyncTurns) syncActiveTurns(expectedEpoch = myEpoch)
-                _state.update { it.copy(bannerMessage = failBanner, bannerSessionId = null) }
+                _state.update { it.withBanner(failBanner) }
             }
         }
     }
@@ -2112,7 +2104,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun stagePromptForReconnect(currentState: RedstartUiState, text: String, audioClip: RecordedAudioClip?) {
         if (currentState.url.isBlank()) return
         pendingPromptAfterConnect = QueuedPrompt(text, audioClip, currentState.url.trim(), currentState.sessionId)
-        _state.update { it.copy(composerDraft = "", bannerMessage = "Resuming session…", bannerSessionId = null) }
+        _state.update { it.withBanner("Resuming session…").copy(composerDraft = "") }
         if (!pendingConnectActions.isConnectInFlight() && connectJob?.isActive != true) {
             reconnectCoordinator.cancel(resetAttempts = true)
             connect(currentState.url, currentState.cwd, currentState.token, currentState.hostName, currentState.sessionId, false)
@@ -2184,13 +2176,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (SessionHistoryReconciler.isTransientBusyError(lastError.message)) {
             _state.update { cur ->
                 if (cur.sessionId != sessionId || isStaleTurn(myTurnGen, myEpoch)) cur
-                else cur.copy(
+                else cur.withBanner("Previous turn is still wrapping up — try sending again in a moment.").copy(
                     items = cur.items.filterNot { it.id == msgId },
                     composerDraft = cur.composerDraft.ifBlank { trimmed },
                     pendingImages = cur.pendingImages.ifEmpty { imagesToSend },
                     pendingResources = cur.pendingResources.ifEmpty { resourcesToSend },
-                    bannerMessage = "Previous turn is still wrapping up — try sending again in a moment.",
-                    bannerSessionId = null,
                 )
             }
         } else {
@@ -2232,13 +2222,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val (stats, thoughtMs) = snapshotCompletedTurnStats()
         var wasStillActive = false; var applied = false
         var capturedItems: List<TimelineItem> = emptyList()
-        var capturedTitle = ""; var capturedHostSubText: String? = null
+        var capturedTitle = ""; var capturedHostSubText: String? = null; var capturedAgentId: String? = null
         val turnHostId = epochHostIds[myEpoch].orEmpty()
         _state.update { cur ->
             when {
                 isStaleTurn(myTurnGen, myEpoch) -> { wasStillActive = false; applied = false; cur }
                 cur.sessionId == sessionId -> {
-                    wasStillActive = true; applied = true
+                    wasStillActive = true; applied = true; capturedAgentId = cur.activeAgentId
                     SessionHistoryReconciler.applyCompletedStats(cur, stats, thoughtMs).also { next ->
                         capturedItems = next.items
                         capturedTitle = sessionTitleIn(next, sessionId)
@@ -2246,7 +2236,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 else -> {
-                    wasStillActive = false; applied = true
+                    wasStillActive = false; applied = true; capturedAgentId = cur.activeAgentId
                     capturedItems = cur.items; capturedTitle = sessionTitleIn(cur, sessionId)
                     capturedHostSubText = hostManager.notificationHostSubText(cur)
                     if (completedNormally) cur.copy(sessionsAwaitingAttention = cur.sessionsAwaitingAttention + sessionId) else cur
@@ -2259,7 +2249,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (completedNormally && !isStaleTurn(myTurnGen, myEpoch)) {
             RedstartNotifications.notifyCompletedTurnFromTimeline(
                 getApplication(), capturedTitle, capturedItems, sessionId, wasStillActive,
-                hostId = turnHostId.ifBlank { null }, hostName = capturedHostSubText,
+                hostId = turnHostId.ifBlank { null }, hostName = capturedHostSubText, agentId = capturedAgentId,
             )
         }
         if (!isStaleTurn(myTurnGen, myEpoch)) refreshAfterTurnFinished(activeClient, sessionId, succeeded, myEpoch)
@@ -2299,7 +2289,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 if (myEpoch == connectionEpoch.get()) {
-                    _state.update { it.copy(bannerMessage = "Failed to update setting: ${err.message}") }
+                    _state.update { it.withBanner("Failed to update setting: ${err.message}") }
                 }
             }
         }
@@ -2391,13 +2381,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun respondToPermission(
         requestId: ULong, option: PermissionOption?, answers: Map<String, String> = emptyMap(),
-        onSettled: (() -> Unit)? = null, onFailure: ((Throwable) -> Unit)? = null, expectedHostId: String? = null,
+        onSettled: (() -> Unit)? = null, onFailure: ((Throwable) -> Unit)? = null,
+        expectedHostId: String? = null, expectedAgentId: String? = null,
     ) {
         val snap = _state.value
         if (!expectedHostId.isNullOrBlank() && snap.activeHostId != expectedHostId.trim()) {
             onFailure?.invoke(IllegalStateException("Host mismatch")); onSettled?.invoke(); return
         }
-        RedstartNotifications.dismissPermissionNotification(getApplication(), requestId, snap.activeHostId.ifBlank { null })
+        if (!expectedAgentId.isNullOrBlank() && !expectedAgentId.trim().equals(snap.activeAgentId, ignoreCase = true)) {
+            onFailure?.invoke(IllegalStateException("Agent mismatch")); onSettled?.invoke(); return
+        }
+        RedstartNotifications.dismissPermissionNotification(getApplication(), requestId, snap.activeHostId.ifBlank { null }, snap.activeAgentId)
         val activeClient = client
         if (activeClient == null || !snap.isConnected || pendingConnectActions.isConnectInFlight()) {
             onFailure?.invoke(IllegalStateException("Not connected")); onSettled?.invoke(); return
@@ -2415,18 +2409,18 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun respondToPermissionById(
-        requestId: ULong, optionId: String?, onSettled: (() -> Unit)? = null, expectedHostId: String? = null,
+        requestId: ULong, optionId: String?, onSettled: (() -> Unit)? = null,
+        expectedHostId: String? = null, expectedAgentId: String? = null,
     ) {
         val snap = _state.value
-        if (!expectedHostId.isNullOrBlank() && snap.activeHostId != expectedHostId.trim()) {
-            onSettled?.invoke(); return
-        }
+        if (!expectedHostId.isNullOrBlank() && snap.activeHostId != expectedHostId.trim()) { onSettled?.invoke(); return }
+        if (!expectedAgentId.isNullOrBlank() && !expectedAgentId.trim().equals(snap.activeAgentId, ignoreCase = true)) { onSettled?.invoke(); return }
         val existing = snap.items.filterIsInstance<TimelineItem.Permission>().firstOrNull { it.requestId == requestId }
         val matchedOption = optionId?.let { id -> existing?.options?.firstOrNull { it.optionId == id } }
         if (matchedOption != null || optionId == null) {
-            respondToPermission(requestId, matchedOption, onSettled = onSettled, expectedHostId = expectedHostId); return
+            respondToPermission(requestId, matchedOption, onSettled = onSettled, expectedHostId = expectedHostId, expectedAgentId = expectedAgentId); return
         }
-        RedstartNotifications.dismissPermissionNotification(getApplication(), requestId, snap.activeHostId.ifBlank { null })
+        RedstartNotifications.dismissPermissionNotification(getApplication(), requestId, snap.activeHostId.ifBlank { null }, snap.activeAgentId)
         val activeClient = client
         if (activeClient == null || !snap.isConnected || pendingConnectActions.isConnectInFlight()) {
             onSettled?.invoke(); return
@@ -2493,6 +2487,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private fun notifyAwaiting(
         sessionId: String, title: String, preview: String, isQuestion: Boolean, isActive: Boolean,
         allowQuickReply: Boolean = true, hostId: String = _state.value.activeHostId, epoch: Long? = null,
+        agentId: String? = _state.value.activeAgentId,
     ) {
         if (epoch != null && epoch != connectionEpoch.get()) return
         val s = _state.value
@@ -2500,7 +2495,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         RedstartNotifications.notifyAwaitingResponse(
             getApplication(), sessionId, title, preview, isQuestion, isActive,
             allowQuickReply = allowQuickReply, hostId = hostId.ifBlank { null },
-            hostName = hostManager.notificationHostSubText(s),
+            hostName = hostManager.notificationHostSubText(s), agentId = agentId?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -2739,9 +2734,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 val approveOption = ElicitationStateReducers.selectQuickApproveOption(event.options)
                 val titleForSession = event.sessionId.takeIf { it.isNotBlank() }?.let(::sessionTitleFor)
                 if (!isActive && event.sessionId.isNotBlank()) {
-                    var hostSubText: String? = null
+                    var hostSubText: String? = null; var capturedAgentId: String? = null
                     val applied = updateStateForEpoch(epoch) { cur ->
-                        hostSubText = hostManager.notificationHostSubText(cur)
+                        hostSubText = hostManager.notificationHostSubText(cur); capturedAgentId = cur.activeAgentId
                         ElicitationStateReducers.applyBackgroundAttention(cur, event.sessionId, titleForSession ?: "Session", "needs approval", event.title, showBgBanner())
                     }
                     if (applied && epoch == connectionEpoch.get()) {
@@ -2749,7 +2744,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                             context = getApplication(), requestId = event.requestId, title = event.title,
                             approveOptionId = approveOption?.optionId, approveLabel = approveOption?.name?.take(18) ?: "Approve",
                             sessionId = event.sessionId, sessionTitle = titleForSession, isActiveSession = false,
-                            hostId = connHostId.ifBlank { null }, hostName = hostSubText,
+                            hostId = connHostId.ifBlank { null }, hostName = hostSubText, agentId = capturedAgentId,
                         )
                     }
                     return
@@ -2761,7 +2756,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                     approveOptionId = approveOption?.optionId, approveLabel = approveOption?.name?.take(18) ?: "Approve",
                     sessionId = event.sessionId.takeIf { it.isNotBlank() }, sessionTitle = titleForSession,
                     isActiveSession = true, hostId = connHostId.ifBlank { null },
-                    hostName = hostManager.notificationHostSubText(curState),
+                    hostName = hostManager.notificationHostSubText(curState), agentId = curState.activeAgentId,
                 )
                 val permItem = TimelineItem.Permission(
                     id = "p-${event.requestId}-${nextLocalId.getAndIncrement()}",
@@ -2796,15 +2791,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             is RedstartEvent.AuthCapabilitiesUpdated -> updateStateForEpoch(epoch) { it.copy(authSupportsLogout = event.supportsLogout, authMethods = event.methods) }
             is RedstartEvent.AuthRequired -> {
                 if (bgIndexer.isActiveForEpoch(epoch)) return
-                var hostSubText: String? = null
+                var hostSubText: String? = null; var capturedAgentId: String? = null
                 val applied = updateStateForEpoch(epoch) {
-                    hostSubText = hostManager.notificationHostSubText(it)
+                    hostSubText = hostManager.notificationHostSubText(it); capturedAgentId = it.activeAgentId
                     it.copy(pendingAuthPrompt = PendingAuthPrompt(event.message, event.methods.ifEmpty { it.authMethods }), hapticEventSeq = it.hapticEventSeq + 1)
                 }
                 if (applied && !TurnActionBridge.isAppInForeground && epoch == connectionEpoch.get()) {
                     RedstartNotifications.notifyTurnCompleted(
                         getApplication(), "Authentication required", event.message,
-                        hostId = connHostId.ifBlank { null }, hostName = hostSubText,
+                        hostId = connHostId.ifBlank { null }, hostName = hostSubText, agentId = capturedAgentId,
                     )
                 }
             }
@@ -2847,7 +2842,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (epoch != connectionEpoch.get()) return true
         if (kind == "permission") {
             reqIdJson.trim('"').toULongOrNull()?.let {
-                RedstartNotifications.dismissPermissionNotification(getApplication(), it, connHostId.ifBlank { null })
+                RedstartNotifications.dismissPermissionNotification(getApplication(), it, connHostId.ifBlank { null }, _state.value.activeAgentId)
             }
         }
         if ((sid.isBlank() || matchesActiveSessionForEpoch(epoch, sid)) &&
@@ -2862,18 +2857,21 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val title = params.optString("title", "Redstart")
         val body = params.optString("body", "")
         val sid = params.optString("sessionId").takeIf { it.isNotBlank() }
-        val isActive = sid != null && matchesActiveSessionForEpoch(epoch, sid)
+        val rawAgent = params.optString("agentId").trim()
+        val agentId = if (rawAgent.isEmpty()) null else ServerUrlResolver.sanitizeAgentId(rawAgent) ?: return
+        val matchesAgent = agentId == null || agentId.equals(_state.value.activeAgentId, ignoreCase = true)
+        val isActive = sid != null && matchesActiveSessionForEpoch(epoch, sid) && matchesAgent
         val fg = TurnActionBridge.isAppInForeground
         var hostSubText: String? = null
         val applied = updateStateForEpoch(epoch) { cur ->
             hostSubText = hostManager.notificationHostSubText(cur)
-            SessionForegroundSync.applyNotifyBanner(cur, title, body, sid, isActive, fg, !showBgBanner())
+            SessionForegroundSync.applyNotifyBanner(cur, title, body, sid, isActive, fg, !showBgBanner(), agentId)
         }
         if (!applied || epoch != connectionEpoch.get()) return
         when {
-            sid != null -> { notifyAwaiting(sid, title, body, false, isActive, hostId = connHostId, epoch = epoch); refreshSessions(expectedEpoch = epoch); workspaceInspector.refreshSchedules(expectedEpoch = epoch) }
+            sid != null -> { notifyAwaiting(sid, title, body, false, isActive, hostId = connHostId, epoch = epoch, agentId = agentId ?: _state.value.activeAgentId); refreshSessions(expectedEpoch = epoch); workspaceInspector.refreshSchedules(expectedEpoch = epoch) }
             fg -> RedstartHaptics.vibrateAttention(getApplication())
-            else -> RedstartNotifications.notifyTurnCompleted(getApplication(), title, body, hostId = connHostId.ifBlank { null }, hostName = hostSubText)
+            else -> RedstartNotifications.notifyTurnCompleted(getApplication(), title, body, hostId = connHostId.ifBlank { null }, hostName = hostSubText, agentId = agentId)
         }
     }
 
