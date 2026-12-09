@@ -217,41 +217,15 @@ internal fun HostManagerContent(
             }
         }
         if (unsavedTailnet.isNotEmpty()) {
-            HorizontalDivider()
-            Text(
-                text = "Discovered on Tailnet",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+            TailnetDiscoveredHostsSection(
+                peers = unsavedTailnet,
+                onSaveHost = onSaveHost,
+                onDismiss = onDismiss,
+                onPrefillTailnet = { peer ->
+                    prefillTailnet = peer
+                    addingNew = true
+                },
             )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                unsavedTailnet.forEach { peer ->
-                    DiscoveredTailnetHostCard(
-                        peer = peer,
-                        onAdd = {
-                            if (peer.tailscaleAuth) {
-                                val ok = onSaveHost(
-                                    HostEditInput(
-                                        existingHostId = null,
-                                        name = peer.hostName,
-                                        url = peer.wsUrl,
-                                        token = "",
-                                        defaultCwd = ".",
-                                        additionalDirs = "",
-                                        mcpServersRaw = "",
-                                        serverHostId = peer.hostId,
-                                        tailnetDnsName = peer.dnsName.ifBlank { null },
-                                    ),
-                                    true,
-                                )
-                                if (ok) onDismiss()
-                            } else {
-                                prefillTailnet = peer
-                                addingNew = true
-                            }
-                        },
-                    )
-                }
-            }
         }
 
         if (lanHosts.isNotEmpty()) {
@@ -456,6 +430,33 @@ private fun LanDiscoveredHostsSection(
                     Text("Connect", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TailnetDiscoveredHostsSection(
+    peers: List<TailnetDiscoveredHost>,
+    onSaveHost: (HostEditInput, Boolean) -> Boolean,
+    onDismiss: () -> Unit,
+    onPrefillTailnet: (TailnetDiscoveredHost) -> Unit,
+) {
+    HorizontalDivider()
+    Text("Discovered on Tailnet", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        peers.forEach { peer ->
+            DiscoveredTailnetHostCard(peer = peer, onAdd = {
+                if (peer.tailscaleAuth) {
+                    val input = HostEditInput(
+                        existingHostId = null, name = peer.hostName, url = peer.wsUrl, token = "",
+                        defaultCwd = ".", additionalDirs = "", mcpServersRaw = "",
+                        serverHostId = peer.hostId, tailnetDnsName = peer.dnsName.ifBlank { null },
+                    )
+                    if (onSaveHost(input, true)) onDismiss()
+                } else {
+                    onPrefillTailnet(peer)
+                }
+            })
         }
     }
 }

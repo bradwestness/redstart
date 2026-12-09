@@ -187,8 +187,7 @@ pub fn parse_whois_json(stdout: &str) -> Option<TailscaleWhoIs> {
         })
         .unwrap_or_default();
     let node_name = opt_non_empty(node, "Name")
-        .map(|s| s.trim_end_matches('.').to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|s| s.trim_end_matches('.').to_ascii_lowercase());
     if stable_id.is_empty() && node_name.is_empty() {
         return None;
     }
