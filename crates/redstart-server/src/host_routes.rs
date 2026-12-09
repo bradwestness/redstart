@@ -3,17 +3,18 @@ use std::sync::atomic::Ordering;
 
 use axum::Router;
 use axum::extract::{Form, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{delete, get};
 use serde::Serialize;
 
+use crate::auth::{AuthPrincipal, RequestAuth, TailscaleAuthMode};
 use crate::host_identity::{HostIdentity, current_host_identity};
 use crate::host_peers::{
     HostsOverviewResponse, SelfHostOverview, UpsertSavedHostRequest, delete_saved_host,
     discover_tailnet_redstart_hosts, list_saved_hosts, upsert_saved_host,
 };
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 pub use crate::web_hosts_partial::render_hosts_list_partial;
 
 #[derive(Debug, Default, Serialize)]
@@ -22,6 +23,7 @@ pub(crate) struct HealthResponse {
     pub(crate) status: &'static str,
     pub(crate) agent_running: bool,
     pub(crate) auth_required: bool,
+    pub(crate) tailscale_auth: bool,
     pub(crate) connected_clients: usize,
     pub(crate) agents: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,17 +97,18 @@ fn effective_self_identity(state: &RouterState) -> HostIdentity {
 
 pub(crate) async fn health_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> Json<HealthResponse> {
     let agent_running = state.app.registry.is_default_running();
     let auth_required = state.app.token.is_some();
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    let tailscale_auth = state.tailscale_auth.mode != TailscaleAuthMode::Off;
+    if !auth.is_authenticated() {
         return Json(HealthResponse {
             service: "redstart-server",
             status: "ok",
             agent_running,
             auth_required,
+            tailscale_auth,
             ..HealthResponse::default()
         });
     }
@@ -116,6 +119,7 @@ pub(crate) async fn health_handler(
         status: "ok",
         agent_running,
         auth_required,
+        tailscale_auth,
         connected_clients: state.app.connected_clients.load(Ordering::Relaxed),
         agents: catalog.agents.into_iter().map(|a| a.id).collect(),
         server_version: Some(crate::SERVER_VERSION),
@@ -135,8 +139,34 @@ async fn collect_hosts_overview(state: &RouterState, force_refresh: bool) -> Hos
     let catalog = state.app.registry.list_agents();
     let self_host =
         SelfHostOverview::from_identity(effective_self_identity(state), catalog.agents.len());
-    let (tailnet_name, tailscale_available, discovered_peers) =
-        discover_tailnet_redstart_hosts(force_refresh).await;
+    let ((tailnet_name, tailscale_available, mut discovered_peers), mesh_peers) = if force_refresh {
+        tokio::join!(
+            discover_tailnet_redstart_hosts(true),
+            state.mesh.refresh_now(true)
+        )
+    } else {
+        (
+            discover_tailnet_redstart_hosts(false).await,
+            state.mesh.cached_peers().await,
+        )
+    };
+    if tailscale_available {
+        for mp in mesh_peers {
+            if mp.host_id == self_host.host_id {
+                continue;
+            }
+            if let Some(existing) = discovered_peers
+                .iter_mut()
+                .find(|d| d.dns_name.eq_ignore_ascii_case(&mp.dns_name))
+            {
+                existing.tailscale_auth = mp.tailscale_auth;
+                existing.host_id = Some(mp.host_id);
+                existing.role = Some(mp.role);
+                existing.tags = mp.tags;
+                existing.mesh_verified = true;
+            }
+        }
+    }
     let saved_hosts = match state.db().await {
         Some(db) => list_saved_hosts(db.pool()).await.unwrap_or_default(),
         None => Vec::new(),
@@ -158,10 +188,10 @@ fn query_wants_refresh(query: &HashMap<String, String>) -> bool {
 
 async fn list_hosts_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let overview = collect_hosts_overview(&state, query_wants_refresh(&query)).await;
@@ -170,11 +200,10 @@ async fn list_hosts_handler(
 
 async fn save_host_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<UpsertSavedHostRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -188,11 +217,10 @@ async fn save_host_handler(
 
 async fn delete_host_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -207,64 +235,60 @@ async fn delete_host_handler(
 
 async fn hosts_partial_root_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    serve_hosts_partial(&state, &headers, &query, "", None).await
+    serve_hosts_partial(&state, &auth, &query, "", None).await
 }
 
 async fn hosts_partial_acp_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    serve_hosts_partial(&state, &headers, &query, "/acp", None).await
+    serve_hosts_partial(&state, &auth, &query, "/acp", None).await
 }
 
 async fn save_host_partial_root_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(req): Form<UpsertSavedHostRequest>,
 ) -> impl IntoResponse {
-    handle_save_host_partial(&state, &headers, &query, "", req).await
+    handle_save_host_partial(&state, &auth, "", req).await
 }
 
 async fn save_host_partial_acp_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(req): Form<UpsertSavedHostRequest>,
 ) -> impl IntoResponse {
-    handle_save_host_partial(&state, &headers, &query, "/acp", req).await
+    handle_save_host_partial(&state, &auth, "/acp", req).await
 }
 
 async fn delete_host_partial_root_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    handle_delete_host_partial(&state, &headers, &query, "", &id).await
+    handle_delete_host_partial(&state, &auth, "", &id).await
 }
 
 async fn delete_host_partial_acp_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    handle_delete_host_partial(&state, &headers, &query, "/acp", &id).await
+    handle_delete_host_partial(&state, &auth, "/acp", &id).await
 }
 
 async fn serve_hosts_partial(
     state: &RouterState,
-    headers: &HeaderMap,
+    auth: &AuthPrincipal,
     query: &HashMap<String, String>,
     base_prefix: &str,
     error_msg: Option<&str>,
 ) -> axum::response::Response {
-    if !is_authorized(state.app.token.as_deref(), headers, query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let overview = collect_hosts_overview(state, query_wants_refresh(query)).await;
@@ -273,12 +297,11 @@ async fn serve_hosts_partial(
 
 async fn handle_save_host_partial(
     state: &RouterState,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
+    auth: &AuthPrincipal,
     base_prefix: &str,
     req: UpsertSavedHostRequest,
 ) -> axum::response::Response {
-    if !is_authorized(state.app.token.as_deref(), headers, query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let err_msg = match state.db().await {
@@ -295,12 +318,11 @@ async fn handle_save_host_partial(
 
 async fn handle_delete_host_partial(
     state: &RouterState,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
+    auth: &AuthPrincipal,
     base_prefix: &str,
     id: &str,
 ) -> axum::response::Response {
-    if !is_authorized(state.app.token.as_deref(), headers, query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let err_msg = match state.db().await {

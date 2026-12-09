@@ -55,6 +55,17 @@ pub struct ServerConfig {
     /// Disable LAN mDNS (`_redstart._tcp.local.`) advertisement.
     #[arg(long, env = "REDSTART_NO_MDNS", default_value_t = false)]
     pub no_mdns: bool,
+    /// Zero-token Tailscale identity authentication mode (`auto`, `on`, or `off`).
+    #[arg(long, env = "REDSTART_TAILSCALE_AUTH", value_enum)]
+    pub tailscale_auth: Option<crate::auth::TailscaleAuthMode>,
+
+    /// Comma-separated Tailscale node tags automatically trusted as Redstart mesh peers.
+    #[arg(long, env = "REDSTART_TAILSCALE_PEER_TAGS")]
+    pub tailscale_peer_tags: Option<String>,
+
+    /// Optional comma-separated Tailscale user logins granted full owner access.
+    #[arg(long, env = "REDSTART_TAILSCALE_OWNERS")]
+    pub tailscale_owners: Option<String>,
 
     /// Additional named ACP agents (`id=cmd arg1 ...` or `id:Label=cmd arg1 ...`). May be repeated.
     #[arg(long = "agent")]
@@ -207,6 +218,24 @@ impl ServerConfig {
             })?;
             self.bind = Some(parsed);
         }
+        if self.tailscale_auth.is_none()
+            && let Some(raw_mode) = values.get("REDSTART_TAILSCALE_AUTH")
+        {
+            let parsed: crate::auth::TailscaleAuthMode = raw_mode
+                .parse()
+                .map_err(|err| anyhow::anyhow!("{err} in {}", env_path.display()))?;
+            self.tailscale_auth = Some(parsed);
+        }
+        if self.tailscale_peer_tags.is_none()
+            && let Some(tags) = values.get("REDSTART_TAILSCALE_PEER_TAGS")
+        {
+            self.tailscale_peer_tags = Some(tags.clone());
+        }
+        if self.tailscale_owners.is_none()
+            && let Some(owners) = values.get("REDSTART_TAILSCALE_OWNERS")
+        {
+            self.tailscale_owners = Some(owners.clone());
+        }
         Ok(())
     }
 
@@ -258,6 +287,25 @@ impl ServerConfig {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(ToOwned::to_owned)
+    }
+
+    /// Builds the effective `TailscaleAuthConfig` from CLI flags, env vars, and `server.env`.
+    #[must_use]
+    pub fn effective_tailscale_auth_config(&self) -> crate::auth::TailscaleAuthConfig {
+        let mut cfg = crate::auth::TailscaleAuthConfig {
+            mode: self.tailscale_auth.unwrap_or_default(),
+            ..crate::auth::TailscaleAuthConfig::default()
+        };
+        if let Some(raw_tags) = self.tailscale_peer_tags.as_deref() {
+            let parsed = crate::auth::TailscaleAuthConfig::parse_csv(raw_tags);
+            if !parsed.is_empty() {
+                cfg.trusted_peer_tags = parsed;
+            }
+        }
+        if let Some(raw_owners) = self.tailscale_owners.as_deref() {
+            cfg.owner_logins = crate::auth::TailscaleAuthConfig::parse_csv(raw_owners);
+        }
+        cfg
     }
 }
 

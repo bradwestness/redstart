@@ -1,7 +1,7 @@
 use maud::{Markup, html};
 
 use crate::fleet_health::{FleetHealthResponse, FleetHostHealth};
-use crate::fleet_store::FleetPeerPublic;
+use crate::fleet_store::{FleetPeerPublic, PeerSource};
 use crate::host_peers::DiscoveredTailnetHost;
 use crate::web::{ICON_REFRESH, lucide};
 use crate::web_partials::encode_query_component;
@@ -54,11 +54,12 @@ pub fn render_fleet_health_partial(
 
         div class="rs-fleet-grid" {
             @for h in &health.hosts {
-                (render_fleet_health_card(h, base_prefix))
+                @let peer_meta = peers.iter().find(|p| p.id == h.peer_id || p.host_id.as_deref() == Some(h.host_id.as_str()));
+                (render_fleet_health_card(h, peer_meta, base_prefix))
             }
         }
 
-        (render_trusted_peers_panel(peers, discovered, &add_peer_url, base_prefix))
+        (render_trusted_peers_panel(peers, discovered, &add_peer_url, base_prefix, feedback.is_some()))
     }
 }
 
@@ -67,9 +68,11 @@ fn render_trusted_peers_panel(
     discovered: &[DiscoveredTailnetHost],
     add_peer_url: &str,
     base_prefix: &str,
+    force_open: bool,
 ) -> Markup {
+    let open_panel = force_open || peers.is_empty() || peers.iter().any(|p| !p.enabled);
     html! {
-        details class="rs-fleet-peers-panel" open[peers.is_empty()] {
+        details class="rs-fleet-peers-panel" open[open_panel] {
             summary class="rs-hosts-section-label" {
                 "Trusted Hosts (" (peers.len()) ")"
             }
@@ -96,22 +99,53 @@ fn render_trusted_peers_panel(
                 div class="rs-fleet-peer-rows" {
                     @for p in peers {
                         @let del_url = format!("{base_prefix}/partials/fleet/peers/{}", encode_query_component(&p.id));
+                        @let is_mesh = p.source == PeerSource::TailscaleMesh;
                         div class="rs-fleet-peer-row" {
                             div style="min-width:0;flex:1;" {
                                 strong { (p.name) }
                                 " "
+                                @if is_mesh {
+                                    span class="rs-host-pill" { "Tailscale Mesh" }
+                                    " "
+                                }
+                                @if p.role.as_deref() == Some("sandbox") {
+                                    span class="rs-host-pill" { "Sandbox" }
+                                    " "
+                                }
+                                @if !p.enabled {
+                                    span class="rs-host-pill" { "Muted" }
+                                    " "
+                                }
                                 span class="rs-muted rs-mono" style="font-size:0.76rem;" { (p.web_url) }
                                 @if let Some(mac) = p.mac_address.as_deref() {
                                     span class="rs-muted rs-mono" style="font-size:0.72rem;" { " · WoL " (mac) }
                                 }
                             }
-                            button type="button" class="outline secondary rs-icon-btn"
-                                title="Remove trusted host"
-                                aria-label="Remove trusted host"
-                                hx-delete=(del_url)
-                                hx-target="#rs-hosts-list"
-                                hx-swap="innerHTML" {
-                                (lucide(ICON_TRASH, 13))
+                            @if is_mesh {
+                                form hx-post=(add_peer_url) hx-target="#rs-hosts-list" hx-swap="innerHTML" style="display:inline;" {
+                                    input type="hidden" name="name" value=(p.name);
+                                    input type="hidden" name="url" value=(p.web_url);
+                                    @if let Some(hid) = p.host_id.as_deref() {
+                                        input type="hidden" name="host_id" value=(hid);
+                                    }
+                                    @if let Some(dns) = p.tailnet_dns_name.as_deref() {
+                                        input type="hidden" name="tailnet_dns_name" value=(dns);
+                                    }
+                                    input type="hidden" name="enabled" value=(if p.enabled { "false" } else { "true" });
+                                    button type="submit" class="outline secondary rs-mini-btn" {
+                                        (if p.enabled { "Mute" } else { "Unmute" })
+                                    }
+                                }
+                            }
+                            @if !is_mesh {
+                                button type="button" class="outline secondary rs-icon-btn"
+                                    title="Remove trusted host"
+                                    aria-label="Remove trusted host"
+                                    hx-delete=(del_url)
+                                    hx-target="#rs-hosts-list"
+                                    hx-swap="innerHTML" {
+                                    (lucide(ICON_TRASH, 13))
+                                }
                             }
                         }
                     }
@@ -132,7 +166,11 @@ fn render_trusted_peers_panel(
     }
 }
 
-fn render_fleet_health_card(h: &FleetHostHealth, base_prefix: &str) -> Markup {
+fn render_fleet_health_card(
+    h: &FleetHostHealth,
+    peer_meta: Option<&FleetPeerPublic>,
+    base_prefix: &str,
+) -> Markup {
     let wake_api_path = format!(
         "/api/fleet/peers/{}/wake",
         encode_query_component(&h.peer_id)
@@ -147,6 +185,12 @@ fn render_fleet_health_card(h: &FleetHostHealth, base_prefix: &str) -> Markup {
                     strong { (h.host_name) }
                     @if h.is_self {
                         span class="rs-host-pill" { "This host" }
+                    }
+                    @if peer_meta.is_some_and(|p| p.source == PeerSource::TailscaleMesh) {
+                        span class="rs-host-pill" { "Mesh" }
+                    }
+                    @if peer_meta.and_then(|p| p.role.as_deref()) == Some("sandbox") {
+                        span class="rs-host-pill" { "Sandbox" }
                     }
                     @if let Some(ver) = h.server_version.as_deref() {
                         span class="rs-muted rs-mono" style="font-size:0.74rem;" { "v" (ver) }

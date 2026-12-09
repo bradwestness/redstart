@@ -1,13 +1,12 @@
-use std::collections::HashMap;
-
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{get, post};
 use serde_json::json;
 
-use crate::fleet_routes::require_auth;
+use crate::auth::RequestAuth;
+use crate::auth_types::CapabilitySet;
 use crate::fleet_transfer::{MAX_TRANSFER_BYTES, receive_workspace_file_handler};
 use crate::mcp_ops::{HumanOpResponse, sanitize_human_op_response};
 use crate::server::RouterState;
@@ -27,10 +26,9 @@ pub(crate) fn ops_and_transfer_routes() -> Router<RouterState> {
 
 async fn list_pending_ops_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = auth.require_json(CapabilitySet::ALL) {
         return err.into_response();
     }
     let pending = state.pending_ops.list_pending();
@@ -39,12 +37,11 @@ async fn list_pending_ops_handler(
 
 async fn respond_pending_op_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
     Json(payload): Json<HumanOpResponse>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = auth.require_json(CapabilitySet::ALL) {
         return err.into_response();
     }
     let sanitized = match sanitize_human_op_response(payload) {

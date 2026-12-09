@@ -75,6 +75,7 @@ enum PreparedDagChild {
 pub async fn fanout_durable_dag(
     waits: &DurableWaitCoordinator,
     db: &ServerDb,
+    mesh: Option<&crate::mesh_registry::MeshRegistry>,
     parent_run: &AgentRunRecord,
     req: DagFanoutRequest,
 ) -> Result<String, String> {
@@ -90,7 +91,7 @@ pub async fn fanout_durable_dag(
     let coord = waits.runs();
     coord.ensure_boot_reconciled().await;
     let local_host = current_host_identity().host_name;
-    let prepared = prepare_dag_children(coord, db, parent_run, &req, &local_host).await?;
+    let prepared = prepare_dag_children(coord, db, mesh, parent_run, &req, &local_host).await?;
     let edges: Vec<NewDagChild> = prepared
         .iter()
         .map(|p| match p {
@@ -181,6 +182,7 @@ pub async fn fanout_durable_dag(
 async fn prepare_dag_children(
     coord: &DurableRunCoordinator,
     db: &ServerDb,
+    mesh: Option<&crate::mesh_registry::MeshRegistry>,
     parent_run: &AgentRunRecord,
     req: &DagFanoutRequest,
     local_host: &str,
@@ -193,7 +195,7 @@ async fn prepare_dag_children(
             .is_some_and(|h| !is_local_host_target(h));
         if is_remote {
             let host_name = spec.host.as_deref().unwrap_or_default();
-            let peer = match resolve_peer_by_name_or_id(db, host_name).await {
+            let peer = match resolve_peer_by_name_or_id(db, mesh, host_name).await {
                 Ok(p) => p,
                 Err(err) => {
                     cancel_unspawned_local_children(db, &prepared, &req.cwd).await;
@@ -347,20 +349,22 @@ fn spawn_remote_dag_child(
     });
 }
 
-async fn resolve_peer_by_name_or_id(db: &ServerDb, host: &str) -> Result<FleetPeerRecord, String> {
+async fn resolve_peer_by_name_or_id(
+    db: &ServerDb,
+    mesh: Option<&crate::mesh_registry::MeshRegistry>,
+    host: &str,
+) -> Result<FleetPeerRecord, String> {
     let target = host.trim();
-    let peers = list_fleet_peers(db.pool())
+    let manual = list_fleet_peers(db.pool())
         .await
         .map_err(|e| format!("failed listing fleet peers: {e}"))?;
-    peers
-        .into_iter()
-        .find(|p| {
-            p.enabled
-                && (p.id.eq_ignore_ascii_case(target)
-                    || p.name.eq_ignore_ascii_case(target)
-                    || p.host_id
-                        .as_deref()
-                        .is_some_and(|h| h.eq_ignore_ascii_case(target)))
-        })
+    let mesh_peers = match mesh {
+        Some(m) => m.cached_peers().await,
+        None => Vec::new(),
+    };
+    let self_id = current_host_identity().host_id;
+    let effective = crate::mesh_merge::merge_effective_peers(manual, &mesh_peers, &self_id, true);
+    crate::mesh_merge::find_effective_peer(effective, target)
+        .filter(|p| p.enabled)
         .ok_or_else(|| format!("unknown or disabled fleet peer `{target}`"))
 }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::Router;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{get, post};
 use serde::Deserialize;
@@ -12,6 +12,8 @@ use crate::attention_resolve::{
     AttentionResolveError, ResolveElicitationInput, ResolvePermissionInput,
     resolve_attention_elicitation, resolve_attention_permission,
 };
+use crate::auth::RequestAuth;
+use crate::auth_types::CapabilitySet;
 use crate::fleet_aggregate::{
     collect_fleet_inbox, collect_fleet_schedules, collect_fleet_search, effective_self_identity,
 };
@@ -81,10 +83,9 @@ pub(crate) fn inbox_and_schedule_routes() -> Router<RouterState> {
 
 async fn fleet_inbox_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = auth.require_json(CapabilitySet::SESSIONS) {
         return resp.into_response();
     }
     Json(collect_fleet_inbox(&state).await).into_response()
@@ -92,11 +93,10 @@ async fn fleet_inbox_handler(
 
 async fn fleet_permission_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<FleetPermissionRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     if is_self_target(&state, &req.host_id) {
@@ -122,11 +122,10 @@ async fn fleet_permission_handler(
 
 async fn fleet_elicitation_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<FleetElicitationRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     if is_self_target(&state, &req.host_id) {
@@ -152,15 +151,14 @@ async fn fleet_elicitation_handler(
 
 async fn fleet_read_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<FleetReadRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     if is_self_target(&state, &req.host_id) {
-        let Some(db) = state.db.get() else {
+        let Some(db) = state.db().await else {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({"error": "database unavailable"})),
@@ -268,11 +266,10 @@ pub(crate) async fn resolve_fleet_run(
 
 async fn fleet_run_action_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<FleetRunActionRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match resolve_fleet_run(&state, &req.host_id, &req.run_id, &req.action).await {
@@ -283,11 +280,10 @@ async fn fleet_run_action_handler(
 
 async fn fleet_wait_action_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<FleetWaitActionRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match resolve_fleet_wait(&state, &req).await {
@@ -313,10 +309,9 @@ pub(crate) fn map_run_error(err: RunActionError) -> (StatusCode, Json<serde_json
 
 async fn fleet_schedules_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = auth.require_json(CapabilitySet::SESSIONS) {
         return resp.into_response();
     }
     Json(collect_fleet_schedules(&state).await).into_response()
@@ -324,11 +319,10 @@ async fn fleet_schedules_handler(
 
 async fn fleet_schedule_run_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath((host_id, id)): AxumPath<(String, String)>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     if is_self_target(&state, &host_id) {
@@ -359,7 +353,7 @@ pub(crate) async fn toggle_fleet_schedule(
     enabled: bool,
 ) -> Result<serde_json::Value, (StatusCode, Json<serde_json::Value>)> {
     if is_self_target(state, host_id) {
-        let Some(db) = state.db.get() else {
+        let Some(db) = state.db().await else {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({"error": "database unavailable"})),
@@ -425,12 +419,11 @@ pub(crate) async fn toggle_fleet_schedule(
 
 async fn fleet_schedule_toggle_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath((host_id, id)): AxumPath<(String, String)>,
     Json(req): Json<FleetScheduleToggleRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match toggle_fleet_schedule(&state, &host_id, &id, req.enabled).await {
@@ -441,10 +434,10 @@ async fn fleet_schedule_toggle_handler(
 
 async fn fleet_search_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = auth.require_json(CapabilitySet::SESSIONS) {
         return resp.into_response();
     }
     let q = query.get("q").map_or("", String::as_str);

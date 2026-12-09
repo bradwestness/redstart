@@ -86,11 +86,15 @@ internal object FleetJsonParsers {
         webUrl = o.optString("web_url"),
         wsUrl = o.optString("ws_url"),
         hostId = optNonNullString(o, "host_id"),
+        tailnetDnsName = optNonNullString(o, "tailnet_dns_name"),
         hasToken = o.optBoolean("has_token", false),
         macAddress = optNonNullString(o, "mac_address"),
         wolBroadcast = optNonNullString(o, "wol_broadcast"),
         canWake = o.optBoolean("can_wake", false),
         enabled = o.optBoolean("enabled", true),
+        source = optNonNullString(o, "source") ?: "manual",
+        role = optNonNullString(o, "role"),
+        tailscaleTags = parseStringList(o.optJSONArray("tailscale_tags")),
     )
 
     fun parseFleetSchedules(json: JSONObject): FleetSchedulesApiResult {

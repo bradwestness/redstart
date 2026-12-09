@@ -17,6 +17,12 @@ const MAX_TAILSCALE_STATUS_BYTES: usize = 1024 * 1024;
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TailnetPeerEntry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stable_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub host_name: String,
     pub dns_name: String,
     pub tailscale_ips: Vec<String>,
@@ -81,7 +87,25 @@ fn parse_tailscale_node(obj: &serde_json::Map<String, Value>) -> TailnetPeerEntr
                 .collect()
         });
     let last_seen = opt_non_empty(obj, "LastSeen").filter(|s| !s.starts_with("0001-01-01"));
+    let stable_id = opt_non_empty(obj, "ID").unwrap_or_default();
+    let user_id = obj
+        .get("UserID")
+        .and_then(Value::as_i64)
+        .filter(|&id| id > 0);
+    let tags = obj
+        .get("Tags")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
     TailnetPeerEntry {
+        stable_id,
+        user_id,
+        tags,
         host_name,
         dns_name,
         tailscale_ips,

@@ -1,19 +1,18 @@
-use std::collections::HashMap;
-
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::DefaultBodyLimit;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::Deserialize;
 
+use crate::auth::RequestAuth;
 use crate::highlight::{
     HIGHLIGHT_QUEUE_TIMEOUT, HIGHLIGHT_SEMAPHORE, MAX_HIGHLIGHT_BYTES, get_cached_highlight,
     highlight_cache_key, highlight_cached,
 };
 use crate::render_svg_export::acquire_and_run_blocking_typed;
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 
 /// Maximum JSON request body accepted by `POST /api/highlight`.
 pub const MAX_HIGHLIGHT_BODY_BYTES: usize = MAX_HIGHLIGHT_BYTES + 16 * 1024;
@@ -38,13 +37,8 @@ pub(crate) fn routes() -> Router<RouterState> {
         .route("/acp/api/highlight", post(highlight_handler).layer(limit))
 }
 
-async fn highlight_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+async fn highlight_handler(RequestAuth(auth): RequestAuth, body: Bytes) -> Response {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if body.len() > MAX_HIGHLIGHT_BODY_BYTES {

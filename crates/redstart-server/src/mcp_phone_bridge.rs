@@ -347,6 +347,7 @@ mod tests {
             pending_ops: None,
             waits: None,
             correlation: None,
+            mesh: None,
         };
 
         let speak_res = try_call_extra_tool(
@@ -436,6 +437,7 @@ mod tests {
             pending_ops: None,
             waits: None,
             correlation: None,
+            mesh: None,
         };
 
         let abs_via_symlink = link_repo

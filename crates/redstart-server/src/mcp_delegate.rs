@@ -242,6 +242,7 @@ async fn execute_durable_delegate_prompt(
     fanout_durable_dag(
         waits,
         db,
+        ctx.mesh,
         &parent_run,
         DagFanoutRequest {
             join_policy: DagJoinPolicy::All,

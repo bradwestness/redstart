@@ -19,6 +19,11 @@ data class TailnetDiscoveredHost(
     val agentRunning: Boolean,
     val online: Boolean,
     val relay: String? = null,
+    val tailscaleAuth: Boolean = false,
+    val hostId: String? = null,
+    val role: String? = null,
+    val tags: List<String> = emptyList(),
+    val meshVerified: Boolean = false,
 )
 
 data class TailnetHostsSnapshot(
@@ -101,6 +106,7 @@ internal object TailnetHostsClient {
                 val dnsName = obj.optString("dns_name").trim()
                 val hostName = obj.optString("host_name").trim()
                     .ifBlank { ServerUrlResolver.defaultHostNameForUrl(wsUrl) }
+                val tags = HostManifestClient.parseNonBlankStringList(obj.optJSONArray("tags"))
                 add(
                     TailnetDiscoveredHost(
                         hostName = hostName,
@@ -111,7 +117,12 @@ internal object TailnetHostsClient {
                         authRequired = obj.optBoolean("auth_required", true),
                         agentRunning = obj.optBoolean("agent_running", false),
                         online = obj.optBoolean("online", true),
-                        relay = obj.optString("relay").takeIf { it.isNotBlank() },
+                        relay = obj.optString("relay").takeIf { it.isNotBlank() && it != "null" },
+                        tailscaleAuth = obj.optBoolean("tailscale_auth", false),
+                        hostId = obj.optString("host_id").takeIf { it.isNotBlank() && it != "null" },
+                        role = obj.optString("role").takeIf { it.isNotBlank() && it != "null" },
+                        tags = tags,
+                        meshVerified = obj.optBoolean("mesh_verified", false),
                     ),
                 )
             }

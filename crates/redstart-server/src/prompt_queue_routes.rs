@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{delete, get, post};
 use serde::Deserialize;
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::agent_prompt_queue_ext::build_queue_update_frame;
+use crate::auth::RequestAuth;
 use crate::db::{QueuedPromptRecord, ServerDb};
 use crate::prompt_queue_drain_guard::try_track_drain_dispatch;
 use crate::prompt_queue_store::{
@@ -19,7 +20,7 @@ use crate::prompt_queue_store::{
     list_queued_prompt_summaries, requeue_prompt, requeue_prompt_bounded, take_queued_prompt,
     truncate_chars,
 };
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 use tokio::sync::broadcast;
 
 const MAX_QUEUE_BODY_BYTES: usize = 17 * 1024 * 1024;
@@ -64,10 +65,10 @@ pub(crate) fn routes() -> Router<RouterState> {
 
 async fn list_queue_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -85,11 +86,10 @@ async fn list_queue_handler(
 
 async fn enqueue_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     body: Bytes,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Ok(req) = serde_json::from_slice::<EnqueueRequest>(&body) else {
@@ -151,11 +151,10 @@ async fn enqueue_handler(
 
 async fn delete_queue_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -179,11 +178,10 @@ async fn delete_queue_handler(
 
 async fn send_now_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {

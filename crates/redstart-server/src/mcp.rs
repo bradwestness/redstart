@@ -31,6 +31,7 @@ pub struct McpContext<'a> {
     pub pending_ops: Option<&'a crate::mcp_ops::PendingHumanOpsStore>,
     pub waits: Option<&'a crate::run_waits::DurableWaitCoordinator>,
     pub correlation: Option<crate::mcp_context_tokens::McpCorrelationContext>,
+    pub mesh: Option<&'a crate::mesh_registry::MeshRegistry>,
 }
 
 /// Handles a single JSON-RPC 2.0 MCP Streamable HTTP request (`POST /mcp`).
@@ -966,6 +967,7 @@ mod tests {
             pending_ops: None,
             waits: None,
             correlation: None,
+            mesh: None,
         };
 
         let list_resp = handle_mcp_request(
@@ -1083,6 +1085,7 @@ mod tests {
             pending_ops: None,
             waits: None,
             correlation: None,
+            mesh: None,
         };
         let hist_resp = handle_mcp_request(
             &json!({
@@ -1123,6 +1126,7 @@ mod tests {
             pending_ops: None,
             waits: None,
             correlation: None,
+            mesh: None,
         };
         let store_resp = handle_mcp_request(
             &json!({
@@ -1198,6 +1202,7 @@ mod tests {
             pending_ops: None,
             waits: None,
             correlation: None,
+            mesh: None,
         };
         let resp_modern = handle_mcp_request(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),

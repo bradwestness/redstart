@@ -1,4 +1,5 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::mesh_registry::generate_peer_id;
+pub use crate::mesh_registry::{PeerSource, now_epoch_secs};
 
 use anyhow::{Result, bail};
 use redstart_protocol::{PairingUri, is_valid_host_id};
@@ -26,6 +27,9 @@ pub struct FleetPeerRecord {
     pub enabled: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    pub source: PeerSource,
+    pub role: Option<String>,
+    pub tailscale_tags: Vec<String>,
 }
 
 /// Public client-safe view of a trusted fleet peer (`token` is redacted to `has_token`).
@@ -48,6 +52,12 @@ pub struct FleetPeerPublic {
     pub enabled: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default)]
+    pub source: PeerSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tailscale_tags: Vec<String>,
 }
 
 impl From<&FleetPeerRecord> for FleetPeerPublic {
@@ -66,6 +76,9 @@ impl From<&FleetPeerRecord> for FleetPeerPublic {
             enabled: peer.enabled,
             created_at: peer.created_at,
             updated_at: peer.updated_at,
+            source: peer.source,
+            role: peer.role.clone(),
+            tailscale_tags: peer.tailscale_tags.clone(),
         }
     }
 }
@@ -178,6 +191,9 @@ fn row_to_peer(row: &sqlx::sqlite::SqliteRow) -> FleetPeerRecord {
         enabled: row.get::<i64, _>("enabled") != 0,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
+        source: PeerSource::Manual,
+        role: None,
+        tailscale_tags: Vec::new(),
     }
 }
 
@@ -315,10 +331,12 @@ pub async fn upsert_fleet_peer(
     pool: &SqlitePool,
     req: &UpsertFleetPeerRequest,
 ) -> Result<FleetPeerRecord> {
-    let f = parse_peer_request(req)?;
+    let mut f = parse_peer_request(req)?;
+    let lookup_id =
+        crate::mesh_registry::normalize_mesh_lookup_id(req.id.as_deref(), &mut f.host_id);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let existing =
-        lookup_existing_peer(&mut tx, req.id.as_deref(), f.host_id.as_deref(), &f.ws_url).await?;
+        lookup_existing_peer(&mut tx, lookup_id, f.host_id.as_deref(), &f.ws_url).await?;
     let now = now_epoch_secs();
 
     let rec = if let Some(ex) = existing {
@@ -346,6 +364,9 @@ pub async fn upsert_fleet_peer(
             enabled: req.enabled.unwrap_or(ex.enabled),
             created_at: ex.created_at,
             updated_at: now,
+            source: PeerSource::Manual,
+            role: ex.role,
+            tailscale_tags: ex.tailscale_tags,
         }
     } else {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fleet_peers")
@@ -354,7 +375,7 @@ pub async fn upsert_fleet_peer(
         if count >= MAX_FLEET_PEERS {
             bail!("trusted fleet peer limit reached ({MAX_FLEET_PEERS})");
         }
-        let id = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let id = match lookup_id {
             Some(raw_id) if is_valid_host_id(raw_id) => raw_id.to_owned(),
             Some(_) => bail!("invalid peer id"),
             None => generate_peer_id()?,
@@ -372,6 +393,9 @@ pub async fn upsert_fleet_peer(
             enabled: req.enabled.unwrap_or(true),
             created_at: now,
             updated_at: now,
+            source: PeerSource::Manual,
+            role: None,
+            tailscale_tags: Vec::new(),
         }
     };
 
@@ -472,26 +496,4 @@ pub async fn delete_fleet_peer(pool: &SqlitePool, id: &str) -> Result<bool> {
         .execute(pool)
         .await?;
     Ok(res.rows_affected() > 0)
-}
-
-fn generate_peer_id() -> Result<String> {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random peer id failed: {e}"))?;
-    let mut out = String::from("peer-");
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    Ok(out)
-}
-
-#[must_use]
-pub fn now_epoch_secs() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-    )
-    .unwrap_or(0)
 }

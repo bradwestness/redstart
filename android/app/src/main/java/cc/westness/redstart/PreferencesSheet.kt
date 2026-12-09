@@ -34,6 +34,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -189,6 +190,7 @@ fun SessionAudioBottomSheet(
                     PreferencesTab.AUTH -> PreferencesAuthTab(
                         authSupportsLogout = authSupportsLogout,
                         authMethodsCount = authMethodsCount,
+                        pushHost = pushHost,
                         onOpenAuth = {
                             onDismiss()
                             onOpenAuth()
@@ -372,8 +374,41 @@ private fun PreferencesVoiceTab(
 private fun PreferencesAuthTab(
     authSupportsLogout: Boolean,
     authMethodsCount: Int,
+    pushHost: PushHostContext?,
     onOpenAuth: () -> Unit,
 ) {
+    var loading by remember(pushHost?.wsUrl, pushHost?.token) { mutableStateOf(!pushHost?.wsUrl.isNullOrBlank()) }
+    var manifest by remember(pushHost?.wsUrl, pushHost?.token) { mutableStateOf<HostManifestInfo?>(null) }
+    LaunchedEffect(pushHost?.wsUrl, pushHost?.token) {
+        val host = pushHost?.takeIf { it.wsUrl.isNotBlank() }
+        if (host == null) {
+            manifest = null
+            loading = false
+        } else {
+            loading = true
+            manifest = HostManifestClient.fetch(host.wsUrl, host.token)
+            loading = false
+        }
+    }
+    val current = manifest
+    val title = when {
+        loading -> "Checking host authentication…"
+        current != null -> current.summaryTitle()
+        else -> "Host authentication status unavailable"
+    }
+    val subtitle = current?.summarySubtitle() ?: "Host Identity & Tailscale Auth"
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(20.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium)
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    HorizontalDivider()
     if (authSupportsLogout || authMethodsCount > 0) {
         AgentAuthSettingRow(
             supportsLogout = authSupportsLogout,

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{delete, get, post};
 use maud::html;
@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::agent_mcp_inject::local_mcp_url;
+use crate::auth::RequestAuth;
 use crate::fleet_routes::require_auth;
 use crate::mcp_hub_catalog::{detect_local_mcp_overlaps, search_well_known_catalog};
 use crate::mcp_hub_ledger::list_mcp_tool_ledger;
@@ -74,10 +75,9 @@ pub(crate) fn routes() -> Router<RouterState> {
 
 async fn list_servers_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     let Some(db) = state.db().await else {
@@ -112,11 +112,11 @@ async fn list_servers_handler(
 }
 
 async fn catalog_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    State(_state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     let q = query.get("q").map(String::as_str);
@@ -126,10 +126,10 @@ async fn catalog_handler(
 
 async fn ledger_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     let Some(db) = state.db().await else {
@@ -157,11 +157,10 @@ async fn ledger_handler(
 
 async fn upsert_server_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<UpsertMcpHubServerRequest>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     let Some(db) = state.db().await else {
@@ -189,11 +188,10 @@ async fn upsert_server_handler(
 
 async fn delete_server_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     let Some(db) = state.db().await else {
@@ -221,12 +219,11 @@ async fn delete_server_handler(
 
 async fn start_oauth_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
     body: Option<Json<StartOAuthRequest>>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     let Some(db) = state.db().await else {
@@ -346,10 +343,10 @@ async fn oauth_callback_handler(
 
 async fn get_attachments_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     let Some(db) = state.db().await else {
@@ -378,11 +375,10 @@ async fn get_attachments_handler(
 
 async fn set_attachments_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<SetAttachmentsRequest>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     let Some(db) = state.db().await else {

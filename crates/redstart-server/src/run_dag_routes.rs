@@ -1,16 +1,14 @@
 //! Axum HTTP API routes for Durable Multi-Agent Run DAG inspection, early wake,
 //! and tailnet-authenticated remote child settlement callbacks.
 
-use std::collections::HashMap;
-
 use axum::Router;
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::HeaderMap;
+use axum::extract::{Path as AxumPath, State};
 use axum::response::{IntoResponse, Json};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::auth::RequestAuth;
 use crate::fleet_routes::require_auth;
 use crate::run_coord::RunActionError;
 use crate::run_dag::{on_child_run_settled, wake_parent_dag_early};
@@ -41,11 +39,10 @@ pub(crate) fn routes() -> Router<RouterState> {
 
 async fn list_children_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(run_id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let Some(db) = state.db().await else {
@@ -63,11 +60,10 @@ async fn list_children_handler(
 
 async fn wake_dag_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(run_id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match wake_parent_dag_early(&state.runs, &run_id).await {
@@ -78,11 +74,10 @@ async fn wake_dag_handler(
 
 async fn child_settled_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<ChildSettledCallback>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let Some(db) = state.db().await else {

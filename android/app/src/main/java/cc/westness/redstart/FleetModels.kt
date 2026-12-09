@@ -81,12 +81,18 @@ data class FleetPeerUi(
     val webUrl: String,
     val wsUrl: String,
     val hostId: String? = null,
+    val tailnetDnsName: String? = null,
     val hasToken: Boolean = false,
     val macAddress: String? = null,
     val wolBroadcast: String? = null,
     val canWake: Boolean = false,
     val enabled: Boolean = true,
-)
+    val source: String = "manual",
+    val role: String? = null,
+    val tailscaleTags: List<String> = emptyList(),
+) {
+    val isTailscaleMesh: Boolean get() = source == "tailscale_mesh"
+}
 
 data class LocalFleetSearchHit(
     val hostId: String,

@@ -14,6 +14,7 @@ pub struct EnvFileFields<'a> {
     pub bind: Option<&'a str>,
     pub public_url: Option<&'a str>,
     pub web_url: Option<&'a str>,
+    pub tailscale_auth: Option<&'a str>,
 }
 
 /// Returns the user's home directory, preferring `USERPROFILE` on Windows and `HOME` on Unix.
@@ -185,6 +186,9 @@ pub fn write_env_file(path: &Path, fields: &EnvFileFields<'_>) -> Result<()> {
     if let Some(web) = fields.web_url {
         validate_env_value("REDSTART_WEB_URL", web)?;
     }
+    if let Some(ts_auth) = fields.tailscale_auth {
+        validate_env_value("REDSTART_TAILSCALE_AUTH", ts_auth)?;
+    }
 
     let mut content = String::from("# Redstart server environment (owner-readable only)\n");
     if let Some(tok) = fields.token {
@@ -199,6 +203,13 @@ pub fn write_env_file(path: &Path, fields: &EnvFileFields<'_>) -> Result<()> {
     }
     if let Some(web) = fields.web_url {
         let _ = writeln!(content, "REDSTART_WEB_URL={}", format_env_value(web));
+    }
+    if let Some(ts_auth) = fields.tailscale_auth {
+        let _ = writeln!(
+            content,
+            "REDSTART_TAILSCALE_AUTH={}",
+            format_env_value(ts_auth)
+        );
     }
     write_private_file(path, content.as_bytes())
 }
@@ -383,6 +394,7 @@ mod tests {
                     bind: None,
                     public_url: None,
                     web_url: None,
+                    tailscale_auth: None,
                 },
             )
             .is_err()
@@ -396,6 +408,7 @@ mod tests {
                 bind: Some("127.0.0.1:9124"),
                 public_url: Some("wss://box.ts.net:8444/acp"),
                 web_url: Some("https://box.ts.net:8444/"),
+                tailscale_auth: Some("auto"),
             },
         )
         .expect("write env");
@@ -415,6 +428,10 @@ mod tests {
         assert_eq!(
             read_env_value_from(&env_path, "REDSTART_WEB_URL").as_deref(),
             Some("https://box.ts.net:8444/")
+        );
+        assert_eq!(
+            read_env_value_from(&env_path, "REDSTART_TAILSCALE_AUTH").as_deref(),
+            Some("auto")
         );
 
         #[cfg(unix)]

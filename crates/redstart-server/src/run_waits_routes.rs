@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
+use crate::auth::RequestAuth;
 use crate::fleet_routes::require_auth;
 use crate::run_coord::RunActionError;
 use crate::run_routes::run_error_response;
@@ -33,10 +34,10 @@ pub(crate) fn routes() -> Router<RouterState> {
 
 async fn list_waits_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let Some(db) = state.db().await else {
@@ -70,12 +71,11 @@ async fn list_waits_handler(
 
 async fn respond_wait_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(wait_id): AxumPath<String>,
     Json(req): Json<DurableHumanResponse>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match state.waits.respond_human_wait(&wait_id, req).await {
@@ -86,11 +86,10 @@ async fn respond_wait_handler(
 
 async fn wake_wait_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(wait_id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match state.waits.wake_wait_early(&wait_id).await {
@@ -101,11 +100,10 @@ async fn wake_wait_handler(
 
 async fn cancel_wait_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(wait_id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match state.waits.cancel_wait(&wait_id, "Cancelled by user").await {
@@ -116,12 +114,11 @@ async fn cancel_wait_handler(
 
 async fn publish_event_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(topic): AxumPath<String>,
     body: Bytes,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let payload: Option<Value> = if body.is_empty() {

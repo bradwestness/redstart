@@ -387,6 +387,7 @@ private fun UnifiedHostsBottomSheet(
                         onWakeHost = vm.fleet::wakeHost,
                         onSavePeer = vm.fleet::saveTrustedPeer,
                         onDeletePeer = vm.fleet::deleteTrustedPeer,
+                        onToggleMutePeer = vm.fleet::setPeerMuted,
                     )
                 }
             }

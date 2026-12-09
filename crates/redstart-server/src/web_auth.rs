@@ -5,7 +5,8 @@ use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Markup, html};
 use tracing::warn;
 
-use crate::server::{RouterState, constant_time_eq, is_authorized};
+use crate::auth::AuthPrincipal;
+use crate::server::{RouterState, constant_time_eq};
 use crate::web::render_web_ui;
 use crate::web_assets;
 pub use crate::web_session::{
@@ -107,6 +108,7 @@ pub fn render_unlock_page(host_name: &str, base_prefix: &str, error: Option<&str
 /// or the branded Unlock page when token auth is configured.
 pub(crate) fn serve_web_ui_with_auth(
     state: &RouterState,
+    principal: &AuthPrincipal,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
     base_prefix: &str,
@@ -130,9 +132,8 @@ pub(crate) fn serve_web_ui_with_auth(
         && !expected.trim().is_empty()
     {
         let expected_trimmed = expected.trim();
-        let empty_query = HashMap::new();
-        let header_authorized = is_authorized(Some(expected), headers, &empty_query);
-
+        let header_authorized = principal.is_authenticated()
+            && !matches!(principal.kind, crate::auth::AuthKind::QueryToken);
         if let Some(provided) = query.get("token") {
             if is_login_rate_limited() {
                 if !header_authorized {
@@ -162,22 +163,20 @@ pub(crate) fn serve_web_ui_with_auth(
                 }
                 apply_security_headers(resp.headers_mut());
                 return resp;
-            } else {
+            } else if !header_authorized {
                 record_failed_login();
                 warn!("Rejected invalid ?token= unlock attempt");
-                if !header_authorized {
-                    let mut resp = (
-                        StatusCode::UNAUTHORIZED,
-                        render_unlock_page(
-                            host_name,
-                            base_prefix,
-                            Some("Invalid access token. Run `redstart-server pair` on your host to view or scan your token."),
-                        ),
-                    )
-                        .into_response();
-                    apply_security_headers(resp.headers_mut());
-                    return resp;
-                }
+                let mut resp = (
+                    StatusCode::UNAUTHORIZED,
+                    render_unlock_page(
+                        host_name,
+                        base_prefix,
+                        Some("Invalid access token. Run `redstart-server pair` on your host to view or scan your token."),
+                    ),
+                )
+                    .into_response();
+                apply_security_headers(resp.headers_mut());
+                return resp;
             }
         }
 
@@ -186,8 +185,11 @@ pub(crate) fn serve_web_ui_with_auth(
             apply_security_headers(resp.headers_mut());
             return resp;
         }
+    } else if !principal.is_authenticated() {
+        let mut resp = (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+        apply_security_headers(resp.headers_mut());
+        return resp;
     }
-
     let mut resp = render_web_ui(host_name, default_cwd, base_prefix).into_response();
     apply_security_headers(resp.headers_mut());
     resp

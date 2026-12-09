@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -14,11 +14,12 @@ use serde_json::{Value, json};
 
 use crate::agent::AgentHandle;
 use crate::agent_load_tracker::MAX_RPC_SESSION_ID_BYTES;
+use crate::auth::RequestAuth;
 use crate::plan_store::{
     CanonicalPlanStep, is_terminal_plan_status, parse_plan_json, reconcile_plan_steps,
 };
 use crate::registry::AgentActiveTurn;
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 use crate::session_catalog::{ensure_agent_initialized, next_catalog_seq};
 use crate::session_cwd::fallback_existing_dir;
 use crate::session_reconcile::{
@@ -352,12 +353,12 @@ async fn build_snapshot_response(
 
 async fn open_session_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(raw_session_id): AxumPath<String>,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let session_id = match validate_session_id(&raw_session_id) {
@@ -444,11 +445,11 @@ async fn open_session_handler(
 
 async fn session_snapshot_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(raw_session_id): AxumPath<String>,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let session_id = match validate_session_id(&raw_session_id) {

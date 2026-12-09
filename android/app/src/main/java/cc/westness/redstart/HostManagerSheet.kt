@@ -217,23 +217,15 @@ internal fun HostManagerContent(
             }
         }
         if (unsavedTailnet.isNotEmpty()) {
-            HorizontalDivider()
-            Text(
-                text = "Discovered on Tailnet",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+            TailnetDiscoveredHostsSection(
+                peers = unsavedTailnet,
+                onSaveHost = onSaveHost,
+                onDismiss = onDismiss,
+                onPrefillTailnet = { peer ->
+                    prefillTailnet = peer
+                    addingNew = true
+                },
             )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                unsavedTailnet.forEach { peer ->
-                    DiscoveredTailnetHostCard(
-                        peer = peer,
-                        onAdd = {
-                            prefillTailnet = peer
-                            addingNew = true
-                        },
-                    )
-                }
-            }
         }
 
         if (lanHosts.isNotEmpty()) {
@@ -370,8 +362,13 @@ private fun DiscoveredTailnetHostCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                val suffix = buildList {
+                    if (peer.os.isNotBlank()) add(peer.os)
+                    if (peer.meshVerified) add("Mesh") else if (peer.tailscaleAuth) add("Zero-token")
+                    if (peer.role == "sandbox") add("Sandbox")
+                }.joinToString(" · ")
                 Text(
-                    text = if (peer.os.isNotBlank()) "${peer.hostName} · ${peer.os}" else peer.hostName,
+                    text = if (suffix.isNotBlank()) "${peer.hostName} · $suffix" else peer.hostName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                 )
@@ -383,7 +380,11 @@ private fun DiscoveredTailnetHostCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text("Add", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(
+                text = if (peer.tailscaleAuth) "Connect" else "Add",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }
@@ -429,6 +430,33 @@ private fun LanDiscoveredHostsSection(
                     Text("Connect", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TailnetDiscoveredHostsSection(
+    peers: List<TailnetDiscoveredHost>,
+    onSaveHost: (HostEditInput, Boolean) -> Boolean,
+    onDismiss: () -> Unit,
+    onPrefillTailnet: (TailnetDiscoveredHost) -> Unit,
+) {
+    HorizontalDivider()
+    Text("Discovered on Tailnet", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        peers.forEach { peer ->
+            DiscoveredTailnetHostCard(peer = peer, onAdd = {
+                if (peer.tailscaleAuth) {
+                    val input = HostEditInput(
+                        existingHostId = null, name = peer.hostName, url = peer.wsUrl, token = "",
+                        defaultCwd = ".", additionalDirs = "", mcpServersRaw = "",
+                        serverHostId = peer.hostId, tailnetDnsName = peer.dnsName.ifBlank { null },
+                    )
+                    if (onSaveHost(input, true)) onDismiss()
+                } else {
+                    onPrefillTailnet(peer)
+                }
+            })
         }
     }
 }

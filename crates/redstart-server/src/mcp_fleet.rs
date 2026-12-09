@@ -6,7 +6,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::{Value, json};
 
 use crate::fleet_client::{peer_endpoint_url, peer_headers, peer_http_client, read_bounded_bytes};
-use crate::fleet_store::{FleetPeerPublic, FleetPeerRecord, find_fleet_peer, list_fleet_peers};
+use crate::fleet_store::{FleetPeerPublic, FleetPeerRecord, list_fleet_peers};
 use crate::host_identity::current_host_identity;
 use crate::mcp::McpContext;
 
@@ -263,33 +263,35 @@ pub fn is_local_host_target(target: &str) -> bool {
 }
 
 /// Resolves an enabled trusted fleet peer by `id`, `host_id`, or case-insensitive `name`.
+async fn load_effective_mcp_peers(
+    ctx: &McpContext<'_>,
+    self_id: &str,
+) -> Result<Vec<FleetPeerRecord>, String> {
+    let manual = match ctx.db {
+        Some(db) => list_fleet_peers(db.pool())
+            .await
+            .map_err(|e| format!("failed listing fleet peers: {e}"))?,
+        None => Vec::new(),
+    };
+    let mesh = match ctx.mesh {
+        Some(m) => m.cached_peers().await,
+        None => Vec::new(),
+    };
+    Ok(crate::mesh_registry::merge_effective_peers(
+        manual, &mesh, self_id, false,
+    ))
+}
 pub async fn resolve_enabled_fleet_peer(
     host: &str,
     ctx: &McpContext<'_>,
 ) -> Result<FleetPeerRecord, String> {
-    let db = ctx
-        .db
-        .ok_or_else(|| "database unavailable for fleet peer lookup".to_owned())?;
     let trimmed = host.trim();
     if trimmed.is_empty() {
         return Err("missing target `host`".to_owned());
     }
-    if let Some(peer) = find_fleet_peer(db.pool(), trimmed)
-        .await
-        .map_err(|e| format!("failed looking up fleet peer: {e}"))?
-    {
-        if !peer.enabled {
-            return Err(format!("fleet peer `{}` is disabled", peer.name));
-        }
-        return Ok(peer);
-    }
-    let peers = list_fleet_peers(db.pool())
-        .await
-        .map_err(|e| format!("failed listing fleet peers: {e}"))?;
-    let matched = peers
-        .into_iter()
-        .find(|p| p.name.eq_ignore_ascii_case(trimmed));
-    match matched {
+    let self_id = current_host_identity().host_id;
+    let peers = load_effective_mcp_peers(ctx, &self_id).await?;
+    match crate::mesh_registry::find_effective_peer(peers, trimmed) {
         Some(peer) if peer.enabled => Ok(peer),
         Some(peer) => Err(format!("fleet peer `{}` is disabled", peer.name)),
         None => Err(format!(
@@ -473,16 +475,11 @@ pub async fn try_call_fleet_tool(
 
 async fn handle_list_fleet_hosts(ctx: &McpContext<'_>) -> Result<String, String> {
     let self_id = current_host_identity();
-    let peers: Vec<FleetPeerPublic> = if let Some(db) = ctx.db {
-        list_fleet_peers(db.pool())
-            .await
-            .map_err(|e| format!("failed listing fleet peers: {e}"))?
-            .iter()
-            .map(FleetPeerPublic::from)
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let peers: Vec<FleetPeerPublic> = load_effective_mcp_peers(ctx, &self_id.host_id)
+        .await?
+        .iter()
+        .map(FleetPeerPublic::from)
+        .collect();
     serde_json::to_string_pretty(&json!({
         "self": {
             "host_id": self_id.host_id,

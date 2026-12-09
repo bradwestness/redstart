@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
@@ -11,11 +11,12 @@ use crate::attention::{
     AttentionResolveError, ResolveElicitationInput, ResolvePermissionInput,
     collect_attention_inbox, resolve_attention_elicitation, resolve_attention_permission,
 };
+use crate::auth::RequestAuth;
 use crate::db::truncate_utf8_bytes;
 use crate::db_attention::now_epoch_millis;
 use crate::indexer_state::broadcast_attention_changed;
 use crate::run_recovery::RunActionError;
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 use crate::web_attention_partial::render_attention_partial;
 use crate::web_auth::apply_security_headers;
 
@@ -147,11 +148,11 @@ fn hex_nibble(b: u8) -> Option<u8> {
 
 async fn partial_attention_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return secured(StatusCode::UNAUTHORIZED.into_response());
     }
     let inbox = collect_attention_inbox(&state).await;
@@ -163,12 +164,11 @@ async fn partial_attention_handler(
 
 async fn partial_attention_permission_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return secured(StatusCode::UNAUTHORIZED.into_response());
     }
     let Ok(form) = parse_form_fields(&body) else {
@@ -204,12 +204,11 @@ async fn partial_attention_permission_handler(
 
 async fn partial_attention_elicitation_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return secured(StatusCode::UNAUTHORIZED.into_response());
     }
     let Ok(form) = parse_form_fields(&body) else {
@@ -237,13 +236,12 @@ async fn partial_attention_elicitation_handler(
 
 async fn partial_attention_read_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(session_id): AxumPath<String>,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return secured(StatusCode::UNAUTHORIZED.into_response());
     }
     let form = parse_form_fields(&body).unwrap_or_default();
@@ -264,12 +262,11 @@ async fn partial_attention_read_handler(
 
 async fn partial_attention_mark_all_read_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return secured(StatusCode::UNAUTHORIZED.into_response());
     }
     let form = parse_form_fields(&body).unwrap_or_default();
@@ -291,13 +288,12 @@ async fn partial_attention_mark_all_read_handler(
 
 async fn partial_attention_run_action_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath((run_id, action)): AxumPath<(String, String)>,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return secured(StatusCode::UNAUTHORIZED.into_response());
     }
     let form = parse_form_fields(&body).unwrap_or_default();
@@ -344,13 +340,12 @@ fn run_action_feedback(err: &RunActionError) -> String {
 
 async fn partial_attention_wait_action_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath((wait_id, action)): AxumPath<(String, String)>,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return secured(StatusCode::UNAUTHORIZED.into_response());
     }
     let form = parse_form_fields(&body).unwrap_or_default();

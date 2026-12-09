@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -21,8 +21,9 @@ pub use crate::agent_env_setup::{
     ShellWrapperHint, capture_provider_env_from_iter, detect_shell_rc_wrappers,
     detect_shell_rc_wrappers_in, sync_agent_env_file, sync_agent_env_file_from_iter,
 };
+use crate::auth::RequestAuth;
 use crate::env_file::{default_env_path, parse_env_line, validate_env_value};
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 
 pub(crate) const MAX_AGENT_ENV_FILE_BYTES: u64 = 128 * 1024;
 pub(crate) const MAX_AGENT_ENV_ENTRIES: usize = 256;
@@ -288,11 +289,11 @@ fn is_truthy_query_flag(query: &HashMap<String, String>, key: &str) -> bool {
 
 async fn restart_agent_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(raw_id): AxumPath<String>,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let id = raw_id.trim().to_ascii_lowercase();

@@ -294,6 +294,32 @@ internal class FleetCoordinator(
         }
     }
 
+    fun setPeerMuted(peer: FleetPeerUi, muted: Boolean) {
+        val snap = state.value; if (snap.url.isBlank()) return
+        val myHostGen = hostGen.get()
+        scope.launch(Dispatchers.IO) {
+            val res = FleetApiClient.saveFleetPeer(
+                wsUrl = snap.url,
+                token = snap.token,
+                name = peer.name,
+                urlOrPairing = peer.webUrl.ifBlank { peer.wsUrl },
+                peerToken = null,
+                macAddress = peer.macAddress,
+                wolBroadcast = peer.wolBroadcast,
+                enabled = !muted,
+                hostId = peer.hostId,
+                tailnetDnsName = peer.tailnetDnsName,
+            )
+            if (!isHostCurrent(myHostGen)) return@launch
+            val msg = res.fold(
+                onSuccess = { p -> if (muted) "Muted host '${p.name}'." else "Unmuted host '${p.name}'." },
+                onFailure = { err -> "Update failed: ${err.message}" },
+            )
+            updateFleetIfCurrent(myHostGen) { it.copy(feedback = msg) }
+            if (isHostCurrent(myHostGen)) refreshHealth(checkUpdates = false)
+        }
+    }
+
     fun refreshSchedules() {
         val snap = state.value
         val myHostGen = hostGen.get()

@@ -6,18 +6,19 @@ use std::sync::{Mutex, OnceLock};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::auth::RequestAuth;
 use crate::git_actions::{
     GitActionError, git_branch, git_commit, git_discard, git_repo_meta, git_stage, git_stash,
     git_sync, git_unstage, resolve_repo_root,
 };
 use crate::git_worktree_routes::has_active_turn_in_worktree;
-use crate::server::{RouterState, is_authorized, resolve_query_cwd};
+use crate::server::{RouterState, resolve_query_cwd};
 
 const GIT_ACTION_BODY_LIMIT: usize = 64 * 1024;
 
@@ -167,11 +168,10 @@ async fn acquire_repo_mutation_guard(
 }
 
 async fn meta_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -180,11 +180,11 @@ async fn meta_handler(
 
 async fn stage_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<StageBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_body_cwd(body.cwd.as_deref(), &query);
@@ -200,11 +200,11 @@ async fn stage_handler(
 
 async fn unstage_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<StageBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_body_cwd(body.cwd.as_deref(), &query);
@@ -220,11 +220,11 @@ async fn unstage_handler(
 
 async fn discard_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<DiscardBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_body_cwd(body.cwd.as_deref(), &query);
@@ -240,11 +240,11 @@ async fn discard_handler(
 
 async fn commit_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<CommitBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_body_cwd(body.cwd.as_deref(), &query);
@@ -260,11 +260,11 @@ async fn commit_handler(
 
 async fn stash_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<StashBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_body_cwd(body.cwd.as_deref(), &query);
@@ -290,11 +290,11 @@ async fn stash_handler(
 
 async fn branch_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<BranchBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_body_cwd(body.cwd.as_deref(), &query);
@@ -310,11 +310,11 @@ async fn branch_handler(
 
 async fn sync_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<SyncBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_body_cwd(body.cwd.as_deref(), &query);

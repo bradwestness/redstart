@@ -213,6 +213,13 @@ pub fn render_prefs_dialog() -> Markup {
                     }
 
                     div class="rs-prefs-list" id="rs-prefs-panel-auth" role="tabpanel" aria-labelledby="rs-prefs-tab-auth" data-prefs-panel="auth" hidden {
+                        div class="rs-pref-row" id="rs-pref-host-auth-card" {
+                            div class="rs-pref-copy" {
+                                strong { "Host Identity & Tailscale Auth" }
+                                span class="rs-muted" id="rs-pref-host-auth-status" { "Checking host authentication…" }
+                                span class="rs-muted rs-mono" id="rs-pref-host-auth-meta" style="font-size:0.74rem;" hidden {}
+                            }
+                        }
                         div class="rs-pref-auth-wrap" id="rs-pref-auth-section" {
                             div class="rs-muted" style="padding:0.9rem 1rem;" {
                                 "The active agent does not advertise separate sign-in methods."

@@ -40,9 +40,7 @@ use crate::scheduler::compute_next_run;
 pub use crate::server_state::AppState;
 pub(crate) use crate::server_state::RouterState;
 use crate::server_state::{get_or_init_db, init_router_state};
-use crate::web_auth::{
-    csrf_origin_guard, hardened_constant_time_eq, has_valid_session_cookie, serve_web_ui_with_auth,
-};
+use crate::web_auth::{csrf_origin_guard, hardened_constant_time_eq, serve_web_ui_with_auth};
 use crate::web_routes;
 use crate::workspace::{
     git_file_diff, list_host_directories, list_workspace_files, read_workspace_file,
@@ -84,9 +82,39 @@ pub fn build_router(state: AppState) -> Router {
     ))
 }
 
+/// Builds the Axum router with explicit Tailscale identity auth configuration and background
+/// auto-mesh discovery enabled (used by the live `redstart-server` daemon).
+pub fn build_router_with_auth(
+    state: AppState,
+    tailscale_auth: crate::auth::TailscaleAuthConfig,
+) -> Router {
+    build_router_inner(crate::server_state::init_router_state_with_auth(
+        state,
+        None,
+        Some(ServerDb::default_uploads_dir()),
+        tailscale_auth,
+        true,
+    ))
+}
+
 /// Builds the Axum router backed by an explicit `ServerDb` (e.g., in-memory DB for tests).
 pub fn build_router_with_db(state: AppState, db: ServerDb) -> Router {
     build_router_inner(init_router_state(state, Some(db), None))
+}
+
+/// Builds the Axum router with explicit `ServerDb` and `TailscaleAuthConfig` (for tests).
+pub fn build_router_with_db_and_auth(
+    state: AppState,
+    db: ServerDb,
+    tailscale_auth: crate::auth::TailscaleAuthConfig,
+) -> Router {
+    build_router_inner(crate::server_state::init_router_state_with_auth(
+        state,
+        Some(db),
+        None,
+        tailscale_auth,
+        false,
+    ))
 }
 
 fn workspace_routes(prefix: &str) -> Router<RouterState> {
@@ -208,32 +236,38 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::push_routes::routes())
         .merge(crate::turn_telemetry_routes::routes())
         .merge(crate::web_attention::routes())
+        .merge(crate::host_manifest::routes())
         .layer(axum::middleware::from_fn(csrf_origin_guard))
+        .layer(axum::middleware::from_fn_with_state(
+            router_state.clone(),
+            crate::auth::auth_middleware,
+        ))
         .with_state(router_state)
 }
 
 async fn web_ui_root_handler(
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    serve_web_ui_with_auth(&state, &headers, &query, "", "/")
+    serve_web_ui_with_auth(&state, &auth, &headers, &query, "", "/")
 }
 
 async fn web_ui_acp_handler(
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    serve_web_ui_with_auth(&state, &headers, &query, "/acp", "/acp/ui")
+    serve_web_ui_with_auth(&state, &auth, &headers, &query, "/acp", "/acp/ui")
 }
 
 async fn list_meta_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -250,11 +284,10 @@ async fn list_meta_handler(
 
 async fn upsert_meta_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     body: Bytes,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Ok(req) = serde_json::from_slice::<UpsertMetaRequest>(&body) else {
@@ -295,10 +328,9 @@ struct UpdateStateRequest {
 
 async fn get_state_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -320,11 +352,10 @@ async fn get_state_handler(
 
 async fn update_state_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     body: Bytes,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Ok(req) = serde_json::from_slice::<UpdateStateRequest>(&body) else {
@@ -365,10 +396,10 @@ async fn update_state_handler(
 
 async fn search_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -394,11 +425,10 @@ async fn favicon_handler() -> impl IntoResponse {
 
 async fn pair_html_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if let Err(code) = auth.require_status(crate::auth::CapabilitySet::ALL) {
+        return code.into_response();
     }
     let Some(pairing) = state.app.pairing.as_ref() else {
         return (
@@ -431,11 +461,10 @@ async fn pair_html_handler(
 
 async fn pair_svg_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if let Err(code) = auth.require_status(crate::auth::CapabilitySet::ALL) {
+        return code.into_response();
     }
     let Some(pairing) = state.app.pairing.as_ref() else {
         return (
@@ -463,10 +492,9 @@ async fn pair_svg_handler(
 
 async fn agents_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let payload: AgentsResponse = state.app.registry.list_agents();
@@ -475,15 +503,17 @@ async fn agents_handler(
 
 async fn mcp_handler(
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> impl IntoResponse {
-    handle_mcp_http(&state, &headers, &query, &body, None).await
+    handle_mcp_http(&state, &auth, &headers, &query, &body, None).await
 }
 
 async fn mcp_ctx_handler(
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     AxumPath(ctx_token): AxumPath<String>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
@@ -492,11 +522,12 @@ async fn mcp_ctx_handler(
     let Some(corr) = state.ctx_tokens.resolve(&ctx_token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    handle_mcp_http(&state, &headers, &query, &body, Some(corr)).await
+    handle_mcp_http(&state, &auth, &headers, &query, &body, Some(corr)).await
 }
 
 async fn handle_mcp_http(
     state: &RouterState,
+    auth: &crate::auth::AuthPrincipal,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
     body: &Bytes,
@@ -506,13 +537,20 @@ async fn handle_mcp_http(
     if headers.contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let is_direct_local_agent = is_strict_loopback_host(headers) && !has_proxy_headers(headers);
-    if !is_direct_local_agent && !is_authorized(state.app.token.as_deref(), headers, query) {
+    let is_direct_local_agent =
+        auth.peer_is_loopback && is_strict_loopback_host(headers) && !has_proxy_headers(headers);
+    if !is_direct_local_agent && !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Ok(payload) = serde_json::from_slice::<Value>(body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON payload").into_response();
     };
+    if !is_direct_local_agent && !auth.has(crate::auth::CapabilitySet::ALL) {
+        let required = crate::auth::required_capability_for_mcp_payload(&payload);
+        if !auth.has(required) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
     let default_cwd = correlation
         .as_ref()
         .map_or_else(|| resolve_query_cwd(query), |c| PathBuf::from(&c.cwd));
@@ -542,6 +580,7 @@ async fn handle_mcp_http(
         pending_ops: Some(&state.pending_ops),
         waits: Some(&state.waits),
         correlation,
+        mesh: Some(&state.mesh),
     };
     match handle_mcp_request(&payload, &mcp_ctx).await {
         Some(resp) => Json(resp).into_response(),
@@ -551,10 +590,9 @@ async fn handle_mcp_http(
 
 async fn list_schedules_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -571,11 +609,11 @@ async fn list_schedules_handler(
 
 async fn upsert_schedule_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(req): Json<UpsertScheduleRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -649,11 +687,10 @@ async fn upsert_schedule_handler(
 
 async fn delete_schedule_handler(
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -674,11 +711,10 @@ async fn delete_schedule_handler(
 
 async fn run_schedule_handler(
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match state.scheduler.run_now(&id).await {
@@ -699,11 +735,11 @@ pub(crate) fn resolve_query_cwd(query: &HashMap<String, String>) -> PathBuf {
 }
 
 async fn workspace_git_handler(
-    State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -711,11 +747,10 @@ async fn workspace_git_handler(
 }
 
 async fn workspace_history_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -725,11 +760,10 @@ async fn workspace_history_handler(
 }
 
 async fn workspace_commit_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -744,11 +778,10 @@ async fn workspace_commit_handler(
 }
 
 async fn workspace_diff_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -762,11 +795,10 @@ async fn workspace_diff_handler(
 }
 
 async fn workspace_files_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -776,11 +808,10 @@ async fn workspace_files_handler(
 }
 
 async fn workspace_dirs_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let fallback = resolve_query_cwd(&query);
@@ -789,11 +820,10 @@ async fn workspace_dirs_handler(
 }
 
 async fn workspace_file_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -807,12 +837,12 @@ async fn workspace_file_handler(
 }
 
 async fn workspace_raw_handler(
-    State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     method: axum::http::Method,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if !crate::workspace_media::is_raw_media_fetch_allowed(&headers) {
@@ -836,12 +866,12 @@ async fn workspace_raw_handler(
 }
 
 async fn workspace_download_handler(
-    State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     method: axum::http::Method,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -856,10 +886,10 @@ async fn workspace_download_handler(
 
 async fn host_stats_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -872,55 +902,60 @@ async fn host_stats_handler(
 fn upgrade_default_agent(
     ws: WebSocketUpgrade,
     state: RouterState,
+    auth: &crate::auth::AuthPrincipal,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
 ) -> axum::response::Response {
     let agent = state.app.registry.default_agent();
     let default_id = state.app.registry.default_id().to_owned();
-    upgrade_for_agent(ws, state, agent, &default_id, headers, query)
+    upgrade_for_agent(ws, state, auth, agent, &default_id, headers, query)
 }
 
 async fn root_or_ws_handler(
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if let Ok(upgrade) = ws {
-        return upgrade_default_agent(upgrade, state, &headers, &query);
+        return upgrade_default_agent(upgrade, state, &auth, &headers, &query);
     }
-    serve_web_ui_with_auth(&state, &headers, &query, "", "/").into_response()
+    serve_web_ui_with_auth(&state, &auth, &headers, &query, "", "/").into_response()
 }
 
 async fn acp_root_or_ws_handler(
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if let Ok(upgrade) = ws {
-        return upgrade_default_agent(upgrade, state, &headers, &query);
+        return upgrade_default_agent(upgrade, state, &auth, &headers, &query);
     }
-    serve_web_ui_with_auth(&state, &headers, &query, "/acp", "/acp/ui").into_response()
+    serve_web_ui_with_auth(&state, &auth, &headers, &query, "/acp", "/acp/ui").into_response()
 }
 
 async fn ws_default_handler(
     ws: WebSocketUpgrade,
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    upgrade_default_agent(ws, state, &headers, &query)
+    upgrade_default_agent(ws, state, &auth, &headers, &query)
 }
 
 async fn ws_named_handler(
     ws: WebSocketUpgrade,
     AxumPath(agent_id): AxumPath<String>,
     State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(agent) = state.app.registry.get_or_spawn(&agent_id) else {
@@ -930,12 +965,13 @@ async fn ws_named_handler(
         )
             .into_response();
     };
-    upgrade_for_agent(ws, state, agent, &agent_id, &headers, &query)
+    upgrade_for_agent(ws, state, &auth, agent, &agent_id, &headers, &query)
 }
 
 fn upgrade_for_agent(
     ws: WebSocketUpgrade,
     state: RouterState,
+    auth: &crate::auth::AuthPrincipal,
     agent: AgentHandle,
     agent_label: &str,
     headers: &HeaderMap,
@@ -948,7 +984,7 @@ fn upgrade_for_agent(
         );
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !is_authorized(state.app.token.as_deref(), headers, query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
 
@@ -1043,46 +1079,23 @@ fn is_allowed_ws_origin(headers: &HeaderMap) -> bool {
     let Some(host_hdr) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    let origin_authority = origin
-        .trim()
-        .strip_prefix("https://")
-        .or_else(|| origin.trim().strip_prefix("http://"))
-        .map(|rest| rest.split('/').next().unwrap_or(""));
-    let Some(origin_auth) = origin_authority.filter(|s| !s.is_empty()) else {
+    let trimmed = origin.trim();
+    let (is_https_origin, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r)
+    } else {
         return false;
     };
-    origin_auth.eq_ignore_ascii_case(host_hdr.trim())
+    if crate::web_session::is_https_request(headers) && !is_https_origin {
+        return false;
+    }
+    let origin_auth = rest.split('/').next().unwrap_or("");
+    !origin_auth.is_empty() && origin_auth.eq_ignore_ascii_case(host_hdr.trim())
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     hardened_constant_time_eq(a, b)
-}
-
-pub(crate) fn is_authorized(
-    expected_token: Option<&String>,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
-) -> bool {
-    let Some(expected) = expected_token.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-        return true;
-    };
-
-    if let Some(auth_value) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        && let Some(bearer) = auth_value.strip_prefix("Bearer ")
-        && constant_time_eq(bearer.as_bytes(), expected.as_bytes())
-    {
-        return true;
-    }
-
-    if has_valid_session_cookie(headers, expected) {
-        return true;
-    }
-
-    query
-        .get("token")
-        .is_some_and(|provided| constant_time_eq(provided.as_bytes(), expected.as_bytes()))
 }
 
 struct ClientCounterGuard {
@@ -1528,12 +1541,12 @@ fn sanitize_upload_filename(raw: &str) -> String {
 }
 
 async fn upload_file_handler(
-    State(state): State<RouterState>,
+    crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if body.is_empty() {
