@@ -2,16 +2,15 @@ use std::collections::HashMap;
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Form, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, post};
-use maud::html;
 use serde::Deserialize;
 
 use crate::attention_resolve::{
     ResolveElicitationInput, ResolvePermissionInput, resolve_attention_elicitation,
     resolve_attention_permission,
 };
+use crate::auth::{AuthPrincipal, CapabilitySet, RequestAuth};
 use crate::fleet_aggregate::{
     collect_fleet_inbox, collect_fleet_schedules, collect_fleet_search, effective_self_identity,
 };
@@ -21,7 +20,7 @@ use crate::fleet_client::{
 use crate::fleet_inbox_routes::{resolve_fleet_run, toggle_fleet_schedule};
 use crate::fleet_inbox_waits::{FleetWaitActionRequest, resolve_fleet_wait};
 use crate::fleet_routes::{is_self_target, resolve_target_peer};
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 use crate::web_fleet_health_routes::{
     fleet_del_peer_html, fleet_health_html, fleet_save_peer_html, fleet_sync_html,
     fleet_update_html,
@@ -94,89 +93,73 @@ pub(crate) fn routes() -> Router<RouterState> {
 
 fn sub_routes(prefix: &'static str) -> Router<RouterState> {
     Router::new()
-        .route(
-            "/inbox",
-            get(move |s, h, q| fleet_inbox_html(s, h, q, prefix)),
-        )
+        .route("/inbox", get(move |s, a| fleet_inbox_html(s, a, prefix)))
         .route(
             "/inbox/permission",
-            post(move |s, h, q, f| fleet_perm_html(s, h, q, f, prefix)),
+            post(move |s, a, f| fleet_perm_html(s, a, f, prefix)),
         )
         .route(
             "/inbox/elicitation",
-            post(move |s, h, q, f| fleet_elicit_html(s, h, q, f, prefix)),
+            post(move |s, a, f| fleet_elicit_html(s, a, f, prefix)),
         )
         .route(
             "/inbox/read",
-            post(move |s, h, q, f| fleet_read_html(s, h, q, f, prefix)),
+            post(move |s, a, f| fleet_read_html(s, a, f, prefix)),
         )
         .route(
             "/inbox/run",
-            post(move |s, h, q, f| fleet_run_html(s, h, q, f, prefix)),
+            post(move |s, a, f| fleet_run_html(s, a, f, prefix)),
         )
         .route(
             "/inbox/wait",
-            post(move |s, h, q, f| fleet_wait_html(s, h, q, f, prefix)),
+            post(move |s, a, f| fleet_wait_html(s, a, f, prefix)),
         )
         .route(
             "/health",
-            get(move |s, h, q| fleet_health_html(s, h, q, prefix)),
+            get(move |s, a, q| fleet_health_html(s, a, q, prefix)),
         )
         .route(
             "/peers",
-            post(move |s, h, q, f| fleet_save_peer_html(s, h, q, f, prefix)),
+            post(move |s, a, f| fleet_save_peer_html(s, a, f, prefix)),
         )
         .route(
             "/peers/{id}",
-            delete(move |s, h, q, p| fleet_del_peer_html(s, h, q, p, prefix)),
+            delete(move |s, a, p| fleet_del_peer_html(s, a, p, prefix)),
         )
         .route(
             "/update",
-            post(move |s, h, q, f| fleet_update_html(s, h, q, f, prefix)),
+            post(move |s, a, f| fleet_update_html(s, a, f, prefix)),
         )
         .route("/sync", post(fleet_sync_html))
         .route(
             "/schedules",
-            get(move |s, h, q| fleet_schedules_html(s, h, q, prefix)),
+            get(move |s, a| fleet_schedules_html(s, a, prefix)),
         )
         .route(
             "/schedules/{host_id}/{id}/run",
-            post(move |s, h, q, p| fleet_sched_run_html(s, h, q, p, prefix)),
+            post(move |s, a, p| fleet_sched_run_html(s, a, p, prefix)),
         )
         .route(
             "/schedules/{host_id}/{id}/toggle",
-            post(move |s, h, q, p, f| fleet_sched_toggle_html(s, h, q, p, f, prefix)),
+            post(move |s, a, p, f| fleet_sched_toggle_html(s, a, p, f, prefix)),
         )
         .route(
             "/search",
-            get(move |s, h, q| fleet_search_html(s, h, q, prefix)),
+            get(move |s, a, q| fleet_search_html(s, a, q, prefix)),
         )
         .layer(DefaultBodyLimit::max(FLEET_FORM_LIMIT))
 }
 
-pub(crate) fn check_auth(
-    state: &RouterState,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
-) -> Result<(), axum::response::Response> {
-    if is_authorized(state.app.token.as_deref(), headers, query) {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::UNAUTHORIZED,
-            Html(html! { div class="rs-host-error" { "Unauthorized" } }.into_string()),
-        )
-            .into_response())
-    }
+pub(crate) fn check_auth(principal: &AuthPrincipal) -> Result<(), axum::response::Response> {
+    principal.require_html(CapabilitySet::EMPTY)
 }
 
 async fn fleet_inbox_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = auth.require_html(CapabilitySet::SESSIONS) {
         return r;
     }
     let inbox = collect_fleet_inbox(&state).await;
@@ -185,12 +168,11 @@ async fn fleet_inbox_html(
 
 async fn fleet_perm_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(form): Form<PermForm>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let input = ResolvePermissionInput {
@@ -223,12 +205,11 @@ async fn fleet_perm_html(
 
 async fn fleet_elicit_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(form): Form<ElicitForm>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let input = ResolveElicitationInput {
@@ -258,16 +239,15 @@ async fn fleet_elicit_html(
 
 async fn fleet_read_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(form): Form<ReadForm>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     if is_self_target(&state, &form.host_id) {
-        if let Some(db) = state.db.get() {
+        if let Some(db) = state.db().await {
             let now_ms = chrono::Utc::now().timestamp_millis();
             if let Some(sid) = form.session_id.as_deref().filter(|s| !s.is_empty()) {
                 let _ = db.mark_session_read(sid, now_ms).await;
@@ -286,12 +266,11 @@ async fn fleet_read_html(
 
 async fn fleet_run_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(form): Form<RunActionForm>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let fb = match resolve_fleet_run(&state, &form.host_id, &form.run_id, &form.action).await {
@@ -308,12 +287,11 @@ async fn fleet_run_html(
 
 async fn fleet_wait_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(form): Form<WaitActionForm>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let approved = form.approved.as_deref().and_then(|v| {
@@ -347,11 +325,10 @@ async fn fleet_wait_html(
 
 async fn fleet_schedules_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = auth.require_html(CapabilitySet::SESSIONS) {
         return r;
     }
     let resp = collect_fleet_schedules(&state).await;
@@ -360,12 +337,11 @@ async fn fleet_schedules_html(
 
 async fn fleet_sched_run_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath((host_id, id)): AxumPath<(String, String)>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let fb = if is_self_target(&state, &host_id) {
@@ -388,13 +364,12 @@ async fn fleet_sched_run_html(
 
 async fn fleet_sched_toggle_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath((host_id, id)): AxumPath<(String, String)>,
     Form(form): Form<ToggleForm>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let enabled = form.enabled == "true" || form.enabled == "1";
@@ -408,11 +383,11 @@ async fn fleet_sched_toggle_html(
 
 async fn fleet_search_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = auth.require_html(CapabilitySet::SESSIONS) {
         return r;
     }
     let q = query.get("q").map_or("", String::as_str);

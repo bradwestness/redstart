@@ -228,8 +228,26 @@ internal fun HostManagerContent(
                     DiscoveredTailnetHostCard(
                         peer = peer,
                         onAdd = {
-                            prefillTailnet = peer
-                            addingNew = true
+                            if (peer.tailscaleAuth) {
+                                val ok = onSaveHost(
+                                    HostEditInput(
+                                        existingHostId = null,
+                                        name = peer.hostName,
+                                        url = peer.wsUrl,
+                                        token = "",
+                                        defaultCwd = ".",
+                                        additionalDirs = "",
+                                        mcpServersRaw = "",
+                                        serverHostId = peer.hostId,
+                                        tailnetDnsName = peer.dnsName.ifBlank { null },
+                                    ),
+                                    true,
+                                )
+                                if (ok) onDismiss()
+                            } else {
+                                prefillTailnet = peer
+                                addingNew = true
+                            }
                         },
                     )
                 }
@@ -370,8 +388,13 @@ private fun DiscoveredTailnetHostCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                val suffix = buildList {
+                    if (peer.os.isNotBlank()) add(peer.os)
+                    if (peer.meshVerified) add("Mesh") else if (peer.tailscaleAuth) add("Zero-token")
+                    if (peer.role == "sandbox") add("Sandbox")
+                }.joinToString(" · ")
                 Text(
-                    text = if (peer.os.isNotBlank()) "${peer.hostName} · ${peer.os}" else peer.hostName,
+                    text = if (suffix.isNotBlank()) "${peer.hostName} · $suffix" else peer.hostName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                 )
@@ -383,7 +406,11 @@ private fun DiscoveredTailnetHostCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text("Add", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(
+                text = if (peer.tailscaleAuth) "Connect" else "Add",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }

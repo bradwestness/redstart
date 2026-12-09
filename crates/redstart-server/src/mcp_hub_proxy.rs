@@ -1,13 +1,13 @@
-use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 
+use crate::auth::RequestAuth;
 use crate::fleet_client::read_bounded_bytes;
 use crate::mcp_hub_ledger::{
     InFlightLedgerGuard, LedgerClaimOutcome, claim_or_replay_tool_call,
@@ -24,7 +24,7 @@ use crate::mcp_hub_store::{
     validate_mcp_endpoint_url,
 };
 use crate::mcp_hub_url::DnsIpPolicy;
-use crate::server::{RouterState, has_proxy_headers, is_authorized, is_strict_loopback_host};
+use crate::server::{RouterState, has_proxy_headers, is_strict_loopback_host};
 
 pub const MAX_PROXY_BODY_BYTES: usize = 2 * 1024 * 1024;
 const UPSTREAM_PROXY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -32,17 +32,18 @@ const UPSTREAM_PROXY_TIMEOUT: Duration = Duration::from_secs(60);
 /// Token-blind Streamable HTTP MCP proxy (`POST /mcp-proxy/{id}` & `/acp/mcp-proxy/{id}`).
 pub(crate) async fn proxy_mcp_post_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(server_id): AxumPath<String>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
     // Reject cross-origin browser requests (DNS rebinding / CSRF protection per MCP spec).
     if headers.contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let is_local_agent = is_strict_loopback_host(&headers) && !has_proxy_headers(&headers);
-    if !is_local_agent && !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    let is_local_agent =
+        auth.peer_is_loopback && is_strict_loopback_host(&headers) && !has_proxy_headers(&headers);
+    if !is_local_agent && !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {

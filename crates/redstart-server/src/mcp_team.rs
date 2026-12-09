@@ -201,6 +201,7 @@ async fn execute_durable_council(
     fanout_durable_dag(
         waits,
         db,
+        ctx.mesh,
         &parent_run,
         DagFanoutRequest {
             join_policy,

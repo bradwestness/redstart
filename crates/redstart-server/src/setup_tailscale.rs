@@ -240,6 +240,24 @@ pub(crate) fn configure_tailscale(
     }
 }
 
+/// Prints an optional Tailscale ACL `grants` snippet for zero-token mesh & sandbox scoping.
+pub(crate) fn print_tailscale_acl_hint(mode: &str) {
+    if mode == "off" {
+        return;
+    }
+    println!("Tailscale Identity & Auto-Mesh (REDSTART_TAILSCALE_AUTH={mode}):");
+    println!("  Same-tailnet owner devices and sibling Redstart hosts can authenticate without");
+    println!("  copying static bearer tokens. Optional Tailscale ACL grants for tagged hosts:");
+    println!("    \"grants\": [");
+    println!(
+        "      {{\"src\": [\"tag:redstart\"], \"dst\": [\"tag:redstart\"], \"app\": {{\"westness.cc/cap/redstart\": [{{\"role\": \"host\"}}]}}}},"
+    );
+    println!(
+        "      {{\"src\": [\"tag:redstart-sandbox\"], \"dst\": [\"tag:redstart\"], \"app\": {{\"westness.cc/cap/redstart\": [{{\"role\": \"sandbox\"}}]}}}}"
+    );
+    println!("    ]\n");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

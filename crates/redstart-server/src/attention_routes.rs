@@ -1,7 +1,5 @@
-use std::collections::HashMap;
-
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -11,9 +9,10 @@ use crate::attention::{
     AttentionResolveError, ResolveElicitationInput, ResolvePermissionInput,
     collect_attention_inbox, resolve_attention_elicitation, resolve_attention_permission,
 };
+use crate::auth::RequestAuth;
 use crate::db_attention::now_epoch_millis;
 use crate::indexer_state::broadcast_attention_changed;
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 
 const MAX_SESSION_ID_BYTES: usize = 256;
 const MAX_ATTENTION_BODY_BYTES: usize = 64 * 1024;
@@ -58,10 +57,9 @@ pub(crate) fn routes() -> Router<RouterState> {
 
 async fn get_attention_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let inbox = collect_attention_inbox(&state).await;
@@ -70,11 +68,10 @@ async fn get_attention_handler(
 
 async fn resolve_permission_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(body): Json<ResolvePermissionInput>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match resolve_attention_permission(&state, &body).await {
@@ -85,11 +82,10 @@ async fn resolve_permission_handler(
 
 async fn resolve_elicitation_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(body): Json<ResolveElicitationInput>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match resolve_attention_elicitation(&state, &body).await {
@@ -100,11 +96,10 @@ async fn resolve_elicitation_handler(
 
 async fn mark_session_read_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(raw_session_id): AxumPath<String>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let session_id = raw_session_id.trim();
@@ -127,10 +122,9 @@ async fn mark_session_read_handler(
 
 async fn mark_all_read_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {

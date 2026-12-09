@@ -174,6 +174,14 @@ fn render_discovered_peer_row(peer: &DiscoveredTailnetHost) -> Markup {
                     span class="rs-host-dot online" aria-hidden="true" {}
                     strong { (&peer.host_name) }
                     span class="rs-muted rs-mono" style="font-size:0.72rem;" { (&peer.os) }
+                    @if peer.mesh_verified {
+                        span class="rs-host-pill" { "Mesh" }
+                    } @else if peer.tailscale_auth {
+                        span class="rs-host-pill" { "Zero-token" }
+                    }
+                    @if peer.role.as_deref() == Some("sandbox") {
+                        span class="rs-host-pill" { "Sandbox" }
+                    }
                 }
                 div class="rs-muted rs-mono rs-host-card-sub" { (&peer.dns_name) }
             }

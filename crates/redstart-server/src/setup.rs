@@ -53,6 +53,9 @@ pub struct SetupArgs {
     /// Skip configuring `tailscale serve`.
     #[arg(long, default_value_t = false)]
     pub no_tailscale: bool,
+    /// Zero-token Tailscale identity auth mode (`auto`, `on`, or `off`).
+    #[arg(long, value_enum)]
+    pub tailscale_auth: Option<crate::auth::TailscaleAuthMode>,
 
     /// Skip installing/restarting the OS background service (systemd / launchd / Task Scheduler).
     #[arg(long, alias = "no-systemd", default_value_t = false)]
@@ -309,6 +312,7 @@ pub fn run_setup(args: &SetupArgs) -> Result<()> {
     let token = configure_token(args, &env_path)?;
     let (public_ws_url, public_web_url) = configure_tailscale(args, port, &env_path)?;
 
+    let ts_auth_mode = args.tailscale_auth.unwrap_or_default().to_string();
     let bind_addr = format!("127.0.0.1:{port}");
     write_env_file(
         &env_path,
@@ -318,6 +322,7 @@ pub fn run_setup(args: &SetupArgs) -> Result<()> {
             bind: Some(&bind_addr),
             public_url: Some(&public_ws_url),
             web_url: Some(&public_web_url),
+            tailscale_auth: Some(&ts_auth_mode),
         },
     )?;
     println!("   Saved configuration to {}.\n", env_path.display());
@@ -340,6 +345,7 @@ pub fn run_setup(args: &SetupArgs) -> Result<()> {
         &public_ws_url,
         &public_web_url,
     );
+    crate::setup_tailscale::print_tailscale_acl_hint(&ts_auth_mode);
     Ok(())
 }
 

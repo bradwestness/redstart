@@ -4,7 +4,6 @@ use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::attention::{AttentionCounts, AttentionItem, collect_attention_inbox};
-use crate::db::ServerDb;
 use crate::db_types::ScheduledTask;
 use crate::fleet_client::{
     exchange_peer_sync, fetch_peer_attention, fetch_peer_schedules, search_peer_sessions,
@@ -130,27 +129,31 @@ pub(crate) fn effective_self_identity(state: &RouterState) -> HostIdentity {
     id
 }
 
-pub(crate) async fn enabled_peers(
-    db: Option<&ServerDb>,
-    self_host_id: &str,
-) -> Vec<FleetPeerRecord> {
-    let Some(db) = db else {
-        return Vec::new();
+pub(crate) async fn all_effective_peers(state: &RouterState) -> Vec<FleetPeerRecord> {
+    let self_host_id = effective_self_identity(state).host_id;
+    let manual = match state.db().await {
+        Some(db) => list_fleet_peers(db.pool()).await.unwrap_or_default(),
+        None => Vec::new(),
     };
-    list_fleet_peers(db.pool())
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| p.enabled && p.host_id.as_deref() != Some(self_host_id))
-        .collect()
+    let mesh = state.mesh.cached_peers().await;
+    crate::mesh_registry::merge_effective_peers(manual, &mesh, &self_host_id, false)
+}
+
+pub(crate) async fn enabled_peers(state: &RouterState) -> Vec<FleetPeerRecord> {
+    let self_host_id = effective_self_identity(state).host_id;
+    let manual = match state.db().await {
+        Some(db) => list_fleet_peers(db.pool()).await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let mesh = state.mesh.cached_peers().await;
+    crate::mesh_registry::merge_effective_peers(manual, &mesh, &self_host_id, true)
 }
 
 /// Aggregates pending permissions, elicitations, and unread turns across self + enabled peers.
 pub(crate) async fn collect_fleet_inbox(state: &RouterState) -> FleetInboxResponse {
     let identity = effective_self_identity(state);
-    let db = state.db.get();
     let local = collect_attention_inbox(state).await;
-    let peers = enabled_peers(db, &identity.host_id).await;
+    let peers = enabled_peers(state).await;
     let host_count = 1 + peers.len();
 
     let mut items: Vec<FleetAttentionItem> = local
@@ -244,12 +247,12 @@ pub(crate) async fn collect_fleet_inbox(state: &RouterState) -> FleetInboxRespon
 /// Aggregates recurring cron schedules across self + enabled peers.
 pub(crate) async fn collect_fleet_schedules(state: &RouterState) -> FleetSchedulesResponse {
     let identity = effective_self_identity(state);
-    let db = state.db.get();
+    let db = state.db().await;
     let local_tasks = match db {
         Some(d) => d.list_scheduled_tasks().await.unwrap_or_default(),
         None => Vec::new(),
     };
-    let peers = enabled_peers(db, &identity.host_id).await;
+    let peers = enabled_peers(state).await;
     let host_count = 1 + peers.len();
 
     let mut schedules: Vec<FleetScheduleItem> = local_tasks
@@ -335,7 +338,7 @@ pub(crate) async fn collect_fleet_search(
     }
 
     let identity = effective_self_identity(state);
-    let db = state.db.get();
+    let db = state.db().await;
     let per_host = limit_per_host.clamp(1, 25);
 
     let mut hits = Vec::new();
@@ -364,7 +367,7 @@ pub(crate) async fn collect_fleet_search(
         }
     }
 
-    let peers = enabled_peers(db, &identity.host_id).await;
+    let peers = enabled_peers(state).await;
     let self_id = Arc::new(identity.host_id.clone());
     let query_owned = trimmed.to_owned();
 
@@ -421,11 +424,17 @@ pub(crate) async fn collect_fleet_search(
 /// Runs bidirectional LWW sync against all enabled trusted peers.
 pub(crate) async fn run_fleet_sync(state: &RouterState) -> anyhow::Result<FleetSyncRunResponse> {
     let db = state
-        .db
-        .get()
+        .db()
+        .await
         .ok_or_else(|| anyhow::anyhow!("database unavailable"))?;
     let identity = effective_self_identity(state);
-    let peers = enabled_peers(Some(db), &identity.host_id).await;
+    // Never push local global memories/bookmarks/prefs to untrusted sandbox peers or merge
+    // untrusted sync bundles/tombstones back from them.
+    let peers: Vec<FleetPeerRecord> = enabled_peers(state)
+        .await
+        .into_iter()
+        .filter(|p| p.role.as_deref() != Some("sandbox"))
+        .collect();
     let mut results = Vec::with_capacity(peers.len());
     let mut peers_synced = 0usize;
     let mut peers_failed = 0usize;

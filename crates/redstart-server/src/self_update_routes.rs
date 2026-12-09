@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, anyhow, bail};
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::Query;
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -15,6 +15,7 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::auth::RequestAuth;
 use crate::self_update::{
     UpdateChannel, UpdateSource, check_for_update, perform_update_locked, perform_update_to_path,
 };
@@ -24,7 +25,7 @@ use crate::self_update_guard::{
     resolve_live_executable_path,
 };
 use crate::self_update_swap::{restart_user_service_if_running, schedule_in_process_respawn};
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 
 static GLOBAL_UPDATE_GATE: UpdateGate = UpdateGate::new();
 
@@ -247,11 +248,10 @@ pub(crate) fn routes() -> Router<RouterState> {
 }
 
 async fn check_update_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "unauthorized" })),
@@ -284,12 +284,10 @@ async fn check_update_handler(
 }
 
 async fn apply_update_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     body: Option<Json<UpdateRequestBody>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "unauthorized" })),

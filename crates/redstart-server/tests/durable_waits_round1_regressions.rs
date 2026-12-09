@@ -215,6 +215,7 @@ async fn mcp_correlation_fails_closed_and_ambient_fallback_respects_cwd() {
             agent_id: "mock".to_owned(),
             cwd: repo_a.to_string_lossy().into_owned(),
         }),
+        mesh: None,
     };
     let call_with_spoofed_arg = json!({
         "jsonrpc": "2.0",
@@ -258,6 +259,7 @@ async fn mcp_correlation_fails_closed_and_ambient_fallback_respects_cwd() {
         pending_ops: None,
         waits: Some(&waits),
         correlation: None,
+        mesh: None,
     };
     let ambient_call = json!({
         "jsonrpc": "2.0",
@@ -310,6 +312,7 @@ async fn mcp_correlation_fails_closed_and_ambient_fallback_respects_cwd() {
             agent_id: "mock".to_owned(),
             cwd: repo_a.to_string_lossy().into_owned(),
         }),
+        mesh: None,
     };
     let sess_b_resp = handle_mcp_request(&ambient_call, &sess_b_ctx)
         .await
@@ -1137,6 +1140,7 @@ async fn woken_run_completion_demotes_ctx_token_for_followup_turns_and_close_rev
         pending_ops: None,
         waits: Some(&waits),
         correlation: Some(demoted),
+        mesh: None,
     };
     let idle_resp = handle_mcp_request(
         &json!({

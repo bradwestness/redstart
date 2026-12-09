@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 
 use axum::extract::{Form, Path as AxumPath, Query, State};
-use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse};
 use maud::html;
 use serde::Deserialize;
 
-use crate::fleet_aggregate::{effective_self_identity, run_fleet_sync};
+use crate::auth::RequestAuth;
+use crate::fleet_aggregate::{
+    all_effective_peers, effective_self_identity, enabled_peers, run_fleet_sync,
+};
 use crate::fleet_health::{collect_fleet_health, trigger_peer_rolling_updates};
 use crate::fleet_routes::{is_self_target, resolve_target_peer};
 use crate::fleet_store::{
-    FleetPeerPublic, UpsertFleetPeerRequest, delete_fleet_peer, list_fleet_peers, upsert_fleet_peer,
+    FleetPeerPublic, UpsertFleetPeerRequest, delete_fleet_peer, upsert_fleet_peer,
 };
 use crate::host_peers::discover_tailnet_redstart_hosts;
 use crate::self_update::UpdateChannel;
@@ -30,11 +32,14 @@ pub(crate) struct PeerForm {
     #[serde(default)]
     tailnet_dns_name: String,
     #[serde(default)]
+    host_id: String,
+    #[serde(default)]
+    enabled: Option<String>,
+    #[serde(default)]
     mac_address: String,
     #[serde(default)]
     wol_broadcast: String,
 }
-
 #[derive(Debug, Deserialize)]
 pub(crate) struct UpdateForm {
     #[serde(default)]
@@ -50,15 +55,11 @@ async fn render_health_response(
     feedback: Option<&str>,
 ) -> axum::response::Response {
     let health = collect_fleet_health(state, check_updates).await;
-    let peers: Vec<FleetPeerPublic> = match state.db.get() {
-        Some(db) => list_fleet_peers(db.pool())
-            .await
-            .unwrap_or_default()
-            .iter()
-            .map(FleetPeerPublic::from)
-            .collect(),
-        None => Vec::new(),
-    };
+    let peers: Vec<FleetPeerPublic> = all_effective_peers(state)
+        .await
+        .iter()
+        .map(FleetPeerPublic::from)
+        .collect();
     let (_, _, discovered) = discover_tailnet_redstart_hosts(false).await;
     let unsaved: Vec<_> = discovered
         .into_iter()
@@ -74,11 +75,11 @@ async fn render_health_response(
 
 pub(crate) async fn fleet_health_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let check_updates = query
@@ -89,12 +90,11 @@ pub(crate) async fn fleet_health_html(
 
 pub(crate) async fn fleet_save_peer_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(form): Form<PeerForm>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let raw_url = form.url.trim();
@@ -106,15 +106,27 @@ pub(crate) async fn fleet_save_peer_html(
         url: (!is_pairing && !raw_url.is_empty()).then(|| raw_url.to_owned()),
         token: (!form.token.trim().is_empty()).then(|| form.token.clone()),
         clear_token: false,
-        host_id: None,
+        host_id: (!form.host_id.trim().is_empty()).then_some(form.host_id),
         tailnet_dns_name: (!form.tailnet_dns_name.trim().is_empty())
             .then_some(form.tailnet_dns_name),
         mac_address: (!form.mac_address.trim().is_empty()).then_some(form.mac_address),
         wol_broadcast: (!form.wol_broadcast.trim().is_empty()).then_some(form.wol_broadcast),
-        enabled: Some(true),
+        enabled: Some(
+            !form
+                .enabled
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "0"),
+        ),
     };
-    let fb = match state.db.get() {
+    let explicit_toggle = form
+        .enabled
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let fb = match state.db().await {
         Some(db) => match upsert_fleet_peer(db.pool(), &req).await {
+            Ok(p) if !p.enabled => format!("Muted host '{}'.", p.name),
+            Ok(p) if explicit_toggle.is_some() => format!("Unmuted host '{}'.", p.name),
             Ok(p) => format!("Saved trusted host '{}'.", p.name),
             Err(e) => format!("Could not save host: {e}"),
         },
@@ -125,15 +137,14 @@ pub(crate) async fn fleet_save_peer_html(
 
 pub(crate) async fn fleet_del_peer_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
-    if let Some(db) = state.db.get() {
+    if let Some(db) = state.db().await {
         let _ = delete_fleet_peer(db.pool(), &id).await;
     }
     render_health_response(&state, false, prefix, Some("Removed trusted host.")).await
@@ -141,12 +152,11 @@ pub(crate) async fn fleet_del_peer_html(
 
 pub(crate) async fn fleet_update_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Form(form): Form<UpdateForm>,
     prefix: &'static str,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let identity = effective_self_identity(&state);
@@ -169,12 +179,11 @@ pub(crate) async fn fleet_update_html(
                 notes.push(format!("{}: {}", r.host_name, r.status));
             }
         }
-    } else if let Some(db) = state.db.get() {
-        let peers: Vec<_> = list_fleet_peers(db.pool())
+    } else {
+        let peers: Vec<_> = enabled_peers(&state)
             .await
-            .unwrap_or_default()
             .into_iter()
-            .filter(|p| p.enabled && p.host_id.as_deref() != Some(&identity.host_id))
+            .filter(|p| p.role.as_deref() != Some("sandbox"))
             .collect();
         for r in trigger_peer_rolling_updates(peers, None, &identity.host_id).await {
             notes.push(format!("{}: {}", r.host_name, r.status));
@@ -196,10 +205,9 @@ pub(crate) async fn fleet_update_html(
 
 pub(crate) async fn fleet_sync_html(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> axum::response::Response {
-    if let Err(r) = check_auth(&state, &headers, &query) {
+    if let Err(r) = check_auth(&auth) {
         return r;
     }
     let msg = match run_fleet_sync(&state).await {

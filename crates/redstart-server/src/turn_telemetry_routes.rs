@@ -4,11 +4,12 @@ use std::collections::HashMap;
 
 use axum::Router;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::get;
 use serde_json::json;
 
+use crate::auth::RequestAuth;
 use crate::fleet_routes::require_auth;
 use crate::server::RouterState;
 use crate::turn_telemetry_store::{MAX_TELEMETRY_TURNS_LIST, list_session_turn_telemetry};
@@ -28,11 +29,11 @@ pub(crate) fn routes() -> Router<RouterState> {
 
 async fn session_telemetry_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     AxumPath(session_id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let clean_sid = session_id.trim();

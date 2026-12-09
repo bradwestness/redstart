@@ -34,6 +34,8 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "durable_runs",
     "durable_waits",
     "durable_dags",
+    "tailscale_identity",
+    "host_mesh",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

@@ -2,13 +2,16 @@ use std::collections::{BTreeMap, HashMap};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::fleet_aggregate::{effective_self_identity, run_fleet_sync};
+use crate::auth::{AuthPrincipal, CapabilitySet, RequestAuth};
+use crate::fleet_aggregate::{
+    all_effective_peers, effective_self_identity, enabled_peers, run_fleet_sync,
+};
 use crate::fleet_client::{probe_peer_health, relay_wol_via_peer};
 use crate::fleet_health::{
     FleetUpdateHostResult, collect_fleet_health, trigger_peer_rolling_updates,
@@ -17,8 +20,7 @@ use crate::fleet_inbox_routes::inbox_and_schedule_routes;
 use crate::fleet_ops_routes::ops_and_transfer_routes;
 use crate::fleet_prefs_store::{has_multiple_hosts, list_synced_prefs, upsert_synced_prefs};
 use crate::fleet_store::{
-    FleetPeerPublic, FleetPeerRecord, UpsertFleetPeerRequest, delete_fleet_peer, find_fleet_peer,
-    list_fleet_peers, upsert_fleet_peer,
+    FleetPeerPublic, FleetPeerRecord, UpsertFleetPeerRequest, delete_fleet_peer, upsert_fleet_peer,
 };
 use crate::fleet_sync::{
     FleetSyncBundle, FleetSyncExchangeResponse, collect_local_sync_bundle, merge_remote_sync_bundle,
@@ -26,7 +28,7 @@ use crate::fleet_sync::{
 use crate::fleet_wol::{WolDispatchRequest, send_wol_magic_packet};
 use crate::self_update::UpdateChannel;
 use crate::self_update_routes::apply_self_update_for_fleet;
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 
 const FLEET_JSON_LIMIT: usize = 512 * 1024;
 const FLEET_SYNC_LIMIT: usize = 2 * 1024 * 1024;
@@ -90,26 +92,15 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> axum::response::Respo
     (status, Json(json!({"error": msg.into()}))).into_response()
 }
 
-fn require_db(state: &RouterState) -> Result<&crate::db::ServerDb, axum::response::Response> {
+async fn require_db(state: &RouterState) -> Result<&crate::db::ServerDb, axum::response::Response> {
     state
-        .db
-        .get()
+        .db()
+        .await
         .ok_or_else(|| err_resp(StatusCode::SERVICE_UNAVAILABLE, "database unavailable"))
 }
 
-pub(crate) fn require_auth(
-    state: &RouterState,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    if is_authorized(state.app.token.as_deref(), headers, query) {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "unauthorized"})),
-        ))
-    }
+pub(crate) fn require_auth(principal: &AuthPrincipal) -> Result<(), (StatusCode, Json<Value>)> {
+    principal.require_json(CapabilitySet::EMPTY)
 }
 
 pub(crate) fn is_self_target(state: &RouterState, target_host_id: &str) -> bool {
@@ -126,60 +117,50 @@ pub(crate) async fn resolve_target_peer(
     state: &RouterState,
     host_id: &str,
 ) -> Result<FleetPeerRecord, (StatusCode, Json<Value>)> {
-    let Some(db) = state.db.get() else {
+    let peers = all_effective_peers(state).await;
+    if let Some(peer) = crate::mesh_registry::find_effective_peer(peers, host_id) {
+        if peer.enabled {
+            return Ok(peer);
+        }
         return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "database unavailable"})),
-        ));
-    };
-    match find_fleet_peer(db.pool(), host_id).await {
-        Ok(Some(peer)) if peer.enabled => Ok(peer),
-        Ok(Some(_)) => Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "target peer is disabled"})),
-        )),
-        Ok(None) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": format!("unknown fleet peer '{host_id}'")})),
-        )),
-        Err(err) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": err.to_string()})),
-        )),
+        ));
     }
+    Err((
+        StatusCode::NOT_FOUND,
+        Json(json!({"error": format!("unknown fleet peer '{host_id}'")})),
+    ))
 }
 
 async fn list_peers_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
-    let db = match require_db(&state) {
-        Ok(d) => d,
-        Err(r) => return r,
-    };
-    match list_fleet_peers(db.pool()).await {
-        Ok(peers) => {
-            let public: Vec<FleetPeerPublic> = peers.iter().map(FleetPeerPublic::from).collect();
-            Json(json!({ "peers": public })).into_response()
-        }
-        Err(err) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    if query
+        .get("refresh")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        let _ = state.mesh.refresh_now(true).await;
     }
+    let peers = all_effective_peers(&state).await;
+    let public: Vec<FleetPeerPublic> = peers.iter().map(FleetPeerPublic::from).collect();
+    Json(json!({ "peers": public })).into_response()
 }
 
 async fn upsert_peer_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<UpsertFleetPeerRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
-    let db = match require_db(&state) {
+    let db = match require_db(&state).await {
         Ok(d) => d,
         Err(r) => return r,
     };
@@ -193,14 +174,13 @@ async fn upsert_peer_handler(
 
 async fn delete_peer_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
-    let db = match require_db(&state) {
+    let db = match require_db(&state).await {
         Ok(d) => d,
         Err(r) => return r,
     };
@@ -212,10 +192,10 @@ async fn delete_peer_handler(
 
 async fn fleet_health_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let check_updates = query
@@ -226,11 +206,10 @@ async fn fleet_health_handler(
 
 async fn fleet_update_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<FleetUpdateRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let identity = effective_self_identity(&state);
@@ -260,12 +239,11 @@ async fn fleet_update_handler(
                 trigger_peer_rolling_updates(vec![peer], channel_str, &identity.host_id).await,
             );
         }
-    } else if let Some(db) = state.db.get() {
-        let peers: Vec<FleetPeerRecord> = list_fleet_peers(db.pool())
+    } else {
+        let peers: Vec<FleetPeerRecord> = enabled_peers(&state)
             .await
-            .unwrap_or_default()
             .into_iter()
-            .filter(|p| p.enabled && p.host_id.as_deref() != Some(&identity.host_id))
+            .filter(|p| p.role.as_deref() != Some("sandbox"))
             .collect();
         results.extend(trigger_peer_rolling_updates(peers, channel_str, &identity.host_id).await);
     }
@@ -297,12 +275,10 @@ async fn fleet_update_handler(
 }
 
 async fn local_wol_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<WolDispatchRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match send_wol_magic_packet(&req.mac_address, req.broadcast.as_deref()).await {
@@ -317,12 +293,11 @@ async fn local_wol_handler(
 
 async fn wake_peer_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
     body: Option<Json<FleetWakePeerRequest>>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let peer = match resolve_target_peer(&state, &id).await {
@@ -369,13 +344,12 @@ async fn wake_peer_handler(
     match send_wol_magic_packet(mac, peer.wol_broadcast.as_deref()).await {
         Ok(resp) => Json(resp).into_response(),
         Err(local_err) => {
-            if let Some(db) = state.db.get() {
-                let candidates: Vec<FleetPeerRecord> = list_fleet_peers(db.pool())
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| p.enabled && p.id != peer.id)
-                    .collect();
+            let candidates: Vec<FleetPeerRecord> = enabled_peers(&state)
+                .await
+                .into_iter()
+                .filter(|p| p.id != peer.id)
+                .collect();
+            if !candidates.is_empty() {
                 for cand in candidates {
                     if probe_peer_health(&cand, Some(&self_id)).await.is_ok()
                         && let Ok(resp) = relay_wol_via_peer(
@@ -401,13 +375,12 @@ async fn wake_peer_handler(
 
 async fn list_prefs_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
-    let db = match require_db(&state) {
+    let db = match require_db(&state).await {
         Ok(d) => d,
         Err(r) => return r,
     };
@@ -418,7 +391,8 @@ async fn list_prefs_handler(
                 .map(|p| (p.key.clone(), p.value.clone()))
                 .collect();
             let self_id = effective_self_identity(&state);
-            let multi = has_multiple_hosts(db.pool(), &self_id.host_id).await;
+            let has_mesh = !all_effective_peers(&state).await.is_empty();
+            let multi = has_mesh || has_multiple_hosts(db.pool(), &self_id.host_id).await;
             Json(json!({ "prefs": map, "entries": prefs, "has_multiple_hosts": multi }))
                 .into_response()
         }
@@ -428,14 +402,13 @@ async fn list_prefs_handler(
 
 async fn upsert_prefs_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<FleetPrefsUpdateRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
-    let db = match require_db(&state) {
+    let db = match require_db(&state).await {
         Ok(d) => d,
         Err(r) => return r,
     };
@@ -460,10 +433,9 @@ async fn upsert_prefs_handler(
 
 async fn fleet_sync_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     match run_fleet_sync(&state).await {
@@ -474,14 +446,13 @@ async fn fleet_sync_handler(
 
 async fn fleet_sync_exchange_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(remote): Json<FleetSyncBundle>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
-    let db = match require_db(&state) {
+    let db = match require_db(&state).await {
         Ok(d) => d,
         Err(r) => return r,
     };

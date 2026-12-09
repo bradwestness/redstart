@@ -83,9 +83,9 @@ pub(crate) async fn collect_fleet_health(
     check_updates: bool,
 ) -> FleetHealthResponse {
     let identity = effective_self_identity(state);
-    let db = state.db.get();
+    let db = state.db().await;
     let self_card = collect_self_health(state, &identity, check_updates).await;
-    let peers = enabled_peers(db, &identity.host_id).await;
+    let peers = enabled_peers(state).await;
     let self_id = Arc::new(identity.host_id.clone());
     let pool_opt = db.map(|d| d.pool().clone());
 

@@ -80,6 +80,9 @@ internal object FleetApiClient {
         peerToken: String?,
         macAddress: String?,
         wolBroadcast: String?,
+        enabled: Boolean = true,
+        hostId: String? = null,
+        tailnetDnsName: String? = null,
     ): Result<FleetPeerUi> {
         val trimmedUrl = urlOrPairing.trim()
         val isPairing = trimmedUrl.startsWith("redstart://", ignoreCase = true)
@@ -89,7 +92,9 @@ internal object FleetApiClient {
             if (!peerToken.isNullOrBlank()) put("token", peerToken.trim())
             if (!macAddress.isNullOrBlank()) put("mac_address", macAddress.trim())
             if (!wolBroadcast.isNullOrBlank()) put("wol_broadcast", wolBroadcast.trim())
-            put("enabled", true)
+            if (!hostId.isNullOrBlank()) put("host_id", hostId.trim())
+            if (!tailnetDnsName.isNullOrBlank()) put("tailnet_dns_name", tailnetDnsName.trim())
+            put("enabled", enabled)
         }
         val res = postJson(wsUrl, token, "/api/fleet/peers", body)
         return res.mapCatching { json ->

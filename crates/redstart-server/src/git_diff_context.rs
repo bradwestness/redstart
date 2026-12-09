@@ -7,16 +7,17 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use axum::Router;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::Query;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::get;
 use serde::Serialize;
 use tokio::process::Command;
 
+use crate::auth::RequestAuth;
 use crate::git_review::{git_all_changes_diff, validate_git_ref_name};
 use crate::highlight::{SemanticHighlight, highlight_path_async};
-use crate::server::{RouterState, is_authorized, resolve_query_cwd};
+use crate::server::{RouterState, resolve_query_cwd};
 use crate::workspace::{read_regular_file_bounded, resolve_contained_path_async};
 use crate::workspace_cmd::run_git_stdout_bounded;
 
@@ -39,11 +40,10 @@ pub(crate) fn routes() -> Router<RouterState> {
 }
 
 async fn workspace_diff_all_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -56,11 +56,10 @@ async fn workspace_diff_all_handler(
 }
 
 async fn workspace_diff_context_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);

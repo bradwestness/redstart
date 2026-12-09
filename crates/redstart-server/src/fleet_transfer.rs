@@ -1,9 +1,8 @@
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json};
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
@@ -13,6 +12,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::io::AsyncReadExt;
 
+use crate::auth::RequestAuth;
 use crate::fleet_client::{peer_endpoint_url, peer_headers, peer_http_client, read_bounded_bytes};
 use crate::fleet_routes::require_auth;
 use crate::host_identity::current_host_identity;
@@ -276,12 +276,12 @@ fn derive_default_dest_path(source_cwd: &Path, resolved: &Path, raw_source: &str
 
 /// Authenticated peer endpoint `POST /api/fleet/workspace/receive` writing an artifact atomically.
 pub(crate) async fn receive_workspace_file_handler(
-    State(state): State<RouterState>,
+    State(_state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> impl IntoResponse {
-    if let Err(err) = require_auth(&state, &headers, &query) {
+    if let Err(err) = require_auth(&auth) {
         return err.into_response();
     }
     if body.len() > MAX_TRANSFER_BYTES {

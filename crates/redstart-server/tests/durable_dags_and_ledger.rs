@@ -338,6 +338,7 @@ done"#,
             agent_id: "mock".to_owned(),
             cwd: dir.path().to_string_lossy().into_owned(),
         }),
+        mesh: None,
     };
 
     // Post a shared_blackboard artifact under the prefix before joining.

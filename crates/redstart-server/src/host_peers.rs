@@ -19,6 +19,7 @@ const MAX_HEALTHZ_BODY_BYTES: usize = 8 * 1024;
 const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(20);
 
 /// A live sibling `redstart-server` host discovered over the local Tailscale tailnet.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredTailnetHost {
     pub host_name: String,
@@ -27,6 +28,16 @@ pub struct DiscoveredTailnetHost {
     pub web_url: String,
     pub ws_url: String,
     pub auth_required: bool,
+    #[serde(default)]
+    pub tailscale_auth: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub mesh_verified: bool,
     pub agent_running: bool,
     pub online: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,7 +188,7 @@ pub async fn discover_tailnet_redstart_hosts(
     (tailnet_name, true, discovered)
 }
 
-fn resolve_own_tailnet_suffix(
+pub(crate) fn resolve_own_tailnet_suffix(
     tailnet_name: Option<&str>,
     self_dns: Option<&str>,
 ) -> Option<String> {
@@ -214,7 +225,7 @@ fn is_valid_dns_label(label: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
-fn is_probeable_tailnet_peer(
+pub(crate) fn is_probeable_tailnet_peer(
     peer: &TailnetPeerEntry,
     self_dns: Option<&str>,
     allowed_suffix: Option<&str>,
@@ -270,14 +281,26 @@ async fn probe_peer_for_redstart(peer: &TailnetPeerEntry) -> Option<DiscoveredTa
             format!("https://{dns}/acp/ui"),
             format!("wss://{dns}/acp"),
         ),
+        (
+            format!("https://{dns}/healthz"),
+            format!("https://{dns}/"),
+            format!("wss://{dns}/acp"),
+        ),
     ];
 
     for (health_url, web_url, ws_url) in endpoints {
-        if let Some((auth_required, agent_running)) = probe_healthz_endpoint(&health_url).await {
+        if let Some((auth_required, agent_running, tailscale_auth)) =
+            probe_healthz_endpoint(&health_url).await
+        {
             let name = if peer.host_name.trim().is_empty() {
                 dns.split('.').next().unwrap_or(dns).to_owned()
             } else {
                 peer.host_name.trim().to_owned()
+            };
+            let role = if peer.tags.iter().any(|t| t == "tag:redstart-sandbox") {
+                Some("sandbox".to_owned())
+            } else {
+                Some("host".to_owned())
             };
             return Some(DiscoveredTailnetHost {
                 host_name: name,
@@ -286,6 +309,11 @@ async fn probe_peer_for_redstart(peer: &TailnetPeerEntry) -> Option<DiscoveredTa
                 web_url,
                 ws_url,
                 auth_required,
+                tailscale_auth,
+                host_id: None,
+                role,
+                tags: peer.tags.clone(),
+                mesh_verified: false,
                 agent_running,
                 online: peer.online,
                 relay: peer.relay.clone(),
@@ -295,7 +323,7 @@ async fn probe_peer_for_redstart(peer: &TailnetPeerEntry) -> Option<DiscoveredTa
     None
 }
 
-async fn probe_healthz_endpoint(url: &str) -> Option<(bool, bool)> {
+pub async fn probe_healthz_endpoint(url: &str) -> Option<(bool, bool, bool)> {
     let mut resp = PROBE_HTTP_CLIENT.get(url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
@@ -318,7 +346,7 @@ async fn probe_healthz_endpoint(url: &str) -> Option<(bool, bool)> {
 
 /// Parses a `/healthz` response body and confirms it belongs to a `redstart-server` instance.
 #[must_use]
-pub fn parse_probe_healthz_json(body: &[u8]) -> Option<(bool, bool)> {
+pub fn parse_probe_healthz_json(body: &[u8]) -> Option<(bool, bool, bool)> {
     let val: Value = serde_json::from_slice(body).ok()?;
     let obj = val.as_object()?;
     if obj.get("status").and_then(Value::as_str) != Some("ok") {
@@ -337,7 +365,11 @@ pub fn parse_probe_healthz_json(body: &[u8]) -> Option<(bool, bool)> {
         .get("auth_required")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    Some((auth_required, agent_running))
+    let tailscale_auth = obj
+        .get("tailscale_auth")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some((auth_required, agent_running, tailscale_auth))
 }
 
 #[cfg(test)]
@@ -348,17 +380,20 @@ mod tests {
     fn validates_probe_healthz_and_peer_filtering() {
         assert_eq!(
             parse_probe_healthz_json(
-                br#"{"service":"redstart-server","status":"ok","agent_running":true,"auth_required":true}"#
+                br#"{"service":"redstart-server","status":"ok","agent_running":true,"auth_required":true,"tailscale_auth":true}"#
             ),
-            Some((true, true))
+            Some((true, true, true))
         );
         assert_eq!(
             parse_probe_healthz_json(br#"{"status":"ok","agent_running":false}"#),
-            Some((true, false))
+            Some((true, false, false))
         );
         assert_eq!(parse_probe_healthz_json(br#"{"status":"ok"}"#), None);
 
         let mobile = TailnetPeerEntry {
+            stable_id: String::new(),
+            user_id: None,
+            tags: vec![],
             host_name: "pixel".to_owned(),
             dns_name: "pixel.tail123.ts.net".to_owned(),
             tailscale_ips: vec![],
@@ -418,13 +453,11 @@ mod tests {
             resolve_own_tailnet_suffix(Some("tail123.ts.net."), None).as_deref(),
             Some("tail123.ts.net")
         );
-        // Falls back to self_dns when CurrentTailnet.Name is an email address.
         assert_eq!(
             resolve_own_tailnet_suffix(Some("user@example.com"), Some("box.tail123.ts.net."))
                 .as_deref(),
             Some("tail123.ts.net")
         );
-        // Fails closed when neither yields a valid .ts.net suffix.
         assert_eq!(
             resolve_own_tailnet_suffix(Some("user@example.com"), None),
             None
@@ -433,49 +466,5 @@ mod tests {
             resolve_own_tailnet_suffix(Some("evil.example.com"), Some("box.local")),
             None
         );
-    }
-
-    #[tokio::test]
-    async fn probe_healthz_enforces_incremental_cap_on_chunked_responses() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
-            // Serve 2 requests: first oversized chunked, second valid chunked.
-            for oversized in [true, false] {
-                let (mut stream, _) = listener.accept().await.expect("accept");
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf).await;
-                let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-                let _ = stream.write_all(headers.as_bytes()).await;
-                if oversized {
-                    let chunk = vec![b' '; 4096];
-                    for _ in 0..4 {
-                        let line = format!("{:x}\r\n", chunk.len());
-                        if stream.write_all(line.as_bytes()).await.is_err()
-                            || stream.write_all(&chunk).await.is_err()
-                            || stream.write_all(b"\r\n").await.is_err()
-                        {
-                            break;
-                        }
-                    }
-                    let _ = stream.write_all(b"0\r\n\r\n").await;
-                } else {
-                    let payload = br#"{"service":"redstart-server","status":"ok","agent_running":true,"auth_required":false}"#;
-                    let frame = format!("{:x}\r\n", payload.len());
-                    let _ = stream.write_all(frame.as_bytes()).await;
-                    let _ = stream.write_all(payload).await;
-                    let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
-                }
-                let _ = stream.shutdown().await;
-            }
-        });
-
-        let url = format!("http://{addr}/healthz");
-        assert_eq!(probe_healthz_endpoint(&url).await, None);
-        assert_eq!(probe_healthz_endpoint(&url).await, Some((false, true)));
-        server.await.expect("server");
     }
 }

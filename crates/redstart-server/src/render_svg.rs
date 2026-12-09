@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
+use crate::auth::RequestAuth;
 use crate::render_math_svg::render_math_svg;
 use crate::render_mermaid_charts::{render_pie_svg, render_xychart_svg};
 use crate::render_mermaid_flow::render_mermaid_flow_svg;
@@ -22,7 +23,7 @@ use crate::render_mermaid_struct::{render_class_diagram_svg, render_er_diagram_s
 use crate::render_mermaid_time::{render_gantt_svg, render_journey_svg, render_timeline_svg};
 use crate::render_svg_export::{ExportOptions, acquire_and_run_blocking_typed, serve_exported_svg};
 use crate::render_svg_sanitize::sanitize_raw_svg;
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 
 /// Maximum JSON request body accepted by `POST /api/render/svg`.
 pub const MAX_RENDER_BODY_BYTES: usize = 64 * 1024;
@@ -394,13 +395,8 @@ where
 }
 
 /// Authenticated Axum handler for `POST /api/render/svg` (and `/acp/api/render/svg`).
-pub(crate) async fn render_svg_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Response {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+pub(crate) async fn render_svg_handler(RequestAuth(auth): RequestAuth, body: Bytes) -> Response {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if body.len() > MAX_RENDER_BODY_BYTES {

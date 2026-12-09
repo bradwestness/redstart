@@ -980,6 +980,7 @@ async fn dag_fanout_rollback_cleans_up_created_git_worktrees() {
     let err = fanout_durable_dag(
         &waits,
         &db,
+        None,
         &parent,
         DagFanoutRequest {
             join_policy: DagJoinPolicy::All,
@@ -1241,6 +1242,7 @@ done"#,
     let fanout_json = fanout_durable_dag(
         &waits,
         &db,
+        None,
         &parent,
         DagFanoutRequest {
             join_policy: DagJoinPolicy::All,

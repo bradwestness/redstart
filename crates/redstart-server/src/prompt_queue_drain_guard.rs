@@ -163,11 +163,14 @@ where
 {
     let (signal_tx, signal_rx) = tokio::sync::oneshot::channel::<()>();
     let mut serve_task = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
-                let _ = signal_rx.await;
-            })
-            .await
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = signal_rx.await;
+        })
+        .await
     });
 
     tokio::pin!(shutdown);

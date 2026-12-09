@@ -9,11 +9,12 @@ use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use tracing::warn;
 
+use crate::auth::RequestAuth;
 use crate::db::UpsertScheduledTask;
 use crate::git_graph::git_history_graph;
 use crate::mcp::{broadcast_client_refresh, generate_schedule_id};
 use crate::scheduler::compute_next_run;
-use crate::server::{RouterState, constant_time_eq, is_authorized, resolve_query_cwd};
+use crate::server::{RouterState, constant_time_eq, resolve_query_cwd};
 use crate::web_assets;
 use crate::web_auth::{
     apply_security_headers, build_clear_cookie, build_session_cookie, is_login_rate_limited,
@@ -191,10 +192,11 @@ async fn auth_login_handler(
 
 async fn auth_logout_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &HashMap::new()) {
+    if !auth.is_authenticated() {
         let mut resp = StatusCode::UNAUTHORIZED.into_response();
         apply_security_headers(resp.headers_mut());
         return resp;
@@ -236,10 +238,10 @@ async fn static_asset_handler(AxumPath(file): AxumPath<String>) -> impl IntoResp
 
 async fn partial_host_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -250,11 +252,11 @@ async fn partial_host_handler(
 }
 
 async fn partial_git_changes_handler(
-    State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -262,12 +264,11 @@ async fn partial_git_changes_handler(
 }
 
 async fn partial_git_history_handler(
-    State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -279,12 +280,11 @@ async fn partial_git_history_handler(
 }
 
 async fn partial_dirs_handler(
-    State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let fallback = resolve_query_cwd(&query);
@@ -319,11 +319,10 @@ fn htmx_schedule_error_response(msg: &str) -> axum::response::Response {
 
 async fn partial_list_schedules_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     render_schedules_response(&state, prefix_from_uri(&uri)).await
@@ -331,12 +330,12 @@ async fn partial_list_schedules_handler(
 
 async fn partial_upsert_schedule_handler(
     State(state): State<RouterState>,
-    uri: Uri,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
+    uri: Uri,
     Form(form): Form<ScheduleFormInput>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -408,12 +407,11 @@ async fn partial_upsert_schedule_handler(
 
 async fn partial_toggle_schedule_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -451,12 +449,11 @@ async fn partial_toggle_schedule_handler(
 
 async fn partial_delete_schedule_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -472,12 +469,11 @@ async fn partial_delete_schedule_handler(
 
 async fn partial_run_schedule_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
     uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if let Err(msg) = state.scheduler.run_now(&id).await {

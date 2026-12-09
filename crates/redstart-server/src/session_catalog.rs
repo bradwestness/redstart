@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -13,9 +13,10 @@ use tracing::warn;
 
 use crate::agent::{ActiveTurnInfo, AgentHandle};
 use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
+use crate::auth::RequestAuth;
 use crate::db_types::{PersistedSessionEvent, SessionMeta};
 use crate::registry::AgentActiveTurn;
-use crate::server::{RouterState, is_authorized};
+use crate::server::RouterState;
 use crate::session_omp_enrich::{
     OmpDiskSnapshot, SessionMetaEnrichment, collect_omp_disk_snapshot, enrich_and_fold_catalog,
     extract_upstream_session_meta, is_omp_agent_id,
@@ -258,10 +259,10 @@ pub fn merge_and_enrich_session_catalog<S: std::hash::BuildHasher>(
 
 async fn session_catalog_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let requested_agent = query
@@ -345,11 +346,11 @@ struct SessionHistoryResponse {
 
 async fn session_history_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(session_id): AxumPath<String>,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(db) = state.db().await else {
@@ -394,10 +395,9 @@ async fn session_history_handler(
 
 async fn active_turns_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     Json(state.app.registry.active_turns()).into_response()

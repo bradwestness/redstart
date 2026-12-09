@@ -56,6 +56,7 @@ internal fun FleetHealthTabContent(
     onWakeHost: (FleetHostHealthUi) -> Unit,
     onSavePeer: (String, String, String?, String?, String?) -> Unit,
     onDeletePeer: (String) -> Unit,
+    onToggleMutePeer: (FleetPeerUi, Boolean) -> Unit = { _, _ -> },
 ) {
     var showAddPeer by remember { mutableStateOf(false) }
     var peerName by remember { mutableStateOf("") }
@@ -153,14 +154,54 @@ internal fun FleetHealthTabContent(
         }
 
         items(fleet.healthHosts, key = { "${it.peerId}:${it.hostId}" }) { host ->
+            val peerMeta = fleet.trustedPeers.firstOrNull { it.id == host.peerId || it.hostId == host.hostId }
             FleetHealthHostCard(
                 host = host,
+                peerMeta = peerMeta,
                 waking = host.hostId in fleet.wakingHostIds,
                 updating = host.hostId in fleet.updatingHostIds,
                 onUpdate = { onUpdateHost(host) },
                 onWake = { onWakeHost(host) },
-                onDeletePeer = fleet.trustedPeers.firstOrNull { it.id == host.peerId }?.let { p -> { onDeletePeer(p.id) } },
+                onDeletePeer = peerMeta
+                    ?.takeIf { !it.isTailscaleMesh }
+                    ?.let { p -> { onDeletePeer(p.id) } },
+                onMutePeer = peerMeta
+                    ?.takeIf { it.isTailscaleMesh && it.enabled }
+                    ?.let { p -> { onToggleMutePeer(p, true) } },
             )
+        }
+        val mutedPeers = fleet.trustedPeers.filter { !it.enabled }
+        if (mutedPeers.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Muted Hosts (${mutedPeers.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            items(mutedPeers, key = { "muted:${it.id}" }) { peer ->
+                FleetCardSurface {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(peer.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = peer.tailnetDnsName ?: peer.webUrl,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        OutlinedButton(onClick = { onToggleMutePeer(peer, false) }) {
+                            Text("Unmute")
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -181,11 +222,13 @@ internal fun formatFleetHostMetricsLine(host: FleetHostHealthUi): String = build
 @Composable
 private fun FleetHealthHostCard(
     host: FleetHostHealthUi,
+    peerMeta: FleetPeerUi?,
     waking: Boolean,
     updating: Boolean,
     onUpdate: () -> Unit,
     onWake: () -> Unit,
     onDeletePeer: (() -> Unit)?,
+    onMutePeer: (() -> Unit)?,
 ) {
     FleetCardSurface {
         Row(
@@ -193,17 +236,21 @@ private fun FleetHealthHostCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = host.hostName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = host.hostName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                     FleetHostBadge(if (host.online) "Online" else "Offline")
+                    if (peerMeta?.isTailscaleMesh == true) FleetHostBadge("Mesh")
+                    if (peerMeta?.role == "sandbox") FleetHostBadge("Sandbox")
                     host.serverVersion?.let { v ->
                         Text(
                             text = "v$v",
@@ -222,7 +269,11 @@ private fun FleetHealthHostCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (!host.isSelf && onDeletePeer != null) {
+            if (!host.isSelf && onMutePeer != null) {
+                OutlinedButton(onClick = onMutePeer) {
+                    Text("Mute")
+                }
+            } else if (!host.isSelf && onDeletePeer != null) {
                 IconButton(onClick = onDeletePeer) {
                     Icon(Icons.Default.Delete, contentDescription = "Remove trusted host")
                 }

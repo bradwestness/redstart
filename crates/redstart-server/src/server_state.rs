@@ -37,6 +37,10 @@ pub(crate) struct RouterState {
     pub(crate) waits: crate::run_waits::DurableWaitCoordinator,
     pub(crate) _watcher: crate::mcp_watch::ThresholdWatcherHandle,
     pub(crate) _maintenance: crate::db_maintenance::MaintenanceHandle,
+    pub(crate) tailscale_auth: crate::auth::TailscaleAuthConfig,
+    pub(crate) mesh: crate::mesh_registry::MeshRegistry,
+    pub(crate) manifest_repos: crate::host_manifest::ManifestRepoCache,
+    pub(crate) _mesh_refresh: std::sync::Arc<crate::mesh_registry::MeshRefreshHandle>,
 }
 
 impl RouterState {
@@ -64,6 +68,22 @@ pub(crate) fn init_router_state(
     state: AppState,
     db_override: Option<ServerDb>,
     uploads_dir: Option<PathBuf>,
+) -> RouterState {
+    init_router_state_with_auth(
+        state,
+        db_override,
+        uploads_dir,
+        crate::auth::TailscaleAuthConfig::default(),
+        false,
+    )
+}
+
+pub(crate) fn init_router_state_with_auth(
+    state: AppState,
+    db_override: Option<ServerDb>,
+    uploads_dir: Option<PathBuf>,
+    tailscale_auth: crate::auth::TailscaleAuthConfig,
+    start_mesh_refresh: bool,
 ) -> RouterState {
     let (phone_action_tx, _) = broadcast::channel::<String>(256);
     let db = Arc::new(OnceCell::new_with(db_override));
@@ -120,6 +140,12 @@ pub(crate) fn init_router_state(
         uploads_dir,
         crate::db_maintenance::RetentionPolicy::from_env(),
     );
+    let mesh = crate::mesh_registry::MeshRegistry::new(tailscale_auth.clone());
+    let mesh_refresh = if start_mesh_refresh {
+        mesh.start_background_refresh()
+    } else {
+        crate::mesh_registry::MeshRefreshHandle::inert()
+    };
     RouterState {
         app: state,
         phone_action_tx,
@@ -136,5 +162,9 @@ pub(crate) fn init_router_state(
         waits,
         _watcher: watcher,
         _maintenance: maintenance,
+        tailscale_auth,
+        mesh,
+        manifest_repos: crate::host_manifest::ManifestRepoCache::default(),
+        _mesh_refresh: Arc::new(mesh_refresh),
     }
 }

@@ -6,12 +6,13 @@ use std::sync::{Mutex, OnceLock};
 
 use axum::Router;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::auth::RequestAuth;
 use crate::git_worktree::{
     CreateWorktreeResponse, WorktreeError, WorktreeInfo, cleanup_worktree_with_hints,
     create_worktree, list_repo_worktrees,
@@ -19,7 +20,7 @@ use crate::git_worktree::{
 use crate::git_worktree_parse::{
     infer_candidate_repos_for_missing_worktree, resolve_path_best_effort,
 };
-use crate::server::{RouterState, is_authorized, resolve_query_cwd};
+use crate::server::{RouterState, resolve_query_cwd};
 
 const MAX_DISCOVERY_CWDS: usize = 32;
 const MAX_DISCOVERY_REPOS: usize = 16;
@@ -118,11 +119,10 @@ fn worktree_err_response(err: &WorktreeError) -> axum::response::Response {
 }
 
 async fn list_worktrees_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
@@ -132,10 +132,10 @@ async fn list_worktrees_handler(
 
 async fn all_worktrees_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let mut cwds = Vec::new();
@@ -241,12 +241,11 @@ async fn discover_worktrees_across_cwds(cwds: &[PathBuf]) -> Vec<WorktreeInfo> {
 }
 
 async fn create_worktree_handler(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<CreateWorktreeBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = body
@@ -372,11 +371,11 @@ async fn collect_cleanup_repo_hints(
 
 async fn cleanup_worktree_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<CleanupWorktreeBody>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let raw_path = body.path.trim();

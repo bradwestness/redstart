@@ -62,6 +62,7 @@ done"#;
         pending_ops: None,
         waits: None,
         correlation: None,
+        mesh: None,
     };
 
     // Start async delegated turn: prompt must already be in flight on return.
@@ -121,6 +122,7 @@ async fn delegate_prompt_rejects_when_sync_semaphore_is_saturated() {
         pending_ops: None,
         waits: None,
         correlation: None,
+        mesh: None,
     };
 
     let mut held = Vec::new();
@@ -278,6 +280,7 @@ async fn durable_fire_and_forget_delegate_prompt_forwards_to_remote_host() {
         pending_ops: None,
         waits: Some(&waits),
         correlation: None,
+        mesh: None,
     };
 
     // 1. Top-level MCP call_tool forwards durable + wait_for_child=false to remote host.

@@ -1,12 +1,11 @@
-use std::collections::HashMap;
-
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{delete, get, post};
 use serde_json::json;
 
+use crate::auth::RequestAuth;
 use crate::fleet_routes::require_auth;
 use crate::host_identity::current_host_identity;
 use crate::push_dispatch::PushDispatcher;
@@ -40,10 +39,9 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> axum::response::Respo
 
 async fn list_endpoints_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let Some(db) = state.db().await else {
@@ -70,11 +68,10 @@ async fn list_endpoints_handler(
 
 async fn upsert_endpoint_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     Json(req): Json<UpsertPushEndpointRequest>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let Some(db) = state.db().await else {
@@ -98,11 +95,10 @@ async fn upsert_endpoint_handler(
 
 async fn delete_endpoint_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let Some(db) = state.db().await else {
@@ -123,11 +119,10 @@ async fn delete_endpoint_handler(
 
 async fn test_endpoint_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RequestAuth(auth): RequestAuth,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = require_auth(&state, &headers, &query) {
+    if let Err(resp) = require_auth(&auth) {
         return resp.into_response();
     }
     let Some(db) = state.db().await else {

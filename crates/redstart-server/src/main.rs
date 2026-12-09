@@ -17,7 +17,7 @@ use redstart_server::prompt_queue_drain_guard::{
     wait_for_inflight_requeues,
 };
 use redstart_server::registry::{AgentRegistry, AgentSpec, discover_local_agents};
-use redstart_server::server::{AppState, build_router};
+use redstart_server::server::{AppState, build_router_with_auth};
 use redstart_server::setup::run_setup;
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -25,6 +25,7 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut config = ServerConfig::parse();
 
     match config.subcommand {
@@ -105,7 +106,7 @@ async fn main() -> Result<()> {
         pairing: Some(pairing.clone()),
     };
 
-    let router = build_router(state);
+    let router = build_router_with_auth(state, config.effective_tailscale_auth_config());
 
     let mdns = if config.no_mdns {
         None

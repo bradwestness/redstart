@@ -1,4 +1,5 @@
 /** Composer action button mode sync, preferences dialog, and voice/notification controls. */
+import { apiGet } from '@rs/api';
 import { $, getShellEl, lucideSvg } from '@rs/dom';
 import {
   hasSyncedBusySendModeFromFleet,
@@ -246,6 +247,55 @@ export function selectPrefsTab(tab: PrefsTabId): void {
   });
 }
 
+let hostAuthSeq = 0;
+
+async function refreshHostAuthStatus(): Promise<void> {
+  const statusEl = $('rs-pref-host-auth-status');
+  const metaEl = $('rs-pref-host-auth-meta');
+  if (!statusEl) return;
+  const seq = ++hostAuthSeq;
+  try {
+    const data = await apiGet<{
+      tailscale_auth_mode?: string;
+      tailscale_auth_active?: boolean;
+      role?: string;
+      tailscale_tags?: string[];
+      caller?: { auth_kind?: string; login?: string; node_name?: string };
+    }>('/api/host/manifest');
+    if (seq !== hostAuthSeq) return;
+    const caller = data?.caller;
+    const kind = caller?.auth_kind || 'unknown';
+    const who = caller?.login || caller?.node_name || '';
+    const kindLabel = kind === 'tailscale_owner'
+      ? `Signed in via Tailscale${who ? ` (${who})` : ''}`
+      : kind === 'tailscale_peer'
+      ? `Tailscale Mesh Peer${who ? ` (${who})` : ''}`
+      : kind === 'session_cookie'
+      ? 'Signed in via browser session cookie'
+      : kind === 'bearer_token'
+      ? 'Authenticated via bearer token'
+      : kind === 'query_token'
+      ? 'Authenticated via query token'
+      : kind === 'no_auth_configured'
+      ? 'Open loopback access (no token configured)'
+      : 'Authentication status unavailable';
+    statusEl.textContent = kindLabel;
+    if (metaEl) {
+      const parts: string[] = [
+        `Mode: ${data.tailscale_auth_mode || 'auto'}`,
+        data.tailscale_auth_active ? 'Tailscale active' : 'Tailscale inactive',
+      ];
+      if (data.role) parts.push(`Role: ${data.role}`);
+      if (data.tailscale_tags?.length) parts.push(`Tags: ${data.tailscale_tags.join(', ')}`);
+      metaEl.textContent = parts.join(' · ');
+      metaEl.hidden = false;
+    }
+  } catch {
+    if (seq !== hostAuthSeq) return;
+    statusEl.textContent = 'Unable to load host authentication status.';
+    if (metaEl) metaEl.hidden = true;
+  }
+}
 export function openPrefsDialog(initialTab: PrefsTabId = 'general'): void {
   getShellEl()?.classList.remove('show-mobile-sidebar');
   selectPrefsTab(initialTab);
@@ -253,6 +303,7 @@ export function openPrefsDialog(initialTab: PrefsTabId = 'general'): void {
   applyPrefsUI();
   updateTtsSpeakingUi();
   void refreshPushEndpoints();
+  void refreshHostAuthStatus();
   const prefsDialog = $<HTMLDialogElement>('rs-prefs-dialog');
   if (prefsDialog && !prefsDialog.open) prefsDialog.showModal();
 }

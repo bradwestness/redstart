@@ -170,7 +170,7 @@ fn is_loopback_host(host: &str) -> bool {
     host_only.eq_ignore_ascii_case("localhost") || host_only == "127.0.0.1" || host_only == "::1"
 }
 
-fn is_https_request(headers: &HeaderMap) -> bool {
+pub(crate) fn is_https_request(headers: &HeaderMap) -> bool {
     if headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -339,17 +339,50 @@ pub(crate) async fn csrf_origin_guard(req: Request, next: Next) -> Response {
         *req.method(),
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
-    if is_mutation && !is_same_origin_mutation_allowed(req.headers()) {
-        warn!(
-            method = %req.method(),
-            uri = %req.uri(),
-            "Blocked cross-origin/cross-port state-changing request"
-        );
-        return (
-            StatusCode::FORBIDDEN,
-            "Cross-origin or cross-port request rejected",
-        )
-            .into_response();
+    if is_mutation {
+        let headers = req.headers();
+        let mut allowed = is_same_origin_mutation_allowed(headers);
+        if allowed
+            && let Some(principal) = req.extensions().get::<crate::auth::AuthPrincipal>()
+            && principal.is_tailscale()
+        {
+            let has_bearer = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("Bearer "));
+            let is_peer_api = headers.contains_key("x-redstart-peer-id");
+            let is_simple_form = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| {
+                    let low = ct.to_ascii_lowercase();
+                    low.starts_with("application/x-www-form-urlencoded")
+                        || low.starts_with("multipart/form-data")
+                        || low.starts_with("text/plain")
+                });
+            if !has_bearer && !is_peer_api && is_simple_form {
+                let has_origin = headers.contains_key(header::ORIGIN);
+                let sec_same = headers
+                    .get("sec-fetch-site")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("same-origin"));
+                if !has_origin && !sec_same {
+                    allowed = false;
+                }
+            }
+        }
+        if !allowed {
+            warn!(
+                method = %req.method(),
+                uri = %req.uri(),
+                "Blocked cross-origin/cross-port state-changing request"
+            );
+            return (
+                StatusCode::FORBIDDEN,
+                "Cross-origin or cross-port request rejected",
+            )
+                .into_response();
+        }
     }
     next.run(req).await
 }

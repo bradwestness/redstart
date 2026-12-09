@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -16,7 +16,8 @@ use maud::{Markup, html};
 use crate::agent_quota::{
     AgentQuotaBucket, AgentQuotaEntry, AgentQuotaResponse, collect_agent_quotas,
 };
-use crate::server::{RouterState, is_authorized};
+use crate::auth::RequestAuth;
+use crate::server::RouterState;
 use crate::web::{ICON_REFRESH, lucide};
 use crate::web_auth::apply_security_headers;
 use crate::web_partials::encode_query_component;
@@ -58,10 +59,10 @@ fn parse_agent_filter(query: &HashMap<String, String>) -> Option<&str> {
 
 async fn agent_quota_json_handler(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    RequestAuth(auth): RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let agent_filter = parse_agent_filter(&query);
@@ -72,11 +73,11 @@ async fn agent_quota_json_handler(
 
 async fn agent_quota_partial_handler(
     State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
     uri: Uri,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+    if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let agent_filter = parse_agent_filter(&query);

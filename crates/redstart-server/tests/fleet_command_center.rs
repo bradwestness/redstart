@@ -410,6 +410,9 @@ fn peer_endpoint_url_strips_ui_suffix_for_subpath_mounted_peers() {
         enabled: true,
         created_at: 0,
         updated_at: 0,
+        source: redstart_server::fleet_store::PeerSource::Manual,
+        role: None,
+        tailscale_tags: Vec::new(),
     };
 
     assert_eq!(
