@@ -151,6 +151,58 @@ async fn new_turn_in_same_session_auto_supersedes_stale_interrupted_run_only() {
     assert_eq!(after[0].session_id, "sess-b");
 }
 
+#[tokio::test]
+async fn pending_auto_recovery_run_is_not_superseded_by_async_on_turn_started() {
+    let db = ServerDb::open_in_memory().await.expect("in-memory db");
+    let (phone_tx, _phone_rx) = broadcast::channel::<String>(16);
+    let registry = AgentRegistry::from_specs(
+        vec![AgentSpec {
+            id: "agy".to_owned(),
+            label: "Antigravity".to_owned(),
+            command: "true".to_owned(),
+            args: Vec::new(),
+            cwd: None,
+        }],
+        false,
+        None,
+    );
+    let db_cell = Arc::new(OnceCell::new());
+    let _ = db_cell.set(db.clone());
+    let push = PushDispatcher::spawn(Arc::clone(&db_cell), &phone_tx);
+    let runs = DurableRunCoordinator::new(db_cell, registry, phone_tx, push);
+
+    let auto_run = create_agent_run(
+        db.pool(),
+        &NewAgentRun {
+            session_id: "sess-auto".to_owned(),
+            agent_id: "agy".to_owned(),
+            cwd: "/repo".to_owned(),
+            worktree_path: None,
+            title: Some("Auto Retry".to_owned()),
+            prompt_text: "Retry me".to_owned(),
+            recovery_policy: RecoveryPolicy::Auto,
+            isolation_mode: RunIsolationMode::None,
+            source: "background".to_owned(),
+        },
+    )
+    .await
+    .expect("auto run");
+    mark_run_interrupted(db.pool(), &auto_run.run_id, "Child exited")
+        .await
+        .expect("interrupt auto");
+    runs.on_turn_started(&db, "sess-auto", Some("agy"), "Delayed inbound")
+        .await;
+    let after_auto = get_agent_run(db.pool(), &auto_run.run_id)
+        .await
+        .expect("get auto")
+        .expect("auto row");
+    assert_eq!(
+        after_auto.status,
+        RunStatus::Interrupted,
+        "pending auto-recovery run must stay interrupted for resume_run_inner"
+    );
+}
+
 #[test]
 fn upstream_acp_v2_meta_hides_subagents_folds_revisions_and_preserves_forks() {
     let raw = vec![

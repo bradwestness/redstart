@@ -199,6 +199,9 @@ pub(crate) async fn append_handoff_context(
 
 /// Auto-resolves prior `interrupted` top-level durable runs for `session_id` once the user
 /// continues the session with a newer turn, preventing stale reboot/crash banners from lingering.
+/// Runs with pending `auto` recovery attempts (`attempt_count < MAX_AUTO_RECOVERY_ATTEMPTS`) and
+/// DAG child runs (`parent_run_id IS NOT NULL`) are left untouched so automatic recovery and
+/// parent DAG settlement are never interrupted by an async indexer event.
 pub(crate) async fn supersede_interrupted_runs_for_session(
     db: &crate::db::ServerDb,
     phone_action_tx: &tokio::sync::broadcast::Sender<String>,
@@ -209,11 +212,15 @@ pub(crate) async fn supersede_interrupted_runs_for_session(
     let sql = "UPDATE agent_runs SET status = 'cancelled',
         interrupt_reason = 'Superseded by newer turn in session',
         updated_at = ?, completed_at = COALESCE(completed_at, ?)
-        WHERE session_id = ? AND status = 'interrupted' AND parent_run_id IS NULL";
+        WHERE session_id = ?
+          AND status = 'interrupted'
+          AND parent_run_id IS NULL
+          AND (recovery_policy != 'auto' OR attempt_count >= ?)";
     if let Ok(res) = sqlx::query(sql)
         .bind(now)
         .bind(now)
         .bind(session_id.trim())
+        .bind(crate::run_store::MAX_AUTO_RECOVERY_ATTEMPTS)
         .execute(db.pool())
         .await
         && res.rows_affected() > 0
