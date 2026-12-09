@@ -1,6 +1,7 @@
 /** Workspace markdown media resolution, card rendering, lazy hydration, and teardown. */
 import { authHeaders } from '@rs/api';
 import { $, escapeHtml, getBasePrefix, getToken, lucideSvg, safeEncodeURIComponent } from '@rs/dom';
+import { parseLinkDestination } from '@rs/markdown_links';
 import { state } from '@rs/state';
 import { fetchMediaWithRetry, fetchToolMediaBlobUrl, normalizePosixPath } from '@rs/tool_media';
 import { downloadWorkspaceFile, openViewerDialog } from '@rs/viewer';
@@ -30,9 +31,29 @@ const wsMediaSvgCache = new Map<string, string>();
 const wsMediaSvgInFlight = new Map<string, Promise<string | null>>();
 let wsMediaObserver: IntersectionObserver | null = null;
 
-const WS_STANDALONE_MEDIA_RE = /^!\[([^[\]]*)\]\((<[^>\r\n]+>|[^)\s]+)(?:\s+"[^"]*")?\)$/;
-const WS_LINKED_MEDIA_RE =
-  /^\[!\[([^[\]]*)\]\((<[^>\r\n]+>|[^)\s]+)(?:\s+"[^"]*")?\)\]\((?:<[^>\r\n]+>|[^)\s]+)\)$/;
+function parseStandaloneMediaSyntax(line: string): { alt: string; dest: string } | null {
+  const linked = line.startsWith('[![');
+  if (!linked && !line.startsWith('![')) return null;
+  const altStart = linked ? 3 : 2;
+  let closeBracket = altStart;
+  while (closeBracket < line.length && line[closeBracket] !== ']') {
+    if (line[closeBracket] === '[') return null;
+    closeBracket++;
+  }
+  if (closeBracket >= line.length || line[closeBracket + 1] !== '(') return null;
+  const imgDest = parseLinkDestination(line, closeBracket + 1, true);
+  if (!imgDest) return null;
+  if (!linked) {
+    return imgDest.endExclusive === line.length
+      ? { alt: line.slice(altStart, closeBracket), dest: imgDest.text }
+      : null;
+  }
+  if (line[imgDest.endExclusive] !== ']' || line[imgDest.endExclusive + 1] !== '(') return null;
+  const linkDest = parseLinkDestination(line, imgDest.endExclusive + 1, false);
+  return linkDest && linkDest.endExclusive === line.length
+    ? { alt: line.slice(altStart, closeBracket), dest: imgDest.text }
+    : null;
+}
 
 const WS_MEDIA_EXT_MIME: ReadonlyMap<string, string> = new Map(
   (
@@ -193,10 +214,10 @@ export function tryRenderInlineWorkspaceMedia(
 }
 
 export function tryRenderStandaloneWorkspaceMedia(trimmedLine: string): string | null {
-  const m = WS_STANDALONE_MEDIA_RE.exec(trimmedLine) || WS_LINKED_MEDIA_RE.exec(trimmedLine);
-  if (!m?.[2]) return null;
-  const target = resolveMarkdownWorkspaceMedia(m[2]);
-  return target ? renderWorkspaceMediaCardHtml(m[1] ?? '', target, false) : null;
+  const parsed = parseStandaloneMediaSyntax(trimmedLine);
+  if (!parsed) return null;
+  const target = resolveMarkdownWorkspaceMedia(parsed.dest);
+  return target ? renderWorkspaceMediaCardHtml(parsed.alt, target, false) : null;
 }
 
 export function isStandaloneWorkspaceMediaLine(line: string | null | undefined): boolean {

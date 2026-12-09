@@ -431,3 +431,5 @@ export function collectAndRenderList(
   }
   return { html: renderListItemsTree(items, renderInline), nextIdx: i };
 }
+
+export { safeAutoLinkHttpUrl, splitBareUrlCandidate } from '@rs/markdown_links';

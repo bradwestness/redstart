@@ -58,6 +58,8 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "interactive_state",
     "markdown",
     "markdown_extras",
+    "markdown_inline",
+    "markdown_links",
     "markdown_patch",
     "mcp_hub",
     "mentions",
