@@ -1,6 +1,6 @@
 /** Local Redstart slash command registry, parser, and execution handlers. */
 import { rpcCall } from '@rs/api';
-import { $, getErrorMessage, getShellEl, isRecord } from '@rs/dom';
+import { $, getErrorMessage, isRecord } from '@rs/dom';
 import { getDefaultMcp } from '@rs/history';
 import { cancelPendingInteractiveForSession } from '@rs/interactive_state';
 import { clearSessionActiveTurn } from '@rs/plan';
@@ -126,16 +126,7 @@ export function showLocalCommandNote(msg: string): void {
 }
 
 export function openInspectorTabFromCommand(tab: string): void {
-  const shell = getShellEl();
-  if (shell) {
-    shell.classList.remove('hide-inspector');
-    if (
-      typeof globalThis.matchMedia === 'function' &&
-      globalThis.matchMedia('(max-width: 980px)').matches
-    ) {
-      shell.classList.add('show-mobile-inspector');
-    }
-  }
+  appHooks.openWorkspaceInspector(true);
   appHooks.switchInspectorTab(tab);
 }
 

@@ -66,6 +66,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "multi_host_scopes",
     "nudge_dom",
     "nudges",
+    "panel_resizers",
     "phase3",
     "phase3_composer",
     "plan",

@@ -82,6 +82,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     data-api-version=(redstart_protocol::CURRENT_SERVER_API_VERSION) {
                     // Left Sidebar: Agents, Search, Filters, Sessions
                     aside class="rs-sidebar" {
+                        div class="rs-sidebar-resizer" id="rs-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="220" aria-valuemax="520" aria-valuenow="280" tabindex="0" title="Drag to resize sidebar (double-click to reset)" {}
                         div class="rs-brand" {
                             button type="button" class="rs-brand-trigger" id="rs-host-switcher-btn" title="Switch Redstart host" aria-label="Switch Redstart host" {
                                 img src=(favicon_href) alt="Redstart" class="rs-logo";

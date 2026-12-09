@@ -37,6 +37,7 @@
   --rs-dur-fast: 140ms;
   --rs-dur-med: 180ms;
   --rs-dur-panel: 220ms;
+  --rs-sidebar-width: 280px;
   --rs-inspector-width: 340px;
 }
 [data-theme="light"] {
@@ -94,28 +95,40 @@ html, body {
   -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums;
 }
 .rs-shell {
-  display: grid; grid-template-columns: 280px minmax(0, 1fr) var(--rs-inspector-width, 340px); height: 100vh; height: 100dvh;
+  display: grid; grid-template-columns: var(--rs-sidebar-width, 280px) minmax(0, 1fr) var(--rs-inspector-width, 340px); height: 100vh; height: 100dvh;
   transition: grid-template-columns var(--rs-dur-panel) var(--rs-ease);
 }
 .rs-shell.is-resizing { transition: none; user-select: none; cursor: col-resize; }
 .rs-shell.is-resizing * { cursor: col-resize !important; }
-.rs-shell.hide-inspector { grid-template-columns: 280px minmax(0, 1fr) 0px; }
+.rs-shell.hide-inspector { grid-template-columns: var(--rs-sidebar-width, 280px) minmax(0, 1fr) 0px; }
 .rs-shell.hide-inspector .rs-inspector {
   opacity: 0; border-left-color: transparent; pointer-events: none; visibility: hidden;
 }
 .rs-shell.hide-inspector .rs-inspector-resizer { display: none; }
+.rs-sidebar-resizer,
 .rs-inspector-resizer {
-  position: absolute; top: 0; bottom: 0; left: 0; width: 7px; z-index: 12;
+  position: absolute; top: 0; bottom: 0; width: 7px; z-index: 12;
   cursor: col-resize; touch-action: none; outline: none;
 }
+.rs-sidebar-resizer { right: 0; }
+.rs-inspector-resizer { left: 0; }
+.rs-sidebar-resizer::after,
 .rs-inspector-resizer::after {
-  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 2px;
+  content: ""; position: absolute; top: 0; bottom: 0; width: 2px;
   background: transparent; transition: background-color var(--rs-dur-fast) ease;
 }
+.rs-sidebar-resizer::after { right: 0; }
+.rs-inspector-resizer::after { left: 0; }
+.rs-sidebar-resizer:hover::after,
+.rs-sidebar-resizer:focus-visible::after,
+.rs-sidebar-resizer.is-dragging::after,
 .rs-inspector-resizer:hover::after,
 .rs-inspector-resizer:focus-visible::after,
 .rs-inspector-resizer.is-dragging::after {
   background: var(--rs-accent);
+}
+@media (min-width: 769px) {
+  .rs-sidebar { position: relative; }
 }
 @media (min-width: 1025px) {
   .rs-inspector { position: relative; }
@@ -204,7 +217,7 @@ html, body {
 .rs-about-link-title { font-size: 0.88rem; font-weight: 500; }
 .rs-about-link-url { font-size: 0.76rem; color: var(--rs-accent); }
 @media (max-width: 1024px) {
-  .rs-shell, .rs-shell.hide-inspector { grid-template-columns: 240px minmax(0, 1fr); }
+  .rs-shell, .rs-shell.hide-inspector { grid-template-columns: var(--rs-sidebar-width, 240px) minmax(0, 1fr); }
   .rs-inspector-resizer { display: none; }
   .rs-inspector {
     position: fixed; right: 0; top: 0; bottom: 0; width: 90vw; max-width: 380px; z-index: 30;
@@ -221,6 +234,7 @@ html, body {
 }
 @media (max-width: 768px) {
   .rs-shell, .rs-shell.hide-inspector { grid-template-columns: minmax(0, 1fr); }
+  .rs-sidebar-resizer { display: none; }
   .rs-mobile-only { display: inline-flex !important; }
   .rs-sidebar {
     position: fixed; left: 0; top: 0; bottom: 0; width: 85vw; max-width: 320px; z-index: 30;
