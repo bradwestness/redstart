@@ -338,3 +338,56 @@ async fn handle_blackboard_list_boards(db: &ServerDb) -> Result<String, String> 
     }))
     .map_err(|e| e.to_string())
 }
+
+/// Lists `shared_blackboard` entries whose `board` equals `prefix` or whose `entry_key` starts
+/// with `prefix`, ordered chronologically for durable DAG parent wake prompts.
+pub async fn list_blackboard_entries_by_prefix(
+    pool: &SqlitePool,
+    prefix: &str,
+    limit: usize,
+) -> Result<Vec<BlackboardEntry>> {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let escaped = trimmed
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let like_pat = format!("{escaped}%");
+    let lim = i64::try_from(limit.clamp(1, 32)).unwrap_or(16);
+    let rows = sqlx::query(
+        "SELECT seq, board, entry_key, author, content, tags, updated_at
+         FROM shared_blackboard
+         WHERE board = ?1 OR entry_key LIKE ?2 ESCAPE '\\'
+         ORDER BY seq ASC
+         LIMIT ?3",
+    )
+    .bind(trimmed)
+    .bind(&like_pat)
+    .bind(lim)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let raw_tags: String = row.get("tags");
+            let tags = raw_tags
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            BlackboardEntry {
+                seq: row.get("seq"),
+                board: row.get("board"),
+                key: row.get("entry_key"),
+                author: row.get("author"),
+                content: row.get("content"),
+                tags,
+                updated_at: row.get("updated_at"),
+            }
+        })
+        .collect())
+}

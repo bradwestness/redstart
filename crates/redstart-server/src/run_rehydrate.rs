@@ -14,6 +14,26 @@ const MAX_REHYDRATE_EVENTS: i64 = 20;
 const MAX_EVENT_SNIPPET_BYTES: usize = 400;
 const MAX_HANDOFF_EVENTS_BYTES: usize = 4096;
 
+/// Builds the recovery prompt dispatched when an `interrupted` durable run resumes in place.
+#[must_use]
+pub(crate) fn build_resume_prompt(run: &AgentRunRecord) -> String {
+    let mut out = String::from(
+        "[Redstart Durable Run Recovery] The previous turn was interrupted before completion. Continue from the current workspace state.\n",
+    );
+    if let Some(ref tool) = run.last_tool_title {
+        let _ = writeln!(out, "- Last tool step: {tool}");
+    }
+    if let Some(ref plan) = run.last_plan_step {
+        let _ = writeln!(out, "- Last plan step: {plan}");
+    }
+    if let Some(ref diff) = run.diff_summary {
+        let _ = writeln!(out, "- Working tree diff since turn start: {diff}");
+    }
+    out.push_str("\nOriginal request:\n");
+    out.push_str(&run.prompt_text);
+    out
+}
+
 /// Builds the wake prompt dispatched when a parked durable run resumes.
 ///
 /// When `loaded_existing` is `true`, the ACP agent successfully rehydrated its native session
@@ -104,7 +124,7 @@ fn append_wake_payload_section(out: &mut String, wait: &DurableWaitRecord) {
     }
 }
 
-async fn append_handoff_context(
+pub(crate) async fn append_handoff_context(
     out: &mut String,
     db: &ServerDb,
     run: &AgentRunRecord,

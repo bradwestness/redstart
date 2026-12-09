@@ -7,6 +7,8 @@ use serde::Deserialize;
 
 #[path = "run_exec.rs"]
 mod exec;
+#[path = "run_workspace_guard.rs"]
+mod workspace_guard;
 
 use crate::git_worktree::{cleanup_worktree_with_hints, create_worktree};
 use crate::indexer_state::broadcast_attention_changed;
@@ -18,10 +20,13 @@ use crate::run_store::{
     transition_interrupted_run,
 };
 
-pub(crate) use exec::{begin_managed_wake, spawn_woken_run_execution};
-use exec::{
-    build_resume_prompt, has_active_turn_in_workspace, next_recovery_seq, spawn_run_execution,
+use crate::run_rehydrate::build_resume_prompt;
+use exec::next_recovery_seq;
+pub(crate) use exec::{
+    begin_managed_wake, spawn_dag_woken_run_execution, spawn_run_execution,
+    spawn_woken_run_execution,
 };
+use workspace_guard::has_active_turn_in_workspace;
 
 /// Errors returned by durable run recovery/control endpoints.
 #[derive(Debug, Clone)]
@@ -68,6 +73,7 @@ impl DurableRunCoordinator {
             .db()
             .await
             .ok_or_else(|| RunActionError::Unavailable("database unavailable".to_owned()))?;
+        let wake_guard = begin_managed_wake(self, run_id);
         let run = transition_interrupted_run(
             db.pool(),
             run_id,
@@ -86,7 +92,7 @@ impl DurableRunCoordinator {
         );
 
         let prompt = build_resume_prompt(&run);
-        spawn_run_execution(self.clone(), db, run.clone(), prompt);
+        spawn_run_execution(self.clone(), db, run.clone(), prompt, wake_guard);
         Ok(run)
     }
 
@@ -122,6 +128,7 @@ impl DurableRunCoordinator {
             ));
         }
 
+        let wake_guard = begin_managed_wake(self, run_id);
         let run = transition_interrupted_run(
             db.pool(),
             run_id,
@@ -169,7 +176,7 @@ impl DurableRunCoordinator {
         );
 
         let prompt = run.prompt_text.clone();
-        spawn_run_execution(self.clone(), db, run.clone(), prompt);
+        spawn_run_execution(self.clone(), db, run.clone(), prompt, wake_guard);
         Ok(run)
     }
 
@@ -184,64 +191,24 @@ impl DurableRunCoordinator {
             .await
             .map_err(|e| RunActionError::BadRequest(e.to_string()))?
             .ok_or_else(|| RunActionError::NotFound(format!("run `{run_id}` not found")))?;
-        if existing.status == RunStatus::Parked {
-            let now = crate::db_attention::now_epoch_millis();
-            let mut tx = db
-                .pool()
-                .begin_with("BEGIN IMMEDIATE")
-                .await
-                .map_err(|e| RunActionError::Internal(e.to_string()))?;
-            let res = sqlx::query(
-                "UPDATE agent_runs SET status = 'cancelled', completed_at = ?, updated_at = ?
-                 WHERE run_id = ? AND status = 'parked'",
-            )
-            .bind(now)
-            .bind(now)
-            .bind(&existing.run_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| RunActionError::Internal(e.to_string()))?;
-            if res.rows_affected() == 0 {
-                return Err(RunActionError::Conflict(format!(
-                    "run `{run_id}` is no longer parked"
+        if existing.status == RunStatus::WaitingChildren {
+            let Some((cancelled, cancelled_children)) =
+                crate::run_dag_store::cancel_waiting_dag_parent(db.pool(), &existing.run_id)
+                    .await
+                    .map_err(|e| RunActionError::Conflict(e.to_string()))?
+            else {
+                return Err(RunActionError::NotFound(format!(
+                    "run `{run_id}` not found"
                 )));
+            };
+            for child in &cancelled_children {
+                self.preempt_and_cancel_child(child).await;
             }
-            let _ = sqlx::query(
-                "UPDATE durable_waits SET status = 'cancelled', resolved_at = ?, updated_at = ?
-                 WHERE run_id = ? AND status = 'pending'",
-            )
-            .bind(now)
-            .bind(now)
-            .bind(&existing.run_id)
-            .execute(&mut *tx)
-            .await;
-            let _ = crate::run_store_steps::insert_step_tx(
-                &mut tx,
-                &existing.run_id,
-                "cancelled",
-                "Cancelled parked run by user",
-                None,
-                None,
-                now,
-            )
-            .await;
-            tx.commit()
-                .await
-                .map_err(|e| RunActionError::Internal(e.to_string()))?;
-            let mut cancelled = existing;
-            cancelled.status = RunStatus::Cancelled;
-            cancelled.completed_at = Some(now);
-            cancelled.updated_at = now;
-            self.ctx_tokens.release_run_binding(&cancelled.run_id);
-            if let Some(agent) = self.registry.get_running(&cancelled.agent_id) {
-                let _ = agent.preempt_session(&cancelled.session_id);
-            }
-            broadcast_attention_changed(
-                &self.phone_action_tx,
-                Some(&cancelled.agent_id),
-                Some(&cancelled.session_id),
-            );
+            self.finalize_cancelled_run(&db, &cancelled).await;
             return Ok(cancelled);
+        }
+        if existing.status == RunStatus::Parked {
+            return self.cancel_parked_run(&db, existing).await;
         }
         let run = transition_interrupted_run(
             db.pool(),
@@ -253,14 +220,43 @@ impl DurableRunCoordinator {
         .await
         .map_err(|e| RunActionError::Conflict(e.to_string()))?
         .ok_or_else(|| RunActionError::NotFound(format!("run `{run_id}` not found")))?;
-        self.ctx_tokens.release_run_binding(&run.run_id);
+        self.finalize_cancelled_run(&db, &run).await;
+        Ok(run)
+    }
 
+    async fn preempt_and_cancel_child(&self, child: &crate::run_types::CancelledDagChild) {
+        self.ctx_tokens.release_run_binding(&child.run_id);
+        if let Some(agent) = self.registry.get_running(&child.agent_id) {
+            let preempt_gen = agent.preempt_session(&child.session_id);
+            if !child.session_id.starts_with("pending-") && agent.has_active_turn(&child.session_id)
+            {
+                let _ = agent
+                    .send_cancel_if_preempt_gen(&child.session_id, preempt_gen)
+                    .await;
+            }
+        }
+    }
+
+    async fn finalize_cancelled_run(&self, db: &crate::db::ServerDb, run: &AgentRunRecord) {
+        self.ctx_tokens.release_run_binding(&run.run_id);
+        if let Some(agent) = self.registry.get_running(&run.agent_id) {
+            let _ = agent.preempt_session(&run.session_id);
+        }
         broadcast_attention_changed(
             &self.phone_action_tx,
             Some(&run.agent_id),
             Some(&run.session_id),
         );
-        Ok(run)
+        crate::run_dag::on_child_run_settled(
+            self,
+            db,
+            &run.run_id,
+            RunStatus::Cancelled,
+            Some("Cancelled by user"),
+            None,
+            None,
+        )
+        .await;
     }
 
     /// Updates a durable run's `recovery_policy`.
@@ -290,6 +286,24 @@ impl DurableRunCoordinator {
         req: &StartDurableRunRequest,
         default_cwd: &std::path::Path,
     ) -> Result<AgentRunRecord, RunActionError> {
+        let (db, run) = self
+            .create_background_run_record(req, default_cwd, "background")
+            .await?;
+        let wake_guard = begin_managed_wake(self, &run.run_id);
+        let prompt = run.prompt_text.clone();
+        spawn_run_execution(self.clone(), db, run.clone(), prompt, wake_guard);
+        Ok(run)
+    }
+
+    /// Creates a persisted background run record (with optional Git worktree + pre-turn checkpoint)
+    /// without immediately spawning execution, allowing DAG parents to commit `run_dag_children`
+    /// before any child task runs.
+    pub(crate) async fn create_background_run_record(
+        &self,
+        req: &StartDurableRunRequest,
+        default_cwd: &std::path::Path,
+        source: &str,
+    ) -> Result<(crate::db::ServerDb, AgentRunRecord), RunActionError> {
         let prompt = req.prompt.trim();
         if prompt.is_empty() {
             return Err(RunActionError::BadRequest("prompt is required".to_owned()));
@@ -353,7 +367,7 @@ impl DurableRunCoordinator {
                 prompt_text: prompt.to_owned(),
                 recovery_policy: policy,
                 isolation_mode,
-                source: "background".to_owned(),
+                source: source.to_owned(),
             },
         )
         .await
@@ -386,7 +400,81 @@ impl DurableRunCoordinator {
             .await;
         }
 
-        spawn_run_execution(self.clone(), db, run.clone(), prompt.to_owned());
-        Ok(run)
+        Ok((db, run))
     }
+
+    async fn cancel_parked_run(
+        &self,
+        db: &crate::db::ServerDb,
+        existing: AgentRunRecord,
+    ) -> Result<AgentRunRecord, RunActionError> {
+        let now = crate::db_attention::now_epoch_millis();
+        let mut tx = db
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| RunActionError::Internal(e.to_string()))?;
+        let res = sqlx::query(
+            "UPDATE agent_runs SET status = 'cancelled', completed_at = ?, updated_at = ?
+             WHERE run_id = ? AND status = 'parked'",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(&existing.run_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| RunActionError::Internal(e.to_string()))?;
+        if res.rows_affected() == 0 {
+            return Err(RunActionError::Conflict(format!(
+                "run `{}` is no longer parked",
+                existing.run_id
+            )));
+        }
+        let _ = sqlx::query(
+            "UPDATE durable_waits SET status = 'cancelled', resolved_at = ?, updated_at = ?
+             WHERE run_id = ? AND status = 'pending'",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(&existing.run_id)
+        .execute(&mut *tx)
+        .await;
+        let _ = crate::run_store_steps::insert_step_tx(
+            &mut tx,
+            &existing.run_id,
+            "cancelled",
+            "Cancelled parked run by user",
+            None,
+            None,
+            now,
+        )
+        .await;
+        tx.commit()
+            .await
+            .map_err(|e| RunActionError::Internal(e.to_string()))?;
+        let mut cancelled = existing;
+        cancelled.status = RunStatus::Cancelled;
+        cancelled.completed_at = Some(now);
+        cancelled.updated_at = now;
+        self.finalize_cancelled_run(db, &cancelled).await;
+        Ok(cancelled)
+    }
+}
+
+pub(crate) async fn lookup_session_meta(
+    db: &crate::db::ServerDb,
+    session_id: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
+        "SELECT title, cwd, agent_id FROM session_meta WHERE session_id = ?",
+    )
+    .bind(session_id)
+    .fetch_optional(db.pool())
+    .await
+    .ok()
+    .flatten()
+    .map_or((None, None, None), |(t, c, a)| {
+        (non_empty(t), non_empty(c), non_empty(a))
+    })
 }

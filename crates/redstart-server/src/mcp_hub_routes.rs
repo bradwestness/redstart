@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::agent_mcp_inject::local_mcp_url;
 use crate::fleet_routes::require_auth;
 use crate::mcp_hub_catalog::{detect_local_mcp_overlaps, search_well_known_catalog};
+use crate::mcp_hub_ledger::list_mcp_tool_ledger;
 use crate::mcp_hub_oauth::{
     complete_oauth_callback, default_oauth_callback_url, resolve_oauth_callback_url,
     start_oauth_flow,
@@ -51,6 +52,7 @@ pub(crate) fn routes() -> Router<RouterState> {
         .route("/servers/{id}", delete(delete_server_handler))
         .route("/servers/{id}/oauth/start", post(start_oauth_handler))
         .route("/catalog", get(catalog_handler))
+        .route("/ledger", get(ledger_handler))
         .route(
             "/attachments",
             get(get_attachments_handler).post(set_attachments_handler),
@@ -120,6 +122,37 @@ async fn catalog_handler(
     let q = query.get("q").map(String::as_str);
     let items = search_well_known_catalog(q);
     Json(json!({ "catalog": items })).into_response()
+}
+
+async fn ledger_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if let Err(err) = require_auth(&state, &headers, &query) {
+        return err.into_response();
+    }
+    let Some(db) = state.db().await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "database unavailable"})),
+        )
+            .into_response();
+    };
+    let server_id = query.get("server_id").map(String::as_str);
+    let run_id = query.get("run_id").map(String::as_str);
+    let limit = query
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(50);
+    match list_mcp_tool_ledger(db.pool(), server_id, run_id, limit).await {
+        Ok(entries) => Json(json!({ "entries": entries })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("failed listing MCP ledger: {err}")})),
+        )
+            .into_response(),
+    }
 }
 
 async fn upsert_server_handler(

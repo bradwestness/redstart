@@ -143,6 +143,24 @@ impl DurableWaitCoordinator {
         &self.ctx_tokens
     }
 
+    /// Returns the underlying durable run coordinator.
+    #[must_use]
+    pub(crate) fn runs(&self) -> &DurableRunCoordinator {
+        &self.runs
+    }
+
+    /// Arms the yield `session/cancel` safeguard + hibernation task for a `waiting_children` parent.
+    pub(crate) fn arm_dag_yield_safeguard(&self, db: ServerDb, run: AgentRunRecord) {
+        crate::run_dag::spawn_dag_yield_safeguard(
+            self.registry.clone(),
+            Arc::clone(&self.connected_clients),
+            self.phone_action_tx.clone(),
+            self.yield_grace,
+            db,
+            run,
+        );
+    }
+
     /// Parks an active `running` durable run on a new persistent awakeable, arms the yield
     /// `session/cancel` safeguard + hibernation task, and notifies clients / push endpoints.
     pub async fn park_run(
@@ -286,11 +304,16 @@ impl DurableWaitCoordinator {
         Ok((wait, run))
     }
 
-    /// Manually wakes a parked `timer` or `event` wait early.
+    /// Manually wakes a parked `timer` or `event` wait (or `dag-<run_id>` parent) early.
     pub async fn wake_wait_early(
         &self,
         wait_id: &str,
     ) -> Result<(DurableWaitRecord, AgentRunRecord), RunActionError> {
+        if let Some(run_id) = wait_id.trim().strip_prefix("dag-") {
+            let run = crate::run_dag::wake_parent_dag_early(&self.runs, run_id).await?;
+            let wait = crate::run_dag::synthetic_dag_wait(wait_id, &run, WaitStatus::Resolved);
+            return Ok((wait, run));
+        }
         self.runs.ensure_boot_reconciled().await;
         let db = self
             .db()
@@ -337,12 +360,17 @@ impl DurableWaitCoordinator {
         Ok((wait, run))
     }
 
-    /// Cancels a pending wait and its parked run.
+    /// Cancels a pending wait (or `dag-<run_id>` waiting parent) and its parked run.
     pub async fn cancel_wait(
         &self,
         wait_id: &str,
         reason: &str,
     ) -> Result<(DurableWaitRecord, AgentRunRecord), RunActionError> {
+        if let Some(run_id) = wait_id.trim().strip_prefix("dag-") {
+            let run = self.runs.cancel_run(run_id).await?;
+            let wait = crate::run_dag::synthetic_dag_wait(wait_id, &run, WaitStatus::Cancelled);
+            return Ok((wait, run));
+        }
         self.runs.ensure_boot_reconciled().await;
         let db = self
             .db()
@@ -365,6 +393,16 @@ impl DurableWaitCoordinator {
             Some(&run.agent_id),
             Some(&run.session_id),
         );
+        crate::run_dag::on_child_run_settled(
+            &self.runs,
+            &db,
+            &run.run_id,
+            crate::run_types::RunStatus::Cancelled,
+            Some(reason),
+            None,
+            None,
+        )
+        .await;
         Ok((wait, run))
     }
 

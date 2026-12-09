@@ -13,6 +13,13 @@ pub(crate) struct CollectedPrompt {
     pub(crate) stop_reason: Option<String>,
 }
 
+/// Typed error returned by `start_agent_prompt_if_preempt_gen`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StartPromptError {
+    Preempted,
+    Failed(String),
+}
+
 /// Typed error returned by `StartedAgentPrompt::collect_detailed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PromptCollectError {
@@ -185,17 +192,60 @@ impl PendingPromptGuard {
         .to_string()
     }
 
-    pub(super) async fn cleanup_on_timeout(&mut self) {
+    pub(super) async fn cancel_and_cleanup(&mut self) {
         if !self.armed {
             return;
         }
-        self.armed = false;
         self.agent.remove_internal_rpc(&self.prompt_id);
-        self.agent
-            .unregister_pending_prompt(&self.session_id, &Value::String(self.prompt_id.clone()));
         if self.sent && !self.child_restarted {
+            self.sent = false;
             let _ = self.agent.send_line(self.build_cancel_frame()).await;
         }
+        self.armed = false;
+        self.agent
+            .unregister_pending_prompt(&self.session_id, &Value::String(self.prompt_id.clone()));
+    }
+}
+
+pub(super) fn capture_frame_delta(
+    line: &str,
+    target_sid: &str,
+    buf: &mut String,
+    max_chars: usize,
+    captured_chars: &mut usize,
+    truncated: &mut bool,
+) {
+    let Ok(val) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    if let Some((sid, delta)) = redstart_protocol::parse_session_text_delta(&val)
+        && sid == target_sid
+    {
+        append_bounded_chars(buf, &delta, max_chars, captured_chars, truncated);
+    }
+}
+
+pub(super) fn append_bounded_chars(
+    buf: &mut String,
+    delta: &str,
+    max_chars: usize,
+    captured_chars: &mut usize,
+    truncated: &mut bool,
+) {
+    if delta.is_empty() {
+        return;
+    }
+    if *captured_chars >= max_chars {
+        *truncated = true;
+        return;
+    }
+    for ch in delta.chars() {
+        if *captured_chars >= max_chars {
+            *truncated = true;
+            return;
+        }
+        buf.push(ch);
+        *captured_chars += 1;
     }
 }
 

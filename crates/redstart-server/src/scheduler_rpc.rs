@@ -3,17 +3,17 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::agent::{AgentHandle, OutboundFrame, SteerTransitionGuard};
+use crate::agent::{AgentHandle, OutboundFrame, PromptSendError, SteerTransitionGuard};
 use crate::agent_load_tracker::LoadingSessionGuard;
 use crate::agent_rpc_waiter::{build_host_initialize_request, extract_error_detail};
 
 #[path = "scheduler_rpc_guards.rs"]
 mod guards;
 
-pub(crate) use guards::{CollectedPrompt, PromptCollectError};
+pub(crate) use guards::{CollectedPrompt, PromptCollectError, StartPromptError};
 use guards::{
     PendingInitGuard, PendingPromptGuard, PendingRpcGuard, RpcWaitError, await_rpc_with_gen,
-    ensure_same_gen,
+    capture_frame_delta, ensure_same_gen,
 };
 
 pub(crate) const RPC_SETUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -271,14 +271,38 @@ async fn create_new_agent_session(
     })
 }
 
-/// Sends `session/prompt` synchronously and returns a [`StartedAgentPrompt`] handle whose caller
-/// can await completion inline or move into a background task.
 pub(crate) async fn start_agent_prompt(
     agent: &AgentHandle,
     prepared: PreparedAgentSession,
     prompt: &str,
     prefix: &str,
 ) -> Result<StartedAgentPrompt, String> {
+    start_agent_prompt_inner(agent, prepared, prompt, prefix, None)
+        .await
+        .map_err(|err| match err {
+            StartPromptError::Preempted => "session prompt preempted before dispatch".to_owned(),
+            StartPromptError::Failed(msg) => msg,
+        })
+}
+
+/// Like [`start_agent_prompt`], but atomically gates stdin commitment on `expected_preempt_gen`.
+pub(crate) async fn start_agent_prompt_if_preempt_gen(
+    agent: &AgentHandle,
+    prepared: PreparedAgentSession,
+    prompt: &str,
+    prefix: &str,
+    expected_preempt_gen: u64,
+) -> Result<StartedAgentPrompt, StartPromptError> {
+    start_agent_prompt_inner(agent, prepared, prompt, prefix, Some(expected_preempt_gen)).await
+}
+
+async fn start_agent_prompt_inner(
+    agent: &AgentHandle,
+    prepared: PreparedAgentSession,
+    prompt: &str,
+    prefix: &str,
+    expected_preempt_gen: Option<u64>,
+) -> Result<StartedAgentPrompt, StartPromptError> {
     debug_assert!(
         crate::agent_load_tracker::is_reserved_internal_rpc_id_str(prefix),
         "scheduler_rpc prefix must use a reserved host-internal RPC prefix: {prefix}"
@@ -290,7 +314,7 @@ pub(crate) async fn start_agent_prompt(
         gen_rx,
         start_gen,
     } = prepared;
-    ensure_same_gen(&gen_rx, start_gen)?;
+    ensure_same_gen(&gen_rx, start_gen).map_err(StartPromptError::Failed)?;
     let rx = agent.subscribe();
     let prompt_id = format!("{prefix}-prompt");
     let prompt_req = json!({
@@ -306,13 +330,23 @@ pub(crate) async fn start_agent_prompt(
 
     let mut guard = PendingPromptGuard::new(agent, &session_id, &prompt_id);
     let rpc_rx = agent.register_internal_rpc(&prompt_id);
-    ensure_same_gen(&gen_rx, start_gen)?;
-    agent
-        .send_line(prompt_req)
-        .await
-        .map_err(|err| format!("failed sending session/prompt: {err}"))?;
+    ensure_same_gen(&gen_rx, start_gen).map_err(StartPromptError::Failed)?;
+    match expected_preempt_gen {
+        Some(expected_gen) => agent
+            .send_prompt_if_preempt_gen(prompt_req, &session_id, expected_gen)
+            .await
+            .map_err(|err| match err {
+                PromptSendError::Preempted => StartPromptError::Preempted,
+                PromptSendError::Transport(e) => {
+                    StartPromptError::Failed(format!("failed sending session/prompt: {e}"))
+                }
+            })?,
+        None => agent
+            .send_line(prompt_req)
+            .await
+            .map_err(|e| StartPromptError::Failed(format!("failed sending session/prompt: {e}")))?,
+    }
     guard.mark_sent();
-
     Ok(StartedAgentPrompt {
         rx,
         rpc_rx,
@@ -326,6 +360,10 @@ pub(crate) async fn start_agent_prompt(
 }
 
 impl StartedAgentPrompt {
+    /// Cancels an already-dispatched prompt synchronously before releasing its dispatch guard.
+    pub(crate) async fn cancel(mut self) {
+        self.guard.cancel_and_cleanup().await;
+    }
     /// Collects streamed text deltas (bounded to `max_capture_chars` with a `…` suffix when
     /// truncated) until the lossless JSON-RPC prompt response arrives, the child restarts, or
     /// `timeout` expires.
@@ -403,7 +441,7 @@ impl StartedAgentPrompt {
                     }
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    self.guard.cleanup_on_timeout().await;
+                    self.guard.cancel_and_cleanup().await;
                     return Err(PromptCollectError::Other(format!(
                         "timed out waiting for `{}` response",
                         self.prompt_id
@@ -453,48 +491,8 @@ pub(crate) async fn send_and_collect_prompt(
         .await
 }
 
-fn capture_frame_delta(
-    line: &str,
-    target_sid: &str,
-    buf: &mut String,
-    max_chars: usize,
-    captured_chars: &mut usize,
-    truncated: &mut bool,
-) {
-    let Ok(val) = serde_json::from_str::<Value>(line) else {
-        return;
-    };
-    if let Some((sid, delta)) = redstart_protocol::parse_session_text_delta(&val)
-        && sid == target_sid
-    {
-        append_bounded_chars(buf, &delta, max_chars, captured_chars, truncated);
-    }
-}
-
-fn append_bounded_chars(
-    buf: &mut String,
-    delta: &str,
-    max_chars: usize,
-    captured_chars: &mut usize,
-    truncated: &mut bool,
-) {
-    if delta.is_empty() {
-        return;
-    }
-    if *captured_chars >= max_chars {
-        *truncated = true;
-        return;
-    }
-    for ch in delta.chars() {
-        if *captured_chars >= max_chars {
-            *truncated = true;
-            return;
-        }
-        buf.push(ch);
-        *captured_chars += 1;
-    }
-}
-
+#[cfg(test)]
+use guards::append_bounded_chars;
 #[cfg(test)]
 #[path = "scheduler_rpc_tests.rs"]
 mod tests;

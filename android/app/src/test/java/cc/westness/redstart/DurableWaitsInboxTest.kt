@@ -330,4 +330,56 @@ class DurableWaitsInboxTest {
         assertEquals("wait-e", dispatched[1].first)
         assertEquals("wake", dispatched[1].second.action)
     }
+
+    @Test
+    fun composeWaitingChildrenDagCardDisplaysProgressAndDispatchesWake() {
+        val dispatched = mutableListOf<ParkedWaitActionRequest>()
+        val dagItem = AttentionItemUi(
+            id = "dag:run-parent-1",
+            kind = AttentionKind.PARKED_WAIT,
+            priority = 3,
+            agentId = "agy",
+            agentLabel = "AGY",
+            sessionId = "sess-dag-1",
+            sessionTitle = "Multi-Agent Review",
+            cwd = "/repo",
+            scheduleName = null,
+            summary = "Waiting on 3 sub-agent run(s)",
+            status = "children",
+            createdAtMs = 1_796_600_000_000L,
+            parkedWait = AttentionParkedWaitUi(
+                waitId = "dag-run-parent-1",
+                runId = "run-parent-1",
+                waitKind = "children",
+                title = "Multi-Agent Review",
+                prompt = "Waiting on 3 sub-agent run(s) (policy: quorum, quorum: 2)",
+                inputKind = null,
+                options = emptyList(),
+                topic = "1/3 sub-agents settled",
+                wakeAtMs = null,
+                hibernated = false,
+            ),
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                AttentionInboxCard(
+                    item = dagItem,
+                    enabled = true,
+                    onJump = {},
+                    onRespondPermission = { _, _ -> },
+                    onRespondElicitation = {},
+                    onDismissUnread = {},
+                    onResolveParkedWait = { req -> dispatched.add(req) },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Waiting on sub-agents").assertIsDisplayed()
+        composeRule.onNodeWithText("1/3 sub-agents settled").assertIsDisplayed()
+        composeRule.onNodeWithText("Wake now").performClick()
+
+        assertEquals(1, dispatched.size)
+        assertEquals("wake", dispatched[0].action)
+    }
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QuestionAnswer
@@ -42,6 +43,7 @@ data class ParkedWaitActionRequest(
 internal fun parkedWaitKindIcon(item: AttentionItemUi): ImageVector = when (item.parkedWait?.waitKind) {
     "human" -> Icons.Rounded.QuestionAnswer
     "timer" -> Icons.Rounded.Bedtime
+    "children" -> Icons.Rounded.AccountTree
     else -> Icons.Rounded.Sensors
 }
 
@@ -49,6 +51,7 @@ internal fun parkedWaitKindLabel(item: AttentionItemUi): String = when (item.par
     "human" -> "Waiting for you"
     "timer" -> "Sleeping"
     "event" -> "Waiting for event"
+    "children" -> "Waiting on sub-agents"
     else -> "Parked run"
 }
 

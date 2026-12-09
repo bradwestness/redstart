@@ -287,7 +287,12 @@ fn tool_definitions() -> Value {
                     "cwd": { "type": "string", "description": "Optional working directory for a new session." },
                     "title": { "type": "string", "description": "Optional friendly session title when starting a new session." },
                     "wait": { "type": "boolean", "description": "If true (default), wait for the agent's reply and return it. If false, start the turn in the background and return session_id immediately." },
-                    "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds when wait=true (default 180, range 10..600)." }
+                    "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds when wait=true (default 180, range 10..600)." },
+                    "durable": { "type": "boolean", "description": "If true, spawn a durable child run tracked in SQLite (surviving restarts). Parks the parent run in `waiting_children` when wait_for_child is true (default) and wakes the parent automatically upon child completion." },
+                    "isolate_worktree": { "type": "boolean", "description": "When durable=true on a local host, isolate the child run in a dedicated Git worktree." },
+                    "wait_for_child": { "type": "boolean", "description": "When durable=true, park parent in waiting_children until child settles (default true). Set false for fire-and-forget durable background execution." },
+                    "blackboard_prefix": { "type": "string", "description": "Optional shared_blackboard prefix whose entries are injected when waking the parent DAG." },
+                    "run_id": { "type": "string", "description": "Optional explicit parent durable run_id fallback when durable=true." }
                 },
                 "required": ["prompt"]
             }
@@ -368,7 +373,15 @@ async fn handle_host_stats(cwd: &Path, ctx: &McpContext<'_>) -> Result<String, S
 
 #[allow(clippy::too_many_lines)]
 async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
-    if let Some(res) = crate::mcp_fleet::maybe_forward_to_fleet_host(name, args, ctx).await {
+    let skip_host_forward = name == "delegate_prompt"
+        && args.get("durable").and_then(Value::as_bool) == Some(true)
+        && args
+            .get("wait_for_child")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+    if !skip_host_forward
+        && let Some(res) = crate::mcp_fleet::maybe_forward_to_fleet_host(name, args, ctx).await
+    {
         return res;
     }
     let cwd = args

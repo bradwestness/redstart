@@ -8,6 +8,12 @@ use crate::host_identity::current_host_identity;
 use crate::mcp::{McpContext, truncate_mcp_text};
 use crate::mcp_delegate::{acquire_sync_delegate_permit, handle_council_delegate_prompt};
 use crate::mcp_fleet::{forward_tool_to_host_name, is_local_host_target};
+use crate::run_dag::{DagChildLaunchSpec, DagFanoutRequest, fanout_durable_dag};
+use crate::run_types::{
+    DagJoinPolicy, MAX_DAG_AGENT_ID_BYTES, MAX_DAG_BLACKBOARD_KEY_BYTES, MAX_DAG_ROLE_BYTES,
+    sanitize_dag_label,
+};
+use crate::run_waits_mcp::resolve_target_running_run;
 
 pub use crate::mcp_blackboard::{
     BlackboardEntry, handle_shared_blackboard, migrate_blackboard_table,
@@ -51,6 +57,14 @@ pub async fn handle_ask_council(
         return Err(
             "no council members available (configure ACP agents or pass `members`)".to_owned(),
         );
+    }
+
+    if args
+        .get("durable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return execute_durable_council(args, prompt, system_context, members, cwd, ctx).await;
     }
 
     let has_local = members
@@ -117,6 +131,87 @@ pub async fn handle_ask_council(
         "responses": responses
     }))
     .map_err(|e| e.to_string())
+}
+
+async fn execute_durable_council(
+    args: &Value,
+    prompt: &str,
+    system_context: Option<&str>,
+    members: Vec<CouncilMemberSpec>,
+    cwd: &Path,
+    ctx: &McpContext<'_>,
+) -> Result<String, String> {
+    let waits = ctx
+        .waits
+        .ok_or_else(|| "durable run coordinator unavailable for durable ask_council".to_owned())?;
+    let db = ctx
+        .db
+        .ok_or_else(|| "database unavailable for durable ask_council".to_owned())?;
+    let parent_run = resolve_target_running_run(args, cwd, ctx).await?;
+    let isolate_worktree = args
+        .get("isolate_worktree")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let quorum_count = args
+        .get("quorum")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok());
+    let join_policy = if quorum_count.is_some() {
+        DagJoinPolicy::Quorum
+    } else {
+        DagJoinPolicy::All
+    };
+    let blackboard_prefix = args
+        .get("blackboard_prefix")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let children: Vec<DagChildLaunchSpec> = members
+        .into_iter()
+        .enumerate()
+        .map(|(idx, member)| {
+            let member_prompt = build_member_prompt(prompt, system_context, member.role.as_deref());
+            let title = match member.role.as_deref() {
+                Some(role) => truncate_mcp_text(&format!("Council ({role}): {prompt}"), 120),
+                None => truncate_mcp_text(&format!("Council: {prompt}"), 120),
+            };
+            let blackboard_key = blackboard_prefix.as_deref().map(|prefix| {
+                let tag = member.role.as_deref().unwrap_or(&member.agent_id);
+                sanitize_dag_label(
+                    &format!("{prefix}/{tag}-{}", idx + 1),
+                    MAX_DAG_BLACKBOARD_KEY_BYTES,
+                )
+            });
+            DagChildLaunchSpec {
+                agent_id: member.agent_id,
+                host: member.host,
+                role: member.role,
+                prompt: member_prompt,
+                title: Some(title),
+                isolate_worktree,
+                branch: None,
+                base_ref: None,
+                blackboard_key,
+            }
+        })
+        .collect();
+
+    fanout_durable_dag(
+        waits,
+        db,
+        &parent_run,
+        DagFanoutRequest {
+            join_policy,
+            quorum_count,
+            blackboard_prefix,
+            cwd: cwd.to_path_buf(),
+            fleet_hop: ctx.fleet_hop,
+            children,
+        },
+    )
+    .await
 }
 
 fn build_member_prompt(prompt: &str, system_context: Option<&str>, role: Option<&str>) -> String {
@@ -187,9 +282,13 @@ fn resolve_council_members(
         }
         let mut specs = Vec::with_capacity(raw_arr.len());
         for item in raw_arr {
-            if let Some(aid) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(aid) = item
+                .as_str()
+                .map(|s| sanitize_dag_label(s, MAX_DAG_AGENT_ID_BYTES))
+                .filter(|s| !s.is_empty())
+            {
                 specs.push(CouncilMemberSpec {
-                    agent_id: aid.to_owned(),
+                    agent_id: aid,
                     host: None,
                     role: None,
                 });
@@ -197,10 +296,11 @@ fn resolve_council_members(
                 let agent_id = obj
                     .get("agent_id")
                     .and_then(Value::as_str)
-                    .map(str::trim)
+                    .map(|s| sanitize_dag_label(s, MAX_DAG_AGENT_ID_BYTES))
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "each council member object must include `agent_id`".to_owned())?
-                    .to_owned();
+                    .ok_or_else(|| {
+                        "each council member object must include `agent_id`".to_owned()
+                    })?;
                 let host = obj
                     .get("host")
                     .and_then(Value::as_str)
@@ -210,9 +310,8 @@ fn resolve_council_members(
                 let role = obj
                     .get("role")
                     .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.chars().take(64).collect());
+                    .map(|s| sanitize_dag_label(s, MAX_DAG_ROLE_BYTES))
+                    .filter(|s| !s.is_empty());
                 specs.push(CouncilMemberSpec {
                     agent_id,
                     host,
