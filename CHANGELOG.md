@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 ### Changed
 - **Multi-Host-Only `host_switcher` Nudge (`redstart-server`, Web UI & Android):**
   - Gated the `host_switcher` feature-discovery coach mark so it only appears when multiple hosts/peers are present (`GET /api/fleet/prefs` now reports `has_multiple_hosts` from trusted peers or non-self saved bookmarks in [fleet_routes.rs](crates/redstart-server/src/fleet_routes.rs), consumed by [fleet.ts](crates/redstart-server/assets/ts/fleet.ts), [nudge_dom.ts](crates/redstart-server/assets/ts/nudge_dom.ts), and [nudges.ts](crates/redstart-server/assets/ts/nudges.ts); Android checks saved/trusted/health/discovered host counts in [FeatureNudges.kt](android/app/src/main/java/cc/westness/redstart/FeatureNudges.kt) and [FeatureNudgeOverlay.kt](android/app/src/main/java/cc/westness/redstart/FeatureNudgeOverlay.kt)) so single-host users aren't nudged about host switching.
@@ -597,7 +599,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/bradwestness/redstart/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/bradwestness/redstart/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/bradwestness/redstart/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/bradwestness/redstart/releases/tag/v0.1.0
