@@ -439,6 +439,12 @@ async fn upsert_prefs_handler(
     let self_id = effective_self_identity(&state).host_id;
     match upsert_synced_prefs(db.pool(), &req.prefs, &self_id).await {
         Ok(entries) => {
+            if req.prefs.keys().any(|k| k.trim() == "busy_send_mode")
+                && let Some(entry) = entries.iter().find(|e| e.key == "busy_send_mode")
+                && let Some(mode) = crate::db_types::normalize_busy_send_mode(&entry.value)
+            {
+                let _ = db.update_client_state(None, None, None, Some(mode)).await;
+            }
             let map: BTreeMap<String, String> = entries
                 .iter()
                 .map(|p| (p.key.clone(), p.value.clone()))

@@ -1,11 +1,21 @@
 import { assert, assertStrictEqual } from './assert.ts';
-import { makeMockDocument, makeMockEl, resetAllClientState, withBrowserEnv } from './test_env.ts';
+import {
+  makeMockDocument,
+  makeMockEl,
+  resetAllClientState,
+  withApiClient,
+  withAppHooks,
+  withBrowserEnv,
+} from './test_env.ts';
 import {
   createFleetBodyRequestGuard,
   type FleetHtmxEventDetail,
   isSafeFleetJumpUrl,
   readDeepLinkSessionId,
+  syncFleetPrefsFromHost,
 } from '@rs/fleet';
+import { areFeatureTipsEnabled, getNudgeState } from '@rs/nudges';
+import { prefs } from '@rs/tts';
 import {
   buildRemoteJumpUrl,
   createScopedGetRequestGuard,
@@ -292,5 +302,113 @@ Deno.test('multi-host scope toggles and refreshSchedules pass explicit source an
     assertStrictEqual(ajaxCalls.length, 3);
     assertStrictEqual(ajaxCalls[2]!.url, '/partials/schedules');
     assertStrictEqual(ajaxCalls[2]!.source, schedLocalList);
+  });
+});
+
+Deno.test('syncFleetPrefsFromHost writes rs_pref_* keys, supports empty tts_voice reset, and calls applyPrefsUI', async () => {
+  resetAllClientState();
+  const storageMap = new Map<string, string>([
+    ['rs_pref_tts_voice', 'Google US English'],
+  ]);
+  const storage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storageMap.delete(k);
+    },
+  };
+  let appliedTheme = '';
+  let applyPrefsUiCalls = 0;
+
+  await withBrowserEnv({ document: makeMockDocument(), localStorage: storage }, async () => {
+    await withAppHooks({
+      applyPrefsUI: () => {
+        applyPrefsUiCalls += 1;
+      },
+    }, async () => {
+      await withApiClient({
+        get: <T>() =>
+          Promise.resolve({
+            prefs: {
+              theme: 'dark',
+              busy_send_mode: 'interrupt',
+              enter_to_send: 'false',
+              browser_notifications: 'false',
+              voice_replies: 'true',
+              concise_mode: 'true',
+              ptt_auto_send: 'false',
+              ptt_raw_audio: 'true',
+              tts_voice: '',
+              tts_rate: '1.25',
+              tips_enabled: 'false',
+              tip_host_switcher: 'used',
+            },
+          } as T),
+      }, async () => {
+        prefs.ttsVoice = 'Google US English';
+        await syncFleetPrefsFromHost((theme) => {
+          appliedTheme = theme;
+        });
+      });
+    });
+
+    assertStrictEqual(appliedTheme, 'dark');
+    assertStrictEqual(applyPrefsUiCalls, 1);
+    assertStrictEqual(prefs.busySendMode, 'interrupt');
+    assertStrictEqual(prefs.enterToSend, false);
+    assertStrictEqual(prefs.browserNotifications, false);
+    assertStrictEqual(prefs.voiceReplies, true);
+    assertStrictEqual(prefs.conciseMode, true);
+    assertStrictEqual(prefs.pttAutoSend, false);
+    assertStrictEqual(prefs.pttRawAudio, true);
+    assertStrictEqual(prefs.ttsVoice, '');
+    assertStrictEqual(prefs.ttsRate, 1.25);
+
+    assertStrictEqual(storageMap.get('rs_theme_pref'), 'dark');
+    assertStrictEqual(storageMap.get('rs_pref_busy_send_mode'), 'interrupt');
+    assertStrictEqual(storageMap.get('rs_pref_enter_to_send'), '0');
+    assertStrictEqual(storageMap.get('rs_pref_browser_notifications'), '0');
+    assertStrictEqual(storageMap.get('rs_pref_voice_replies'), '1');
+    assertStrictEqual(storageMap.get('rs_pref_concise_mode'), '1');
+    assertStrictEqual(storageMap.get('rs_pref_ptt_auto_send'), '0');
+    assertStrictEqual(storageMap.get('rs_pref_ptt_raw_audio'), '1');
+    assertStrictEqual(storageMap.get('rs_pref_tts_voice'), '');
+    assertStrictEqual(storageMap.get('rs_pref_tts_rate'), '1.25');
+    assertStrictEqual(storageMap.has('rs_enter_to_send'), false);
+    assertStrictEqual(storageMap.has('rs_voice_replies'), false);
+    assertStrictEqual(areFeatureTipsEnabled(), false);
+    assertStrictEqual(getNudgeState('host_switcher'), 'used');
+  });
+});
+
+Deno.test('syncFleetPrefsFromHost ignores invalid theme values instead of persisting them', async () => {
+  resetAllClientState();
+  const storageMap = new Map<string, string>([['rs_theme_pref', 'light']]);
+  const storage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storageMap.delete(k);
+    },
+  };
+  let themeCalls = 0;
+
+  await withBrowserEnv({ document: makeMockDocument(), localStorage: storage }, async () => {
+    await withAppHooks({ applyPrefsUI: () => {} }, async () => {
+      await withApiClient({
+        get: <T>() => Promise.resolve({ prefs: { theme: 'bogus' } } as T),
+      }, async () => {
+        await syncFleetPrefsFromHost(() => {
+          themeCalls += 1;
+        });
+      });
+    });
+
+    assertStrictEqual(themeCalls, 0);
+    assertStrictEqual(storageMap.get('rs_theme_pref'), 'light');
   });
 });

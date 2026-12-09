@@ -67,6 +67,7 @@ export function renderTimeline(forceReset = false): void {
   const anchor = !forceReset && !state.isPinnedToBottom ? captureTimelineAnchor(el) : null;
   const seenTimelineKeys = getSeenTimelineKeys();
   if (forceReset) {
+    appHooks.hideActiveNudge();
     teardownMediaElements(el);
     el.innerHTML = '';
     seenTimelineKeys.clear();
@@ -247,6 +248,10 @@ export function renderTimeline(forceReset = false): void {
   }
   appHooks.updateJumpLatestBtn();
   renderChangesPill();
+  appHooks.syncActiveNudge();
+  if (forceReset && !state.isReplaying && !state.isGenerating) {
+    appHooks.evaluateNudgesSoon(800);
+  }
 }
 
 export function setLiveActivity(label: string | null): void {
@@ -265,6 +270,8 @@ export function setLiveActivity(label: string | null): void {
     stopBtn.setAttribute('aria-hidden', nextGen ? 'false' : 'true');
   }
   if (bar) bar.hidden = !nextGen;
+  if (nextGen) appHooks.hideActiveNudge();
+  else if (changed) appHooks.evaluateNudgesSoon(1200);
   appHooks.syncComposerActionButton();
   if (pill) {
     if (nextLabel) {

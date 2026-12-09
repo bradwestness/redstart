@@ -2,11 +2,20 @@ package cc.westness.redstart
 
 import android.content.SharedPreferences
 import cc.westness.redstart.ui.theme.ThemePreference
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
  * Pure fan-out, deduplication, and LWW preference merge helpers backing [FleetCoordinator].
@@ -326,61 +335,140 @@ internal object FleetMergeHelpers {
         return "On ${entry.hostName}, ${entry.item.agentLabel} $hint."
     }
 
+    private val pendingPrefPushes = ConcurrentHashMap<String, Job>()
+
+    private fun parseSyncedTheme(raw: String?): ThemePreference? = when (raw?.trim()?.lowercase()) {
+        "light" -> ThemePreference.LIGHT
+        "dark" -> ThemePreference.DARK
+        "system" -> ThemePreference.SYSTEM
+        else -> null
+    }
+
+    private fun parseSyncedBusySendMode(raw: String?): BusySendMode? = when (raw?.trim()?.lowercase()) {
+        "queue" -> BusySendMode.QUEUE
+        "interrupt" -> BusySendMode.INTERRUPT
+        else -> null
+    }
+
+    private fun applySyncedBoolPref(
+        prefs: Map<String, String>,
+        syncKey: String,
+        prefKey: String,
+        edit: SharedPreferences.Editor,
+        apply: (Boolean) -> Unit,
+    ) {
+        val value = prefs[syncKey]?.toBooleanStrictOrNull() ?: return
+        edit.putBoolean(prefKey, value)
+        apply(value)
+    }
+
+    private fun applySyncedBoolPrefs(
+        prefs: Map<String, String>,
+        cur: RedstartUiState,
+        edit: SharedPreferences.Editor,
+    ): RedstartUiState {
+        var updated = cur
+        applySyncedBoolPref(prefs, "enter_to_send", "enter_to_send", edit) {
+            updated = updated.copy(enterToSendEnabled = it)
+        }
+        applySyncedBoolPref(prefs, "voice_replies", "voice_replies_enabled", edit) {
+            updated = updated.copy(voiceRepliesEnabled = it)
+        }
+        applySyncedBoolPref(prefs, "concise_mode", "concise_mode_enabled", edit) {
+            updated = updated.copy(conciseModeEnabled = it)
+        }
+        applySyncedBoolPref(prefs, "ptt_auto_send", "ptt_auto_send", edit) {
+            updated = updated.copy(pttAutoSendEnabled = it)
+        }
+        applySyncedBoolPref(prefs, "ptt_raw_audio", "raw_audio_prompts", edit) {
+            updated = updated.copy(rawAudioPromptsEnabled = it)
+        }
+        return updated
+    }
+
+    private fun applySyncedVoicePrefs(
+        prefs: Map<String, String>,
+        cur: RedstartUiState,
+        edit: SharedPreferences.Editor,
+    ): Pair<RedstartUiState, Boolean> {
+        var updated = cur
+        var ttsChanged = false
+        if (prefs.containsKey("tts_voice")) {
+            val v = prefs["tts_voice"]?.trim().orEmpty().ifEmpty { null }
+            if (v == null) edit.remove("tts_voice_name") else edit.putString("tts_voice_name", v)
+            ttsChanged = true
+            updated = updated.copy(selectedVoiceName = v)
+        }
+        prefs["tts_rate"]?.toFloatOrNull()?.takeIf { it in 0.5f..2.0f }?.let { r ->
+            edit.putFloat("tts_speech_rate", r)
+            ttsChanged = true
+            updated = updated.copy(speechRate = r)
+        }
+        return updated to ttsChanged
+    }
+
     fun applySyncedPrefsToState(
         prefs: Map<String, String>,
         state: MutableStateFlow<RedstartUiState>,
         store: SharedPreferences,
         onTtsConfigChanged: (voiceName: String?, rate: Float) -> Unit,
+        onBusySendModeSynced: ((BusySendMode) -> Unit)? = null,
     ) {
-        if (prefs.isEmpty()) return
+        if (prefs.isEmpty()) {
+            FeatureNudgeStore.notifyHostPrefsSynced(state.value.url)
+            return
+        }
         val edit = store.edit()
         var ttsChanged = false
+        var syncedBusyMode: BusySendMode? = null
         state.update { cur ->
-            var updated = cur
-            prefs["theme"]?.let { t ->
-                val pref = when (t.lowercase()) {
-                    "light" -> ThemePreference.LIGHT
-                    "dark" -> ThemePreference.DARK
-                    "system" -> ThemePreference.SYSTEM
-                    else -> null
-                }
-                if (pref != null) {
-                    edit.putString("theme_preference", pref.name)
-                    updated = updated.copy(themePreference = pref)
-                }
+            var updated = applySyncedBoolPrefs(prefs, cur, edit)
+            parseSyncedTheme(prefs["theme"])?.let { pref ->
+                edit.putString("theme_preference", pref.name)
+                updated = updated.copy(themePreference = pref)
             }
-            prefs["enter_to_send"]?.toBooleanStrictOrNull()?.let { v ->
-                edit.putBoolean("enter_to_send", v)
-                updated = updated.copy(enterToSendEnabled = v)
+            parseSyncedBusySendMode(prefs["busy_send_mode"])?.let { mode ->
+                edit.putString("busy_send_mode", mode.wireValue)
+                syncedBusyMode = mode
+                updated = updated.copy(busySendMode = mode)
             }
-            prefs["voice_replies"]?.toBooleanStrictOrNull()?.let { v ->
-                edit.putBoolean("voice_replies_enabled", v)
-                updated = updated.copy(voiceRepliesEnabled = v)
-            }
-            prefs["concise_mode"]?.toBooleanStrictOrNull()?.let { v ->
-                edit.putBoolean("concise_mode_enabled", v)
-                updated = updated.copy(conciseModeEnabled = v)
-            }
-            prefs["ptt_auto_send"]?.toBooleanStrictOrNull()?.let { v ->
-                edit.putBoolean("ptt_auto_send", v)
-                updated = updated.copy(pttAutoSendEnabled = v)
-            }
-            prefs["tts_voice"]?.takeIf { it.isNotBlank() }?.let { v ->
-                edit.putString("tts_voice_name", v)
-                ttsChanged = true
-                updated = updated.copy(selectedVoiceName = v)
-            }
-            prefs["tts_rate"]?.toFloatOrNull()?.takeIf { it in 0.5f..2.0f }?.let { r ->
-                edit.putFloat("tts_speech_rate", r)
-                ttsChanged = true
-                updated = updated.copy(speechRate = r)
-            }
-            updated
+            val (voiceUpdated, voiceChanged) = applySyncedVoicePrefs(prefs, updated, edit)
+            if (voiceChanged) ttsChanged = true
+            voiceUpdated
         }
+        FeatureNudgeStore.applySyncedPrefsMap(prefs, edit)
         edit.apply()
+        syncedBusyMode?.let { onBusySendModeSynced?.invoke(it) }
+        FeatureNudgeStore.notifyHostPrefsSynced(state.value.url)
         if (ttsChanged) {
             val cur = state.value
             onTtsConfigChanged(cur.selectedVoiceName, cur.speechRate)
         }
+    }
+
+    fun pushSyncedPrefAsync(
+        scope: CoroutineScope,
+        state: StateFlow<RedstartUiState>,
+        key: String,
+        value: String,
+        debounceMs: Long = 0L,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        push: suspend (wsUrl: String, token: String?, patch: Map<String, String>) -> Boolean =
+            FleetApiClient::pushSyncedPrefs,
+    ): Job? {
+        val snap = state.value
+        val url = snap.url.trim()
+        if (url.isEmpty()) return null
+        val token = snap.token
+        val jobKey = "${System.identityHashCode(scope)}:$key"
+        lateinit var job: Job
+        job = scope.launch(dispatcher, start = CoroutineStart.LAZY) {
+            if (debounceMs > 0L) delay(debounceMs)
+            runCatching { push(url, token, mapOf(key to value)) }
+        }
+        pendingPrefPushes.put(jobKey, job)?.cancel()
+        job.invokeOnCompletion { pendingPrefPushes.remove(jobKey, job) }
+        job.start()
+        return job
     }
 }

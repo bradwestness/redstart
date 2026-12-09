@@ -331,7 +331,7 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
   for (const d of [aboutDlg, hostsDlg]) {
     d?.addEventListener('click', (ev: MouseEvent) => ev.target === d && d.close());
   }
-  initFleetCommandCenter();
+  initFleetCommandCenter((theme) => applyThemePref(theme as ThemePref));
 }
 
 function bindShellControls(shell: HTMLElement): void {

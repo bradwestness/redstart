@@ -185,11 +185,13 @@ export function acceptSlashMatch(idx: number): boolean {
     } catch {
       /* ignore selection errors */
     }
+    appHooks.markNudgeUsed('file_mentions');
     renderSlashPopup();
     return true;
   }
   inp.value = `${item.name} `;
   inp.focus();
+  appHooks.markNudgeUsed('slash_commands');
   renderSlashPopup();
   return true;
 }

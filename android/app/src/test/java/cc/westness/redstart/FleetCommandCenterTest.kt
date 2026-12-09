@@ -177,48 +177,112 @@ class FleetCommandCenterTest {
         store.edit().clear().commit()
         val state = MutableStateFlow(RedstartUiState())
         var ttsApplied = false
+        var syncedBusyMode: BusySendMode? = null
 
         FleetMergeHelpers.applySyncedPrefsToState(
             prefs = mapOf(
                 "theme" to "dark",
+                "busy_send_mode" to "interrupt",
                 "voice_replies" to "true",
                 "concise_mode" to "true",
                 "enter_to_send" to "false",
                 "ptt_auto_send" to "false",
+                "ptt_raw_audio" to "true",
                 "tts_voice" to "en-us-neural",
                 "tts_rate" to "1.35",
             ),
             state = state,
             store = store,
             onTtsConfigChanged = { voice, rate -> ttsApplied = voice == "en-us-neural" && rate == 1.35f },
+            onBusySendModeSynced = { syncedBusyMode = it },
         )
 
         assertEquals(ThemePreference.DARK, state.value.themePreference)
+        assertEquals(BusySendMode.INTERRUPT, state.value.busySendMode)
+        assertEquals(BusySendMode.INTERRUPT, syncedBusyMode)
         assertTrue(state.value.voiceRepliesEnabled)
         assertTrue(state.value.conciseModeEnabled)
         assertFalse(state.value.enterToSendEnabled)
         assertFalse(state.value.pttAutoSendEnabled)
+        assertTrue(state.value.rawAudioPromptsEnabled)
         assertEquals("en-us-neural", state.value.selectedVoiceName)
         assertEquals(1.35f, state.value.speechRate, 0.001f)
         assertTrue(ttsApplied)
 
         assertEquals("DARK", store.getString("theme_preference", null))
+        assertEquals("interrupt", store.getString("busy_send_mode", null))
         assertTrue(store.getBoolean("voice_replies_enabled", false))
         assertTrue(store.getBoolean("concise_mode_enabled", false))
         assertFalse(store.getBoolean("enter_to_send", true))
         assertFalse(store.getBoolean("ptt_auto_send", true))
+        assertTrue(store.getBoolean("raw_audio_prompts", false))
         assertEquals("en-us-neural", store.getString("tts_voice_name", null))
         assertEquals(1.35f, store.getFloat("tts_speech_rate", 1.0f), 0.001f)
+
+        // Invalid busy_send_mode value is ignored instead of clobbering existing mode.
+        syncedBusyMode = null
+        FleetMergeHelpers.applySyncedPrefsToState(
+            prefs = mapOf("busy_send_mode" to "bogus"),
+            state = state,
+            store = store,
+            onTtsConfigChanged = { _, _ -> },
+            onBusySendModeSynced = { syncedBusyMode = it },
+        )
+        assertEquals(BusySendMode.INTERRUPT, state.value.busySendMode)
+        assertEquals(null, syncedBusyMode)
 
         // Verify all synced preferences survive an Android app restart via RedstartPrefsStore.
         val reloaded = RedstartPrefsStore.loadInitialUiState(store) {}
         assertEquals(ThemePreference.DARK, reloaded.themePreference)
+        assertEquals(BusySendMode.INTERRUPT, reloaded.busySendMode)
         assertTrue(reloaded.voiceRepliesEnabled)
         assertTrue(reloaded.conciseModeEnabled)
         assertFalse(reloaded.enterToSendEnabled)
         assertFalse(reloaded.pttAutoSendEnabled)
+        assertTrue(reloaded.rawAudioPromptsEnabled)
         assertEquals("en-us-neural", reloaded.selectedVoiceName)
         assertEquals(1.35f, reloaded.speechRate, 0.001f)
+    }
+
+    @Test
+    fun pushSyncedPrefAsyncPushesWhenUrlPresentAndSkipsBlankUrl() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val pushed = CopyOnWriteArrayList<Triple<String, String?, Map<String, String>>>()
+            val disconnected = MutableStateFlow(RedstartUiState(url = "   "))
+            val skipped = FleetMergeHelpers.pushSyncedPrefAsync(
+                scope = scope,
+                state = disconnected,
+                key = "theme",
+                value = "dark",
+                dispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            ) { url, tok, patch ->
+                pushed.add(Triple(url, tok, patch))
+                true
+            }
+            assertEquals(null, skipped)
+            assertTrue(pushed.isEmpty())
+
+            val connected = MutableStateFlow(RedstartUiState(url = "wss://host.ts.net/ws", token = "secret"))
+            val job = FleetMergeHelpers.pushSyncedPrefAsync(
+                scope = scope,
+                state = connected,
+                key = "busy_send_mode",
+                value = "interrupt",
+                dispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            ) { url, tok, patch ->
+                pushed.add(Triple(url, tok, patch))
+                true
+            }
+            assertNotNull(job)
+            job!!.join()
+            assertEquals(1, pushed.size)
+            assertEquals("wss://host.ts.net/ws", pushed[0].first)
+            assertEquals("secret", pushed[0].second)
+            assertEquals(mapOf("busy_send_mode" to "interrupt"), pushed[0].third)
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

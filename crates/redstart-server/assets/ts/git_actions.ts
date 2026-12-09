@@ -173,6 +173,7 @@ async function runPostAction(
     throw new Error(REPO_BUSY_MSG);
   }
   inFlightCwds.add(cwd);
+  appHooks.markNudgeUsed('git_actions');
   appHooks.cancelPendingChangesPoll();
   try {
     const res = await apiPost<GitActionResult>(endpoint, { cwd, ...body });

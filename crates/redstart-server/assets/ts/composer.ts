@@ -290,6 +290,7 @@ export function bindComposerEvents(): void {
   const inputEl = $<HTMLTextAreaElement>('rs-prompt-input');
   if (inputEl) {
     inputEl.addEventListener('input', () => {
+      if (inputEl.value.trim().length > 0) appHooks.hideActiveNudge();
       resetComposerHistoryNav();
       mentions.renderSlashPopup();
       syncComposerActionButton();

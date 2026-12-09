@@ -267,6 +267,18 @@ fn prefs_three_tab_dialog_and_list_first_schedule_wizard_render() {
         "Auth preferences panel should exist"
     );
     assert_eq!(
+        doc.select(&sel("#rs-prefs-panel-general #rs-pref-tips-enabled"))
+            .count(),
+        1,
+        "General preferences should expose Feature Tips toggle"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-prefs-panel-general #rs-pref-reset-tips"))
+            .count(),
+        1,
+        "General preferences should expose Reset tips button"
+    );
+    assert_eq!(
         doc.select(&sel("#rs-sched-new-btn")).count(),
         1,
         "Scheduled tasks dialog should provide a primary New Task button"

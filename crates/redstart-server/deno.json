@@ -76,6 +76,8 @@
     "@rs/attachments": "./assets/ts/attachments.ts",
     "@rs/attention": "./assets/ts/attention.ts",
     "@rs/multi_host_scopes": "./assets/ts/multi_host_scopes.ts",
+    "@rs/nudge_dom": "./assets/ts/nudge_dom.ts",
+    "@rs/nudges": "./assets/ts/nudges.ts",
     "@rs/fleet": "./assets/ts/fleet.ts",
     "@rs/fleet_ops": "./assets/ts/fleet_ops.ts",
     "@rs/composer": "./assets/ts/composer.ts",

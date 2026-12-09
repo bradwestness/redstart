@@ -10,7 +10,7 @@ pub const MAX_SYNCED_PREFS: usize = 32;
 pub const MAX_SYNCED_PREF_VAL_LEN: usize = 256;
 pub const MAX_TOMBSTONES: usize = 512;
 
-/// Allowlisted UI & voice preference keys eligible for peer-to-peer LWW sync.
+/// Allowlisted UI, voice, and feature-discovery nudge preference keys eligible for peer-to-peer LWW sync.
 pub const SYNCABLE_PREF_KEYS: &[&str] = &[
     "theme",
     "busy_send_mode",
@@ -23,6 +23,14 @@ pub const SYNCABLE_PREF_KEYS: &[&str] = &[
     "tts_voice",
     "tts_rate",
     "tts_auto_speak",
+    "tips_enabled",
+    "tip_driving_mode",
+    "tip_host_switcher",
+    "tip_file_mentions",
+    "tip_slash_commands",
+    "tip_prompt_queue",
+    "tip_diagram_export",
+    "tip_git_actions",
 ];
 
 /// A single timestamped LWW preference entry synced across hosts and clients.
@@ -80,6 +88,35 @@ pub fn is_syncable_pref_key(key: &str) -> bool {
     SYNCABLE_PREF_KEYS.contains(&key)
 }
 
+/// Validates a synced preference value for its key.
+#[must_use]
+pub fn is_valid_synced_pref_value(key: &str, value: &str) -> bool {
+    if !is_syncable_pref_key(key)
+        || value.len() > MAX_SYNCED_PREF_VAL_LEN
+        || value.chars().any(char::is_control)
+    {
+        return false;
+    }
+    match key {
+        "theme" => matches!(value, "system" | "light" | "dark"),
+        "busy_send_mode" => matches!(value, "queue" | "interrupt"),
+        "concise_mode"
+        | "enter_to_send"
+        | "browser_notifications"
+        | "voice_replies"
+        | "ptt_auto_send"
+        | "ptt_raw_audio"
+        | "tts_auto_speak"
+        | "tips_enabled" => matches!(value, "true" | "false"),
+        "tts_rate" => value
+            .parse::<f64>()
+            .is_ok_and(|r| r.is_finite() && (0.5..=2.0).contains(&r)),
+        "tts_voice" => true,
+        k if k.starts_with("tip_") => matches!(value, "active" | "dismissed" | "used"),
+        _ => false,
+    }
+}
+
 /// Lists all synced UI/voice preferences ordered by key.
 pub async fn list_synced_prefs(pool: &SqlitePool) -> Result<Vec<SyncedPrefEntry>> {
     let mut conn = pool.acquire().await?;
@@ -123,7 +160,7 @@ pub async fn upsert_synced_prefs(
             bail!("unsupported synced preference key: {k}");
         }
         let v = value.trim();
-        if v.len() > MAX_SYNCED_PREF_VAL_LEN || v.chars().any(char::is_control) {
+        if !is_valid_synced_pref_value(k, v) {
             bail!("invalid synced preference value for {k}");
         }
         let existing_updated: Option<i64> =
@@ -158,10 +195,7 @@ pub(crate) async fn upsert_synced_pref_lww_on(
     updated_at: i64,
     source_host_id: &str,
 ) -> Result<bool> {
-    if !is_syncable_pref_key(key)
-        || value.len() > MAX_SYNCED_PREF_VAL_LEN
-        || value.chars().any(char::is_control)
-    {
+    if !is_syncable_pref_key(key) || !is_valid_synced_pref_value(key, value) {
         return Ok(false);
     }
     let res = sqlx::query(
@@ -311,3 +345,7 @@ pub(crate) async fn list_sync_tombstones_on(
         })
         .collect())
 }
+
+#[cfg(test)]
+#[path = "fleet_prefs_store_tests.rs"]
+mod tests;

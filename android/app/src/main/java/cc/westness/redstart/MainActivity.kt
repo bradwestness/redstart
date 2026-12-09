@@ -635,11 +635,17 @@ fun RedstartApp(
         )
     }
 
+    val nudgeAnchors = remember { NudgeAnchorRegistry() }
+    val nudgeController = rememberFeatureNudgeController(state.url, state.token, state.isConnected)
+    val nudgePrefs by nudgeController.prefs.collectAsState()
+
     CompositionLocalProvider(
         LocalWorkspaceFileHandler provides handleWorkspaceFileHref,
         LocalHostSvgFetcher provides hostSvgProvider,
         LocalHostHighlightFetcher provides hostHighlightProvider,
         LocalWorkspaceMediaContext provides workspaceMediaContext,
+        LocalNudgeAnchors provides nudgeAnchors,
+        LocalNudgeController provides nudgeController,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
     ModalNavigationDrawer(
@@ -657,7 +663,7 @@ fun RedstartApp(
                     savedHosts = state.savedHosts,
                     onClose = { scope.launch { drawerState.close() } },
                     onSelectHost = { host ->
-                        if (host.id != state.activeHostId) vm.selectHostProfile(host)
+                        if (host.id != state.activeHostId) { nudgeController.markUsed(NudgeId.HOST_SWITCHER); vm.selectHostProfile(host) }
                         scope.launch { drawerState.close() }
                     },
                     onManageHosts = {
@@ -1031,7 +1037,8 @@ fun RedstartApp(
                             },
                             modifier = Modifier
                                 .padding(start = 6.dp)
-                                .size(52.dp),
+                                .size(52.dp)
+                                .nudgeAnchor(NudgeId.HOST_SWITCHER),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Image(
@@ -1079,9 +1086,10 @@ fun RedstartApp(
                         }
                         Column(
                             modifier = if (state.isConnected) {
-                                Modifier.clickable {
+                                Modifier.nudgeAnchor(NudgeId.GIT_ACTIONS).clickable {
                                     workspaceInitialTab = 0
                                     vm.refreshWorkspace()
+                                    nudgeController.markUsed(NudgeId.GIT_ACTIONS)
                                     showWorkspaceSheet = true
                                 }
                             } else {
@@ -1720,6 +1728,9 @@ fun RedstartApp(
                         onStopSpeaking = vm::stopSpeaking,
                         onOpenVoiceSettings = { showVoiceSettingsSheet = true },
                         onEnterDrivingMode = requestEnterDrivingMode,
+                        featureTipsEnabled = nudgePrefs.enabled,
+                        onFeatureTipsEnabledChange = nudgeController::setTipsEnabled,
+                        onResetFeatureTips = { nudgeController.resetAll(); vm.showTransientBanner("Feature tips reset") },
                         onDismiss = { showSessionAudioSheet = false },
                     )
                 }
@@ -1901,7 +1912,7 @@ fun RedstartApp(
                     null
                 }
                 val activeDownloads by ActiveDownloadTracker.downloads.collectAsState()
-                val changesPill = rememberMainChangesPillUi(state, vm) { workspaceInitialTab = 0; vm.refreshWorkspace(); showWorkspaceSheet = true }
+                val changesPill = rememberMainChangesPillUi(state, vm) { workspaceInitialTab = 0; vm.refreshWorkspace(); nudgeController.markUsed(NudgeId.GIT_ACTIONS); showWorkspaceSheet = true }
                 val hasStatusStrip = statusActivity != null ||
                     activeDownloads.isNotEmpty() ||
                     changesPill != null ||
@@ -2047,6 +2058,7 @@ fun RedstartApp(
                             if (!hardIncompatible) {
                                 val localAction = if (!hasAttachments) parseLocalSlashCommand(promptInput) else null
                                 if (localAction != null) {
+                                    nudgeController.markUsed(NudgeId.SLASH_COMMANDS)
                                     vm.updateComposerDraft("")
                                     focusManager.clearFocus()
                                     keyboardController?.hide()
@@ -2166,6 +2178,8 @@ fun RedstartApp(
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
+                                            .nudgeAnchor(NudgeId.FILE_MENTIONS)
+                                            .nudgeAnchor(NudgeId.SLASH_COMMANDS)
                                             .onPreviewKeyEvent { ev ->
                                                 handleComposerKeyEvent(
                                                     ev = ev,
@@ -2222,6 +2236,8 @@ fun RedstartApp(
             }
         }
     }
+    val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
+    RedstartNudgeOverlayHost(state, nudgeController, nudgeAnchors, hasAnyOverlay) { vm.showTransientBanner("Feature tips turned off") }
     DrivingModeHost(
         state = state,
         onCanvasTap = { vm.onDrivingModeTap(allowCancelTurn = false) },

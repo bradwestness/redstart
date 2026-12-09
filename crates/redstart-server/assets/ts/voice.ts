@@ -134,6 +134,8 @@ export function setPttVisual(
   label: string | null = null,
   keepErrorPill = false,
 ): void {
+  if (active) appHooks.hideActiveNudge();
+  else if (!state.isGenerating) appHooks.evaluateNudgesSoon(900);
   appHooks.syncComposerActionButton();
   const pill = $('rs-activity-pill');
   if (active && pill) {
@@ -263,6 +265,7 @@ function startMediaPtt(seq: number, startSid: string | null): void {
 
 export function startPtt(): void {
   if (pttState.active || appHooks.isHardIncompatibleServer()) return;
+  appHooks.hideActiveNudge();
   ttsStop();
   const seq = ++pttState.sessionSeq;
   const startSid = state.sessionId;

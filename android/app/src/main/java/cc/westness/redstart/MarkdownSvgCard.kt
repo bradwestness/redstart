@@ -231,7 +231,9 @@ private fun HostSvgHeaderRow(
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
             color = mutedColor,
         )
+        val nudgeController = LocalNudgeController.current
         Row(
+            modifier = Modifier.nudgeAnchor(NudgeId.DIAGRAM_EXPORT),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -239,7 +241,10 @@ private fun HostSvgHeaderRow(
                 kind = kind,
                 mutedColor = mutedColor,
                 accent = accent,
-                onExport = onExport,
+                onExport = { fmt, bg ->
+                    nudgeController?.markUsed(NudgeId.DIAGRAM_EXPORT)
+                    onExport(fmt, bg)
+                },
             )
             IconButton(onClick = onToggleSource, modifier = Modifier.size(28.dp)) {
                 Icon(

@@ -1042,3 +1042,63 @@ async fn concurrent_upsert_fleet_peer_redirect_never_reattaches_redacted_token()
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn synced_busy_send_mode_mirrors_into_client_state_on_lww_merge() {
+    let db = ServerDb::open_in_memory().await.expect("db");
+    assert_eq!(
+        db.get_client_state().await.expect("initial").busy_send_mode,
+        "queue"
+    );
+
+    let bundle_interrupt = FleetSyncBundle {
+        source_host_id: "host-peer".to_owned(),
+        exported_at: 200,
+        global_memories: vec![],
+        saved_hosts: vec![],
+        prefs: vec![SyncedPrefEntry {
+            key: "busy_send_mode".to_owned(),
+            value: "interrupt".to_owned(),
+            updated_at: 200,
+            source_host_id: "host-peer".to_owned(),
+        }],
+        tombstones: vec![],
+    };
+    let merged = merge_remote_sync_bundle(&db, &bundle_interrupt)
+        .await
+        .expect("merge interrupt");
+    assert_eq!(merged.prefs_applied, 1);
+    assert_eq!(
+        db.get_client_state()
+            .await
+            .expect("after interrupt")
+            .busy_send_mode,
+        "interrupt"
+    );
+
+    // Stale older remote bundle must not revert client_state.busy_send_mode.
+    let stale_queue = FleetSyncBundle {
+        source_host_id: "host-old".to_owned(),
+        exported_at: 100,
+        global_memories: vec![],
+        saved_hosts: vec![],
+        prefs: vec![SyncedPrefEntry {
+            key: "busy_send_mode".to_owned(),
+            value: "queue".to_owned(),
+            updated_at: 100,
+            source_host_id: "host-old".to_owned(),
+        }],
+        tombstones: vec![],
+    };
+    let merged_stale = merge_remote_sync_bundle(&db, &stale_queue)
+        .await
+        .expect("merge stale");
+    assert_eq!(merged_stale.prefs_applied, 0);
+    assert_eq!(
+        db.get_client_state()
+            .await
+            .expect("still interrupt")
+            .busy_send_mode,
+        "interrupt"
+    );
+}

@@ -1,6 +1,7 @@
 /** Anchored SVG/diagram export popover menu, keyboard navigation, and multi-format download. */
 import { authHeaders } from '@rs/api';
 import { getBasePrefix, isRecord, type LucideIconName, lucideSvg } from '@rs/dom';
+import { appHooks } from '@rs/state';
 
 export const MAX_SVG_RESPONSE_BYTES = 256 * 1024;
 export const MAX_RASTER_EXPORT_BYTES = 8 * 1024 * 1024;
@@ -176,6 +177,7 @@ export async function exportSvgCardFromHost(
 ): Promise<boolean> {
   const spec = SVG_EXPORT_FORMATS.find((f) => f.format === format);
   if (!spec || !card) return false;
+  appHooks.markNudgeUsed('diagram_export');
   const kind = normalizeSvgKind(card.dataset.svgKind);
   let source = '';
   try {
@@ -277,6 +279,7 @@ export function openSvgExportMenu(
     ? dlBtn.closest<HTMLDialogElement>('dialog[open]')
     : null;
   const host = hostDialog || document.body;
+  appHooks.hideActiveNudge();
   host.appendChild(menu);
   positionSvgExportMenu(menu, dlBtn);
   dlBtn.setAttribute('aria-expanded', 'true');
