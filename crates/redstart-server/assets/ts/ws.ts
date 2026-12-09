@@ -100,6 +100,7 @@ async function initializeWsHandshake(
   }
   applyAuthCapabilitiesFromInit(init);
   setText('rs-conn-status', formatAgentInfoLabel(init));
+  appHooks.scheduleBackgroundServerUpdateCheck();
   return true;
 }
 

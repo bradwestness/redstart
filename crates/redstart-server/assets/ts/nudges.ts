@@ -1,50 +1,37 @@
 /** Cross-platform contextual feature-discovery nudges & anchored coach marks (Web UI). */
 import { $ } from '@rs/dom';
 import {
+  type ActiveNudgeId,
+  ALL_NUDGE_IDS,
   ANCHOR_RING_CLASS,
   buildNudgePopoverElement,
+  buildServerUpdatePopoverContent,
   findAnchorElement,
   hasBlockingWebOverlay,
+  hasPendingInteractive,
   isElementVisibleForAnchor,
+  isNudgeId,
+  isNudgeTipState,
+  normalizeReleaseVersion,
+  type NudgeId,
+  type NudgePopoverContent,
+  type NudgeTipState,
   observeWebBlockingOverlays,
   POPOVER_ID,
   positionNudgePopover,
+  WEB_NUDGES,
+  type WebNudgeSpec,
 } from '@rs/nudge_dom';
+import { getAvailableServerUpdate } from '@rs/server_update';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 
-export type NudgeId =
-  | 'driving_mode'
-  | 'host_switcher'
-  | 'file_mentions'
-  | 'slash_commands'
-  | 'prompt_queue'
-  | 'diagram_export'
-  | 'git_actions';
-
-export type NudgeTipState = 'active' | 'dismissed' | 'used';
-
-export const ALL_NUDGE_IDS: readonly NudgeId[] = [
-  'driving_mode',
-  'host_switcher',
-  'file_mentions',
-  'slash_commands',
-  'prompt_queue',
-  'diagram_export',
-  'git_actions',
-];
-
-export interface WebNudgeSpec {
-  id: NudgeId;
-  title: string;
-  body: string;
-  anchorSelector: string;
-  priority: number;
-  isContextualMatch: () => boolean;
-}
+export { ALL_NUDGE_IDS, WEB_NUDGES };
+export type { ActiveNudgeId, NudgeId, NudgeTipState, WebNudgeSpec };
 
 interface StoredNudgeCache {
   enabled: boolean;
   states: Partial<Record<NudgeId, NudgeTipState>>;
+  dismissedUpdateVersion?: string;
 }
 
 const STORAGE_KEY = 'rs_nudges_v1';
@@ -52,69 +39,13 @@ const DISMISS_COOLDOWN_MS = 25_000;
 const INITIAL_SETTLE_MS = 1_400;
 const SYNC_FALLBACK_MS = 2_600;
 
-export const WEB_NUDGES: readonly WebNudgeSpec[] = [
-  {
-    id: 'diagram_export',
-    title: 'Export diagrams in multiple formats',
-    body: 'Click Export on any diagram to download SVG, high-res PNG, or Mermaid source.',
-    anchorSelector:
-      '.rs-svg-card[data-svg-ready="1"] .rs-svg-dl:not([hidden]), .rs-svg-card[data-svg-ready="1"]',
-    priority: 10,
-    isContextualMatch: () => Boolean(document.querySelector('.rs-svg-card[data-svg-ready="1"]')),
-  },
-  {
-    id: 'git_actions',
-    title: 'Stage, commit & push in-app',
-    body:
-      'Open Workspace Changes to stage files, commit, switch branches, or push without spending an agent turn.',
-    anchorSelector: '#rs-branch-pill:not([hidden]), #rs-ws-toggle-btn',
-    priority: 20,
-    isContextualMatch: () => (state.gitStatus?.files?.length ?? 0) > 0,
-  },
-  {
-    id: 'host_switcher',
-    title: 'Switch hosts & manage peers',
-    body:
-      'Click your hostname to jump between tailnet machines, wake sleeping hosts, or sync settings.',
-    anchorSelector: '#rs-host-switcher-btn',
-    priority: 30,
-    isContextualMatch: () => Boolean(state.ws && state.ws.readyState === WebSocket.OPEN),
-  },
-  {
-    id: 'file_mentions',
-    title: 'Reference files with @',
-    body:
-      'Type @ followed by a filename to search and attach workspace files directly into your prompt.',
-    anchorSelector: '#rs-prompt-input',
-    priority: 40,
-    isContextualMatch: () => state.wsFiles.length > 0,
-  },
-  {
-    id: 'slash_commands',
-    title: 'Quick commands with /',
-    body: 'Type / to browse agent slash commands, /compact, /usage, or installed skills.',
-    anchorSelector: '#rs-prompt-input',
-    priority: 50,
-    isContextualMatch: () =>
-      Boolean(state.ws && state.ws.readyState === WebSocket.OPEN) &&
-      (state.slashCommands.length > 0 || state.items.length > 0),
-  },
-  {
-    id: 'prompt_queue',
-    title: 'Queue follow-ups while busy',
-    body:
-      'Send another message while an agent is replying to queue it—or switch to Interrupt mode in Preferences.',
-    anchorSelector: '#rs-send-btn',
-    priority: 60,
-    isContextualMatch: () => state.items.length >= 2,
-  },
-];
-
 let tipsEnabled = true;
 const tipStates = new Map<NudgeId, NudgeTipState>();
+let dismissedUpdateVersion = '';
 let cacheLoaded = false;
 let prefsSynced = false;
-let activeNudgeId: NudgeId | null = null;
+let activeNudgeId: ActiveNudgeId | null = null;
+let activeUpdateVersion = '';
 let activeAnchorEl: HTMLElement | null = null;
 let lastDismissedAt = 0;
 let evalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -122,14 +53,6 @@ let syncFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 let globalListenersBound = false;
 let disconnectOverlayObservers: (() => void) | null = null;
 let pushPrefsFn: ((patch: Record<string, string>) => Promise<void> | void) | null = null;
-
-function isNudgeTipState(v: unknown): v is NudgeTipState {
-  return v === 'active' || v === 'dismissed' || v === 'used';
-}
-
-function isNudgeId(v: string): v is NudgeId {
-  return (ALL_NUDGE_IDS as readonly string[]).includes(v);
-}
 
 function loadLocalCacheOnce(): void {
   if (cacheLoaded) return;
@@ -144,6 +67,9 @@ function loadLocalCacheOnce(): void {
         if (isNudgeId(k) && isNudgeTipState(v)) tipStates.set(k, v);
       }
     }
+    if (typeof parsed.dismissedUpdateVersion === 'string') {
+      dismissedUpdateVersion = normalizeReleaseVersion(parsed.dismissedUpdateVersion);
+    }
   } catch { /* localStorage unavailable or malformed */ }
 }
 
@@ -153,7 +79,7 @@ function saveLocalCache(): void {
     for (const [k, v] of tipStates.entries()) statesObj[k] = v;
     globalThis.localStorage?.setItem(
       STORAGE_KEY,
-      JSON.stringify({ enabled: tipsEnabled, states: statesObj }),
+      JSON.stringify({ enabled: tipsEnabled, states: statesObj, dismissedUpdateVersion }),
     );
   } catch { /* localStorage unavailable */ }
 }
@@ -180,8 +106,13 @@ export function getNudgeState(id: NudgeId): NudgeTipState {
   return tipStates.get(id) ?? 'active';
 }
 
-export function getActiveNudgeId(): NudgeId | null {
+export function getActiveNudgeId(): ActiveNudgeId | null {
   return activeNudgeId;
+}
+
+export function getDismissedUpdateVersion(): string {
+  loadLocalCacheOnce();
+  return dismissedUpdateVersion;
 }
 
 export function syncTipsPrefControl(): void {
@@ -201,6 +132,9 @@ export function applySyncedNudgePrefs(map: Record<string, string> | null | undef
       const val = map[`tip_${id}`];
       if (isNudgeTipState(val)) tipStates.set(id, val);
     }
+    if (typeof map.dismissed_update_version === 'string') {
+      dismissedUpdateVersion = normalizeReleaseVersion(map.dismissed_update_version);
+    }
     saveLocalCache();
   }
   prefsSynced = true;
@@ -209,7 +143,7 @@ export function applySyncedNudgePrefs(map: Record<string, string> | null | undef
     syncFallbackTimer = null;
   }
   syncTipsPrefControl();
-  if (!tipsEnabled || (activeNudgeId && getNudgeState(activeNudgeId) !== 'active')) {
+  if (!tipsEnabled || !isActiveNudgeStillEligible()) {
     hideActiveNudge();
   }
   scheduleNudgeEvaluation(INITIAL_SETTLE_MS);
@@ -251,12 +185,25 @@ export function setFeatureTipsEnabled(enabled: boolean): void {
   pushPatch({ tips_enabled: enabled ? 'true' : 'false' });
 }
 
+/** Dismisses the server release update nudge for a specific release tag across hosts/clients. */
+export function dismissServerUpdateNudge(version: string, nowMs: number = Date.now()): void {
+  loadLocalCacheOnce();
+  const norm = normalizeReleaseVersion(version);
+  lastDismissedAt = nowMs;
+  if (activeNudgeId === 'server_update') hideActiveNudge();
+  if (!norm) return;
+  dismissedUpdateVersion = norm;
+  saveLocalCache();
+  pushPatch({ dismissed_update_version: norm });
+}
+
 /** Re-enables feature tips and resets all dismissed/used tips across hosts and clients. */
 export function resetAllNudges(): void {
   loadLocalCacheOnce();
   tipsEnabled = true;
+  dismissedUpdateVersion = '';
   lastDismissedAt = 0;
-  const patch: Record<string, string> = { tips_enabled: 'true' };
+  const patch: Record<string, string> = { tips_enabled: 'true', dismissed_update_version: '' };
   for (const id of ALL_NUDGE_IDS) {
     tipStates.set(id, 'active');
     patch[`tip_${id}`] = 'active';
@@ -269,33 +216,11 @@ export function resetAllNudges(): void {
   scheduleNudgeEvaluation(900);
 }
 
-function hasPendingInteractive(): boolean {
-  if (appHooks.getActivePendingElicitation()) return true;
-  if (
-    state.items.some((it) =>
-      (it.type === 'permission' || it.type === 'elicitation') && !it.resolved
-    )
-  ) {
-    return true;
-  }
-  if (state.sessionId) {
-    if (state.pendingPermissions.get(state.sessionId)?.some((p) => !p.resolved)) return true;
-    if (state.pendingElicitations.get(state.sessionId)?.some((e) => !e.resolved)) return true;
-  }
-  if (
-    document.querySelector('.rs-perm-card:not(.resolved)') ||
-    document.querySelector('.rs-elicit-card:not(.resolved)')
-  ) {
-    return true;
-  }
-  return false;
-}
-
 function isNudgeContextAllowed(): boolean {
   loadLocalCacheOnce();
   if (!tipsEnabled || !prefsSynced) return false;
   if (typeof document === 'undefined' || document.hidden) return false;
-  if (state.isGenerating || state.isReplaying) return false;
+  if (state.isGenerating || state.isReplaying || state.serverUpdateBusy) return false;
   if (state.sessionId && state.activeTurns.has(state.sessionId)) return false;
   if (appHooks.isPttActive() || hasPendingInteractive()) return false;
   if (hasBlockingWebOverlay()) return false;
@@ -317,17 +242,51 @@ export function canShowNudgeNow(nowMs: number = Date.now()): boolean {
   return true;
 }
 
+function getEligibleServerUpdate(): { latestVersion: string; currentVersion: string } | null {
+  const avail = getAvailableServerUpdate();
+  if (!avail) return null;
+  const latest = normalizeReleaseVersion(avail.latestVersion);
+  if (!latest || latest === dismissedUpdateVersion) return null;
+  return { latestVersion: latest, currentVersion: normalizeReleaseVersion(avail.currentVersion) };
+}
+
+function isActiveNudgeStillEligible(): boolean {
+  if (!activeNudgeId) return false;
+  if (activeNudgeId === 'server_update') {
+    const upd = getEligibleServerUpdate();
+    return Boolean(upd && upd.latestVersion === activeUpdateVersion);
+  }
+  return getNudgeState(activeNudgeId) === 'active';
+}
+
 /** Selects the single highest-priority eligible nudge for the current UI state. */
 export function selectNextEligibleNudge(
   nowMs: number = Date.now(),
-): { spec: WebNudgeSpec; anchor: HTMLElement } | null {
+): {
+  id: ActiveNudgeId;
+  content: NudgePopoverContent;
+  anchor: HTMLElement;
+  updateVersion?: string;
+} | null {
   if (!canShowNudgeNow(nowMs)) return null;
+  const upd = getEligibleServerUpdate();
+  if (upd) {
+    const anchor = findAnchorElement('#rs-host-switcher-btn, #rs-menu-btn');
+    if (anchor) {
+      return {
+        id: 'server_update',
+        content: buildServerUpdatePopoverContent(upd.latestVersion, upd.currentVersion),
+        anchor,
+        updateVersion: upd.latestVersion,
+      };
+    }
+  }
   const ordered = [...WEB_NUDGES].sort((a, b) => a.priority - b.priority);
   for (const spec of ordered) {
     if (getNudgeState(spec.id) !== 'active') continue;
     if (!spec.isContextualMatch()) continue;
     const anchor = findAnchorElement(spec.anchorSelector);
-    if (anchor) return { spec, anchor };
+    if (anchor) return { id: spec.id, content: spec, anchor };
   }
   return null;
 }
@@ -341,23 +300,44 @@ function clearAnchorHighlight(): void {
 
 export function hideActiveNudge(): void {
   activeNudgeId = null;
+  activeUpdateVersion = '';
   clearAnchorHighlight();
   const pop = $(POPOVER_ID);
   if (pop && typeof pop.remove === 'function') pop.remove();
 }
 
-function showNudgePopover(spec: WebNudgeSpec, anchor: HTMLElement): void {
+function showNudgePopover(
+  id: ActiveNudgeId,
+  content: NudgePopoverContent,
+  anchor: HTMLElement,
+  updateVersion = '',
+): void {
   hideActiveNudge();
   if (typeof document === 'undefined' || !document.body) return;
-  const pop = buildNudgePopoverElement(spec, {
-    onDismiss: () => dismissNudge(spec.id),
-    onDisable: () => {
-      setFeatureTipsEnabled(false);
-      showTransientNotice('Feature tips turned off. Re-enable anytime in Preferences.', 3500);
-    },
-  });
+  const pop = buildNudgePopoverElement(
+    content,
+    id === 'server_update'
+      ? {
+        onDismiss: () => dismissServerUpdateNudge(updateVersion),
+        onSecondary: () => dismissServerUpdateNudge(updateVersion),
+        onPrimary: () => {
+          hideActiveNudge();
+          showTransientNotice(`Updating server to v${updateVersion}…`, 5000);
+          void appHooks.triggerServerSelfUpdate();
+        },
+        onDisable: () => dismissServerUpdateNudge(updateVersion),
+      }
+      : {
+        onDismiss: () => dismissNudge(id),
+        onDisable: () => {
+          setFeatureTipsEnabled(false);
+          showTransientNotice('Feature tips turned off. Re-enable anytime in Preferences.', 3500);
+        },
+      },
+  );
   document.body.appendChild(pop);
-  activeNudgeId = spec.id;
+  activeNudgeId = id;
+  activeUpdateVersion = updateVersion;
   activeAnchorEl = anchor;
   anchor.classList.add(ANCHOR_RING_CLASS);
   positionNudgePopover(pop, anchor);
@@ -368,7 +348,7 @@ export function syncActiveNudge(): void {
   if (!activeNudgeId) return;
   if (
     !isNudgeContextAllowed() ||
-    getNudgeState(activeNudgeId) !== 'active' ||
+    !isActiveNudgeStillEligible() ||
     !isElementVisibleForAnchor(activeAnchorEl)
   ) {
     hideActiveNudge();
@@ -379,11 +359,11 @@ export function syncActiveNudge(): void {
 }
 
 /** Evaluates eligibility immediately: hides an active nudge if blocked, or shows the next eligible tip. */
-export function evaluateNudgesNow(nowMs: number = Date.now()): NudgeId | null {
+export function evaluateNudgesNow(nowMs: number = Date.now()): ActiveNudgeId | null {
   if (activeNudgeId) {
     if (
       !canShowNudgeNow(nowMs) ||
-      getNudgeState(activeNudgeId) !== 'active' ||
+      !isActiveNudgeStillEligible() ||
       !isElementVisibleForAnchor(activeAnchorEl)
     ) {
       hideActiveNudge();
@@ -395,11 +375,12 @@ export function evaluateNudgesNow(nowMs: number = Date.now()): NudgeId | null {
   }
   const next = selectNextEligibleNudge(nowMs);
   if (!next) return null;
-  showNudgePopover(next.spec, next.anchor);
-  return next.spec.id;
+  showNudgePopover(next.id, next.content, next.anchor, next.updateVersion ?? '');
+  return next.id;
 }
 
 export function scheduleNudgeEvaluation(delayMs = 500): void {
+  if (!prefsSynced) return;
   if (evalTimer !== null) clearTimeout(evalTimer);
   evalTimer = setTimeout(() => {
     evalTimer = null;
@@ -435,7 +416,8 @@ export function initNudges(): void {
       hideActiveNudge();
       return;
     }
-    dismissNudge(activeNudgeId);
+    if (activeNudgeId === 'server_update') dismissServerUpdateNudge(activeUpdateVersion);
+    else dismissNudge(activeNudgeId);
   });
   globalThis.addEventListener?.('resize', syncActiveNudge);
   document.addEventListener('scroll', syncActiveNudge, { capture: true, passive: true });
@@ -460,6 +442,7 @@ export function resetNudgesForTest(): void {
   hideActiveNudge();
   tipsEnabled = true;
   tipStates.clear();
+  dismissedUpdateVersion = '';
   cacheLoaded = false;
   prefsSynced = false;
   lastDismissedAt = 0;

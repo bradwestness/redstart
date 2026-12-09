@@ -31,6 +31,7 @@ pub const SYNCABLE_PREF_KEYS: &[&str] = &[
     "tip_prompt_queue",
     "tip_diagram_export",
     "tip_git_actions",
+    "dismissed_update_version",
 ];
 
 /// A single timestamped LWW preference entry synced across hosts and clients.
@@ -112,6 +113,14 @@ pub fn is_valid_synced_pref_value(key: &str, value: &str) -> bool {
             .parse::<f64>()
             .is_ok_and(|r| r.is_finite() && (0.5..=2.0).contains(&r)),
         "tts_voice" => true,
+        "dismissed_update_version" => {
+            value.is_empty()
+                || (value.len() <= 64
+                    && value.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')))
+        }
         k if k.starts_with("tip_") => matches!(value, "active" | "dismissed" | "used"),
         _ => false,
     }

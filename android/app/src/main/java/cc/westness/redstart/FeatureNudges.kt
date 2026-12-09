@@ -1,12 +1,6 @@
 package cc.westness.redstart
 
 import android.content.SharedPreferences
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.geometry.Rect
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,10 +43,41 @@ data class FeatureNudgeSpec(
     val priority: Int,
 )
 
+data class ServerUpdateNudgeInfo(
+    val latestVersion: String,
+    val currentVersion: String = "",
+)
+
+sealed interface ActiveCoachMark {
+    val anchorId: NudgeId
+    val key: String
+    val title: String
+    val body: String
+
+    data class FeatureTip(val spec: FeatureNudgeSpec) : ActiveCoachMark {
+        override val anchorId: NudgeId get() = spec.id
+        override val key: String get() = "tip:${spec.id.name}"
+        override val title: String get() = spec.title
+        override val body: String get() = spec.body
+    }
+
+    data class ServerUpdate(val info: ServerUpdateNudgeInfo) : ActiveCoachMark {
+        override val anchorId: NudgeId get() = NudgeId.HOST_SWITCHER
+        override val key: String get() = "update:${info.latestVersion}"
+        override val title: String get() = "Update available: v${info.latestVersion}"
+        override val body: String
+            get() {
+                val from = info.currentVersion.takeIf { it.isNotBlank() }?.let { " (running v$it)" }.orEmpty()
+                return "redstart-server v${info.latestVersion} is ready$from. Update in place and restart cleanly."
+            }
+    }
+}
+
 data class NudgePrefsSnapshot(
     val enabled: Boolean = true,
     val states: Map<NudgeId, NudgeTipState> = emptyMap(),
     val syncedFromHost: Boolean = false,
+    val dismissedUpdateVersion: String = "",
 ) {
     fun stateOf(id: NudgeId): NudgeTipState = states[id] ?: NudgeTipState.ACTIVE
 }
@@ -72,10 +97,21 @@ data class NudgeEvaluationContext(
     val dirtyGitFileCount: Int,
     val availableAnchors: Set<NudgeId>,
     val nowMs: Long = System.currentTimeMillis(),
+    val availableServerUpdate: ServerUpdateNudgeInfo? = null,
+    val isUpdatingServer: Boolean = false,
 )
 
 internal const val NUDGE_TIPS_ENABLED_PREF_KEY = "tips_enabled"
+internal const val NUDGE_DISMISSED_UPDATE_VERSION_PREF_KEY = "dismissed_update_version"
 internal const val NUDGE_DISMISS_COOLDOWN_MS = 25_000L
+
+private val RELEASE_VERSION_REGEX = Regex("^[0-9][0-9A-Za-z.+-]{0,63}$")
+
+internal fun normalizeReleaseVersion(raw: String?): String {
+    val trimmed = raw?.trim().orEmpty()
+    val stripped = if (trimmed.startsWith("v", ignoreCase = true)) trimmed.substring(1) else trimmed
+    return if (RELEASE_VERSION_REGEX.matches(stripped)) stripped else ""
+}
 
 internal val ANDROID_FEATURE_NUDGES: List<FeatureNudgeSpec> = listOf(
     FeatureNudgeSpec(
@@ -154,6 +190,7 @@ private fun hasBlockingDialogOrAlertState(state: RedstartUiState): Boolean =
 internal object FeatureNudgeStore {
     private const val LOCAL_ENABLED_KEY = "nudge_tips_enabled"
     private const val LOCAL_TIP_PREFIX = "nudge_tip_"
+    private const val LOCAL_DISMISSED_UPDATE_KEY = "nudge_dismissed_update_version"
 
     private val _hostSyncState = MutableStateFlow(HostPrefsSyncState())
     val hostSyncState: StateFlow<HostPrefsSyncState> = _hostSyncState.asStateFlow()
@@ -166,7 +203,13 @@ internal object FeatureNudgeStore {
             val parsed = NudgeTipState.fromWire(store.getString("$LOCAL_TIP_PREFIX${id.prefKey}", null))
             if (parsed != null) map[id] = parsed
         }
-        return NudgePrefsSnapshot(enabled = enabled, states = map, syncedFromHost = syncedFromHost)
+        val dismissedVer = normalizeReleaseVersion(store.getString(LOCAL_DISMISSED_UPDATE_KEY, null))
+        return NudgePrefsSnapshot(
+            enabled = enabled,
+            states = map,
+            syncedFromHost = syncedFromHost,
+            dismissedUpdateVersion = dismissedVer,
+        )
     }
 
     fun applySyncedPrefsMap(
@@ -182,6 +225,13 @@ internal object FeatureNudgeStore {
             val state = NudgeTipState.fromWire(remotePrefs[id.prefKey]) ?: continue
             editor.putString("$LOCAL_TIP_PREFIX${id.prefKey}", state.wireValue)
             changed = true
+        }
+        remotePrefs[NUDGE_DISMISSED_UPDATE_VERSION_PREF_KEY]?.let { raw ->
+            val norm = normalizeReleaseVersion(raw)
+            if (raw.isEmpty() || norm.isNotEmpty()) {
+                editor.putString(LOCAL_DISMISSED_UPDATE_KEY, norm)
+                changed = true
+            }
         }
         return changed
     }
@@ -207,9 +257,14 @@ internal object FeatureNudgeStore {
         store?.edit()?.putString("$LOCAL_TIP_PREFIX${id.prefKey}", state.wireValue)?.apply()
     }
 
+    fun writeDismissedUpdateVersion(store: SharedPreferences?, version: String) {
+        store?.edit()?.putString(LOCAL_DISMISSED_UPDATE_KEY, normalizeReleaseVersion(version))?.apply()
+    }
+
     fun writeResetAll(store: SharedPreferences?) {
         val edit = store?.edit() ?: return
         edit.putBoolean(LOCAL_ENABLED_KEY, true)
+        edit.putString(LOCAL_DISMISSED_UPDATE_KEY, "")
         for (id in NudgeId.entries) {
             edit.putString("$LOCAL_TIP_PREFIX${id.prefKey}", NudgeTipState.ACTIVE.wireValue)
         }
@@ -232,7 +287,7 @@ internal object FeatureNudgeStore {
         lastDismissedAtMs: Long,
     ): Boolean {
         if (!prefs.enabled || !prefs.syncedFromHost) return false
-        if (!ctx.isConnected || ctx.isGenerating || ctx.isDrivingMode || ctx.isListening) return false
+        if (!ctx.isConnected || ctx.isGenerating || ctx.isDrivingMode || ctx.isListening || ctx.isUpdatingServer) return false
         if (ctx.hasActiveOverlay || ctx.hasPendingInteraction || ctx.hasDraftText) return false
         if (lastDismissedAtMs > 0L && ctx.nowMs - lastDismissedAtMs < NUDGE_DISMISS_COOLDOWN_MS) return false
         return true
@@ -250,6 +305,24 @@ internal object FeatureNudgeStore {
             .filter { it.id in ctx.availableAnchors }
             .filter { isContextualMatch(it.id, ctx) }
             .minByOrNull { it.priority }
+    }
+
+    fun selectNextActiveCoachMark(
+        prefs: NudgePrefsSnapshot,
+        ctx: NudgeEvaluationContext,
+        lastDismissedAtMs: Long = 0L,
+    ): ActiveCoachMark? {
+        if (!canShowNudgeNow(prefs, ctx, lastDismissedAtMs)) return null
+        val upd = ctx.availableServerUpdate
+        if (!ctx.isUpdatingServer && upd != null && NudgeId.HOST_SWITCHER in ctx.availableAnchors) {
+            val latest = normalizeReleaseVersion(upd.latestVersion)
+            if (latest.isNotEmpty() && latest != prefs.dismissedUpdateVersion) {
+                return ActiveCoachMark.ServerUpdate(
+                    ServerUpdateNudgeInfo(latest, normalizeReleaseVersion(upd.currentVersion)),
+                )
+            }
+        }
+        return selectNextEligibleNudge(prefs, ctx, lastDismissedAtMs)?.let(ActiveCoachMark::FeatureTip)
     }
 }
 
@@ -304,119 +377,27 @@ internal class FeatureNudgeController(
         }
     }
 
+    fun dismissUpdateVersion(version: String, nowMs: Long = System.currentTimeMillis()) {
+        val norm = normalizeReleaseVersion(version)
+        lastDismissedAtMs = nowMs
+        if (norm.isEmpty()) return
+        FeatureNudgeStore.writeDismissedUpdateVersion(store, norm)
+        _prefs.update { cur -> cur.copy(dismissedUpdateVersion = norm) }
+        scope.launch(ioDispatcher) {
+            runCatching { pushPrefs(mapOf(NUDGE_DISMISSED_UPDATE_VERSION_PREF_KEY to norm)) }
+        }
+    }
+
     fun resetAll() {
         lastDismissedAtMs = 0L
         FeatureNudgeStore.writeResetAll(store)
         val resetStates = NudgeId.entries.associateWith { NudgeTipState.ACTIVE }
-        _prefs.update { cur -> cur.copy(enabled = true, states = resetStates) }
+        _prefs.update { cur -> cur.copy(enabled = true, states = resetStates, dismissedUpdateVersion = "") }
         val patch = buildMap {
             put(NUDGE_TIPS_ENABLED_PREF_KEY, "true")
+            put(NUDGE_DISMISSED_UPDATE_VERSION_PREF_KEY, "")
             NudgeId.entries.forEach { put(it.prefKey, NudgeTipState.ACTIVE.wireValue) }
         }
         scope.launch(ioDispatcher) { runCatching { pushPrefs(patch) } }
     }
-}
-
-@Stable
-internal class NudgeAnchorRegistry {
-    private val entries = LinkedHashMap<NudgeId, LinkedHashMap<Any, Rect>>()
-    private val activeOverlays = LinkedHashSet<Any>()
-    var version by mutableIntStateOf(0)
-        private set
-
-    val hasRegisteredOverlay: Boolean
-        get() {
-            val rev = version
-            return rev >= 0 && activeOverlays.isNotEmpty()
-        }
-
-    fun update(id: NudgeId, rect: Rect, token: Any = id) {
-        if (rect.width > 0f && rect.height > 0f) {
-            val bucket = entries.getOrPut(id) { LinkedHashMap() }
-            if (bucket[token] != rect) {
-                bucket[token] = rect
-                version++
-            }
-        } else {
-            remove(id, token)
-        }
-    }
-
-    fun remove(id: NudgeId, token: Any = id) {
-        val bucket = entries[id] ?: return
-        if (bucket.remove(token) != null) {
-            if (bucket.isEmpty()) entries.remove(id)
-            version++
-        }
-    }
-
-    fun registerOverlay(token: Any) {
-        if (activeOverlays.add(token)) version++
-    }
-
-    fun unregisterOverlay(token: Any) {
-        if (activeOverlays.remove(token)) version++
-    }
-
-    fun availableIds(viewportWidthPx: Int = 0, viewportHeightPx: Int = 0): Set<NudgeId> {
-        val rev = version
-        if (rev < 0) return emptySet()
-        return entries.keys.filterTo(LinkedHashSet()) { id ->
-            resolveRect(id, viewportWidthPx, viewportHeightPx) != null
-        }
-    }
-
-    fun resolveRect(id: NudgeId, viewportWidthPx: Int = 0, viewportHeightPx: Int = 0): Rect? {
-        val rev = version
-        if (rev < 0) return null
-        val bucket = entries[id] ?: return null
-        if (viewportWidthPx <= 0 || viewportHeightPx <= 0) {
-            return bucket.values.lastOrNull()
-        }
-        val vw = viewportWidthPx.toFloat()
-        val vh = viewportHeightPx.toFloat()
-        return bucket.values.lastOrNull { r ->
-            r.right > 0f && r.left < vw && r.bottom > 0f && r.top < vh
-        }
-    }
-}
-
-internal data class NudgePlacement(
-    val leftPx: Int,
-    val topPx: Int,
-    val cardWidthPx: Int,
-    val arrowLocalXPx: Float,
-    val placeAbove: Boolean,
-)
-
-internal fun computeNudgePlacement(
-    anchorRect: Rect,
-    containerWidthPx: Int,
-    containerHeightPx: Int,
-    maxCardWidthPx: Int,
-    estCardHeightPx: Int,
-    marginPx: Int,
-    gapPx: Int,
-): NudgePlacement {
-    val cardWidthPx = minOf(maxCardWidthPx, (containerWidthPx - marginPx * 2).coerceAtLeast(180))
-    val placeAbove = anchorRect.bottom + gapPx + estCardHeightPx > containerHeightPx - marginPx &&
-        anchorRect.top - gapPx - estCardHeightPx >= marginPx
-    val rawTop = if (placeAbove) {
-        (anchorRect.top - estCardHeightPx - gapPx).roundToInt()
-    } else {
-        (anchorRect.bottom + gapPx).roundToInt()
-    }
-    val maxTop = (containerHeightPx - estCardHeightPx - marginPx).coerceAtLeast(marginPx)
-    val clampedTop = rawTop.coerceIn(marginPx, maxTop)
-    val anchorCenterX = (anchorRect.left + anchorRect.right) / 2f
-    val maxLeft = (containerWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx)
-    val clampedLeft = (anchorCenterX - cardWidthPx / 2f).roundToInt().coerceIn(marginPx, maxLeft)
-    val arrowLocalX = (anchorCenterX - clampedLeft).coerceIn(28f, (cardWidthPx - 28).toFloat())
-    return NudgePlacement(
-        leftPx = clampedLeft,
-        topPx = clampedTop,
-        cardWidthPx = cardWidthPx,
-        arrowLocalXPx = arrowLocalX,
-        placeAbove = placeAbove,
-    )
 }

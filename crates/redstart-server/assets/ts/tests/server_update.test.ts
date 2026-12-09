@@ -168,6 +168,8 @@ Deno.test('handshake hardening and server self-update UI state transitions and r
             syncComposerActionButton: () => {},
             renderPromptQueue: () => {},
             syncTabStatus: () => {},
+            evaluateNudgesSoon: () => {},
+            scheduleBackgroundServerUpdateCheck: () => {},
           },
           async () => {
             await withApiClient(

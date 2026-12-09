@@ -189,3 +189,33 @@ async fn per_tip_lww_sync_merges_independent_dismissals_and_resets() {
     );
     assert_eq!(map.get("tips_enabled"), Some(&("true".to_string(), 200)));
 }
+
+#[test]
+fn dismissed_update_version_strictly_validated() {
+    assert!(is_syncable_pref_key("dismissed_update_version"));
+    assert!(is_valid_synced_pref_value("dismissed_update_version", ""));
+    assert!(is_valid_synced_pref_value(
+        "dismissed_update_version",
+        "0.3.1"
+    ));
+    assert!(is_valid_synced_pref_value(
+        "dismissed_update_version",
+        "0.4.0-beta.1+build.2"
+    ));
+    assert!(!is_valid_synced_pref_value(
+        "dismissed_update_version",
+        "v0.3.1"
+    ));
+    assert!(!is_valid_synced_pref_value(
+        "dismissed_update_version",
+        "../0.3.1"
+    ));
+    assert!(!is_valid_synced_pref_value(
+        "dismissed_update_version",
+        "<script>"
+    ));
+    assert!(!is_valid_synced_pref_value(
+        "dismissed_update_version",
+        &"1".repeat(65)
+    ));
+}

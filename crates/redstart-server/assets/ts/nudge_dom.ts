@@ -1,5 +1,126 @@
-/** DOM anchor lookup, viewport visibility, overlay detection, and coach-mark popover rendering. */
-import { $, escapeHtml, lucideSvg } from '@rs/dom';
+/** DOM anchor lookup, viewport visibility, overlay detection, nudge specs, and coach-mark rendering. */
+import { $, lucideSvg } from '@rs/dom';
+import { appHooks, state } from '@rs/state';
+
+export type NudgeId =
+  | 'driving_mode'
+  | 'host_switcher'
+  | 'file_mentions'
+  | 'slash_commands'
+  | 'prompt_queue'
+  | 'diagram_export'
+  | 'git_actions';
+
+export type ActiveNudgeId = NudgeId | 'server_update';
+
+export type NudgeTipState = 'active' | 'dismissed' | 'used';
+
+export const ALL_NUDGE_IDS: readonly NudgeId[] = [
+  'driving_mode',
+  'host_switcher',
+  'file_mentions',
+  'slash_commands',
+  'prompt_queue',
+  'diagram_export',
+  'git_actions',
+];
+
+export interface WebNudgeSpec {
+  id: NudgeId;
+  title: string;
+  body: string;
+  anchorSelector: string;
+  priority: number;
+  isContextualMatch: () => boolean;
+}
+
+export function isNudgeTipState(v: unknown): v is NudgeTipState {
+  return v === 'active' || v === 'dismissed' || v === 'used';
+}
+
+export function isNudgeId(v: string): v is NudgeId {
+  return (ALL_NUDGE_IDS as readonly string[]).includes(v);
+}
+
+export const WEB_NUDGES: readonly WebNudgeSpec[] = [
+  {
+    id: 'diagram_export',
+    title: 'Export diagrams in multiple formats',
+    body: 'Click Export on any diagram to download SVG, high-res PNG, or Mermaid source.',
+    anchorSelector:
+      '.rs-svg-card[data-svg-ready="1"] .rs-svg-dl:not([hidden]), .rs-svg-card[data-svg-ready="1"]',
+    priority: 10,
+    isContextualMatch: () => Boolean(document.querySelector('.rs-svg-card[data-svg-ready="1"]')),
+  },
+  {
+    id: 'git_actions',
+    title: 'Stage, commit & push in-app',
+    body:
+      'Open Workspace Changes to stage files, commit, switch branches, or push without spending an agent turn.',
+    anchorSelector: '#rs-branch-pill:not([hidden]), #rs-ws-toggle-btn',
+    priority: 20,
+    isContextualMatch: () => (state.gitStatus?.files?.length ?? 0) > 0,
+  },
+  {
+    id: 'host_switcher',
+    title: 'Switch hosts & manage peers',
+    body:
+      'Click your hostname to jump between tailnet machines, wake sleeping hosts, or sync settings.',
+    anchorSelector: '#rs-host-switcher-btn',
+    priority: 30,
+    isContextualMatch: () => Boolean(state.ws && state.ws.readyState === WebSocket.OPEN),
+  },
+  {
+    id: 'file_mentions',
+    title: 'Reference files with @',
+    body:
+      'Type @ followed by a filename to search and attach workspace files directly into your prompt.',
+    anchorSelector: '#rs-prompt-input',
+    priority: 40,
+    isContextualMatch: () => state.wsFiles.length > 0,
+  },
+  {
+    id: 'slash_commands',
+    title: 'Quick commands with /',
+    body: 'Type / to browse agent slash commands, /compact, /usage, or installed skills.',
+    anchorSelector: '#rs-prompt-input',
+    priority: 50,
+    isContextualMatch: () =>
+      Boolean(state.ws && state.ws.readyState === WebSocket.OPEN) &&
+      (state.slashCommands.length > 0 || state.items.length > 0),
+  },
+  {
+    id: 'prompt_queue',
+    title: 'Queue follow-ups while busy',
+    body:
+      'Send another message while an agent is replying to queue it—or switch to Interrupt mode in Preferences.',
+    anchorSelector: '#rs-send-btn',
+    priority: 60,
+    isContextualMatch: () => state.items.length >= 2,
+  },
+];
+
+export function hasPendingInteractive(): boolean {
+  if (appHooks.getActivePendingElicitation()) return true;
+  if (
+    state.items.some((it) =>
+      (it.type === 'permission' || it.type === 'elicitation') && !it.resolved
+    )
+  ) {
+    return true;
+  }
+  if (state.sessionId) {
+    if (state.pendingPermissions.get(state.sessionId)?.some((p) => !p.resolved)) return true;
+    if (state.pendingElicitations.get(state.sessionId)?.some((e) => !e.resolved)) return true;
+  }
+  if (
+    document.querySelector('.rs-perm-card:not(.resolved)') ||
+    document.querySelector('.rs-elicit-card:not(.resolved)')
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export const POPOVER_ID = 'rs-nudge-popover';
 export const ANCHOR_RING_CLASS = 'rs-nudge-anchor-ring';
@@ -12,15 +133,44 @@ export const BLOCKING_OVERLAY_IDS: readonly string[] = [
   'rs-drop-overlay',
 ];
 
+const RELEASE_VERSION_RE = /^[0-9][0-9A-Za-z.+-]{0,63}$/;
+
+export function normalizeReleaseVersion(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const stripped = raw.trim().replace(/^[vV]/, '');
+  return RELEASE_VERSION_RE.test(stripped) ? stripped : '';
+}
+
+export function buildServerUpdatePopoverContent(
+  latestVersion: string,
+  currentVersion: string,
+): NudgePopoverContent {
+  const fromPart = currentVersion ? ` (running v${currentVersion})` : '';
+  return {
+    id: 'server_update',
+    title: `Update available: v${latestVersion}`,
+    body:
+      `redstart-server v${latestVersion} is ready${fromPart}. Update in place and restart cleanly.`,
+    icon: 'download',
+    primaryLabel: 'Update now',
+    secondaryLabel: 'Later',
+  };
+}
+
 export interface NudgePopoverContent {
   id: string;
   title: string;
   body: string;
+  icon?: 'sparkles' | 'download';
+  primaryLabel?: string;
+  secondaryLabel?: string;
 }
 
 export interface NudgePopoverCallbacks {
   onDismiss: () => void;
   onDisable: () => void;
+  onPrimary?: () => void;
+  onSecondary?: () => void;
 }
 
 export function isElementVisibleForAnchor(el: HTMLElement | null): el is HTMLElement {
@@ -177,23 +327,60 @@ export function buildNudgePopoverElement(
   pop.setAttribute('role', 'status');
   pop.setAttribute('aria-live', 'polite');
   pop.dataset.nudgeId = spec.id;
-  pop.innerHTML = `<div class="rs-nudge-arrow" aria-hidden="true"></div>` +
-    `<div class="rs-nudge-hdr">` +
-    `<span class="rs-nudge-title">${lucideSvg('sparkles', 14)}<span>${
-      escapeHtml(spec.title)
-    }</span></span>` +
-    `<button type="button" class="rs-mini-icon-btn" data-nudge-dismiss aria-label="Dismiss tip">${
-      lucideSvg('x', 13)
-    }</button>` +
-    `</div>` +
-    `<p class="rs-nudge-body">${escapeHtml(spec.body)}</p>` +
-    `<div class="rs-nudge-actions">` +
-    `<button type="button" class="rs-nudge-mute" data-nudge-disable>Don't show tips</button>` +
-    `<button type="button" class="rs-sm-btn rs-btn-accent" data-nudge-got-it>Got it</button>` +
-    `</div>`;
+  const iconName = spec.icon ?? 'sparkles';
+  const primaryLabel = spec.primaryLabel ?? 'Got it';
+  const secondaryLabel = spec.secondaryLabel ?? "Don't show tips";
 
-  pop.querySelector('[data-nudge-dismiss]')?.addEventListener('click', callbacks.onDismiss);
-  pop.querySelector('[data-nudge-got-it]')?.addEventListener('click', callbacks.onDismiss);
-  pop.querySelector('[data-nudge-disable]')?.addEventListener('click', callbacks.onDisable);
+  const arrow = document.createElement('div');
+  arrow.className = 'rs-nudge-arrow';
+  arrow.setAttribute('aria-hidden', 'true');
+  pop.appendChild(arrow);
+
+  const hdr = document.createElement('div');
+  hdr.className = 'rs-nudge-hdr';
+  const titleWrap = document.createElement('span');
+  titleWrap.className = 'rs-nudge-title';
+  const iconSpan = document.createElement('span');
+  iconSpan.innerHTML = lucideSvg(iconName, 14);
+  const titleText = document.createElement('span');
+  titleText.textContent = spec.title;
+  titleWrap.appendChild(iconSpan);
+  titleWrap.appendChild(titleText);
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.className = 'rs-mini-icon-btn';
+  dismissBtn.setAttribute('data-nudge-dismiss', '');
+  dismissBtn.setAttribute('aria-label', 'Dismiss tip');
+  dismissBtn.innerHTML = lucideSvg('x', 13);
+  dismissBtn.addEventListener('click', callbacks.onDismiss);
+  hdr.appendChild(titleWrap);
+  hdr.appendChild(dismissBtn);
+  pop.appendChild(hdr);
+
+  const bodyEl = document.createElement('p');
+  bodyEl.className = 'rs-nudge-body';
+  bodyEl.textContent = spec.body;
+  pop.appendChild(bodyEl);
+
+  const actions = document.createElement('div');
+  actions.className = 'rs-nudge-actions';
+  const secondaryBtn = document.createElement('button');
+  secondaryBtn.type = 'button';
+  secondaryBtn.className = 'rs-nudge-mute';
+  secondaryBtn.setAttribute('data-nudge-disable', '');
+  secondaryBtn.textContent = secondaryLabel;
+  secondaryBtn.addEventListener('click', callbacks.onSecondary ?? callbacks.onDisable);
+
+  const primaryBtn = document.createElement('button');
+  primaryBtn.type = 'button';
+  primaryBtn.className = 'rs-sm-btn rs-btn-accent';
+  primaryBtn.setAttribute('data-nudge-got-it', '');
+  primaryBtn.textContent = primaryLabel;
+  primaryBtn.addEventListener('click', callbacks.onPrimary ?? callbacks.onDismiss);
+
+  actions.appendChild(secondaryBtn);
+  actions.appendChild(primaryBtn);
+  pop.appendChild(actions);
   return pop;
 }

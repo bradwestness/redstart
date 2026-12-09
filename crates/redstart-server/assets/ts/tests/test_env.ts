@@ -15,6 +15,7 @@ import { resetInlineReviewForTest } from '@rs/inline_review';
 import { resetInspectorForTest } from '@rs/inspector';
 import { resetMentionsForTest } from '@rs/mentions';
 import { resetNudgesForTest } from '@rs/nudges';
+import { resetServerUpdateForTest } from '@rs/server_update';
 import { resetSessionsUiForTest } from '@rs/sessions';
 import { type AppHooks, appHooks, resetState } from '@rs/state';
 import { resetSvgCachesForTest } from '@rs/svg_cards';
@@ -50,6 +51,7 @@ export function resetAllClientState(envOverride: EnvConfigOverride | null = null
   resetMentionsForTest();
   resetFleetForTest();
   resetNudgesForTest();
+  resetServerUpdateForTest();
   resetComposerHistoryNav();
   resetComposerWrapMirrorForTest();
   resetHostStatsForTest();

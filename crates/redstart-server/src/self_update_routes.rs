@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::self_update::{
     UpdateChannel, UpdateSource, check_for_update, perform_update_locked, perform_update_to_path,
 };
+use crate::self_update_cache::{check_for_update_cached, invalidate_update_check_cache};
 use crate::self_update_guard::{
     SelfUpdateEligibility, check_self_update_eligibility, release_target_triple,
     resolve_live_executable_path,
@@ -268,8 +269,11 @@ async fn check_update_handler(
         .get("version")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty());
+    let force = query
+        .get("force")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
-    match check_for_update(&UpdateSource::default(), channel, version).await {
+    match check_for_update_cached(&UpdateSource::default(), channel, version, force).await {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(err) => (
             StatusCode::BAD_GATEWAY,
@@ -347,6 +351,7 @@ async fn apply_update_handler(
     {
         Ok(mut applied) => {
             if applied.updated {
+                invalidate_update_check_cache();
                 applied.restarting = true;
                 if lock.latch_for_respawn() {
                     schedule_in_process_respawn();

@@ -146,6 +146,7 @@ pub mod scheduler;
 pub mod scheduler_cron;
 pub mod scheduler_rpc;
 pub mod self_update;
+pub mod self_update_cache;
 pub mod self_update_guard;
 pub mod self_update_respawn;
 pub mod self_update_routes;
