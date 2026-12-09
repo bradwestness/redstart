@@ -788,6 +788,7 @@ fn sample_fleet_attention_item(
             created_at_ms: 1,
             permission: None,
             elicitation: None,
+            interrupted_run: None,
         },
     }
 }
@@ -818,6 +819,7 @@ fn fleet_jump_urls_preserve_subpath_and_root_endpoints() {
             counts: AttentionCounts {
                 permissions: 0,
                 elicitations: 0,
+                interrupted_runs: 0,
                 unread_turns: 2,
                 total: 2,
             },
@@ -1064,4 +1066,83 @@ async fn htmx_schedule_edit_preserves_paused_enabled_state() {
         after_edit.next_run_at.is_none(),
         "editing a paused schedule must keep next_run_at=None"
     );
+}
+
+#[test]
+fn attention_partial_renders_interrupted_run_card_and_htmx_recovery_actions() {
+    use redstart_server::attention::{AttentionInboxResponse, AttentionInterruptedRunData};
+    use redstart_server::web_attention_partial::render_attention_partial;
+
+    let inbox = AttentionInboxResponse {
+        counts: AttentionCounts {
+            total: 1,
+            permissions: 0,
+            elicitations: 0,
+            interrupted_runs: 1,
+            unread_turns: 0,
+        },
+        items: vec![AttentionItem {
+            id: "run:run-42".to_owned(),
+            kind: "interrupted_run".to_owned(),
+            priority: 2,
+            agent_id: "agy".to_owned(),
+            agent_label: "AGY".to_owned(),
+            session_id: "sess-durable-42".to_owned(),
+            session_title: "Durable migration".to_owned(),
+            cwd: Some("/repo/redstart".to_owned()),
+            schedule_name: None,
+            summary: "Interrupted during: cargo test".to_owned(),
+            status: Some("interrupted".to_owned()),
+            created_at_ms: 1_796_600_000_000,
+            permission: None,
+            elicitation: None,
+            interrupted_run: Some(AttentionInterruptedRunData {
+                run_id: "run-42".to_owned(),
+                last_tool_title: Some("cargo test".to_owned()),
+                last_plan_step: Some("Verify SQLite WAL migrations".to_owned()),
+                diff_summary: Some("2 modified, 1 untracked".to_owned()),
+                has_checkpoint: true,
+                checkpoint_ref: Some("refs/redstart/checkpoints/run-42/pre-turn".to_owned()),
+                interrupt_reason: Some("Server restarted".to_owned()),
+                recovery_policy: "ask".to_owned(),
+                worktree_path: Some("/tmp/wt-run-42".to_owned()),
+                attempt_count: 1,
+            }),
+        }],
+    };
+
+    let html = render_attention_partial(&inbox, "/acp", "other-session", None).into_string();
+    let doc = Html::parse_fragment(&html);
+
+    let summary_selector = Selector::parse("#rs-attention-summary").unwrap();
+    let summary_anchor = doc
+        .select(&summary_selector)
+        .next()
+        .expect("summary anchor");
+    assert_eq!(summary_anchor.value().attr("data-interrupted"), Some("1"));
+    assert_eq!(summary_anchor.value().attr("data-total"), Some("1"));
+
+    let badge_sel = Selector::parse("#rs-inbox-badge.is-blocking").unwrap();
+    assert!(
+        doc.select(&badge_sel).next().is_some(),
+        "interrupted runs must trigger blocking badge styling"
+    );
+
+    let card_sel =
+        Selector::parse("article.rs-attention-card[data-attention-kind='interrupted_run']")
+            .unwrap();
+    let card = doc.select(&card_sel).next().expect("interrupted run card");
+    let card_text: String = card.text().collect();
+    assert!(card_text.contains("Interrupted run"));
+    assert!(card_text.contains("2 modified, 1 untracked"));
+    assert!(card_text.contains("worktree"));
+
+    let form_sel = Selector::parse("form[hx-post]").unwrap();
+    let endpoints: Vec<&str> = card
+        .select(&form_sel)
+        .filter_map(|f| f.value().attr("hx-post"))
+        .collect();
+    assert!(endpoints.contains(&"/acp/partials/attention/run/run-42/resume"));
+    assert!(endpoints.contains(&"/acp/partials/attention/run/run-42/rewind-retry"));
+    assert!(endpoints.contains(&"/acp/partials/attention/run/run-42/cancel"));
 }

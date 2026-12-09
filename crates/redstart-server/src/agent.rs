@@ -591,6 +591,7 @@ impl AgentHandle {
         let mut evicted_steer = None;
         let sent = self.preempt.run_if_gen(session_id, expected_gen, || {
             if let Some(ev) = crate::indexer::IndexEvent::from_inbound_line(&line) {
+                self.emit_inbound_session_agent(&ev);
                 emit_index(&self.indexer_tx, ev);
             }
             let line = self.canonical.rewrite_session_cwd(line);
@@ -612,10 +613,22 @@ impl AgentHandle {
         }
     }
 
+    fn emit_inbound_session_agent(&self, ev: &crate::indexer::IndexEvent) {
+        match ev {
+            crate::indexer::IndexEvent::InboundPrompt { session_id, .. }
+            | crate::indexer::IndexEvent::InboundCancel { session_id } => {
+                self.interactive
+                    .emit_session_agent(&self.indexer_tx, session_id);
+            }
+            _ => {}
+        }
+    }
+
     fn commit_stdin_permit(&self, permit: mpsc::Permit<'_, String>, line: String) {
         // Index original user prompts BEFORE Phase 2 rewriting so synthetic `/compact` turns and
         // `[System instruction: ...]` prefixes never pollute SQLite/FTS5 chat history.
         if let Some(ev) = crate::indexer::IndexEvent::from_inbound_line(&line) {
+            self.emit_inbound_session_agent(&ev);
             emit_index(&self.indexer_tx, ev);
         }
         let line = self.canonical.rewrite_session_cwd(line);
@@ -636,7 +649,23 @@ impl AgentHandle {
     /// Returns whether the underlying ACP child process is currently running.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Relaxed)
+        self.running.load(Ordering::Acquire)
+    }
+
+    /// Waits up to `timeout` for the supervised ACP child process to finish spawning/restarting
+    /// and enter the running state.
+    pub async fn wait_until_running(&self, timeout: std::time::Duration) -> bool {
+        if self.is_running() {
+            return true;
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            if self.is_running() {
+                return true;
+            }
+        }
+        self.is_running()
     }
 
     /// Returns whether the live ACP child advertised `sessionCapabilities.close`.

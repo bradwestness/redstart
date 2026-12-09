@@ -55,6 +55,20 @@ Deno.test('attention: partial URL, cross-agent tab status, jump handoff, and aut
       { total: 3, blocking: 2, unread: 1 },
     );
 
+    // Interrupted durable runs count toward blocking attention as well.
+    const interruptedEl = makeMockEl('div', 'rs-attention-summary');
+    interruptedEl.dataset = {
+      total: '2',
+      permissions: '0',
+      elicitations: '0',
+      interrupted: '1',
+      unread: '1',
+    };
+    assert.deepStrictEqual(
+      parseAttentionSummaryDataset(interruptedEl as unknown as HTMLElement),
+      { total: 2, blocking: 1, unread: 1 },
+    );
+
     syncAttentionSummaryFromDom();
     assert.strictEqual(inboxBtn.classList.contains('has-blocking'), true);
     assert.strictEqual(inboxBtn.title, 'Needs attention (3)');

@@ -75,7 +75,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val turnGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val hostManager = HostManagerCoordinator(prefs, viewModelScope, _state, searchIndex, connectionEpoch::get)
     private val workspaceInspector = WorkspaceInspectorCoordinator(viewModelScope, _state, connectionEpoch::get, hostManager::updateHostMeta)
-    private val attentionCoordinator = AttentionInboxCoordinator(
+    internal val attentionCoordinator = AttentionInboxCoordinator(
         scope = viewModelScope, state = _state, connectionEpoch = connectionEpoch,
         onJumpToAgentSession = ::selectAgentAndSession,
         onActionError = { msg -> _state.update { it.withBanner(msg) } },

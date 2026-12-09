@@ -3,7 +3,11 @@ use super::*;
 #[test]
 fn internal_background_session_new_tracks_loaded_and_emits_internal_bg_event() {
     let tracker = AgentInteractiveTracker::default();
-    for (req_id, sid) in [("sched-1-new", "s-sched"), ("delegate-2-new", "s-del")] {
+    for (req_id, sid) in [
+        ("sched-1-new", "s-sched"),
+        ("delegate-2-new", "s-del"),
+        ("rs-run-42-1-new", "s-run"),
+    ] {
         tracker.observe_stdin_line(&format!(
             r#"{{"jsonrpc":"2.0","id":"{req_id}","method":"session/new","params":{{}}}}"#
         ));

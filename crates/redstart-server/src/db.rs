@@ -227,6 +227,7 @@ impl ServerDb {
         crate::host_peers::migrate_saved_hosts_table(&self.pool).await?;
         crate::fleet_store::migrate_fleet_tables(&self.pool).await?;
         crate::push_store::migrate_push_tables(&self.pool).await?;
+        crate::run_store::migrate_run_tables(&self.pool).await?;
         crate::db_attention::migrate_attention_columns(&self.pool).await?;
         Ok(())
     }

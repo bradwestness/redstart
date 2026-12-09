@@ -20,8 +20,10 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -108,6 +110,7 @@ internal fun AttentionStripBanner(
     onRespondElicitation: (AttentionItemUi, String) -> Unit,
     onDismissUnread: (String) -> Unit,
     onOpenInbox: () -> Unit,
+    onResolveInterruptedRun: (AttentionItemUi, String) -> Unit = { _, _ -> },
 ) {
     val item = AttentionInboxApi.pickStripItem(inbox.items, activeSessionId) ?: return
     val isBusy = item.id in busyIds
@@ -181,6 +184,7 @@ internal fun AttentionStripBanner(
                 onRespondPermission = { optId, cancelled -> onRespondPermission(item, optId, cancelled) },
                 onRespondElicitation = { action -> onRespondElicitation(item, action) },
                 onDismissUnread = { onDismissUnread(item.sessionId) },
+                onResolveInterruptedRun = { action -> onResolveInterruptedRun(item, action) },
             )
         }
     }
@@ -196,6 +200,7 @@ internal fun AttentionInlineActionRow(
     onRespondPermission: (String?, Boolean) -> Unit,
     onRespondElicitation: (String) -> Unit,
     onDismissUnread: () -> Unit,
+    onResolveInterruptedRun: (String) -> Unit = {},
 ) {
     val btnPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
     FlowRow(
@@ -217,6 +222,13 @@ internal fun AttentionInlineActionRow(
                 enabled = enabled,
                 btnPadding = btnPadding,
                 onRespond = onRespondElicitation,
+            )
+            AttentionKind.INTERRUPTED_RUN -> InterruptedRunInlineButtons(
+                run = item.interruptedRun,
+                compact = compact,
+                enabled = enabled,
+                btnPadding = btnPadding,
+                onResolve = onResolveInterruptedRun,
             )
             AttentionKind.UNREAD_TURN -> OutlinedButton(
                 onClick = onDismissUnread,
@@ -303,6 +315,48 @@ private fun ElicitationInlineButtons(
 }
 
 @Composable
+private fun InterruptedRunInlineButtons(
+    run: AttentionInterruptedRunUi?,
+    compact: Boolean,
+    enabled: Boolean,
+    btnPadding: PaddingValues,
+    onResolve: (String) -> Unit,
+) {
+    if (run == null) return
+    Button(
+        onClick = { onResolve("resume") },
+        enabled = enabled,
+        contentPadding = btnPadding,
+    ) {
+        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Resume", style = MaterialTheme.typography.labelMedium)
+    }
+    if (run.hasCheckpoint) {
+        OutlinedButton(
+            onClick = { onResolve("rewind-retry") },
+            enabled = enabled,
+            contentPadding = btnPadding,
+        ) {
+            Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                if (compact) "Rewind" else "Rewind & Retry",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
+    if (!compact) {
+        OutlinedButton(
+            onClick = { onResolve("cancel") },
+            enabled = enabled,
+            contentPadding = btnPadding,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        ) { Text("Cancel", style = MaterialTheme.typography.labelMedium) }
+    }
+}
+
+@Composable
 internal fun AttentionAgentChip(label: String, contentColor: Color) {
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -355,6 +409,7 @@ internal fun ErrorBannerCard(
 internal fun attentionKindIcon(item: AttentionItemUi): ImageVector = when {
     item.kind == AttentionKind.PERMISSION -> Icons.Rounded.Security
     item.kind == AttentionKind.ELICITATION -> Icons.AutoMirrored.Rounded.HelpOutline
+    item.kind == AttentionKind.INTERRUPTED_RUN -> Icons.Rounded.History
     item.isError -> Icons.Rounded.ErrorOutline
     else -> Icons.Rounded.CheckCircle
 }
@@ -369,6 +424,7 @@ internal fun attentionKindTint(item: AttentionItemUi): Color = when {
 internal fun attentionKindLabel(item: AttentionItemUi): String = when {
     item.kind == AttentionKind.PERMISSION -> "Approval needed"
     item.kind == AttentionKind.ELICITATION -> "Input needed"
+    item.kind == AttentionKind.INTERRUPTED_RUN -> "Interrupted run"
     item.isError -> "Turn failed"
     else -> "Finished"
 }

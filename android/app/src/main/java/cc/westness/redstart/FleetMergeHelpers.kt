@@ -326,10 +326,26 @@ internal object FleetMergeHelpers {
         }
     }
 
+    suspend fun dispatchInterruptedRun(
+        snap: RedstartUiState,
+        entry: FleetAttentionItemUi,
+        runId: String,
+        action: String,
+    ): Boolean {
+        val directHost = findSavedHost(snap, entry.hostId, entry.hostWsUrl, entry.hostWebUrl)
+        return if (directHost != null && !entry.isSelf) {
+            AttentionInboxApi.resolveInterruptedRun(directHost.baseUrl, directHost.token, runId, action) !=
+                AttentionActionOutcome.FAILED
+        } else {
+            FleetApiClient.resolveFleetRun(snap.url, snap.token, entry.hostId, runId, action).isSuccess
+        }
+    }
+
     fun formatDrivingAlert(entry: FleetAttentionItemUi): String {
         val hint = when (entry.item.kind) {
             AttentionKind.PERMISSION -> "needs approval"
             AttentionKind.ELICITATION -> "needs your input"
+            AttentionKind.INTERRUPTED_RUN -> "had an interrupted run"
             AttentionKind.UNREAD_TURN -> "finished a turn"
         }
         return "On ${entry.hostName}, ${entry.item.agentLabel} $hint."

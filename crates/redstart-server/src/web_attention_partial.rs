@@ -15,6 +15,9 @@ const ICON_CHECK: &str = r#"<path d="M20 6 9 17l-5-5"/>"#;
 const ICON_ARROW_UP_RIGHT: &str = r#"<path d="M7 7h10v10"/><path d="M7 17 17 7"/>"#;
 const ICON_CLOCK_SM: &str =
     r#"<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>"#;
+const ICON_ROTATE_CCW: &str =
+    r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#;
+const ICON_PLAY: &str = r#"<polygon points="6 3 20 12 6 21 6 3"/>"#;
 
 /// Renders the attention strip (swapped into `#rs-attention-host`) plus HTMX OOB updates for
 /// `#rs-inbox-badge` and `#rs-attention-popover-body`.
@@ -25,7 +28,8 @@ pub fn render_attention_partial(
     active_session: &str,
     feedback: Option<&str>,
 ) -> Markup {
-    let blocking_count = inbox.counts.permissions + inbox.counts.elicitations;
+    let blocking_count =
+        inbox.counts.permissions + inbox.counts.elicitations + inbox.counts.interrupted_runs;
     let total = inbox.counts.total;
     let badge_class = if blocking_count > 0 {
         "rs-inbox-badge is-blocking"
@@ -59,6 +63,7 @@ pub fn render_attention_partial(
             data-total=(inbox.counts.total)
             data-permissions=(inbox.counts.permissions)
             data-elicitations=(inbox.counts.elicitations)
+            data-interrupted=(inbox.counts.interrupted_runs)
             data-unread=(inbox.counts.unread_turns)
             data-feedback=[feedback]
             hidden {}
@@ -182,6 +187,7 @@ fn render_inbox_item(
     let kind_label = match item.kind.as_str() {
         "permission" => "Approval needed",
         "elicitation" => "Input needed",
+        "interrupted_run" => "Interrupted run",
         _ if is_error_status(item.status.as_deref()) => "Turn failed",
         _ => "Finished",
     };
@@ -209,6 +215,18 @@ fn render_inbox_item(
                 data-title=(item.session_title) {
                 div class="rs-attention-card-title" { (item.session_title) }
                 div class="rs-attention-card-summary" { (item.summary) }
+                @if let Some(ref run) = item.interrupted_run {
+                    @if run.diff_summary.is_some() || run.worktree_path.is_some() {
+                        div class="rs-attention-run-meta" {
+                            @if let Some(ref diff) = run.diff_summary {
+                                span class="rs-attention-sched-pill rs-mono" { (diff) }
+                            }
+                            @if run.worktree_path.is_some() {
+                                span class="rs-attention-agent-pill rs-mono" { "worktree" }
+                            }
+                        }
+                    }
+                }
             }
             div class="rs-attention-card-actions" {
                 (render_inline_quick_actions(item, base_prefix, active_session, false))
@@ -243,6 +261,9 @@ fn render_inline_quick_actions(
     match item.kind.as_str() {
         "permission" => render_permission_actions(item, base_prefix, active_session, compact),
         "elicitation" => render_elicitation_actions(item, base_prefix, active_session, compact),
+        "interrupted_run" => {
+            render_interrupted_run_actions(item, base_prefix, active_session, compact)
+        }
         _ => render_unread_actions(item, base_prefix, active_session),
     }
 }
@@ -332,6 +353,49 @@ fn render_elicitation_actions(
     }
 }
 
+fn render_interrupted_run_actions(
+    item: &AttentionItem,
+    base_prefix: &str,
+    active_session: &str,
+    compact: bool,
+) -> Markup {
+    let Some(ref run) = item.interrupted_run else {
+        return html! {};
+    };
+    let encoded_id = encode_query_component(&run.run_id);
+    let resume_url = format!("{base_prefix}/partials/attention/run/{encoded_id}/resume");
+    let rewind_url = format!("{base_prefix}/partials/attention/run/{encoded_id}/rewind-retry");
+    let cancel_url = format!("{base_prefix}/partials/attention/run/{encoded_id}/cancel");
+    html! {
+        form hx-post=(resume_url) hx-target="#rs-attention-host" hx-swap="innerHTML" hx-sync="#rs-attention-host:queue all" data-attention-form="1" style="margin:0;" {
+            input type="hidden" name="active_session" value=(active_session);
+            button type="submit" class="rs-sm-btn rs-attention-approve-btn" hx-disabled-elt="this" {
+                (lucide(ICON_PLAY, 12))
+                span { "Resume" }
+            }
+        }
+        @if run.has_checkpoint {
+            form hx-post=(rewind_url) hx-target="#rs-attention-host" hx-swap="innerHTML" hx-sync="#rs-attention-host:queue all" data-attention-form="1" style="margin:0;" {
+                input type="hidden" name="active_session" value=(active_session);
+                button type="submit" class="rs-sm-btn rs-attention-ghost-btn" hx-disabled-elt="this" {
+                    (lucide(ICON_ROTATE_CCW, 12))
+                    span {
+                        @if compact { "Rewind" } @else { "Rewind & Retry" }
+                    }
+                }
+            }
+        }
+        @if !compact {
+            form hx-post=(cancel_url) hx-target="#rs-attention-host" hx-swap="innerHTML" hx-sync="#rs-attention-host:queue all" data-attention-form="1" style="margin:0;" {
+                input type="hidden" name="active_session" value=(active_session);
+                button type="submit" class="rs-sm-btn rs-attention-deny-btn" hx-disabled-elt="this" {
+                    "Cancel"
+                }
+            }
+        }
+    }
+}
+
 fn render_unread_actions(item: &AttentionItem, base_prefix: &str, active_session: &str) -> Markup {
     let read_url = format!(
         "{base_prefix}/partials/attention/{}/read",
@@ -352,6 +416,7 @@ fn render_kind_icon(item: &AttentionItem, size: u8) -> Markup {
     match item.kind.as_str() {
         "permission" => lucide(ICON_SHIELD_ALERT, size),
         "elicitation" => lucide(ICON_HELP_CIRCLE, size),
+        "interrupted_run" => lucide(ICON_ROTATE_CCW, size),
         _ if is_error_status(item.status.as_deref()) => lucide(ICON_ALERT_CIRCLE, size),
         _ => lucide(ICON_CHECK_CIRCLE, size),
     }

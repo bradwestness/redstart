@@ -149,6 +149,25 @@ internal object FleetApiClient {
         return postJson(wsUrl, token, "/api/fleet/inbox/read", body).map { }
     }
 
+    suspend fun resolveFleetRun(
+        wsUrl: String,
+        token: String?,
+        hostId: String,
+        runId: String,
+        action: String,
+    ): Result<Unit> {
+        val cleanAction = action.trim().lowercase()
+        if (cleanAction !in setOf("resume", "rewind-retry", "cancel")) {
+            return Result.failure(IllegalArgumentException("Invalid run action"))
+        }
+        val body = JSONObject().apply {
+            put("host_id", hostId)
+            put("run_id", runId.trim())
+            put("action", cleanAction)
+        }
+        return postJson(wsUrl, token, "/api/fleet/inbox/run", body).map { }
+    }
+
     suspend fun fetchFleetSchedules(wsUrl: String, token: String?): FleetSchedulesApiResult? =
         getJson(wsUrl, token, "/api/fleet/schedules")?.let(FleetJsonParsers::parseFleetSchedules)
 

@@ -31,6 +31,7 @@ const RESERVED_HOST_RPC_PREFIXES: &[&str] = &[
     "rs-pending-",
     "rs-cload-",
     "rs-ccomp-",
+    "rs-run-",
     "qinit-",
     "qload-",
     "qprompt-",

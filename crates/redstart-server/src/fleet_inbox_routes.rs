@@ -16,10 +16,12 @@ use crate::fleet_aggregate::{
     collect_fleet_inbox, collect_fleet_schedules, collect_fleet_search, effective_self_identity,
 };
 use crate::fleet_client::{
-    fetch_peer_schedules, mark_peer_read, resolve_peer_elicitation, resolve_peer_permission,
-    run_peer_schedule, upsert_peer_schedule,
+    encode_uri_segment, fetch_peer_schedules, mark_peer_read, peer_post_json,
+    resolve_peer_elicitation, resolve_peer_permission, run_peer_schedule, upsert_peer_schedule,
 };
 use crate::fleet_routes::{is_self_target, require_auth, resolve_target_peer};
+use crate::run_coord::RunActionError;
+use crate::run_types::validate_run_id;
 use crate::scheduler_cron::CronSchedule;
 use crate::server::RouterState;
 
@@ -45,6 +47,13 @@ struct FleetReadRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct FleetRunActionRequest {
+    host_id: String,
+    run_id: String,
+    action: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct FleetScheduleToggleRequest {
     enabled: bool,
 }
@@ -55,6 +64,7 @@ pub(crate) fn inbox_and_schedule_routes() -> Router<RouterState> {
         .route("/inbox/permission", post(fleet_permission_handler))
         .route("/inbox/elicitation", post(fleet_elicitation_handler))
         .route("/inbox/read", post(fleet_read_handler))
+        .route("/inbox/run", post(fleet_run_action_handler))
         .route("/schedules", get(fleet_schedules_handler))
         .route(
             "/schedules/{host_id}/{id}/run",
@@ -199,6 +209,88 @@ async fn fleet_read_handler(
             Json(json!({"error": err.to_string()})),
         )
             .into_response(),
+    }
+}
+
+pub(crate) async fn resolve_fleet_run(
+    state: &RouterState,
+    host_id: &str,
+    run_id: &str,
+    action: &str,
+) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+    let clean_id = validate_run_id(run_id).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
+    let clean_action = action.trim().to_ascii_lowercase();
+    if !matches!(clean_action.as_str(), "resume" | "rewind-retry" | "cancel") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "action must be resume, rewind-retry, or cancel"})),
+        ));
+    }
+    let verb = match clean_action.as_str() {
+        "resume" => "Resumed run",
+        "rewind-retry" => "Rewound and retried run",
+        _ => "Cancelled interrupted run",
+    };
+    if is_self_target(state, host_id) {
+        let res = match clean_action.as_str() {
+            "resume" => state.runs.resume_run(&clean_id).await,
+            "rewind-retry" => state.runs.rewind_and_retry_run(&clean_id).await,
+            _ => state.runs.cancel_run(&clean_id).await,
+        };
+        return res.map(|_| format!("{verb}.")).map_err(map_run_error);
+    }
+    let peer = resolve_target_peer(state, host_id).await?;
+    let self_id = effective_self_identity(state).host_id;
+    let path = format!("/api/runs/{}/{clean_action}", encode_uri_segment(&clean_id));
+    peer_post_json::<serde_json::Value, serde_json::Value>(
+        &peer,
+        &path,
+        &json!({}),
+        Some(&self_id),
+        None,
+    )
+    .await
+    .map(|_| format!("{verb} on {}.", peer.name))
+    .map_err(|err| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": err.to_string()})),
+        )
+    })
+}
+
+async fn fleet_run_action_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(req): Json<FleetRunActionRequest>,
+) -> impl IntoResponse {
+    if let Err(resp) = require_auth(&state, &headers, &query) {
+        return resp.into_response();
+    }
+    match resolve_fleet_run(&state, &req.host_id, &req.run_id, &req.action).await {
+        Ok(msg) => Json(json!({"ok": true, "message": msg})).into_response(),
+        Err(resp) => resp.into_response(),
+    }
+}
+
+fn map_run_error(err: RunActionError) -> (StatusCode, Json<serde_json::Value>) {
+    match err {
+        RunActionError::BadRequest(msg) => (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))),
+        RunActionError::NotFound(msg) => (StatusCode::NOT_FOUND, Json(json!({"error": msg}))),
+        RunActionError::Conflict(msg) => (StatusCode::CONFLICT, Json(json!({"error": msg}))),
+        RunActionError::Unavailable(msg) => {
+            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": msg})))
+        }
+        RunActionError::Internal(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": msg})),
+        ),
     }
 }
 

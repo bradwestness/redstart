@@ -17,8 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -46,86 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
-
-@Composable
-internal fun FleetInboxTabContent(
-    fleet: FleetUiState,
-    onApprovePermission: (FleetAttentionItemUi, String) -> Unit,
-    onDenyPermission: (FleetAttentionItemUi) -> Unit,
-    onDeclineElicitation: (FleetAttentionItemUi) -> Unit,
-    onMarkRead: (FleetAttentionItemUi) -> Unit,
-    onJump: (FleetAttentionItemUi) -> Unit,
-) {
-    if (fleet.inboxItems.isEmpty()) {
-        Text(
-            text = "All clear across your hosts (${fleet.inboxReachableHosts}/${fleet.inboxHostCount} hosts).",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 24.dp),
-        )
-        return
-    }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(fleet.inboxItems, key = { it.compositeKey }) { entry ->
-            val busy = entry.compositeKey in fleet.inboxBusyKeys
-            FleetCardSurface {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    FleetHostBadge(entry.hostAgentBadge)
-                    OutlinedButton(onClick = { onJump(entry) }, enabled = !busy) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(if (entry.isSelf) " Open" else " Switch")
-                    }
-                }
-                Text(
-                    text = entry.item.sessionTitle.ifBlank { entry.item.sessionId },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (entry.item.summary.isNotBlank()) {
-                    Text(
-                        text = entry.item.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val perm = entry.item.permission
-                    val elicit = entry.item.elicitation
-                    if (perm != null) {
-                        perm.options.firstOrNull()?.let { opt ->
-                            Button(onClick = { onApprovePermission(entry, opt.optionId) }, enabled = !busy) {
-                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text(" ${opt.name}")
-                            }
-                        }
-                        OutlinedButton(onClick = { onDenyPermission(entry) }, enabled = !busy) {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Text(" Deny")
-                        }
-                    } else if (elicit != null) {
-                        OutlinedButton(onClick = { onDeclineElicitation(entry) }, enabled = !busy) {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Text(" Decline")
-                        }
-                    } else {
-                        OutlinedButton(onClick = { onMarkRead(entry) }, enabled = !busy) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Text(" Mark read")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

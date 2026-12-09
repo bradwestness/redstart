@@ -77,34 +77,6 @@ internal fun HostScopeToggleRow(
 }
 
 @Composable
-internal fun AllHostsInboxContent(
-    fleet: FleetUiState,
-    onApprovePermission: (FleetAttentionItemUi, String) -> Unit,
-    onDenyPermission: (FleetAttentionItemUi) -> Unit,
-    onDeclineElicitation: (FleetAttentionItemUi) -> Unit,
-    onMarkRead: (FleetAttentionItemUi) -> Unit,
-    onJump: (FleetAttentionItemUi) -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (fleet.loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        FleetFeedbackBanner(fleet.feedback)
-        Box(modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
-            FleetInboxTabContent(
-                fleet = fleet,
-                onApprovePermission = onApprovePermission,
-                onDenyPermission = onDenyPermission,
-                onDeclineElicitation = onDeclineElicitation,
-                onMarkRead = onMarkRead,
-                onJump = onJump,
-            )
-        }
-    }
-}
-
-@Composable
 internal fun AllHostsSchedulesContent(
     fleet: FleetUiState,
     onRunSchedule: (FleetScheduleItemUi) -> Unit,
@@ -236,7 +208,7 @@ internal fun DrawerRemoteSearchSection(
 }
 
 @Composable
-private fun FleetFeedbackBanner(feedback: String?) {
+internal fun FleetFeedbackBanner(feedback: String?) {
     feedback?.takeIf { it.isNotBlank() }?.let { msg ->
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -438,7 +410,7 @@ internal fun RedstartAttentionSheetHost(
         onJump = vm::jumpToAttentionItem,
         onRespondPermission = vm::respondAttentionPermission,
         onRespondElicitation = vm::respondAttentionElicitation,
-        onDismissUnread = vm::markAttentionSessionRead,
+        onDismissUnread = vm::markAttentionSessionRead, onResolveInterruptedRun = vm.attentionCoordinator::resolveInterruptedRun,
         onAllHostsSelected = { vm.fleet.selectTab(FleetTab.INBOX) },
         allHostsContent = {
             AllHostsInboxContent(
@@ -447,6 +419,7 @@ internal fun RedstartAttentionSheetHost(
                 onDenyPermission = { e -> vm.fleet.respondPermission(e, null, cancelled = true) },
                 onDeclineElicitation = { e -> vm.fleet.respondElicitation(e, "decline") },
                 onMarkRead = vm.fleet::markRead,
+                onResolveInterruptedRun = vm.fleet::resolveInterruptedRun,
                 onJump = { e ->
                     onDismiss()
                     if (!vm.fleet.jumpToHostSession(e.hostId, e.hostWsUrl, e.hostWebUrl, e.isSelf, e.item.sessionId, e.item.agentId)) {

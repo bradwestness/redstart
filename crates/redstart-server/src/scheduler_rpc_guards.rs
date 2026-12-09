@@ -6,6 +6,30 @@ use tokio::sync::{oneshot, watch};
 use crate::agent::AgentHandle;
 use crate::agent_rpc_waiter::extract_error_detail;
 
+/// Outcome of a completed `StartedAgentPrompt` collection including optional ACP `stopReason`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CollectedPrompt {
+    pub(crate) text: String,
+    pub(crate) stop_reason: Option<String>,
+}
+
+/// Typed error returned by `StartedAgentPrompt::collect_detailed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PromptCollectError {
+    ChildRestarted,
+    Rpc(String),
+    Other(String),
+}
+
+impl PromptCollectError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::ChildRestarted => "agent child process restarted".to_owned(),
+            Self::Rpc(msg) | Self::Other(msg) => msg,
+        }
+    }
+}
+
 pub(super) enum RpcWaitError {
     Rpc(String),
     Restarted,

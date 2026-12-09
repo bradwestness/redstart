@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{delete, get, post};
 use futures_util::{SinkExt, StreamExt};
-use redstart_protocol::{PairingUri, normalize_inbound_message, try_handle_ping};
+use redstart_protocol::{normalize_inbound_message, try_handle_ping};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -35,8 +35,11 @@ use crate::git_graph::{git_commit_diff, git_history_graph};
 use crate::mcp::{McpContext, broadcast_client_refresh, generate_schedule_id, handle_mcp_request};
 use crate::pairing::{EMBEDDED_FAVICON_PNG, render_branded_svg_qr, render_pair_html};
 use crate::prompt_queue::{self, PromptQueueHandle};
-use crate::registry::{AgentRegistry, AgentsResponse};
-use crate::scheduler::{SchedulerHandle, compute_next_run};
+use crate::registry::AgentsResponse;
+use crate::scheduler::compute_next_run;
+pub use crate::server_state::AppState;
+pub(crate) use crate::server_state::RouterState;
+use crate::server_state::{get_or_init_db, init_router_state};
 use crate::web_auth::{
     csrf_origin_guard, hardened_constant_time_eq, has_valid_session_cookie, serve_web_ui_with_auth,
 };
@@ -50,52 +53,6 @@ const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
 static UPLOAD_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Shared application state for the HTTP/WebSocket server.
-#[derive(Clone)]
-pub struct AppState {
-    pub registry: AgentRegistry,
-    pub token: Option<Arc<String>>,
-    pub connected_clients: Arc<AtomicUsize>,
-    pub pairing: Option<PairingUri>,
-}
-
-#[derive(Clone)]
-pub(crate) struct RouterState {
-    pub(crate) app: AppState,
-    pub(crate) phone_action_tx: broadcast::Sender<String>,
-    pub(crate) db: Arc<OnceCell<ServerDb>>,
-    pub(crate) indexer: crate::indexer::IndexerHandle,
-    pub(crate) session_loads: crate::session_replay::SessionLoadCoordinator,
-    pub(crate) scheduler: SchedulerHandle,
-    pub(crate) prompt_queue: PromptQueueHandle,
-    pub(crate) host_metrics: crate::host_metrics::HostMetricsHistory,
-    pub(crate) pending_ops: crate::mcp_ops::PendingHumanOpsStore,
-    pub(crate) pending_oauth: crate::mcp_hub_oauth::PendingOAuthStore,
-    pub(crate) _watcher: crate::mcp_watch::ThresholdWatcherHandle,
-    pub(crate) _maintenance: crate::db_maintenance::MaintenanceHandle,
-}
-
-impl RouterState {
-    pub(crate) async fn db(&self) -> Option<&ServerDb> {
-        get_or_init_db(&self.db).await
-    }
-}
-
-async fn get_or_init_db(cell: &OnceCell<ServerDb>) -> Option<&ServerDb> {
-    cell.get_or_try_init(|| async {
-        let path = ServerDb::default_path();
-        match ServerDb::open(&path).await {
-            Ok(db) => Ok(db),
-            Err(err) => {
-                warn!(error = %err, "Failed opening persistent SQLite DB; falling back to in-memory");
-                ServerDb::open_in_memory().await
-            }
-        }
-    })
-    .await
-    .ok()
-}
 
 #[derive(Debug, Deserialize)]
 struct UpsertMetaRequest {
@@ -116,62 +73,6 @@ struct UpsertScheduleRequest {
     cwd: Option<String>,
     reuse_session: Option<bool>,
     enabled: Option<bool>,
-}
-
-fn init_router_state(
-    state: AppState,
-    db_override: Option<ServerDb>,
-    uploads_dir: Option<PathBuf>,
-) -> RouterState {
-    let (phone_action_tx, _) = broadcast::channel::<String>(256);
-    let db = Arc::new(OnceCell::new_with(db_override));
-    let queue_wake = Arc::new(tokio::sync::Notify::new());
-    let push = crate::push_dispatch::PushDispatcher::spawn(Arc::clone(&db), &phone_action_tx);
-    let indexer_tx = crate::indexer::spawn_indexer_with_wake_and_push(
-        Arc::clone(&db),
-        phone_action_tx.clone(),
-        Some(Arc::clone(&queue_wake)),
-        Some(push.clone()),
-    );
-    state.registry.attach_indexer(&indexer_tx);
-    state.registry.attach_phone_action(&phone_action_tx);
-    state.registry.attach_push_dispatcher(&push);
-    let scheduler =
-        SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
-    let prompt_queue = PromptQueueHandle::spawn_with_wake(
-        state.registry.clone(),
-        phone_action_tx.clone(),
-        db.clone(),
-        queue_wake,
-    );
-    let host_metrics = crate::host_metrics::HostMetricsHistory::spawn();
-    let pending_ops = crate::mcp_ops::PendingHumanOpsStore::default();
-    let watcher = crate::mcp_watch::ThresholdWatcherHandle::spawn(
-        state.registry.clone(),
-        phone_action_tx.clone(),
-        db.clone(),
-        host_metrics.clone(),
-    );
-    let maintenance = crate::db_maintenance::MaintenanceHandle::spawn(
-        db.clone(),
-        state.registry.clone(),
-        uploads_dir,
-        crate::db_maintenance::RetentionPolicy::from_env(),
-    );
-    RouterState {
-        app: state,
-        phone_action_tx,
-        db,
-        indexer: indexer_tx,
-        session_loads: crate::session_replay::SessionLoadCoordinator::default(),
-        scheduler,
-        prompt_queue,
-        host_metrics,
-        pending_ops,
-        pending_oauth: crate::mcp_hub_oauth::PendingOAuthStore::default(),
-        _watcher: watcher,
-        _maintenance: maintenance,
-    }
 }
 
 /// Builds the Axum router serving WebSocket ACP upgrades, REST/MCP APIs, MASH Web UI, and `/pair`.

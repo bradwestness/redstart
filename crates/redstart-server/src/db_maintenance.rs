@@ -12,6 +12,7 @@ use tracing::{debug, info, warn};
 use crate::db::{ServerDb, now_epoch_secs};
 use crate::registry::AgentRegistry;
 pub use crate::uploads_retention::prune_expired_uploads;
+use crate::uploads_retention::{days_to_i64_secs, parse_env_days};
 
 /// Default retention window (days) for heavy `raw_json` blobs on completed tool events.
 pub const DEFAULT_RAW_JSON_RETENTION_DAYS: u64 = 30;
@@ -23,8 +24,6 @@ pub const DEFAULT_UPLOAD_RETENTION_DAYS: u64 = 30;
 pub const DEFAULT_SWEEP_INTERVAL_SECS: u64 = 86_400;
 
 const INITIAL_SWEEP_DELAY_SECS: u64 = 60;
-const MAX_RETENTION_DAYS: u64 = 36_500;
-const SECS_PER_DAY: u64 = 86_400;
 const COMPACT_BATCH_LIMIT: i64 = 500;
 const MAX_COMPACT_BATCHES: usize = 40;
 const PRUNE_SESSION_BATCH_LIMIT: usize = 25;
@@ -83,6 +82,7 @@ pub struct MaintenanceReport {
     pub compacted_tool_rows: u64,
     pub pruned_sessions: u64,
     pub pruned_events: u64,
+    pub pruned_runs: u64,
     pub pruned_uploads: u64,
     pub reclaimed_pages: bool,
 }
@@ -126,39 +126,56 @@ impl MaintenanceHandle {
     }
 }
 
+async fn run_db_sweep_step(db_ref: &ServerDb, registry: &AgentRegistry, policy: RetentionPolicy) {
+    let active_sids: HashSet<String> = registry
+        .active_turns()
+        .into_iter()
+        .map(|t| t.session_id)
+        .collect();
+    match run_db_maintenance_with_live_check(
+        db_ref,
+        &policy,
+        &active_sids,
+        now_epoch_secs(),
+        |sid| registry.is_session_live(sid),
+    )
+    .await
+    {
+        Ok(r)
+            if r.compacted_tool_rows > 0
+                || r.pruned_sessions > 0
+                || r.pruned_runs > 0
+                || r.reclaimed_pages =>
+        {
+            info!(
+                compacted_tool_rows = r.compacted_tool_rows,
+                pruned_sessions = r.pruned_sessions,
+                pruned_events = r.pruned_events,
+                pruned_runs = r.pruned_runs,
+                reclaimed_pages = r.reclaimed_pages,
+                "Completed SQLite retention maintenance sweep"
+            );
+        }
+        Ok(_) => debug!("SQLite retention maintenance sweep found nothing to prune"),
+        Err(err) => warn!(error = %err, "SQLite retention maintenance sweep failed"),
+    }
+    let pruned_ckpts = crate::run_checkpoints::prune_all_checkpoints(db_ref).await;
+    if pruned_ckpts > 0 {
+        info!(
+            pruned_checkpoints = pruned_ckpts,
+            "Pruned expired Git checkpoint refs"
+        );
+    }
+}
+
 async fn run_scheduled_sweep(
     db: &OnceCell<ServerDb>,
     registry: &AgentRegistry,
     uploads_dir: Option<&Path>,
     policy: RetentionPolicy,
 ) {
-    let active_sids: HashSet<String> = registry
-        .active_turns()
-        .into_iter()
-        .map(|t| t.session_id)
-        .collect();
     if let Some(db_ref) = db.get() {
-        match run_db_maintenance_with_live_check(
-            db_ref,
-            &policy,
-            &active_sids,
-            now_epoch_secs(),
-            |sid| registry.is_session_live(sid),
-        )
-        .await
-        {
-            Ok(r) if r.compacted_tool_rows > 0 || r.pruned_sessions > 0 || r.reclaimed_pages => {
-                info!(
-                    compacted_tool_rows = r.compacted_tool_rows,
-                    pruned_sessions = r.pruned_sessions,
-                    pruned_events = r.pruned_events,
-                    reclaimed_pages = r.reclaimed_pages,
-                    "Completed SQLite retention maintenance sweep"
-                );
-            }
-            Ok(_) => debug!("SQLite retention maintenance sweep found nothing to prune"),
-            Err(err) => warn!(error = %err, "SQLite retention maintenance sweep failed"),
-        }
+        run_db_sweep_step(db_ref, registry, policy).await;
     }
     if let Some(dir) = uploads_dir {
         let pruned =
@@ -209,6 +226,12 @@ pub async fn run_db_maintenance_with_live_check(
             prune_expired_sessions(db, cutoff, &protected, &is_session_live).await?;
         report.pruned_sessions = sessions;
         report.pruned_events = events;
+        report.pruned_runs = crate::run_store::prune_expired_agent_runs(
+            db.pool(),
+            cutoff.saturating_mul(1_000),
+            MAX_PRUNE_SESSIONS_PER_SWEEP,
+        )
+        .await?;
     }
 
     report.reclaimed_pages = reclaim_sqlite_space(db).await;
@@ -225,6 +248,7 @@ async fn collect_protected_sessions(
         "SELECT value FROM client_state WHERE key = 'active_session_id' OR key LIKE 'last_session:%'",
         "SELECT last_session_id FROM scheduled_tasks WHERE reuse_session = 1 AND last_session_id IS NOT NULL",
         "SELECT DISTINCT session_id FROM queued_prompts",
+        "SELECT DISTINCT session_id FROM agent_runs WHERE status IN ('running', 'interrupted')",
     ];
     for q in queries {
         let rows: Vec<String> = sqlx::query_scalar(q).fetch_all(db.pool()).await?;
@@ -372,6 +396,7 @@ async fn prune_expired_sessions(
                      OR EXISTS (SELECT 1 FROM queued_prompts WHERE session_id = ?1)
                      OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE last_session_id = ?1 AND reuse_session = 1)
                      OR EXISTS (SELECT 1 FROM client_state WHERE (key = 'active_session_id' OR key LIKE 'last_session:%') AND value = ?1)
+                     OR EXISTS (SELECT 1 FROM agent_runs WHERE session_id = ?1 AND status IN ('running', 'interrupted'))
                  )",
             )
             .bind(sid)
@@ -400,6 +425,7 @@ async fn prune_expired_sessions(
                     .bind(sid)
                     .execute(&mut *tx)
                     .await?;
+            crate::run_store::delete_terminal_runs_for_session(&mut tx, sid).await?;
 
             if ev_res.rows_affected() > 0
                 || fts_res.rows_affected() > 0
@@ -461,30 +487,4 @@ async fn reclaim_sqlite_space(db: &ServerDb) -> bool {
     }
     let _ = sqlx::query("PRAGMA optimize").execute(&mut *conn).await;
     reclaimed
-}
-
-fn days_to_i64_secs(days: u64) -> i64 {
-    i64::try_from(days.min(MAX_RETENTION_DAYS).saturating_mul(SECS_PER_DAY)).unwrap_or(i64::MAX)
-}
-
-fn parse_env_days(key: &str, default: u64) -> u64 {
-    let Ok(raw) = std::env::var(key) else {
-        return default;
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return default;
-    }
-    trimmed.parse::<u64>().map_or_else(
-        |_| {
-            warn!(
-                env = key,
-                value = trimmed,
-                default,
-                "Invalid retention env value; using default"
-            );
-            default
-        },
-        |days| days.min(MAX_RETENTION_DAYS),
-    )
 }

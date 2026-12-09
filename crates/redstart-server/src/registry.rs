@@ -119,7 +119,7 @@ pub struct AgentsResponse {
 pub struct AgentRegistry {
     default_id: String,
     auto_discover: bool,
-    default_cwd: Option<PathBuf>,
+    pub(crate) default_cwd: Option<PathBuf>,
     specs: Arc<Mutex<Vec<AgentSpec>>>,
     handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
     last_discover: Arc<Mutex<Option<Instant>>>,

@@ -11,10 +11,13 @@ pub(crate) use crate::attention_resolve::{
     resolve_attention_elicitation, resolve_attention_permission,
 };
 use crate::db_attention::{SessionAttentionContext, sanitize_attention_preview};
+use crate::run_store::list_agent_runs;
+use crate::run_types::{AgentRunRecord, RunStatus};
 use crate::server::RouterState;
 
 const MAX_ATTENTION_ITEMS: usize = 64;
 const MAX_UNREAD_QUERY_LIMIT: i64 = 50;
+const MAX_INTERRUPTED_RUN_QUERY_LIMIT: usize = 32;
 
 /// Summary counters for the unified Needs Attention Inbox.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,6 +25,8 @@ pub struct AttentionCounts {
     pub total: usize,
     pub permissions: usize,
     pub elicitations: usize,
+    #[serde(default)]
+    pub interrupted_runs: usize,
     pub unread_turns: usize,
 }
 
@@ -54,6 +59,27 @@ pub struct AttentionElicitationData {
     pub required_fields_count: usize,
 }
 
+/// Durable-run metadata attached to an `AttentionItem` with `kind == "interrupted_run"`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AttentionInterruptedRunData {
+    pub run_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_tool_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_plan_step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_summary: Option<String>,
+    pub has_checkpoint: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupt_reason: Option<String>,
+    pub recovery_policy: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    pub attempt_count: u32,
+}
+
 /// A single prioritized entry in the unified Needs Attention Inbox.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AttentionItem {
@@ -73,6 +99,8 @@ pub struct AttentionItem {
     pub permission: Option<AttentionPermissionData>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elicitation: Option<AttentionElicitationData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_run: Option<AttentionInterruptedRunData>,
 }
 
 /// Response payload for `GET /api/attention`.
@@ -117,6 +145,7 @@ pub(crate) async fn collect_attention_inbox(state: &RouterState) -> AttentionInb
     }
 
     if let Some(db) = db_opt {
+        append_interrupted_run_items(state, db, &mut live_interactive_sids, &mut items).await;
         append_unread_attention_items(state, db, &live_interactive_sids, &mut items).await;
     }
 
@@ -134,6 +163,7 @@ pub(crate) async fn collect_attention_inbox(state: &RouterState) -> AttentionInb
         match item.kind.as_str() {
             "permission" => counts.permissions += 1,
             "elicitation" => counts.elicitations += 1,
+            "interrupted_run" => counts.interrupted_runs += 1,
             _ => counts.unread_turns += 1,
         }
     }
@@ -194,6 +224,7 @@ fn build_live_attention_item(
                     has_questions,
                 }),
                 elicitation: None,
+                interrupted_run: None,
             }
         }
         InteractiveKind::Elicitation => {
@@ -234,6 +265,7 @@ fn build_live_attention_item(
                     fields_count,
                     required_fields_count,
                 }),
+                interrupted_run: None,
             }
         }
     }
@@ -296,8 +328,122 @@ async fn append_unread_attention_items(
             created_at_ms: row.last_turn_completed_at,
             permission: None,
             elicitation: None,
+            interrupted_run: None,
         });
     }
+}
+
+async fn append_interrupted_run_items(
+    state: &RouterState,
+    db: &crate::db::ServerDb,
+    suppressed_unread_sids: &mut HashSet<String>,
+    items: &mut Vec<AttentionItem>,
+) {
+    let Ok(runs) = list_agent_runs(
+        db.pool(),
+        Some(RunStatus::Interrupted),
+        None,
+        MAX_INTERRUPTED_RUN_QUERY_LIMIT,
+    )
+    .await
+    else {
+        return;
+    };
+    if runs.is_empty() {
+        return;
+    }
+    let session_ids: Vec<String> = runs.iter().map(|r| r.session_id.clone()).collect();
+    let context_map = db
+        .lookup_session_attention_context(&session_ids)
+        .await
+        .unwrap_or_default();
+
+    for run in runs {
+        if state.app.registry.has_active_turn(&run.session_id) {
+            continue;
+        }
+        suppressed_unread_sids.insert(run.session_id.clone());
+        let ctx = context_map.get(&run.session_id);
+        let agent_label = state.app.registry.label_for_agent(&run.agent_id);
+        items.push(build_interrupted_run_item(run, agent_label, ctx));
+    }
+}
+
+fn build_interrupted_run_item(
+    run: AgentRunRecord,
+    agent_label: String,
+    ctx: Option<&SessionAttentionContext>,
+) -> AttentionItem {
+    let session_title = resolve_session_title(
+        ctx.and_then(|c| c.title.as_deref()),
+        ctx.and_then(|c| c.schedule_name.as_deref()),
+        &run.session_id,
+    );
+    let summary = format_interrupted_run_summary(&run);
+    let checkpoint_ref = run
+        .post_turn_checkpoint_ref
+        .clone()
+        .or_else(|| run.pre_turn_checkpoint_ref.clone());
+    let has_checkpoint = checkpoint_ref.is_some();
+    let cwd = (!run.cwd.trim().is_empty())
+        .then(|| run.cwd.clone())
+        .or_else(|| ctx.and_then(|c| c.cwd.clone()));
+    AttentionItem {
+        id: format!("run:{}", run.run_id),
+        kind: "interrupted_run".to_owned(),
+        priority: 2,
+        agent_id: run.agent_id,
+        agent_label,
+        session_id: run.session_id,
+        session_title,
+        cwd,
+        schedule_name: ctx.and_then(|c| c.schedule_name.clone()),
+        summary,
+        status: Some(run.status.as_str().to_owned()),
+        created_at_ms: run.updated_at,
+        permission: None,
+        elicitation: None,
+        interrupted_run: Some(AttentionInterruptedRunData {
+            run_id: run.run_id,
+            last_tool_title: run.last_tool_title,
+            last_plan_step: run.last_plan_step,
+            diff_summary: run.diff_summary,
+            has_checkpoint,
+            checkpoint_ref,
+            interrupt_reason: run.interrupt_reason,
+            recovery_policy: run.recovery_policy.as_str().to_owned(),
+            worktree_path: run.worktree_path,
+            attempt_count: u32::try_from(run.attempt_count).unwrap_or(0),
+        }),
+    }
+}
+
+fn format_interrupted_run_summary(run: &AgentRunRecord) -> String {
+    if let Some(tool) = run
+        .last_tool_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return sanitize_attention_preview(&format!("Interrupted during: {tool}"));
+    }
+    if let Some(step) = run
+        .last_plan_step
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return sanitize_attention_preview(&format!("Interrupted at plan: {step}"));
+    }
+    if let Some(reason) = run
+        .interrupt_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return sanitize_attention_preview(reason);
+    }
+    "Interrupted before turn finished".to_owned()
 }
 
 fn resolve_session_title(

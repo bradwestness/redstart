@@ -23,12 +23,12 @@ const GIT_ACTION_BODY_LIMIT: usize = 64 * 1024;
 
 static IN_FLIGHT_REPO_OPS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
-struct RepoActionGuard {
+pub(crate) struct RepoActionGuard {
     key: PathBuf,
 }
 
 impl RepoActionGuard {
-    fn try_acquire(repo_root: PathBuf) -> Option<Self> {
+    pub(crate) fn try_acquire(repo_root: PathBuf) -> Option<Self> {
         let set = IN_FLIGHT_REPO_OPS.get_or_init(|| Mutex::new(HashSet::new()));
         let mut guard = set
             .lock()

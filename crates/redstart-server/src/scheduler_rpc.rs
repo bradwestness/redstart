@@ -10,6 +10,7 @@ use crate::agent_rpc_waiter::{build_host_initialize_request, extract_error_detai
 #[path = "scheduler_rpc_guards.rs"]
 mod guards;
 
+pub(crate) use guards::{CollectedPrompt, PromptCollectError};
 use guards::{
     PendingInitGuard, PendingPromptGuard, PendingRpcGuard, RpcWaitError, await_rpc_with_gen,
     ensure_same_gen,
@@ -135,6 +136,10 @@ async fn prepare_agent_session_with_timeout(
     load_policy: SessionLoadPolicy,
     setup_timeout: Duration,
 ) -> Result<PreparedAgentSession, String> {
+    debug_assert!(
+        crate::agent_load_tracker::is_reserved_internal_rpc_id_str(prefix),
+        "scheduler_rpc prefix must use a reserved host-internal RPC prefix: {prefix}"
+    );
     let mut gen_rx = agent.child_generation();
     let start_gen = *gen_rx.borrow();
 
@@ -270,6 +275,10 @@ pub(crate) async fn start_agent_prompt(
     prompt: &str,
     prefix: &str,
 ) -> Result<StartedAgentPrompt, String> {
+    debug_assert!(
+        crate::agent_load_tracker::is_reserved_internal_rpc_id_str(prefix),
+        "scheduler_rpc prefix must use a reserved host-internal RPC prefix: {prefix}"
+    );
     let PreparedAgentSession {
         session_id,
         reservation,
@@ -316,10 +325,23 @@ impl StartedAgentPrompt {
     /// truncated) until the lossless JSON-RPC prompt response arrives, the child restarts, or
     /// `timeout` expires.
     pub(crate) async fn collect(
-        mut self,
+        self,
         timeout: Duration,
         max_capture_chars: usize,
     ) -> Result<String, String> {
+        self.collect_detailed(timeout, max_capture_chars)
+            .await
+            .map(|c| c.text)
+            .map_err(PromptCollectError::into_message)
+    }
+
+    /// Like [`Self::collect`], preserving the parsed ACP `stopReason` and distinguishing child
+    /// restarts from JSON-RPC application errors.
+    pub(crate) async fn collect_detailed(
+        mut self,
+        timeout: Duration,
+        max_capture_chars: usize,
+    ) -> Result<CollectedPrompt, PromptCollectError> {
         let mut reply_buf = String::new();
         let mut captured_chars = 0usize;
         let mut truncated = false;
@@ -330,7 +352,7 @@ impl StartedAgentPrompt {
                 res = &mut self.rpc_rx => {
                     let Ok(val) = res else {
                         self.guard.mark_child_restarted();
-                        return Err("agent child process restarted".to_owned());
+                        return Err(PromptCollectError::ChildRestarted);
                     };
                     self.guard.disarm();
                     self.drain_buffered_deltas(
@@ -340,12 +362,16 @@ impl StartedAgentPrompt {
                         &mut truncated,
                     );
                     if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
-                        return Err(extract_error_detail(err));
+                        return Err(PromptCollectError::Rpc(extract_error_detail(err)));
                     }
                     if truncated {
                         reply_buf.push('…');
                     }
-                    return Ok(reply_buf);
+                    let stop_reason = redstart_protocol::parse_stop_reason(&val);
+                    return Ok(CollectedPrompt {
+                        text: reply_buf,
+                        stop_reason,
+                    });
                 }
                 frame = self.rx.recv() => {
                     match frame {
@@ -359,19 +385,24 @@ impl StartedAgentPrompt {
                         ),
                         Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(broadcast::error::RecvError::Closed) => {
-                            return Err("agent stream closed before response".to_owned());
+                            return Err(PromptCollectError::Other(
+                                "agent stream closed before response".to_owned(),
+                            ));
                         }
                     }
                 }
                 changed = self.gen_rx.changed() => {
                     if changed.is_err() || *self.gen_rx.borrow() != self.start_gen {
                         self.guard.mark_child_restarted();
-                        return Err("agent child process restarted".to_owned());
+                        return Err(PromptCollectError::ChildRestarted);
                     }
                 }
                 () = tokio::time::sleep_until(deadline) => {
                     self.guard.cleanup_on_timeout().await;
-                    return Err(format!("timed out waiting for `{}` response", self.prompt_id));
+                    return Err(PromptCollectError::Other(format!(
+                        "timed out waiting for `{}` response",
+                        self.prompt_id
+                    )));
                 }
             }
         }

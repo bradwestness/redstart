@@ -10,12 +10,14 @@ import java.nio.charset.StandardCharsets
 enum class AttentionKind(val wireValue: String) {
     PERMISSION("permission"),
     ELICITATION("elicitation"),
+    INTERRUPTED_RUN("interrupted_run"),
     UNREAD_TURN("unread_turn");
 
     companion object {
         fun fromWire(raw: String): AttentionKind = when (raw.trim().lowercase()) {
             "permission" -> PERMISSION
             "elicitation" -> ELICITATION
+            "interrupted_run" -> INTERRUPTED_RUN
             else -> UNREAD_TURN
         }
     }
@@ -31,9 +33,10 @@ data class AttentionCountsUi(
     val total: Int = 0,
     val permissions: Int = 0,
     val elicitations: Int = 0,
+    val interruptedRuns: Int = 0,
     val unreadTurns: Int = 0,
 ) {
-    val blockingCount: Int get() = permissions + elicitations
+    val blockingCount: Int get() = permissions + elicitations + interruptedRuns
 }
 
 data class AttentionPermissionOptionUi(
@@ -68,6 +71,19 @@ data class AttentionElicitationUi(
         get() = mode != "form" || requiredFieldsCount == 0
 }
 
+data class AttentionInterruptedRunUi(
+    val runId: String,
+    val lastToolTitle: String?,
+    val lastPlanStep: String?,
+    val diffSummary: String?,
+    val hasCheckpoint: Boolean,
+    val checkpointRef: String?,
+    val interruptReason: String?,
+    val recoveryPolicy: String,
+    val worktreePath: String?,
+    val attemptCount: Int,
+)
+
 data class AttentionItemUi(
     val id: String,
     val kind: AttentionKind,
@@ -83,6 +99,7 @@ data class AttentionItemUi(
     val createdAtMs: Long,
     val permission: AttentionPermissionUi? = null,
     val elicitation: AttentionElicitationUi? = null,
+    val interruptedRun: AttentionInterruptedRunUi? = null,
 ) {
     val isBlocking: Boolean get() = priority <= 2
     val isError: Boolean
@@ -159,6 +176,21 @@ object AttentionInboxApi {
     fun markAllRead(wsUrl: String, token: String?): Boolean =
         postActionOutcome(wsUrl, token, "/api/attention/mark-all-read", "{}") ==
             AttentionActionOutcome.RESOLVED
+
+    fun resolveInterruptedRun(
+        wsUrl: String,
+        token: String?,
+        runId: String,
+        action: String,
+    ): AttentionActionOutcome {
+        val cleanAction = action.trim().lowercase()
+        if (cleanAction !in setOf("resume", "rewind-retry", "cancel")) {
+            return AttentionActionOutcome.FAILED
+        }
+        val encoded = ServerUrlResolver.encodePathSegment(runId.trim())
+        if (encoded.isEmpty()) return AttentionActionOutcome.FAILED
+        return postActionOutcome(wsUrl, token, "/api/runs/$encoded/$cleanAction", "{}")
+    }
 
     private fun postActionOutcome(
         wsUrl: String,
@@ -242,6 +274,7 @@ object AttentionInboxApi {
                 total = countsObj.optInt("total", parsed.size).coerceAtLeast(0),
                 permissions = countsObj.optInt("permissions", 0).coerceAtLeast(0),
                 elicitations = countsObj.optInt("elicitations", 0).coerceAtLeast(0),
+                interruptedRuns = countsObj.optInt("interrupted_runs", 0).coerceAtLeast(0),
                 unreadTurns = countsObj.optInt("unread_turns", 0).coerceAtLeast(0),
             )
         } else {
@@ -253,11 +286,13 @@ object AttentionInboxApi {
     fun recomputeCounts(items: List<AttentionItemUi>): AttentionCountsUi {
         var permissions = 0
         var elicitations = 0
+        var interrupted = 0
         var unread = 0
         for (item in items) {
             when (item.kind) {
                 AttentionKind.PERMISSION -> permissions++
                 AttentionKind.ELICITATION -> elicitations++
+                AttentionKind.INTERRUPTED_RUN -> interrupted++
                 AttentionKind.UNREAD_TURN -> unread++
             }
         }
@@ -265,6 +300,7 @@ object AttentionInboxApi {
             total = items.size,
             permissions = permissions,
             elicitations = elicitations,
+            interruptedRuns = interrupted,
             unreadTurns = unread,
         )
     }
@@ -309,6 +345,7 @@ object AttentionInboxApi {
             createdAtMs = createdAtMs,
             permission = obj.optJSONObject("permission")?.let(::parsePermissionJson),
             elicitation = obj.optJSONObject("elicitation")?.let(::parseElicitationJson),
+            interruptedRun = obj.optJSONObject("interrupted_run")?.let(::parseInterruptedRunJson),
         )
     }
 
@@ -350,6 +387,23 @@ object AttentionInboxApi {
             url = obj.optNullableString("url"),
             fieldsCount = obj.optInt("fields_count", 0).coerceAtLeast(0),
             requiredFieldsCount = obj.optInt("required_fields_count", 0).coerceAtLeast(0),
+        )
+    }
+
+    private fun parseInterruptedRunJson(obj: JSONObject): AttentionInterruptedRunUi? {
+        val runId = obj.optString("run_id").trim()
+        if (runId.isEmpty()) return null
+        return AttentionInterruptedRunUi(
+            runId = runId,
+            lastToolTitle = obj.optNullableString("last_tool_title"),
+            lastPlanStep = obj.optNullableString("last_plan_step"),
+            diffSummary = obj.optNullableString("diff_summary"),
+            hasCheckpoint = obj.optBoolean("has_checkpoint", false),
+            checkpointRef = obj.optNullableString("checkpoint_ref"),
+            interruptReason = obj.optNullableString("interrupt_reason"),
+            recoveryPolicy = obj.optString("recovery_policy", "ask").trim().ifEmpty { "ask" },
+            worktreePath = obj.optNullableString("worktree_path"),
+            attemptCount = obj.optInt("attempt_count", 1).coerceAtLeast(1),
         )
     }
 
