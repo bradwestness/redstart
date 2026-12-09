@@ -34,6 +34,16 @@ export interface WebNudgeSpec {
   isContextualMatch: () => boolean;
 }
 
+let multipleHostsAvailable = false;
+
+export function setHasMultipleHosts(value: boolean): void {
+  multipleHostsAvailable = Boolean(value);
+}
+
+export function getHasMultipleHosts(): boolean {
+  return multipleHostsAvailable;
+}
+
 export function isNudgeTipState(v: unknown): v is NudgeTipState {
   return v === 'active' || v === 'dismissed' || v === 'used';
 }
@@ -68,7 +78,8 @@ export const WEB_NUDGES: readonly WebNudgeSpec[] = [
       'Click your hostname to jump between tailnet machines, wake sleeping hosts, or sync settings.',
     anchorSelector: '#rs-host-switcher-btn',
     priority: 30,
-    isContextualMatch: () => Boolean(state.ws && state.ws.readyState === WebSocket.OPEN),
+    isContextualMatch: () =>
+      multipleHostsAvailable && Boolean(state.ws && state.ws.readyState === WebSocket.OPEN),
   },
   {
     id: 'file_mentions',

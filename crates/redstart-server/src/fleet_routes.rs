@@ -15,7 +15,7 @@ use crate::fleet_health::{
 };
 use crate::fleet_inbox_routes::inbox_and_schedule_routes;
 use crate::fleet_ops_routes::ops_and_transfer_routes;
-use crate::fleet_prefs_store::{list_synced_prefs, upsert_synced_prefs};
+use crate::fleet_prefs_store::{has_multiple_hosts, list_synced_prefs, upsert_synced_prefs};
 use crate::fleet_store::{
     FleetPeerPublic, FleetPeerRecord, UpsertFleetPeerRequest, delete_fleet_peer, find_fleet_peer,
     list_fleet_peers, upsert_fleet_peer,
@@ -417,7 +417,10 @@ async fn list_prefs_handler(
                 .iter()
                 .map(|p| (p.key.clone(), p.value.clone()))
                 .collect();
-            Json(json!({ "prefs": map, "entries": prefs })).into_response()
+            let self_id = effective_self_identity(&state);
+            let multi = has_multiple_hosts(db.pool(), &self_id.host_id).await;
+            Json(json!({ "prefs": map, "entries": prefs, "has_multiple_hosts": multi }))
+                .into_response()
         }
         Err(err) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }

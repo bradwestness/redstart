@@ -136,7 +136,7 @@ Deno.test('server update nudge: surfaces for new release, skips dismissed tag, a
       setNudgePrefPusher((patch) => {
         fx.pushedPatches.push(patch);
       });
-      applySyncedNudgePrefs({});
+      applySyncedNudgePrefs({}, { hasMultipleHosts: true });
       setAvailableServerUpdateForTest({ latestVersion: '0.3.1', currentVersion: '0.3.0' });
 
       // Update nudge has higher priority than generic host_switcher tip.
@@ -289,7 +289,7 @@ Deno.test('server update nudge: falls back to #rs-menu-btn on mobile when sideba
     },
     () => {
       setSelfUpdateHandshake('0.3.0');
-      applySyncedNudgePrefs({});
+      applySyncedNudgePrefs({}, { hasMultipleHosts: true });
       setAvailableServerUpdateForTest({ latestVersion: '0.3.1', currentVersion: '0.3.0' });
 
       assertStrictEqual(evaluateNudgesNow(10_000), 'server_update');

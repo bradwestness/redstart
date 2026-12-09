@@ -99,6 +99,7 @@ data class NudgeEvaluationContext(
     val nowMs: Long = System.currentTimeMillis(),
     val availableServerUpdate: ServerUpdateNudgeInfo? = null,
     val isUpdatingServer: Boolean = false,
+    val hasMultipleHosts: Boolean = false,
 )
 
 internal const val NUDGE_TIPS_ENABLED_PREF_KEY = "tips_enabled"
@@ -275,7 +276,7 @@ internal object FeatureNudgeStore {
         NudgeId.DIAGRAM_EXPORT -> ctx.hasDiagramItem
         NudgeId.DRIVING_MODE -> ctx.isConnected && !ctx.isDrivingMode
         NudgeId.GIT_ACTIONS -> ctx.isConnected && ctx.dirtyGitFileCount > 0
-        NudgeId.HOST_SWITCHER -> ctx.isConnected
+        NudgeId.HOST_SWITCHER -> ctx.isConnected && ctx.hasMultipleHosts
         NudgeId.FILE_MENTIONS -> ctx.isConnected && ctx.hasWorkspaceFiles
         NudgeId.SLASH_COMMANDS -> ctx.isConnected && (ctx.hasSlashCommands || ctx.itemCount > 0)
         NudgeId.PROMPT_QUEUE -> ctx.isConnected && ctx.itemCount >= 2

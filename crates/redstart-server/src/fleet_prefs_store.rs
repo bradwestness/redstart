@@ -126,6 +126,23 @@ pub fn is_valid_synced_pref_value(key: &str, value: &str) -> bool {
     }
 }
 
+/// Returns whether at least one trusted fleet peer or non-self saved host bookmark exists.
+pub async fn has_multiple_hosts(pool: &SqlitePool, self_host_id: &str) -> bool {
+    let has_peers = crate::fleet_store::list_fleet_peers(pool)
+        .await
+        .is_ok_and(|p| !p.is_empty());
+    if has_peers {
+        return true;
+    }
+    crate::host_bookmarks::list_saved_hosts(pool)
+        .await
+        .is_ok_and(|hosts| {
+            hosts
+                .iter()
+                .any(|h| h.host_id.as_deref().is_none_or(|id| id != self_host_id))
+        })
+}
+
 /// Lists all synced UI/voice preferences ordered by key.
 pub async fn list_synced_prefs(pool: &SqlitePool) -> Result<Vec<SyncedPrefEntry>> {
     let mut conn = pool.acquire().await?;

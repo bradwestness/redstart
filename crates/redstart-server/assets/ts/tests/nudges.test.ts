@@ -267,7 +267,12 @@ Deno.test('nudges: never interrupts active turns, open dialogs, or non-empty dra
   const fixture = createNudgeFixture();
   await withBrowserEnv(makeBrowserOverrides(fixture), () => {
     markWsConnected();
-    applySyncedNudgePrefs({});
+    // Single-host setup does not show host_switcher nudge.
+    applySyncedNudgePrefs({}, { hasMultipleHosts: false });
+    assertStrictEqual(evaluateNudgesNow(10_000), null);
+
+    // Multi-host setup enables host_switcher when idle.
+    applySyncedNudgePrefs({}, { hasMultipleHosts: true });
 
     // Blocked while generating.
     state.isGenerating = true;

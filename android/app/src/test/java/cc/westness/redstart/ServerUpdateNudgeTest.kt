@@ -89,6 +89,20 @@ class ServerUpdateNudgeTest {
     }
 
     @Test
+    fun hostSwitcherNudgeOnlySurfacesInMultiHostSetups() {
+        val prefs = NudgePrefsSnapshot(enabled = true, syncedFromHost = true)
+        val singleHostCtx = evalCtx(
+            availableUpdate = null,
+            anchors = setOf(NudgeId.HOST_SWITCHER),
+        ).copy(hasMultipleHosts = false)
+        assertNull(FeatureNudgeStore.selectNextEligibleNudge(prefs, singleHostCtx, 0L))
+
+        val multiHostCtx = singleHostCtx.copy(hasMultipleHosts = true)
+        val picked = FeatureNudgeStore.selectNextEligibleNudge(prefs, multiHostCtx, 0L)
+        assertEquals(NudgeId.HOST_SWITCHER, picked?.id)
+    }
+
+    @Test
     fun controllerPersistsAndSyncsDismissedUpdateVersionAndClearsOnReset() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("server_update_nudge_test", Context.MODE_PRIVATE)
