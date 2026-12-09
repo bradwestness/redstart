@@ -6,17 +6,24 @@ import {
   collectAndRenderList,
   parseListLine,
   renderCalloutHtml,
-  renderInlineLatexHtml,
   setDefaultInlineMdRenderer,
 } from '@rs/markdown_extras';
+import { renderInlineMd } from '@rs/markdown_inline';
 import { renderSvgCardHtml } from '@rs/svg_cards';
 import type { SemanticHighlight } from '@rs/types';
 import {
   isStandaloneWorkspaceMediaLine,
-  tryRenderInlineWorkspaceMedia,
   tryRenderStandaloneWorkspaceMedia,
 } from '@rs/workspace_media';
 
+export {
+  DOWNLOADABLE_ARTIFACT_RE,
+  formatFileHrefDisplayPath,
+  isDownloadableArtifactPath,
+  renderInlineMd,
+  safeFileUrl,
+  safeUrl,
+} from '@rs/markdown_inline';
 export {
   initMarkdownBlockPlainHtml,
   markStreamBlockIn,
@@ -30,174 +37,6 @@ export {
   wireCopyCodeButtons,
 } from '@rs/markdown_patch';
 export type { PatchedHtmlElement } from '@rs/markdown_patch';
-
-const TOKEN_PREFIX = '\u0000T';
-const TOKEN_SUFFIX = '\u0000';
-
-function hasControlChar(s: string): boolean {
-  for (let i = 0; i < s.length; i++) {
-    if (s.charCodeAt(i) <= 0x1f) return true;
-  }
-  return false;
-}
-
-function hasTokenPlaceholder(text: string): boolean {
-  let pos = text.indexOf(TOKEN_PREFIX);
-  while (pos !== -1) {
-    const digitsStart = pos + TOKEN_PREFIX.length;
-    const end = text.indexOf(TOKEN_SUFFIX, digitsStart);
-    if (end === -1) return false;
-    if (end > digitsStart && /^\d+$/.test(text.slice(digitsStart, end))) return true;
-    pos = text.indexOf(TOKEN_PREFIX, pos + 1);
-  }
-  return false;
-}
-
-function replaceTokenPlaceholders(text: string, table: readonly string[]): string {
-  let pos = text.indexOf(TOKEN_PREFIX);
-  if (pos === -1) return text;
-  let out = '';
-  let cursor = 0;
-  while (pos !== -1) {
-    const digitsStart = pos + TOKEN_PREFIX.length;
-    const end = text.indexOf(TOKEN_SUFFIX, digitsStart);
-    if (end === -1) break;
-    const numStr = text.slice(digitsStart, end);
-    if (numStr.length > 0 && /^\d+$/.test(numStr)) {
-      out += text.slice(cursor, pos) + (table[Number(numStr)] ?? '');
-      cursor = end + TOKEN_SUFFIX.length;
-      pos = text.indexOf(TOKEN_PREFIX, cursor);
-    } else {
-      pos = text.indexOf(TOKEN_PREFIX, pos + 1);
-    }
-  }
-  return out + text.slice(cursor);
-}
-
-export function safeUrl(raw: unknown): string {
-  let u = String(raw ?? '').trim();
-  if (u.startsWith('<') && u.endsWith('>') && u.length >= 2) u = u.slice(1, -1).trim();
-  if (!u || hasControlChar(u) || /\s/.test(u)) return '';
-  return /^(https?:|mailto:|data:image\/(png|jpeg|jpg|gif|webp);base64,)/i.test(u) ? u : '';
-}
-
-export function safeFileUrl(raw: unknown): string {
-  let u = String(raw ?? '').trim();
-  const br = u.startsWith('<') && u.endsWith('>') && u.length >= 2;
-  if (br) u = u.slice(1, -1).trim();
-  if (!u || hasControlChar(u) || (br ? /[<>]/.test(u) : /\s/.test(u))) return '';
-  return /^file:\/\/\//i.test(u) ? u : '';
-}
-
-export const DOWNLOADABLE_ARTIFACT_RE =
-  /\.(?:aab|apk|zip|tar|gz|tgz|xz|bz2|7z|rar|pdf|dmg|pkg|deb|rpm|exe|msi|appimage|wasm|bin|so|dylib|dll|jar|whl|csv|xlsx|docx|pptx|mp3|mp4|mov|wav|ogg|flac)$/i;
-
-export function isDownloadableArtifactPath(rawPath: unknown): boolean {
-  const beforeHash = String(rawPath ?? '').split('#')[0] ?? '';
-  const clean = (beforeHash.split('?')[0] ?? '').trim();
-  return DOWNLOADABLE_ARTIFACT_RE.test(clean);
-}
-
-export function formatFileHrefDisplayPath(fileHref: unknown): string {
-  const raw = String(fileHref ?? '');
-  const beforeHash = raw.replace(/^file:\/\//i, '').split('#')[0] ?? '';
-  let stripped = beforeHash.split('?')[0] ?? '';
-  try {
-    stripped = decodeURIComponent(stripped);
-  } catch {
-    /* keep raw percent-encoded path */
-  }
-  return stripped || raw;
-}
-
-export function renderInlineMd(s: unknown): string {
-  const tokens: string[] = [];
-  const plainTokens: string[] = [];
-  const stash = (html: string, plain = ''): string => {
-    const idx = tokens.length;
-    tokens.push(html);
-    plainTokens.push(plain);
-    return `${TOKEN_PREFIX}${idx}${TOKEN_SUFFIX}`;
-  };
-  const renderLabelHtml = (label: string): string =>
-    replaceTokenPlaceholders(escapeHtml(label), tokens);
-  const renderPlainText = (text: string): string => replaceTokenPlaceholders(text, plainTokens);
-  let raw = String(s ?? '').replaceAll(TOKEN_SUFFIX, '');
-  // Extract code spans (multi-backtick first per CommonMark), inline LaTeX math,
-  // images, and links into inert placeholders BEFORE emphasis formatting
-  // so link/image/emphasis passes can never nest into or break HTML attributes.
-  raw = raw.replace(/``([\s\S]+?)``/g, (_, code: string) => {
-    const inner =
-      code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0
-        ? code.slice(1, -1)
-        : code;
-    return stash(`<code>${escapeHtml(inner)}</code>`, inner);
-  });
-  raw = raw.replace(
-    /`([^`]+)`/g,
-    (_, code: string) => stash(`<code>${escapeHtml(code)}</code>`, code),
-  );
-  raw = raw.replace(
-    /(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g,
-    (full, pre: string, expr: string) => {
-      if (/^\d[\d,.]*[kKmMbB]?$/.test(expr.trim())) return full;
-      return `${pre}${stash(renderInlineLatexHtml(expr), expr)}`;
-    },
-  );
-  raw = raw.replace(
-    /!\[([^[\]]*)\]\((<[^>\r\n]+>|[^)\s]+)(?:\s+"[^"]*")?\)/g,
-    (_, alt: string, url: string) => {
-      const plainAlt = renderPlainText(alt);
-      const wsHtml = tryRenderInlineWorkspaceMedia(plainAlt, url);
-      if (wsHtml) return stash(wsHtml, plainAlt);
-      const safe = safeUrl(url);
-      return safe
-        ? stash(
-          `<img src="${escapeHtml(safe)}" alt="${escapeHtml(plainAlt)}" loading="lazy">`,
-          plainAlt,
-        )
-        : alt;
-    },
-  );
-  raw = raw.replace(/\[([^[\]]+)\]\((<[^>\r\n]+>|[^)\s]+)\)/g, (_, label: string, url: string) => {
-    if (hasTokenPlaceholder(label) && renderLabelHtml(label).includes('rs-ws-media-card')) {
-      return label;
-    }
-    const fileHref = safeFileUrl(url);
-    if (fileHref) {
-      const isArtifact = isDownloadableArtifactPath(fileHref);
-      const cls = isArtifact ? 'rs-file-link is-download' : 'rs-file-link';
-      const icon = lucideSvg(isArtifact ? 'download' : 'file', 13);
-      const targetPath = formatFileHrefDisplayPath(fileHref);
-      const tip = isArtifact
-        ? `Download from host: ${targetPath}`
-        : `Open from host: ${targetPath}`;
-      return stash(
-        `<a href="#" class="${cls}" data-file-href="${escapeHtml(fileHref)}" title="${
-          escapeHtml(tip)
-        }">${icon}<span>${renderLabelHtml(label)}</span></a>`,
-        renderPlainText(label),
-      );
-    }
-    const safe = safeUrl(url);
-    return safe
-      ? stash(
-        `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${
-          renderLabelHtml(label)
-        }</a>`,
-        renderPlainText(label),
-      )
-      : label;
-  });
-  let out = escapeHtml(raw);
-  out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
-  out = out.replace(/\*\*([^*]+)\*\*\*/g, '<strong>$1</strong>*');
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  return replaceTokenPlaceholders(out, tokens);
-}
 
 setDefaultInlineMdRenderer(renderInlineMd);
 

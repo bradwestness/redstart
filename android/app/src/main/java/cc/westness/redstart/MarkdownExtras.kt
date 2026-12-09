@@ -301,27 +301,97 @@ private fun AnnotatedString.Builder.appendInlineLatex(src: String, depth: Int = 
     }
 }
 
-private fun findInlineMathClosingDollar(line: String, start: Int): Int {
-    if (start + 2 >= line.length || line[start + 1] == '$' || line[start + 1].isWhitespace()) return -1
-    var end = start + 1
-    while (end < line.length) {
-        if (line[end] == '$' && line[end - 1] != '\\') break
-        end++
-    }
-    val validEnd = end < line.length && end > start + 1 && !line[end - 1].isWhitespace()
-    val followedByDigit = line.getOrNull(end + 1)?.isDigit() == true
-    return if (validEnd && !followedByDigit) end else -1
+internal data class InlineMathScanResult(
+    val nextIndex: Int,
+    val reachedEnd: Int = -1,
+)
+
+private fun skipAtomicInlineInMath(
+    line: String,
+    idx: Int,
+    cache: InlineLinkScanCache,
+    allowLinks: Boolean,
+): Int = when (line[idx]) {
+    '`' -> findInlineCodeSpanEnd(line, idx)
+    '[' -> if (allowLinks) findMarkdownLinkEnd(line, idx, cache) else -1
+    '<' -> parseAngleAutoLinkUrl(line, idx)?.endExclusive ?: -1
+    'h', 'H' -> parseBareHttpUrl(line, idx, cache)?.endExclusive ?: -1
+    else -> -1
 }
 
-internal fun AnnotatedString.Builder.tryAppendInlineMath(line: String, start: Int): Int {
-    val end = findInlineMathClosingDollar(line, start)
+private fun hasValidInlineMathOpen(line: String, start: Int): Boolean =
+    start + 2 < line.length && line[start + 1] != '$' && !line[start + 1].isWhitespace()
+
+private fun isValidInlineMathClose(line: String, start: Int, end: Int): Boolean {
+    val validEnd = end > start + 1 && !line[end - 1].isWhitespace()
+    val followedByDigit = line.getOrNull(end + 1)?.isDigit() == true
+    return validEnd && !followedByDigit
+}
+
+private fun isMathScanStopChar(line: String, index: Int): Boolean =
+    line[index] == '\n' || (line[index] == '$' && line[index - 1] != '\\')
+
+private fun scanMathStopIndex(
+    line: String,
+    start: Int,
+    cache: InlineLinkScanCache,
+    allowLinks: Boolean,
+): Int {
+    var end = start + 1
+    var visited: MutableList<Int>? = null
+    while (end < line.length) {
+        val cachedStop = cache.mathNextStop[end]
+        if (cachedStop != null) {
+            end = cachedStop
+            break
+        }
+        if (isMathScanStopChar(line, end)) break
+        val skipEnd = skipAtomicInlineInMath(line, end, cache, allowLinks)
+        if (skipEnd > end) {
+            val nl = line.indexOf('\n', end)
+            if (nl != -1 && nl < skipEnd) {
+                end = nl
+                break
+            }
+            val list = visited ?: mutableListOf(start + 1).also { visited = it }
+            list.add(end)
+            list.add(skipEnd)
+            end = skipEnd
+            continue
+        }
+        end++
+    }
+    visited?.forEach { pos -> cache.mathNextStop[pos] = end }
+    return end
+}
+
+private fun findInlineMathClosingDollar(
+    line: String,
+    start: Int,
+    cache: InlineLinkScanCache,
+    allowLinks: Boolean,
+): Pair<Int, Int> {
+    if (!hasValidInlineMathOpen(line, start)) return -1 to -1
+    val end = scanMathStopIndex(line, start, cache, allowLinks)
+    if (end >= line.length) return -1 to line.length
+    if (line[end] == '\n') return -1 to end
+    return if (isValidInlineMathClose(line, start, end)) (end to -1) else (-1 to -1)
+}
+
+internal fun AnnotatedString.Builder.tryAppendInlineMath(
+    line: String,
+    start: Int,
+    cache: InlineLinkScanCache = InlineLinkScanCache(),
+    allowLinks: Boolean = true,
+): InlineMathScanResult {
+    val (end, reachedEnd) = findInlineMathClosingDollar(line, start, cache, allowLinks)
     val expr = if (end > start) line.substring(start + 1, end).trim() else ""
     if (expr.isEmpty() || CURRENCY_ONLY_REGEX.matches(expr)) {
         append('$')
-        return start + 1
+        return InlineMathScanResult(nextIndex = start + 1, reachedEnd = reachedEnd)
     }
     withStyle(SpanStyle(fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic)) {
         appendInlineLatex(expr)
     }
-    return end + 1
+    return InlineMathScanResult(nextIndex = end + 1)
 }

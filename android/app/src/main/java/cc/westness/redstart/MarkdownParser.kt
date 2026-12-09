@@ -26,13 +26,6 @@ internal sealed interface MdBlock {
     data object HorizontalRule : MdBlock
 }
 
-private const val MD_DEST_PATTERN = """(<[^>\r\n]+>|[^)\s]+)"""
-private const val MD_DEST_NON_CAP = """(?:<[^>\r\n]+>|[^)\s]+)"""
-private val STANDALONE_IMAGE_REGEX = Regex("""^!\[([^\[\]]*)]\($MD_DEST_PATTERN(?:\s+"[^"]*")?\)$""")
-private val LINKED_IMAGE_REGEX = Regex("""^\[!\[([^\[\]]*)]\($MD_DEST_PATTERN(?:\s+"[^"]*")?\)]\($MD_DEST_NON_CAP\)$""")
-private val INLINE_IMAGE_REGEX = Regex(
-    """\[!\[([^\[\]]*)]\($MD_DEST_PATTERN(?:\s+"[^"]*")?\)]\($MD_DEST_NON_CAP\)|!\[([^\[\]]*)]\($MD_DEST_PATTERN(?:\s+"[^"]*")?\)""",
-)
 private val BARE_LIST_PREFIX_REGEX = Regex("""^\s*(?:[-*+]|\d+[.)])\s*$""")
 private val HR_REGEX = Regex("""^(?:[-*_]\s*){3,}$""")
 private val TASK_ITEM_REGEX = Regex("""^(\s*)[-*+]\s+\[([ xX])]\s+(.*)$""")
@@ -83,113 +76,107 @@ private fun parseTableSeparator(line: String): List<TableAlign>? {
     }
 }
 
-private fun normalizeImageDestination(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length >= 2) {
-        val inner = trimmed.substring(1, trimmed.length - 1).trim()
-        return if (inner.any { it.isWhitespace() }) "<$inner>" else inner
-    }
-    return trimmed
-}
-
-private fun parseStandaloneImage(trimmed: String): MdBlock.ImageBlock? {
-    STANDALONE_IMAGE_REGEX.matchEntire(trimmed)?.let { m ->
-        return MdBlock.ImageBlock(alt = m.groupValues[1], url = normalizeImageDestination(m.groupValues[2]))
-    }
-    LINKED_IMAGE_REGEX.matchEntire(trimmed)?.let { m ->
-        return MdBlock.ImageBlock(alt = m.groupValues[1], url = normalizeImageDestination(m.groupValues[2]))
-    }
-    return null
-}
-
-private fun findCodeSpanRanges(line: String): List<IntRange> {
-    if (!line.contains('`')) return emptyList()
-    val ranges = mutableListOf<IntRange>()
-    var i = 0
-    while (i < line.length) {
-        if (line[i] != '`') {
-            i++
-            continue
-        }
-        val delim = if (i + 1 < line.length && line[i + 1] == '`') "``" else "`"
-        val close = line.indexOf(delim, i + delim.length)
-        if (close > i) {
-            ranges.add(i..(close + delim.length - 1))
-            i = close + delim.length
-        } else {
-            i += delim.length
-        }
-    }
-    return ranges
-}
-
-internal data class ParsedLinkDestination(
+private data class ParsedInlineImage(
+    val alt: String,
     val url: String,
+    val start: Int,
     val endExclusive: Int,
 )
 
-internal fun isSafeWebLinkUrl(url: String): Boolean {
-    val validScheme = url.startsWith("https://", ignoreCase = true) ||
-        url.startsWith("http://", ignoreCase = true) ||
-        url.startsWith("mailto:", ignoreCase = true)
-    return validScheme && url.none { it.isWhitespace() || it.isISOControl() }
-}
+private fun normalizeImageDestination(dest: String, bracketed: Boolean): String =
+    if (bracketed && dest.any { it.isWhitespace() }) "<$dest>" else dest
 
-internal fun isSafeFileLinkUrl(url: String): Boolean =
-    url.startsWith("file:///", ignoreCase = true) && url.none { it.isISOControl() }
-
-private fun parseAngleBracketLinkDestination(line: String, start: Int): ParsedLinkDestination? {
-    var i = start + 1
+private fun findImageAltClose(line: String, start: Int): Int {
+    var i = start
     while (i < line.length) {
-        val ch = line[i]
-        if (ch == '<' || ch == '\r' || ch == '\n') return null
-        if (ch == '>') {
-            val closeParen = i + 1
-            if (line.getOrNull(closeParen) != ')') return null
-            val inner = line.substring(start + 1, i).trim()
-            return if (inner.isEmpty()) null else ParsedLinkDestination(inner, closeParen + 1)
+        when (line[i]) {
+            '[' -> return -1
+            ']' -> return i
         }
         i++
     }
-    return null
+    return -1
 }
 
-/**
- * Parses a CommonMark inline link destination starting at `(` in `[label](dest)`.
- * Supports `<...>` destinations (allowing spaces and parentheses, rejecting nested `<` or newlines)
- * and bare destinations terminated by `)` (rejecting internal whitespace).
- */
-internal fun parseMarkdownLinkDestination(line: String, openParenIndex: Int): ParsedLinkDestination? {
-    val start = openParenIndex + 1
-    if (start >= line.length) return null
-    if (line[start] == '<') return parseAngleBracketLinkDestination(line, start)
-    val closeParen = line.indexOf(')', start)
-    if (closeParen <= start) return null
-    val raw = line.substring(start, closeParen).trim()
-    if (raw.isEmpty() || raw.any { it.isWhitespace() }) return null
-    return ParsedLinkDestination(url = raw, endExclusive = closeParen + 1)
+private fun parsePlainImageAt(
+    line: String,
+    start: Int,
+    cache: InlineLinkScanCache,
+): ParsedInlineImage? {
+    if (line.getOrNull(start) != '!' || line.getOrNull(start + 1) != '[') return null
+    val closeBracket = findImageAltClose(line, start + 2)
+    if (closeBracket < 0 || line.getOrNull(closeBracket + 1) != '(') return null
+    val openParen = closeBracket + 1
+    val dest = parseMarkdownLinkDestination(line, openParen, cache, allowTitle = true) ?: return null
+    val alt = line.substring(start + 2, closeBracket)
+    val url = normalizeImageDestination(dest.url, bracketed = line.getOrNull(openParen + 1) == '<')
+    return ParsedInlineImage(alt = alt, url = url, start = start, endExclusive = dest.endExclusive)
+}
+
+private fun parseLinkedImageAt(
+    line: String,
+    start: Int,
+    cache: InlineLinkScanCache,
+): ParsedInlineImage? {
+    if (!line.startsWith("[![", start)) return null
+    val inner = parsePlainImageAt(line, start + 1, cache) ?: return null
+    val closeOuter = inner.endExclusive
+    if (line.getOrNull(closeOuter) != ']' || line.getOrNull(closeOuter + 1) != '(') return null
+    val linkDest = parseMarkdownLinkDestination(line, closeOuter + 1, cache, allowTitle = false) ?: return null
+    return ParsedInlineImage(alt = inner.alt, url = inner.url, start = start, endExclusive = linkDest.endExclusive)
+}
+
+private fun parseStandaloneImage(trimmed: String): MdBlock.ImageBlock? {
+    if (!trimmed.startsWith("![") && !trimmed.startsWith("[![")) return null
+    val cache = InlineLinkScanCache()
+    val parsed = parseLinkedImageAt(trimmed, 0, cache) ?: parsePlainImageAt(trimmed, 0, cache)
+    return if (parsed != null && parsed.endExclusive == trimmed.length) {
+        MdBlock.ImageBlock(alt = parsed.alt, url = parsed.url)
+    } else {
+        null
+    }
+}
+
+private fun scanInlineImages(line: String): List<ParsedInlineImage> {
+    val cache = InlineLinkScanCache()
+    val matches = mutableListOf<ParsedInlineImage>()
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+        if (ch == '`') {
+            val codeEnd = findInlineCodeSpanEnd(line, i)
+            i = if (codeEnd > i) codeEnd else if (line.startsWith("``", i)) i + 2 else i + 1
+            continue
+        }
+        val parsed = when (ch) {
+            '[' -> parseLinkedImageAt(line, i, cache)
+            '!' -> parsePlainImageAt(line, i, cache)
+            else -> null
+        }
+        if (parsed != null) {
+            matches.add(parsed)
+            i = parsed.endExclusive
+        } else {
+            i++
+        }
+    }
+    return matches
 }
 
 internal fun splitLineWithInlineImages(line: String, wrapText: (String) -> MdBlock): List<MdBlock>? {
     if (!line.contains("![")) return null
-    val codeRanges = findCodeSpanRanges(line)
-    val matches = INLINE_IMAGE_REGEX.findAll(line)
-        .filter { m -> codeRanges.none { r -> m.range.first <= r.last && r.first <= m.range.last } }
-        .toList()
+    val matches = scanInlineImages(line)
     if (matches.isEmpty()) return null
     val out = mutableListOf<MdBlock>()
     var cursor = 0
     for (m in matches) {
-        val rawBefore = line.substring(cursor, m.range.first)
+        val rawBefore = line.substring(cursor, m.start)
         val before = if (cursor == 0) rawBefore.trimEnd() else rawBefore.trim()
         if (before.isNotBlank() && !BARE_LIST_PREFIX_REGEX.matches(before)) {
             out.add(wrapText(before))
         }
-        val isLinked = m.groups[1] != null
-        val alt = if (isLinked) m.groupValues[1] else m.groupValues[3]
-        val dest = if (isLinked) m.groupValues[2] else m.groupValues[4]
-        out.add(MdBlock.ImageBlock(alt = alt, url = normalizeImageDestination(dest)))
-        cursor = m.range.last + 1
+        out.add(MdBlock.ImageBlock(alt = m.alt, url = m.url))
+        cursor = m.endExclusive
     }
     val after = line.substring(cursor).trim()
     if (after.isNotEmpty()) out.add(wrapText(after))

@@ -1169,6 +1169,18 @@ button.rs-stop-btn.is-visible {
   color: var(--rs-accent); border-color: rgba(var(--rs-accent-rgb), 0.42); background: rgba(var(--rs-accent-rgb), 0.12);
 }
 .rs-file-link.is-download:hover { background: rgba(var(--rs-accent-rgb), 0.2); }
+a.rs-code-link { text-decoration: none; color: inherit; }
+a.rs-code-link > code {
+  color: var(--rs-accent);
+  border-color: rgba(var(--rs-accent-rgb), 0.35);
+  transition: border-color var(--rs-dur-fast) ease, background-color var(--rs-dur-fast) ease;
+}
+a.rs-code-link:hover > code, a.rs-code-link:focus-visible > code {
+  border-color: var(--rs-accent);
+  background: rgba(var(--rs-accent-rgb), 0.14);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .rs-session-more-btn {
   display: block; width: 100%; text-align: left; background: transparent; border: 0;
   color: var(--rs-accent); font-size: 0.78rem; font-weight: 500; padding: 0.4rem 0.6rem;

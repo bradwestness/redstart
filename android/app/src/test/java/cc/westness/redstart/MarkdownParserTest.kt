@@ -171,6 +171,16 @@ class MarkdownParserTest {
         assertNull(parseMarkdownLinkDestination("[Bad](<a<b>)", 5))
         assertNull(parseMarkdownLinkDestination("[Bad](<a\nb>)", 5))
         assertNull(parseMarkdownLinkDestination("[Bad](has space)", 5))
+
+        val bareBalanced = "[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) tail"
+        assertEquals(
+            ParsedLinkDestination(
+                url = "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                endExclusive = bareBalanced.indexOf(" tail"),
+            ),
+            parseMarkdownLinkDestination(bareBalanced, bareBalanced.indexOf('(')),
+        )
+        assertNull(parseMarkdownLinkDestination("[Bad](https://example.com/a_(b)", 5))
     }
 
     @Test
@@ -185,5 +195,43 @@ class MarkdownParserTest {
             ),
             segments,
         )
+    }
+
+    @Test
+    fun parsesImagesAndLinkedImagesWithBalancedParenthesesWithoutTruncation() {
+        val md = """
+            ![Diagram](https://upload.wikimedia.org/wikipedia/commons/a/ab/Rust_(programming_language).png)
+            See ![Shot](screenshots/demo_(1).png "Demo") for review.
+            [![Thumb](https://example.com/thumb_(1).png)](https://en.wikipedia.org/wiki/Rust_(programming_language))
+            Broken ![Oops](https://example.com/a_(b) stays text.
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(
+            listOf(
+                MdBlock.ImageBlock(
+                    "Diagram",
+                    "https://upload.wikimedia.org/wikipedia/commons/a/ab/Rust_(programming_language).png",
+                ),
+                MdBlock.TextBlock("See"),
+                MdBlock.ImageBlock("Shot", "screenshots/demo_(1).png"),
+                MdBlock.TextBlock("for review."),
+                MdBlock.ImageBlock("Thumb", "https://example.com/thumb_(1).png"),
+                MdBlock.TextBlock("Broken ![Oops](https://example.com/a_(b) stays text."),
+            ),
+            blocks,
+        )
+    }
+
+    @Test
+    fun parseMarkdownBlocksStaysLinearOnRepeatedUnclosedImagePrefixes() {
+        val unclosedBare = "![a](".repeat(20_000)
+        assertEquals(listOf(MdBlock.TextBlock(unclosedBare)), parseMarkdownBlocks(unclosedBare))
+
+        val unclosedAngle = "![a](<".repeat(20_000)
+        assertEquals(listOf(MdBlock.TextBlock(unclosedAngle)), parseMarkdownBlocks(unclosedAngle))
+
+        val unclosedLinked = "[![a](".repeat(20_000)
+        assertEquals(listOf(MdBlock.TextBlock(unclosedLinked)), parseMarkdownBlocks(unclosedLinked))
     }
 }

@@ -31,6 +31,8 @@
     "@rs/svg_export": "./assets/ts/svg_export.ts",
     "@rs/svg_cards": "./assets/ts/svg_cards.ts",
     "@rs/markdown_extras": "./assets/ts/markdown_extras.ts",
+    "@rs/markdown_inline": "./assets/ts/markdown_inline.ts",
+    "@rs/markdown_links": "./assets/ts/markdown_links.ts",
     "@rs/markdown_patch": "./assets/ts/markdown_patch.ts",
     "@rs/markdown": "./assets/ts/markdown.ts",
     "@rs/mcp_hub": "./assets/ts/mcp_hub.ts",
