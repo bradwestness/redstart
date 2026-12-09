@@ -218,7 +218,7 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     if (parts.folder) metaBits.push(`<span class="rs-mono">${escapeHtml(parts.folder)}</span>`);
     if (parts.age) metaBits.push(`<span>${escapeHtml(parts.age)}</span>`);
     const pinPrefix = item.pinned
-      ? `<span style="color:var(--rs-accent);margin-right:0.25rem">${lucideSvg('pin', 12)}</span>`
+      ? `<span class="rs-pin-mark" title="Pinned">${lucideSvg('pin', 12)}</span>`
       : '';
     const liveDot = live ? '<span class="rs-live-dot" title="Active"></span>' : '';
     const actions = item.is_self
@@ -236,7 +236,7 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
         }</button></div>`
       : '';
     return (
-      `<div class="rs-session-row${isActive ? ' active' : ''}" role="button" tabindex="0"` +
+      `<div class="rs-session-row${isActive ? ' active' : ''}" tabindex="0"` +
       ` data-unified="1" data-session-id="${escapeHtml(item.session_id)}"` +
       ` data-agent-id="${escapeHtml(item.agent_id)}" data-is-self="${item.is_self ? '1' : '0'}"` +
       ` data-pinned="${item.pinned ? '1' : '0'}" data-archived="${item.archived ? '1' : '0'}"` +
@@ -244,8 +244,10 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
         escapeHtml(item.cwd ?? '')
       }">` +
       `<div class="rs-session-meta">` +
-      `<div class="rs-session-title">${liveDot}${pinPrefix}${title}</div>` +
-      `<div class="rs-session-submeta">${metaBits.join('<span>·</span>')}</div>` +
+      `<div class="rs-session-title">${liveDot}${pinPrefix}<span class="rs-session-title-text">${title}</span></div>` +
+      `<div class="rs-session-submeta">${
+        metaBits.join('<span class="rs-meta-sep">·</span>')
+      }</div>` +
       `<div class="rs-session-wt" hidden></div></div>${actions}</div>`
     );
   }).join('');

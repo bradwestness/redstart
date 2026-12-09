@@ -349,3 +349,84 @@ Deno.test('panel_resizers + ui: viewport resize clears stale mobile and tablet d
     resetAllClientState();
   }
 });
+
+Deno.test('panel_resizers: coalesces pointermove via rAF and avoids forced reflows during drag', async () => {
+  const doc = makeMockDocument();
+  const shell = makeMockEl('div', 'rs-shell');
+  let cssWrites = 0;
+  const cssProps = new Map<string, string>();
+  Object.assign(shell.style, {
+    setProperty: (k: string, v: string) => {
+      cssWrites += 1;
+      cssProps.set(k, v);
+    },
+    getPropertyValue: (k: string) => cssProps.get(k) ?? '',
+  });
+  let rectReads = 0;
+  Object.assign(shell, {
+    getBoundingClientRect: () => {
+      rectReads += 1;
+      return { left: 0, right: 1400, width: 1400, top: 0, bottom: 800, height: 800 };
+    },
+  });
+  const sidebarHandle = makeMockEl('div', 'rs-sidebar-resizer');
+  const inspectorHandle = makeMockEl('div', 'rs-inspector-resizer');
+  doc.body.append(shell, sidebarHandle, inspectorHandle);
+
+  const rafQueue = new Map<number, () => void>();
+  let nextRafId = 1;
+  const mockRaf = (cb: () => void): number => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  const mockCancelRaf = (id: number): void => {
+    rafQueue.delete(id);
+  };
+
+  await withBrowserEnv({
+    document: doc,
+    innerWidth: 1400,
+    requestAnimationFrame: mockRaf,
+    cancelAnimationFrame: mockCancelRaf,
+  }, () => {
+    const ctrl = initPanelResizers(shell as unknown as HTMLElement);
+    cssWrites = 0;
+    rectReads = 0;
+
+    sidebarHandle.dispatchEvent({
+      type: 'pointerdown',
+      button: 0,
+      pointerId: 7,
+      clientX: 300,
+      preventDefault: () => {},
+    });
+    assertEquals(rectReads, 1);
+    assertEquals(cssWrites, 1);
+
+    // 4 rapid pointermove events before the next frame -> 0 DOM reads, 0 writes, 1 queued rAF.
+    for (const x of [310, 325, 340, 360]) {
+      sidebarHandle.dispatchEvent({ type: 'pointermove', pointerId: 7, clientX: x });
+    }
+    assertEquals(rectReads, 1);
+    assertEquals(cssWrites, 1);
+    assertEquals(rafQueue.size, 1);
+
+    // Flush single rAF -> writes only the latest width (360px).
+    const first = [...rafQueue.entries()][0];
+    assert(first !== undefined);
+    rafQueue.delete(first[0]);
+    first[1]();
+    assertEquals(cssWrites, 2);
+    assertEquals(cssProps.get('--rs-sidebar-width'), '360px');
+
+    // Pending move flushed cleanly on pointerup and queued rAF cancelled.
+    sidebarHandle.dispatchEvent({ type: 'pointermove', pointerId: 7, clientX: 390 });
+    assertEquals(rafQueue.size, 1);
+    sidebarHandle.dispatchEvent({ type: 'pointerup', pointerId: 7 });
+    assertEquals(rafQueue.size, 0);
+    assertEquals(cssProps.get('--rs-sidebar-width'), '390px');
+    assertEquals(rectReads, 1);
+    ctrl.dispose();
+  });
+});

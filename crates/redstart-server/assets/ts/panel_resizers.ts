@@ -180,12 +180,19 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
     INSPECTOR_MAX_W,
     INSPECTOR_DEFAULT_W,
   );
-  let appliedSidebar = preferredSidebar;
-  let appliedInspector = preferredInspector;
+  let appliedSidebar = -1;
+  let appliedInspector = -1;
 
   let activeSide: ResizerSide | null = null;
   let dragPointerId: number | null = null;
   let dragLastWidth = 0;
+  let dragShellLeft = 0;
+  let dragShellRight = 0;
+  let dragHasRect = false;
+  let dragViewportWidth = 1280;
+  let dragInspectorHidden = false;
+  let pendingDragClientX: number | null = null;
+  let dragRafId: number | null = null;
 
   const setAria = (el: HTMLElement | null, min: number, max: number, now: number): void => {
     if (!el) return;
@@ -198,26 +205,35 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
     overrideSide: ResizerSide | null = null,
     overridePx = 0,
     persist = false,
+    updateAria = true,
+    cachedVw?: number,
+    cachedHidden?: boolean,
   ): PanelWidthResult => {
-    const vw = globalThis.innerWidth || 1280;
-    const inspectorHidden = shell.classList.contains('hide-inspector');
+    const vw = cachedVw ?? (globalThis.innerWidth || 1280);
+    const inspectorHidden = cachedHidden ?? shell.classList.contains('hide-inspector');
     const reqSidebar = overrideSide === 'sidebar'
       ? overridePx
       : overrideSide === 'inspector'
-      ? appliedSidebar
+      ? (appliedSidebar > 0 ? appliedSidebar : preferredSidebar)
       : preferredSidebar;
     const reqInspector = overrideSide === 'inspector'
       ? overridePx
       : overrideSide === 'sidebar'
-      ? appliedInspector
+      ? (appliedInspector > 0 ? appliedInspector : preferredInspector)
       : preferredInspector;
     const res = computePanelWidths(vw, inspectorHidden, reqSidebar, reqInspector, overrideSide);
-    appliedSidebar = res.sidebar;
-    appliedInspector = res.inspector;
-    shell.style.setProperty?.('--rs-sidebar-width', `${res.sidebar}px`);
-    shell.style.setProperty?.('--rs-inspector-width', `${res.inspector}px`);
-    setAria(sidebarEl, SIDEBAR_MIN_W, res.sidebarMax, res.sidebar);
-    setAria(inspectorEl, INSPECTOR_MIN_W, res.inspectorMax, res.inspector);
+    if (res.sidebar !== appliedSidebar) {
+      appliedSidebar = res.sidebar;
+      shell.style.setProperty?.('--rs-sidebar-width', `${res.sidebar}px`);
+    }
+    if (res.inspector !== appliedInspector) {
+      appliedInspector = res.inspector;
+      shell.style.setProperty?.('--rs-inspector-width', `${res.inspector}px`);
+    }
+    if (updateAria) {
+      setAria(sidebarEl, SIDEBAR_MIN_W, res.sidebarMax, res.sidebar);
+      setAria(inspectorEl, INSPECTOR_MIN_W, res.inspectorMax, res.inspector);
+    }
     if (persist) {
       if (overrideSide === 'sidebar') {
         preferredSidebar = res.sidebar;
@@ -235,16 +251,44 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
     return side === 'sidebar' ? vw > MOBILE_BREAKPOINT_PX : vw > TABLET_BREAKPOINT_PX;
   };
 
-  const rawWidthFromPointer = (side: ResizerSide, clientX: number): number => {
-    const rect = shell.getBoundingClientRect?.();
-    const hasRect = Boolean(rect && rect.width > 0);
+  const rawWidthFromCachedRect = (side: ResizerSide, clientX: number): number => {
     if (side === 'sidebar') {
-      return hasRect && rect ? clientX - rect.left : clientX;
+      return dragHasRect ? clientX - dragShellLeft : clientX;
     }
-    return hasRect && rect ? rect.right - clientX : (globalThis.innerWidth || 1280) - clientX;
+    return dragHasRect ? dragShellRight - clientX : dragViewportWidth - clientX;
+  };
+
+  const cancelDragRaf = (): void => {
+    if (dragRafId !== null) {
+      globalThis.cancelAnimationFrame?.(dragRafId);
+      dragRafId = null;
+    }
+  };
+
+  const flushDragFrame = (): void => {
+    dragRafId = null;
+    const side = activeSide;
+    const cx = pendingDragClientX;
+    pendingDragClientX = null;
+    if (!side || cx === null) return;
+    const res = applyAll(
+      side,
+      rawWidthFromCachedRect(side, cx),
+      false,
+      false,
+      dragViewportWidth,
+      dragInspectorHidden,
+    );
+    dragLastWidth = side === 'sidebar' ? res.sidebar : res.inspector;
   };
 
   const endDrag = (commit: boolean): void => {
+    cancelDragRaf();
+    if (commit && activeSide && pendingDragClientX !== null) {
+      flushDragFrame();
+    } else {
+      pendingDragClientX = null;
+    }
     const side = activeSide;
     const pid = dragPointerId;
     const el = side === 'sidebar' ? sidebarEl : side === 'inspector' ? inspectorEl : null;
@@ -259,8 +303,8 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
     sidebarEl?.classList.remove('is-dragging');
     inspectorEl?.classList.remove('is-dragging');
     if (side) {
-      if (commit) applyAll(side, dragLastWidth, true);
-      else applyAll(null, 0, false);
+      if (commit) applyAll(side, dragLastWidth, true, true);
+      else applyAll(null, 0, false, true);
     }
   };
 
@@ -275,17 +319,36 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
       ev.preventDefault();
       activeSide = side;
       dragPointerId = ev.pointerId;
+      dragViewportWidth = globalThis.innerWidth || 1280;
+      dragInspectorHidden = shell.classList.contains('hide-inspector');
+      const rect = shell.getBoundingClientRect?.();
+      dragHasRect = Boolean(rect && rect.width > 0);
+      dragShellLeft = rect?.left ?? 0;
+      dragShellRight = rect?.right ?? dragViewportWidth;
       el.setPointerCapture?.(ev.pointerId);
       shell.classList.add('is-resizing');
       el.classList.add('is-dragging');
-      const res = applyAll(side, rawWidthFromPointer(side, ev.clientX), false);
+      const res = applyAll(
+        side,
+        rawWidthFromCachedRect(side, ev.clientX),
+        false,
+        true,
+        dragViewportWidth,
+        dragInspectorHidden,
+      );
       dragLastWidth = side === 'sidebar' ? res.sidebar : res.inspector;
     };
 
     const onPointerMove = (ev: PointerEvent): void => {
       if (activeSide !== side || ev.pointerId !== dragPointerId) return;
-      const res = applyAll(side, rawWidthFromPointer(side, ev.clientX), false);
-      dragLastWidth = side === 'sidebar' ? res.sidebar : res.inspector;
+      pendingDragClientX = ev.clientX;
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        if (dragRafId === null) {
+          dragRafId = globalThis.requestAnimationFrame(flushDragFrame);
+        }
+      } else {
+        flushDragFrame();
+      }
     };
 
     const onPointerUp = (ev: PointerEvent): void => {
@@ -295,7 +358,6 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
     const onPointerCancel = (ev: PointerEvent): void => {
       if (activeSide === side && ev.pointerId === dragPointerId) endDrag(false);
     };
-
     const onLostCapture = (ev: PointerEvent): void => {
       if (activeSide === side && ev.pointerId === dragPointerId) endDrag(true);
     };

@@ -89,7 +89,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 img src=(favicon_href) alt="Redstart" class="rs-logo";
                                 strong { "Redstart" }
                             }
-                            button type="button" class="rs-new-pill-btn rs-btn-accent" id="rs-new-session-btn" title="New session" aria-label="New session" {
+                            button type="button" class="rs-sm-btn rs-btn-accent rs-new-pill-btn" id="rs-new-session-btn" title="New session" aria-label="New session" {
                                 (lucide(ICON_PLUS, 15))
                                 span { "New" }
                             }
@@ -338,7 +338,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                     }
                     footer style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.25rem;" {
                         button type="button" class="outline secondary rs-sm-btn" id="rs-new-session-cancel" { "Cancel" }
-                        button type="submit" class="rs-sm-btn" style="background:var(--rs-accent);border-color:var(--rs-accent);color:#fff;" { "Start Session" }
+                        button type="submit" class="rs-sm-btn rs-btn-accent" { "Start Session" }
                     }
                 }
             }
