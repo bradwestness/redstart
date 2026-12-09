@@ -500,6 +500,12 @@ fun RedstartApp(
         showNewSessionRepoSheet = false
         searchAllHosts = false
     }
+    LaunchedEffect(drawerState.isOpen) {
+        if (drawerState.isOpen) {
+            vm.refreshSessions()
+            vm.syncActiveTurns()
+        }
+    }
     val appVersion = remember(context) {
         runCatching {
             @Suppress("DEPRECATION")
@@ -844,122 +850,30 @@ fun RedstartApp(
                         @OptIn(ExperimentalFoundationApi::class)
                         LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(visibleSessions, key = { it.id }) { session ->
-                            val isSelected = session.id == state.sessionId
-                            val isPinned = session.id in state.pinnedSessionIds
-                            val isAwaitingAttention = session.id in state.sessionsAwaitingAttention
-                            val activeTurn = state.activeTurns[session.id]
-                            val snippet = if (state.sessionSearchQuery.isNotBlank()) {
-                                state.searchSnippets[session.id]
-                            } else {
-                                null
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.secondaryContainer
+                            SessionDrawerRow(
+                                session = session,
+                                isSelected = session.id == state.sessionId,
+                                isPinned = session.id in state.pinnedSessionIds,
+                                isAwaitingAttention = session.id in state.sessionsAwaitingAttention,
+                                activeTurn = state.activeTurns[session.id],
+                                catalogMeta = state.sessionCatalogMeta[session.id],
+                                snippet = if (state.sessionSearchQuery.isNotBlank()) {
+                                    state.searchSnippets[session.id]
                                 } else {
-                                    Color.Transparent
+                                    null
                                 },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .combinedClickable(
-                                        onClick = {
-                                            vm.selectSession(session)
-                                            scope.launch { drawerState.close() }
-                                        },
-                                        onLongClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            sessionActionsTarget = session
-                                        },
-                                    ),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    if (isPinned) {
-                                        Icon(
-                                            imageVector = Icons.Default.PushPin,
-                                            contentDescription = "Pinned",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                    if (isAwaitingAttention && !isSelected) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(8.dp),
-                                        ) {}
-                                    }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = session.title?.takeIf { it.isNotBlank() }
-                                                ?: if (isSelected) "New session" else session.id.take(12),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = if (isSelected) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        SessionCwdBadgeRow(cwd = session.cwd, isSelected = isSelected)
-                                        val sessionWt = remember(state.worktrees, session.cwd) { WorktreeLogic.findWorktreeForCwd(state.worktrees, session.cwd) }
-                                        if (sessionWt != null) {
-                                            WorktreeSessionBadgeRow(sessionWt) { worktreeCleanupTarget = WorktreeCleanupTarget(sessionWt, session.id) }
-                                        }
-                                        if (activeTurn != null) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(6.dp),
-                                                ) {}
-                                                Text(
-                                                    text = activeTurn.label.ifBlank { "Working…" },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        if (snippet != null) {
-                                            Text(
-                                                text = snippet,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { sessionActionsTarget = session },
-                                        modifier = Modifier.size(30.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.MoreVert,
-                                            contentDescription = "Session options",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            }
+                                worktrees = state.worktrees,
+                                onSelect = {
+                                    vm.selectSession(session)
+                                    scope.launch { drawerState.close() }
+                                },
+                                onLongPress = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    sessionActionsTarget = session
+                                },
+                                onOpenActions = { sessionActionsTarget = session },
+                                onCleanupWorktree = { wt -> worktreeCleanupTarget = WorktreeCleanupTarget(wt, session.id) },
+                            )
                         }
 
                         if (isCappedRecent) {
@@ -1030,11 +944,7 @@ fun RedstartApp(
                 TopAppBar(
                     navigationIcon = {
                         IconButton(
-                            onClick = {
-                                vm.refreshSessions()
-                                vm.syncActiveTurns()
-                                scope.launch { drawerState.open() }
-                            },
+                            onClick = { scope.launch { drawerState.open() } },
                             modifier = Modifier
                                 .padding(start = 6.dp)
                                 .size(52.dp)

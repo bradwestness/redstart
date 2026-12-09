@@ -53,6 +53,7 @@
     "@rs/turn_telemetry_popover": "./assets/ts/turn_telemetry_popover.ts",
     "@rs/turn_telemetry": "./assets/ts/turn_telemetry.ts",
     "@rs/timeline": "./assets/ts/timeline.ts",
+    "@rs/session_badges": "./assets/ts/session_badges.ts",
     "@rs/sessions": "./assets/ts/sessions.ts",
     "@rs/config_popover": "./assets/ts/config_popover.ts",
     "@rs/elicitation_card": "./assets/ts/elicitation_card.ts",

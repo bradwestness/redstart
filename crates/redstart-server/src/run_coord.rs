@@ -14,14 +14,13 @@ use crate::db_attention::now_epoch_millis;
 use crate::indexer_state::broadcast_attention_changed;
 use crate::push_dispatch::{PushDispatcher, PushEventKind, PushEventPayload, PushPriority};
 use crate::registry::AgentRegistry;
-use crate::run_checkpoints::{capture_hidden_checkpoint, compute_checkpoint_diff_summary};
+use crate::run_checkpoints::{compute_checkpoint_diff_summary, spawn_checkpoint_capture};
 pub use crate::run_recovery::{RunActionError, StartDurableRunRequest};
 use crate::run_store::{
     AgentRunRecord, MAX_AUTO_RECOVERY_ATTEMPTS, NewAgentRun, RecoveryPolicy, RunIsolationMode,
     RunStatus, append_run_step, create_agent_run, finish_agent_run_for_attempt,
     get_active_run_for_session, mark_run_interrupted_for_attempt, mark_running_runs_interrupted,
-    mark_running_runs_interrupted_before, mark_session_runs_interrupted, record_run_checkpoint,
-    update_run_diff_summary,
+    mark_running_runs_interrupted_before, mark_session_runs_interrupted, update_run_diff_summary,
 };
 
 const MAX_CONCURRENT_CHECKPOINTS: usize = 4;
@@ -292,6 +291,13 @@ impl DurableRunCoordinator {
             return;
         }
         self.ensure_boot_reconciled().await;
+        crate::run_rehydrate::supersede_interrupted_runs_for_session(
+            db,
+            &self.phone_action_tx,
+            session_id,
+            agent_id,
+        )
+        .await;
         if get_active_run_for_session(db.pool(), session_id)
             .await
             .ok()
@@ -320,7 +326,14 @@ impl DurableRunCoordinator {
         let Ok(run) = create_agent_run(db.pool(), &input).await else {
             return;
         };
-        self.spawn_checkpoint_capture(db.clone(), run.run_id, PathBuf::from(cwd), true, "pre");
+        spawn_checkpoint_capture(
+            Arc::clone(&self.checkpoint_permits),
+            db.clone(),
+            run.run_id,
+            PathBuf::from(cwd),
+            true,
+            "pre",
+        );
     }
 
     fn resolve_session_agent(
@@ -424,6 +437,15 @@ impl DurableRunCoordinator {
             None,
         )
         .await;
+        if status == RunStatus::Completed {
+            crate::run_rehydrate::supersede_interrupted_runs_for_session(
+                db,
+                &self.phone_action_tx,
+                session_id,
+                Some(&run.agent_id),
+            )
+            .await;
+        }
     }
 
     /// Finalizes a specific durable run (`run_id`) if still `running`, capturing a post-turn
@@ -445,7 +467,8 @@ impl DurableRunCoordinator {
         {
             self.ctx_tokens.release_run_binding(run_id);
             if status == RunStatus::Completed {
-                self.spawn_checkpoint_capture(
+                spawn_checkpoint_capture(
+                    Arc::clone(&self.checkpoint_permits),
                     db.clone(),
                     run_id.to_owned(),
                     PathBuf::from(cwd),
@@ -464,37 +487,5 @@ impl DurableRunCoordinator {
             )
             .await;
         }
-    }
-
-    fn spawn_checkpoint_capture(
-        &self,
-        db: ServerDb,
-        run_id: String,
-        cwd: PathBuf,
-        is_pre_turn: bool,
-        step_tag: &'static str,
-    ) {
-        let permits = Arc::clone(&self.checkpoint_permits);
-        tokio::spawn(async move {
-            let Ok(_permit) = permits.acquire_owned().await else {
-                return;
-            };
-            match capture_hidden_checkpoint(&cwd, &run_id, step_tag).await {
-                Ok(Some(ckpt)) => {
-                    let _ = record_run_checkpoint(
-                        db.pool(),
-                        &run_id,
-                        is_pre_turn,
-                        &ckpt.checkpoint_ref,
-                        &ckpt.commit_sha,
-                    )
-                    .await;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    warn!(run_id = %run_id, step_tag, error = %err, "Failed capturing hidden Git checkpoint");
-                }
-            }
-        });
     }
 }

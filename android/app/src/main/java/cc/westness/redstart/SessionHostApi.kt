@@ -16,6 +16,7 @@ data class SessionCatalogUi(
     val pinnedIds: Set<String>,
     val archivedIds: Set<String>,
     val activeTurns: Map<String, ActiveTurnUi>,
+    val sessionMeta: Map<String, SessionCatalogMetaUi> = emptyMap(),
 )
 
 data class SessionSnapshotUi(
@@ -114,14 +115,12 @@ object SessionHostApi {
         val pinned = HashSet<String>()
         val archived = HashSet<String>()
         val turns = LinkedHashMap<String, ActiveTurnUi>()
-        val sessions = parseCatalogSessions(obj.optJSONArray("sessions"), pinned, archived, turns)
+        val meta = LinkedHashMap<String, SessionCatalogMetaUi>()
+        val sessions = parseCatalogSessions(obj.optJSONArray("sessions"), pinned, archived, turns, meta)
         collectActiveTurns(obj.optJSONArray("active_turns"), turns)
         return SessionCatalogUi(
-            agentId = agentId,
-            sessions = sessions,
-            pinnedIds = pinned,
-            archivedIds = archived,
-            activeTurns = turns,
+            agentId = agentId, sessions = sessions, pinnedIds = pinned,
+            archivedIds = archived, activeTurns = turns, sessionMeta = meta,
         )
     }
 
@@ -148,6 +147,7 @@ object SessionHostApi {
         pinned: MutableSet<String>,
         archived: MutableSet<String>,
         turns: MutableMap<String, ActiveTurnUi>,
+        meta: MutableMap<String, SessionCatalogMetaUi>,
     ): List<SessionInfo> {
         if (arr == null) return emptyList()
         return buildList {
@@ -157,6 +157,7 @@ object SessionHostApi {
                 if (row.optBoolean("pinned", false)) pinned.add(sid)
                 if (row.optBoolean("archived", false)) archived.add(sid)
                 row.optJSONObject("active_turn")?.let { t -> parseActiveTurn(t, sid)?.let { turns[sid] = it } }
+                meta[sid] = parseSessionCatalogMeta(row)
                 val title = sanitizeSessionTitle(row.optCleanString("title"))
                 add(SessionInfo(id = sid, title = title, cwd = row.optCleanString("cwd")))
             }
@@ -279,6 +280,7 @@ object SessionHostApi {
         pinnedSessionIds = catalog.pinnedIds,
         archivedSessionIds = catalog.archivedIds,
         activeTurns = catalog.activeTurns,
+        sessionCatalogMeta = catalog.sessionMeta,
     )
 
     fun appendLiveDeltas(

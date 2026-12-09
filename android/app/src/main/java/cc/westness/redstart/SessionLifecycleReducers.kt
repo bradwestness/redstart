@@ -144,7 +144,12 @@ internal object SessionLifecycleReducers {
     ): RedstartUiState {
         val hostCleared = if (switchingHost) clearHostScopedState(current) else current
         val targetCleared = if (switchingTarget) {
-            hostCleared.copy(isGenerating = false, activityLabel = null)
+            hostCleared.copy(
+                isGenerating = false,
+                activityLabel = null,
+                sessions = emptyList(),
+                sessionCatalogMeta = emptyMap(),
+            )
         } else {
             hostCleared
         }
@@ -183,6 +188,7 @@ internal object SessionLifecycleReducers {
             availableAgents = emptyList(),
             queuedPrompts = emptyList(),
             activeTurns = emptyMap(),
+            sessionCatalogMeta = emptyMap(),
             sessionsAwaitingAttention = emptySet(),
             attentionInbox = AttentionInboxSnapshot.EMPTY,
             attentionBusyIds = emptySet(),

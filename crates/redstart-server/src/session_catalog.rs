@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -16,6 +16,10 @@ use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
 use crate::db_types::{PersistedSessionEvent, SessionMeta};
 use crate::registry::AgentActiveTurn;
 use crate::server::{RouterState, is_authorized};
+use crate::session_omp_enrich::{
+    OmpDiskSnapshot, SessionMetaEnrichment, collect_omp_disk_snapshot, enrich_and_fold_catalog,
+    extract_upstream_session_meta, is_omp_agent_id,
+};
 
 const CATALOG_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 static CATALOG_RPC_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -29,6 +33,16 @@ pub struct CatalogSessionEntry {
     pub pinned: bool,
     pub archived: bool,
     pub active_turn: Option<AgentActiveTurn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,13 +149,26 @@ fn parse_epoch_secs(val: Option<&Value>) -> Option<i64> {
     None
 }
 
-/// Merges raw ACP `session/list` records with persisted SQLite metadata and live active turns,
-/// sorted pinned-first then recency descending.
+/// Merges raw ACP `session/list` records with persisted SQLite metadata, live active turns,
+/// ACP v2-aligned `_meta` enrichment, subagent filtering, and revision family folding.
 #[must_use]
 pub fn merge_session_catalog(
     raw_sessions: &[Value],
     meta_list: &[SessionMeta],
     active_turns: &[AgentActiveTurn],
+) -> Vec<CatalogSessionEntry> {
+    let empty_loaded = HashSet::new();
+    merge_and_enrich_session_catalog(raw_sessions, meta_list, active_turns, &empty_loaded, None)
+}
+
+/// Full catalog merge including loaded-session ownership and optional `omp` host enrichment.
+#[must_use]
+pub fn merge_and_enrich_session_catalog<S: std::hash::BuildHasher>(
+    raw_sessions: &[Value],
+    meta_list: &[SessionMeta],
+    active_turns: &[AgentActiveTurn],
+    loaded_sessions: &HashSet<String, S>,
+    omp_disk: Option<&OmpDiskSnapshot>,
 ) -> Vec<CatalogSessionEntry> {
     let meta_by_id: HashMap<&str, &SessionMeta> = meta_list
         .iter()
@@ -152,6 +179,8 @@ pub fn merge_session_catalog(
         .map(|t| (t.session_id.as_str(), t))
         .collect();
 
+    let mut raw_meta_by_id: HashMap<String, SessionMetaEnrichment> =
+        HashMap::with_capacity(raw_sessions.len());
     let mut indexed: Vec<(usize, CatalogSessionEntry)> = Vec::with_capacity(raw_sessions.len());
     for (idx, item) in raw_sessions.iter().enumerate() {
         let Some(sid) = item
@@ -163,6 +192,7 @@ pub fn merge_session_catalog(
         else {
             continue;
         };
+        raw_meta_by_id.insert(sid.to_owned(), extract_upstream_session_meta(item));
         let meta = meta_by_id.get(sid).copied();
         let acp_title = item
             .get("title")
@@ -206,6 +236,11 @@ pub fn merge_session_catalog(
                 pinned: meta.is_some_and(|m| m.pinned),
                 archived: meta.is_some_and(|m| m.archived),
                 active_turn: turn_by_id.get(sid).copied().cloned(),
+                session_role: None,
+                parent_session_id: None,
+                live_state: None,
+                message_count: None,
+                revision_count: None,
             },
         ));
     }
@@ -217,7 +252,8 @@ pub fn merge_session_catalog(
             .then_with(|| idx_a.cmp(idx_b))
     });
 
-    indexed.into_iter().map(|(_, entry)| entry).collect()
+    let base: Vec<CatalogSessionEntry> = indexed.into_iter().map(|(_, entry)| entry).collect();
+    enrich_and_fold_catalog(base, &raw_meta_by_id, loaded_sessions, omp_disk)
 }
 
 async fn session_catalog_handler(
@@ -260,7 +296,36 @@ async fn session_catalog_handler(
         .filter(|t| t.agent_id == agent_id)
         .cloned()
         .collect();
-    let sessions = merge_session_catalog(&raw_sessions, &meta_list, &agent_active_turns);
+    let loaded_sessions: HashSet<String> = agent_handle
+        .interactive()
+        .loaded_sessions_except("")
+        .into_iter()
+        .collect();
+    let omp_disk = if is_omp_agent_id(&agent_id) {
+        let session_ids: Vec<String> = raw_sessions
+            .iter()
+            .filter_map(|item| {
+                item.get("sessionId")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect();
+        tokio::task::spawn_blocking(move || collect_omp_disk_snapshot(&session_ids))
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let sessions = merge_and_enrich_session_catalog(
+        &raw_sessions,
+        &meta_list,
+        &agent_active_turns,
+        &loaded_sessions,
+        omp_disk.as_ref(),
+    );
 
     Json(SessionCatalogResponse {
         agent_id,

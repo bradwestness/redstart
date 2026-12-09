@@ -289,6 +289,13 @@ html, body {
   font-size: 0.7rem; color: var(--rs-accent); font-weight: 500;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
 }
+.rs-session-live[hidden], .rs-session-submeta[hidden] { display: none !important; }
+.rs-session-live.is-live-ok { color: #22c55e; }
+.rs-live-dot.is-live-ok { background: #22c55e; animation: none; }
+.rs-session-submeta {
+  font-size: 0.68rem; color: var(--rs-muted); opacity: 0.78;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25;
+}
 .rs-chip-live-dot {
   display: inline-block; width: 6px; height: 6px; border-radius: 50%;
   background: var(--rs-accent); margin-left: 0.32rem; vertical-align: middle;
