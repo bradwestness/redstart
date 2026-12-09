@@ -93,6 +93,16 @@ pub async fn migrate_mcp_hub_tables(pool: &SqlitePool) -> Result<()> {
     )
     .execute(pool)
     .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS mcp_hub_remote_overrides (
+            server_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            preferred_host_id TEXT,
+            updated_at INTEGER NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -376,6 +386,60 @@ pub async fn list_scoped_attachments(
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(|r| r.get("server_id")).collect())
+}
+
+/// Updates lightweight server flags (`share_with_fleet`, `attach_default`, `enabled`) in place
+/// without disturbing stored OAuth/bearer credentials or epochs.
+pub async fn patch_mcp_hub_server_flags(
+    pool: &SqlitePool,
+    raw_id: &str,
+    share_with_fleet: Option<bool>,
+    attach_default: Option<bool>,
+    enabled: Option<bool>,
+) -> Result<Option<McpHubServerRecord>> {
+    let id = normalize_hub_server_id(raw_id)?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(existing) = sqlx::query("SELECT * FROM mcp_hub_servers WHERE id = ?1")
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .as_ref()
+        .map(row_to_record)
+    else {
+        return Ok(None);
+    };
+    if share_with_fleet == Some(true) && existing.transport != "http" {
+        bail!("only Remote HTTP MCP servers can be shared with tailnet hosts");
+    }
+    let next_share = if existing.transport == "http" {
+        share_with_fleet.unwrap_or(existing.share_with_fleet)
+    } else {
+        false
+    };
+    let next_attach = attach_default.unwrap_or(existing.attach_default);
+    let next_enabled = enabled.unwrap_or(existing.enabled);
+    let now = now_epoch_secs();
+    sqlx::query(
+        "UPDATE mcp_hub_servers
+         SET share_with_fleet = ?1, attach_default = ?2, enabled = ?3, updated_at = ?4
+         WHERE id = ?5",
+    )
+    .bind(i64::from(next_share))
+    .bind(i64::from(next_attach))
+    .bind(i64::from(next_enabled))
+    .bind(now)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+    let updated = sqlx::query("SELECT * FROM mcp_hub_servers WHERE id = ?1")
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .as_ref()
+        .map(row_to_record);
+    tx.commit().await?;
+    let _ = refresh_hub_attach_cache(pool).await;
+    Ok(updated)
 }
 
 fn row_to_record(row: &sqlx::sqlite::SqliteRow) -> McpHubServerRecord {

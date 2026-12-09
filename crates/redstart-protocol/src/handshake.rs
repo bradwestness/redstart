@@ -36,6 +36,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "durable_dags",
     "tailscale_identity",
     "host_mesh",
+    "tailnet_shared_mcp",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

@@ -25,6 +25,31 @@ data class McpHubServerUi(
     val requireApproval: List<String> = emptyList(),
     val enabled: Boolean = true,
     val proxyPath: String = "",
+    val overridesRemoteHosts: List<String> = emptyList(),
+)
+
+data class McpHubRemoteProviderUi(
+    val hostId: String,
+    val hostName: String,
+    val status: String = "connected",
+    val needsReconnect: Boolean = false,
+    val attachDefault: Boolean = true,
+    val requireApprovalCount: Int = 0,
+)
+
+data class McpHubRemoteServerUi(
+    val id: String,
+    val name: String,
+    val activeHostId: String,
+    val activeHostName: String,
+    val providers: List<McpHubRemoteProviderUi> = emptyList(),
+    val enabled: Boolean = true,
+    val preferredHostId: String? = null,
+    val status: String = "connected",
+    val needsReconnect: Boolean = false,
+    val attachDefault: Boolean = true,
+    val requireApprovalCount: Int = 0,
+    val proxyPath: String = "",
 )
 
 data class McpCatalogEntryUi(
@@ -50,6 +75,9 @@ data class McpOverlapWarningUi(
 
 data class McpHubSnapshotUi(
     val servers: List<McpHubServerUi> = emptyList(),
+    val remoteServers: List<McpHubRemoteServerUi> = emptyList(),
+    val hostName: String = "",
+    val hasMeshPeers: Boolean = false,
     val overlaps: List<McpOverlapWarningUi> = emptyList(),
     val callbackUrl: String = "",
 )
@@ -129,8 +157,19 @@ fun parseMcpHubSnapshot(obj: JSONObject): McpHubSnapshotUi {
             }
         }
     }
+    val remoteArr = obj.optJSONArray("remote_servers")
+    val remoteServers = buildList {
+        if (remoteArr != null) {
+            for (i in 0 until remoteArr.length()) {
+                remoteArr.optJSONObject(i)?.let(::parseRemoteServerObj)?.let(::add)
+            }
+        }
+    }
     return McpHubSnapshotUi(
         servers = servers,
+        remoteServers = remoteServers,
+        hostName = obj.optString("host_name").trim(),
+        hasMeshPeers = obj.optBoolean("has_mesh_peers", false),
         overlaps = overlaps,
         callbackUrl = obj.optString("callback_url"),
     )
@@ -187,6 +226,56 @@ private fun parseServerObj(s: JSONObject): McpHubServerUi? {
         requireApproval = reqApproval,
         enabled = s.optBoolean("enabled", true),
         proxyPath = s.optString("proxy_path"),
+        overridesRemoteHosts = parseStringArray(s.optJSONArray("overrides_remote_hosts")),
+    )
+}
+
+private fun parseStringArray(arr: org.json.JSONArray?): List<String> = buildList {
+    if (arr != null) {
+        for (i in 0 until arr.length()) {
+            val item = arr.optString(i).trim()
+            if (item.isNotEmpty()) add(item)
+        }
+    }
+}
+
+private fun parseRemoteServerObj(r: JSONObject): McpHubRemoteServerUi? {
+    val id = r.optString("id").trim()
+    val activeHostId = r.optString("active_host_id").trim()
+    if (id.isEmpty() || activeHostId.isEmpty()) return null
+    val provArr = r.optJSONArray("providers")
+    val providers = buildList {
+        if (provArr != null) {
+            for (i in 0 until provArr.length()) {
+                val p = provArr.optJSONObject(i) ?: continue
+                val hid = p.optString("host_id").trim()
+                if (hid.isEmpty()) continue
+                add(
+                    McpHubRemoteProviderUi(
+                        hostId = hid,
+                        hostName = p.optString("host_name", hid),
+                        status = p.optString("status", "connected"),
+                        needsReconnect = p.optBoolean("needs_reconnect", false),
+                        attachDefault = p.optBoolean("attach_default", true),
+                        requireApprovalCount = p.optInt("require_approval_count", 0),
+                    ),
+                )
+            }
+        }
+    }
+    return McpHubRemoteServerUi(
+        id = id,
+        name = r.optString("name", id),
+        activeHostId = activeHostId,
+        activeHostName = r.optString("active_host_name", activeHostId),
+        providers = providers,
+        enabled = r.optBoolean("enabled", true),
+        preferredHostId = r.optString("preferred_host_id").trim().ifBlank { null },
+        status = r.optString("status", "connected"),
+        needsReconnect = r.optBoolean("needs_reconnect", false),
+        attachDefault = r.optBoolean("attach_default", true),
+        requireApprovalCount = r.optInt("require_approval_count", 0),
+        proxyPath = r.optString("proxy_path"),
     )
 }
 
@@ -234,6 +323,50 @@ internal object McpHubApiClient {
             }
             false
         }
+
+    suspend fun updateServerFlags(
+        wsUrl: String,
+        token: String?,
+        id: String,
+        shareWithFleet: Boolean? = null,
+        attachDefault: Boolean? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            shareWithFleet?.let { put("share_with_fleet", it) }
+            attachDefault?.let { put("attach_default", it) }
+        }.toString().toByteArray(Charsets.UTF_8)
+        val enc = URLEncoder.encode(id, "UTF-8")
+        for (ep in ServerUrlResolver.candidateHttpEndpoints(wsUrl, "/api/mcp-hub/servers/$enc/flags")) {
+            val res = runCatching { request(ep, "POST", token, body) }.getOrNull() ?: continue
+            if (res.first in 200..299) return@withContext Result.success(Unit)
+            val msg = runCatching { JSONObject(res.second).optString("error") }.getOrNull()
+                ?.ifBlank { null } ?: "HTTP ${res.first}"
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        Result.failure(IllegalStateException("Host unreachable"))
+    }
+
+    suspend fun updateRemoteOverride(
+        wsUrl: String,
+        token: String?,
+        id: String,
+        enabled: Boolean? = null,
+        preferredHostId: String? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            enabled?.let { put("enabled", it) }
+            preferredHostId?.let { put("preferred_host_id", it) }
+        }.toString().toByteArray(Charsets.UTF_8)
+        val enc = URLEncoder.encode(id, "UTF-8")
+        for (ep in ServerUrlResolver.candidateHttpEndpoints(wsUrl, "/api/mcp-hub/remote/$enc")) {
+            val res = runCatching { request(ep, "POST", token, body) }.getOrNull() ?: continue
+            if (res.first in 200..299) return@withContext Result.success(Unit)
+            val msg = runCatching { JSONObject(res.second).optString("error") }.getOrNull()
+                ?.ifBlank { null } ?: "HTTP ${res.first}"
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        Result.failure(IllegalStateException("Host unreachable"))
+    }
 
     suspend fun startOAuth(wsUrl: String, token: String?, serverId: String): Result<String> =
         withContext(Dispatchers.IO) {

@@ -10,6 +10,7 @@ use crate::mcp_hub_types::HubInjectableServer;
 #[derive(Default)]
 struct HubAttachSnapshot {
     servers: Vec<HubInjectableServer>,
+    remote_servers: Vec<HubInjectableServer>,
     session_attachments: HashMap<String, HashSet<String>>,
     schedule_attachments: HashMap<String, HashSet<String>>,
 }
@@ -27,12 +28,7 @@ pub fn snapshot_injectable_hub_servers(session_id: Option<&str>) -> Vec<HubInjec
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scoped = session_id.and_then(|sid| guard.session_attachments.get(sid));
-    guard
-        .servers
-        .iter()
-        .filter(|s| s.attach_default || scoped.is_some_and(|set| set.contains(&s.id)))
-        .cloned()
-        .collect()
+    merge_injectable_snapshot(&guard.servers, &guard.remote_servers, scoped)
 }
 
 /// Returns the hub MCP servers explicitly attached to a scheduled task ID (plus default-attached).
@@ -42,12 +38,39 @@ pub fn snapshot_schedule_hub_servers(schedule_id: &str) -> Vec<HubInjectableServ
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scoped = guard.schedule_attachments.get(schedule_id);
-    guard
-        .servers
-        .iter()
-        .filter(|s| s.attach_default || scoped.is_some_and(|set| set.contains(&s.id)))
-        .cloned()
-        .collect()
+    merge_injectable_snapshot(&guard.servers, &guard.remote_servers, scoped)
+}
+
+fn merge_injectable_snapshot(
+    local: &[HubInjectableServer],
+    remote: &[HubInjectableServer],
+    scoped: Option<&HashSet<String>>,
+) -> Vec<HubInjectableServer> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(local.len() + remote.len());
+    let mut out = Vec::with_capacity(local.len() + remote.len());
+    for s in local {
+        seen.insert(s.id.as_str());
+        if s.attach_default || scoped.is_some_and(|set| set.contains(&s.id)) {
+            out.push(s.clone());
+        }
+    }
+    for r in remote {
+        if seen.contains(r.id.as_str()) {
+            continue;
+        }
+        if r.attach_default || scoped.is_some_and(|set| set.contains(&r.id)) {
+            out.push(r.clone());
+        }
+    }
+    out
+}
+
+/// Replaces only the mesh-discovered remote shared MCP servers in `HUB_ATTACH_CACHE`.
+pub fn replace_remote_hub_servers(remote_servers: Vec<HubInjectableServer>) {
+    let mut guard = HUB_ATTACH_CACHE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.remote_servers = remote_servers;
 }
 
 /// Clears the global injection cache (useful in isolated tests).
@@ -107,10 +130,11 @@ pub async fn refresh_hub_attach_cache(pool: &SqlitePool) -> Result<()> {
                 .insert(server_id);
         }
     }
-    replace_hub_attach_snapshot(HubAttachSnapshot {
-        servers,
-        session_attachments,
-        schedule_attachments,
-    });
+    let mut guard = HUB_ATTACH_CACHE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.servers = servers;
+    guard.session_attachments = session_attachments;
+    guard.schedule_attachments = schedule_attachments;
     Ok(())
 }

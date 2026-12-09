@@ -55,6 +55,16 @@ pub struct ManifestSharedMcpSummary {
     pub id: String,
     pub name: String,
     pub proxy_url: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default = "default_true")]
+    pub attach_default: bool,
+    #[serde(default)]
+    pub require_approval_count: usize,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 /// Full host capability & identity manifest returned by `GET /api/host/manifest`.
@@ -192,11 +202,14 @@ async fn collect_shared_mcp_summaries(
         .unwrap_or_else(|| web_url.trim_end_matches('/'));
     servers
         .into_iter()
-        .filter(|s| s.enabled && s.share_with_fleet)
+        .filter(|s| s.enabled && s.share_with_fleet && s.transport == "http")
         .map(|s| ManifestSharedMcpSummary {
             proxy_url: format!("{base}/mcp-proxy/{}", s.id),
             id: s.id,
             name: s.name,
+            status: s.status,
+            attach_default: s.attach_default,
+            require_approval_count: s.require_approval.len(),
         })
         .collect()
 }

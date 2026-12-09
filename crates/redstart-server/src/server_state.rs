@@ -142,7 +142,7 @@ pub(crate) fn init_router_state_with_auth(
     );
     let mesh = crate::mesh_registry::MeshRegistry::new(tailscale_auth.clone());
     let mesh_refresh = if start_mesh_refresh {
-        mesh.start_background_refresh()
+        mesh.start_background_refresh(Arc::clone(&db))
     } else {
         crate::mesh_registry::MeshRefreshHandle::inert()
     };

@@ -62,6 +62,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "markdown_links",
     "markdown_patch",
     "mcp_hub",
+    "mcp_hub_render",
     "mentions",
     "multi_host_scopes",
     "nudge_dom",

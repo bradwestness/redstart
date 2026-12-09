@@ -13,14 +13,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -31,10 +26,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,9 +44,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,45 +68,13 @@ internal fun McpHubBottomSheet(
         onDispose { nudgeAnchors?.unregisterOverlay(overlayToken) }
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var feedback by remember { mutableStateOf<String?>(null) }
-    var snapshot by remember { mutableStateOf(McpHubSnapshotUi()) }
-    var catalog by remember { mutableStateOf<List<McpCatalogEntryUi>>(emptyList()) }
-    var catalogQuery by remember { mutableStateOf("") }
-
-    fun reload() {
-        if (wsUrl.isBlank()) return
-        scope.launch {
-            loading = true
-            val snap = McpHubApiClient.fetchSnapshot(wsUrl, token)
-            val cat = McpHubApiClient.fetchCatalog(wsUrl, token)
-            loading = false
-            if (snap != null) snapshot = snap
-            if (cat.isNotEmpty()) catalog = cat
+    val controller = remember(wsUrl, token, scope) {
+        McpHubSheetController(wsUrl = wsUrl, token = token, scope = scope, onNotice = onNotice) { authUrl ->
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))) }
         }
     }
 
-    fun launchOAuth(serverId: String, serverName: String) {
-        scope.launch {
-            loading = true
-            feedback = "Starting OAuth 2.1 for $serverName…"
-            McpHubApiClient.startOAuth(wsUrl, token, serverId)
-                .onSuccess { authUrl ->
-                    loading = false
-                    feedback = "Complete sign-in for $serverName in your browser."
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
-                    }
-                }
-                .onFailure { err ->
-                    loading = false
-                    feedback = err.message ?: "OAuth start failed"
-                }
-        }
-    }
-
-    LaunchedEffect(wsUrl, token) { reload() }
+    LaunchedEffect(controller) { controller.reload() }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -120,253 +83,216 @@ internal fun McpHubBottomSheet(
                 .heightIn(min = 380.dp, max = 660.dp)
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Text("MCP OAuth Hub", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                }
-                IconButton(onClick = ::reload) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh MCP Hub")
-                }
-            }
-            if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            if (!feedback.isNullOrBlank()) {
+            McpHubHeaderRow(snapshot = controller.snapshot, onRefresh = controller::reload)
+            if (controller.loading || controller.mutating) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            controller.feedback?.takeIf { it.isNotBlank() }?.let { msg ->
                 Text(
-                    text = feedback.orEmpty(),
+                    text = msg,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
             }
-            PrimaryTabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Connected") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Catalog") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Custom") })
+            PrimaryTabRow(selectedTabIndex = controller.selectedTab) {
+                Tab(selected = controller.selectedTab == 0, onClick = { controller.selectedTab = 0 }, text = { Text("Connected") })
+                Tab(selected = controller.selectedTab == 1, onClick = { controller.selectedTab = 1 }, text = { Text("Catalog") })
+                Tab(selected = controller.selectedTab == 2, onClick = { controller.selectedTab = 2 }, text = { Text("Custom") })
             }
             Spacer(Modifier.height(10.dp))
-            when (selectedTab) {
-                0 -> McpConnectedTab(
-                    snapshot = snapshot,
-                    onConnect = ::launchOAuth,
-                    onDelete = { id ->
-                        scope.launch {
-                            McpHubApiClient.deleteServer(wsUrl, token, id)
-                            reload()
-                            onNotice("Removed $id")
-                        }
-                    },
-                )
-                1 -> McpCatalogTab(
-                    catalog = catalog,
-                    installedIds = snapshot.servers.map { it.id }.toSet(),
-                    query = catalogQuery,
-                    onQueryChange = { catalogQuery = it },
-                    onAdd = { entry ->
-                        if (snapshot.servers.any { it.id == entry.id }) return@McpCatalogTab
-                        scope.launch {
-                            loading = true
-                            val res = McpHubApiClient.upsertServer(
-                                wsUrl,
-                                token,
-                                UpsertMcpHubServerPayload(
-                                    id = entry.id,
-                                    name = entry.name,
-                                    catalogId = entry.id,
-                                    transport = entry.transport,
-                                    endpointUrl = entry.endpointUrl,
-                                    stdioCommand = entry.stdioCommand,
-                                    authMode = entry.authMode,
-                                    oauthScopes = entry.defaultScopes,
-                                ),
-                            )
-                            loading = false
-                            res.onSuccess {
-                                reload()
-                                selectedTab = 0
-                                if (entry.authMode == "oauth2") {
-                                    launchOAuth(entry.id, entry.name)
-                                } else {
-                                    onNotice("Added ${entry.name}")
-                                }
-                            }.onFailure { feedback = it.message }
-                        }
-                    },
-                )
-                else -> McpCustomServerTab(
-                    onSave = { payload ->
-                        scope.launch {
-                            loading = true
-                            val res = McpHubApiClient.upsertServer(wsUrl, token, payload)
-                            loading = false
-                            res.onSuccess { saved ->
-                                reload()
-                                selectedTab = 0
-                                if (saved.authMode == "oauth2") {
-                                    launchOAuth(saved.id, saved.name)
-                                } else {
-                                    onNotice("Saved ${saved.name}")
-                                }
-                            }.onFailure { feedback = it.message }
-                        }
-                    },
-                )
-            }
+            McpHubTabContent(controller = controller)
         }
     }
 }
 
 @Composable
-private fun McpConnectedTab(
-    snapshot: McpHubSnapshotUi,
-    onConnect: (String, String) -> Unit,
-    onDelete: (String) -> Unit,
-) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(snapshot.overlaps) { warn ->
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
+private fun McpHubHeaderRow(snapshot: McpHubSnapshotUi, onRefresh: () -> Unit) {
+    val activeTotal = snapshot.servers.count { it.enabled } + snapshot.remoteServers.count { it.enabled }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("${warn.serverName}: ${warn.hint}", style = MaterialTheme.typography.bodySmall)
-                }
+                Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(20.dp))
+                Text("MCP Hub", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
-        }
-        if (snapshot.servers.isEmpty()) {
-            item {
+            if (activeTotal > 0) {
+                val hostSuffix = if (snapshot.hostName.isNotBlank()) " on ${snapshot.hostName}" else ""
                 Text(
-                    "No external MCP servers configured yet. Pick a preset from Catalog or add a custom URL.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "$activeTotal active$hostSuffix",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
-        items(snapshot.servers, key = { it.id }) { srv ->
-            McpServerCard(srv = srv, onConnect = onConnect, onDelete = onDelete)
+        IconButton(onClick = onRefresh) {
+            Icon(Icons.Default.Refresh, contentDescription = "Refresh MCP Hub")
         }
     }
 }
 
 @Composable
-private fun McpServerCard(
-    srv: McpHubServerUi,
-    onConnect: (String, String) -> Unit,
-    onDelete: (String) -> Unit,
-) {
-    Surface(
-        tonalElevation = 2.dp,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(srv.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = srv.endpointUrl ?: srv.stdioCommand.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = { onDelete(srv.id) }) {
-                    Icon(Icons.Default.Delete, contentDescription = "Remove ${srv.name}")
-                }
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val statusLabel = when (srv.status) {
-                    "connected" -> "Connected"
-                    "auth_expired" -> "Reconnect required"
-                    "ready" -> "Ready"
-                    else -> "Needs auth"
-                }
-                Text(
-                    text = "$statusLabel · ${if (srv.shareWithFleet) "Shared with hosts" else "Local host"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (srv.needsReconnect) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.weight(1f))
-                if (srv.authMode == "oauth2") {
-                    if (srv.needsReconnect) {
-                        Button(onClick = { onConnect(srv.id, srv.name) }) { Text("Reconnect") }
-                    } else {
-                        OutlinedButton(onClick = { onConnect(srv.id, srv.name) }) { Text("Re-auth") }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun McpCatalogTab(
-    catalog: List<McpCatalogEntryUi>,
-    installedIds: Set<String>,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onAdd: (McpCatalogEntryUi) -> Unit,
-) {
-    val q = query.trim().lowercase()
-    val filtered = remember(catalog, q) {
-        if (q.isEmpty()) catalog else catalog.filter {
-            it.name.lowercase().contains(q) ||
-                it.category.lowercase().contains(q) ||
-                it.description.lowercase().contains(q)
-        }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            label = { Text("Search Linear, GitHub, Notion, Sentry…") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+private fun McpHubTabContent(controller: McpHubSheetController) {
+    val busy = controller.mutating
+    when (controller.selectedTab) {
+        0 -> McpConnectedTab(
+            snapshot = controller.snapshot,
+            busy = busy,
+            onConnect = controller::launchOAuth,
+            onDelete = controller::deleteServer,
+            onToggleShare = controller::toggleShare,
+            onToggleAttach = controller::toggleAttach,
+            onToggleRemoteEnabled = controller::toggleRemoteEnabled,
+            onSelectRemoteProvider = controller::selectRemoteProvider,
         )
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filtered, key = { it.id }) { item ->
-                val added = item.id in installedIds
-                Surface(tonalElevation = 1.dp, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${item.name} · ${item.category}", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                item.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (added) {
-                            OutlinedButton(onClick = {}, enabled = false) { Text("Added") }
-                        } else {
-                            Button(onClick = { onAdd(item) }) {
-                                Text(if (item.authMode == "oauth2") "Connect" else "Add")
-                            }
-                        }
+        1 -> McpCatalogTab(
+            catalog = controller.catalog,
+            installedIds = controller.snapshot.servers.map { it.id }.toSet(),
+            remoteById = controller.snapshot.remoteServers.associateBy { it.id },
+            busy = busy,
+            query = controller.catalogQuery,
+            onQueryChange = { controller.catalogQuery = it },
+            onAdd = controller::addCatalogEntry,
+        )
+        else -> McpCustomServerTab(busy = busy, onSave = controller::saveCustomServer)
+    }
+}
+
+private class McpHubSheetController(
+    private val wsUrl: String,
+    private val token: String?,
+    private val scope: CoroutineScope,
+    private val onNotice: (String) -> Unit,
+    private val onOpenAuthUrl: (String) -> Unit,
+) {
+    var selectedTab by mutableIntStateOf(0)
+    var loading by mutableStateOf(false)
+    var mutating by mutableStateOf(false)
+    var feedback by mutableStateOf<String?>(null)
+    var snapshot by mutableStateOf(McpHubSnapshotUi())
+    var catalog by mutableStateOf<List<McpCatalogEntryUi>>(emptyList())
+    var catalogQuery by mutableStateOf("")
+    private var reloadSeq = 0L
+    private var reloadJob: Job? = null
+
+    fun reload() {
+        if (wsUrl.isBlank()) return
+        val seq = ++reloadSeq
+        reloadJob?.cancel()
+        reloadJob = scope.launch {
+            loading = true
+            val snapDeferred = async { McpHubApiClient.fetchSnapshot(wsUrl, token) }
+            val catDeferred = async { McpHubApiClient.fetchCatalog(wsUrl, token) }
+            val snap = snapDeferred.await()
+            val cat = catDeferred.await()
+            if (seq != reloadSeq) return@launch
+            loading = false
+            if (snap != null) snapshot = snap
+            if (cat.isNotEmpty()) catalog = cat
+        }
+    }
+
+    fun launchOAuth(serverId: String, serverName: String) {
+        runMutation("Starting OAuth 2.1 for $serverName…") {
+            McpHubApiClient.startOAuth(wsUrl, token, serverId)
+                .onSuccess { authUrl ->
+                    feedback = "Complete sign-in for $serverName in your browser."
+                    onOpenAuthUrl(authUrl)
+                }
+                .onFailure { feedback = it.message ?: "OAuth start failed" }
+        }
+    }
+
+    fun deleteServer(id: String) = runMutation {
+        if (McpHubApiClient.deleteServer(wsUrl, token, id)) {
+            reload()
+            onNotice("Removed $id")
+        } else {
+            feedback = "Failed removing $id"
+        }
+    }
+
+    fun toggleShare(id: String, next: Boolean) = runMutation {
+        McpHubApiClient.updateServerFlags(wsUrl, token, id, shareWithFleet = next)
+            .onSuccess {
+                reload()
+                feedback = if (next) "Shared $id with tailnet" else "Stopped sharing $id"
+            }
+            .onFailure { feedback = it.message }
+    }
+
+    fun toggleAttach(id: String, next: Boolean) = runMutation {
+        McpHubApiClient.updateServerFlags(wsUrl, token, id, attachDefault = next)
+            .onSuccess { reload() }
+            .onFailure { feedback = it.message }
+    }
+
+    fun toggleRemoteEnabled(id: String, next: Boolean) = runMutation {
+        McpHubApiClient.updateRemoteOverride(wsUrl, token, id, enabled = next)
+            .onSuccess {
+                reload()
+                feedback = if (next) "Enabled $id on this host" else "Muted $id on this host"
+            }
+            .onFailure { feedback = it.message }
+    }
+
+    fun selectRemoteProvider(id: String, hostId: String) = runMutation {
+        McpHubApiClient.updateRemoteOverride(wsUrl, token, id, preferredHostId = hostId)
+            .onSuccess { reload() }
+            .onFailure { feedback = it.message }
+    }
+
+    fun addCatalogEntry(entry: McpCatalogEntryUi) {
+        if (snapshot.servers.any { it.id == entry.id }) return
+        val payload = UpsertMcpHubServerPayload(
+            id = entry.id,
+            name = entry.name,
+            catalogId = entry.id,
+            transport = entry.transport,
+            endpointUrl = entry.endpointUrl,
+            stdioCommand = entry.stdioCommand,
+            authMode = entry.authMode,
+            oauthScopes = entry.defaultScopes,
+        )
+        upsertAndFinish(payload, "Added ${entry.name}")
+    }
+
+    fun saveCustomServer(payload: UpsertMcpHubServerPayload) {
+        upsertAndFinish(payload, "Saved ${payload.name}")
+    }
+
+    private fun upsertAndFinish(payload: UpsertMcpHubServerPayload, noticeText: String) {
+        var oauthTarget: Pair<String, String>? = null
+        runMutation {
+            McpHubApiClient.upsertServer(wsUrl, token, payload)
+                .onSuccess { saved ->
+                    reload()
+                    selectedTab = 0
+                    if (saved.authMode == "oauth2") {
+                        oauthTarget = saved.id to saved.name
+                    } else {
+                        onNotice(noticeText)
                     }
                 }
+                .onFailure { feedback = it.message }
+        }.invokeOnCompletion {
+            oauthTarget?.let { (id, name) -> launchOAuth(id, name) }
+        }
+    }
+
+    private fun runMutation(initialFeedback: String? = null, block: suspend () -> Unit): Job {
+        if (mutating) return Job().apply { complete() }
+        return scope.launch {
+            mutating = true
+            if (initialFeedback != null) feedback = initialFeedback
+            try {
+                block()
+            } finally {
+                mutating = false
             }
         }
     }
@@ -374,7 +300,7 @@ private fun McpCatalogTab(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun McpCustomServerTab(onSave: (UpsertMcpHubServerPayload) -> Unit) {
+private fun McpCustomServerTab(busy: Boolean, onSave: (UpsertMcpHubServerPayload) -> Unit) {
     var name by remember { mutableStateOf("") }
     var endpoint by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("http:oauth2") }
@@ -426,12 +352,14 @@ private fun McpCustomServerTab(onSave: (UpsertMcpHubServerPayload) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = attachDefault, onCheckedChange = { attachDefault = it })
             Text("Default attach", style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.size(12.dp))
-            Checkbox(checked = shareFleet, onCheckedChange = { shareFleet = it })
-            Text("Share with trusted hosts", style = MaterialTheme.typography.bodySmall)
+            if (!isStdio) {
+                Spacer(Modifier.size(12.dp))
+                Checkbox(checked = shareFleet, onCheckedChange = { shareFleet = it })
+                Text("Share with tailnet", style = MaterialTheme.typography.bodySmall)
+            }
         }
         Button(
-            enabled = name.isNotBlank() && endpoint.isNotBlank(),
+            enabled = !busy && name.isNotBlank() && endpoint.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 val (transport, authMode) = mode.split(":")
@@ -445,7 +373,7 @@ private fun McpCustomServerTab(onSave: (UpsertMcpHubServerPayload) -> Unit) {
                         oauthClientId = if (authMode == "oauth2") secret.trim().ifBlank { null } else null,
                         bearerToken = if (authMode == "bearer") secret.trim().ifBlank { null } else null,
                         attachDefault = attachDefault,
-                        shareWithFleet = shareFleet,
+                        shareWithFleet = !isStdio && shareFleet,
                         requireApproval = approval.split(",").map { it.trim() }.filter { it.isNotEmpty() },
                     ),
                 )

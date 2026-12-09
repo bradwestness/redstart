@@ -8,11 +8,16 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 
 use crate::auth::RequestAuth;
+use crate::auth_types::CapabilitySet;
 use crate::fleet_client::read_bounded_bytes;
 use crate::mcp_hub_ledger::{
     InFlightLedgerGuard, LedgerClaimOutcome, claim_or_replay_tool_call,
     extract_tool_call_ledger_key, is_successful_mcp_tool_response, ledger_conflict_jsonrpc_body,
     rewrite_replayed_jsonrpc_id,
+};
+use crate::mcp_hub_mesh_proxy::{
+    MAX_MCP_PROXY_HOPS, forward_remote_mcp_proxy, parse_mcp_proxy_hop,
+    resolve_active_remote_mcp_target,
 };
 use crate::mcp_hub_oauth::ensure_fresh_oauth_token;
 use crate::mcp_hub_oauth_http::mcp_hub_http_client;
@@ -30,6 +35,7 @@ pub const MAX_PROXY_BODY_BYTES: usize = 2 * 1024 * 1024;
 const UPSTREAM_PROXY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Token-blind Streamable HTTP MCP proxy (`POST /mcp-proxy/{id}` & `/acp/mcp-proxy/{id}`).
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn proxy_mcp_post_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
@@ -41,17 +47,18 @@ pub(crate) async fn proxy_mcp_post_handler(
     if headers.contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let hop = match parse_mcp_proxy_hop(&headers) {
+        Ok(h) if h <= MAX_MCP_PROXY_HOPS => h,
+        Ok(_) => return json_err(StatusCode::BAD_REQUEST, "MCP proxy hop limit exceeded"),
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+    };
     let is_local_agent =
         auth.peer_is_loopback && is_strict_loopback_host(&headers) && !has_proxy_headers(&headers);
-    if !is_local_agent && !auth.is_authenticated() {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if !is_local_agent && let Err(err) = auth.require_json(CapabilitySet::MCP_PROXY) {
+        return err.into_response();
     }
     let Some(db) = state.db().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let server = match load_active_http_server(db.pool(), server_id.trim(), is_local_agent).await {
-        Ok(srv) => srv,
-        Err(resp) => return resp,
     };
     let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON-RPC payload").into_response();
@@ -62,6 +69,34 @@ pub(crate) async fn proxy_mcp_post_handler(
             "JSON-RPC batch arrays and non-object payloads are not supported",
         );
     }
+    let server = match load_active_http_server(db.pool(), server_id.trim(), is_local_agent).await {
+        LocalServerLookup::Active(srv) => *srv,
+        lookup @ (LocalServerLookup::Missing | LocalServerLookup::Disabled)
+            if is_local_agent && hop == 0 =>
+        {
+            let Some(target) =
+                resolve_active_remote_mcp_target(&state, db.pool(), server_id.trim()).await
+            else {
+                return if matches!(lookup, LocalServerLookup::Disabled) {
+                    json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "MCP hub server is disabled or not an HTTP proxy",
+                    )
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                };
+            };
+            return forward_remote_mcp_proxy(&state, &target, &headers, &payload, &body).await;
+        }
+        LocalServerLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
+        LocalServerLookup::Disabled => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MCP hub server is disabled or not an HTTP proxy",
+            );
+        }
+        LocalServerLookup::Err(resp) => return resp,
+    };
 
     // Enforce tool allowlist & optional human phone approval gate before contacting upstream.
     let awaited_approval = match enforce_tool_policy(&state, &server, &payload).await {
@@ -70,13 +105,20 @@ pub(crate) async fn proxy_mcp_post_handler(
     };
     let server = if awaited_approval {
         match load_active_http_server(db.pool(), &server.id, is_local_agent).await {
-            Ok(srv) => {
+            LocalServerLookup::Active(srv) => {
                 if let Err(early_resp) = check_tool_allowlist(&srv, &payload) {
                     return early_resp;
                 }
-                srv
+                *srv
             }
-            Err(early_resp) => return early_resp,
+            LocalServerLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
+            LocalServerLookup::Disabled => {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "MCP hub server is disabled or not an HTTP proxy",
+                );
+            }
+            LocalServerLookup::Err(early_resp) => return early_resp,
         }
     } else {
         server
@@ -145,34 +187,44 @@ pub(crate) async fn proxy_mcp_post_handler(
     )
 }
 
+enum LocalServerLookup {
+    Active(Box<McpHubServerRecord>),
+    Missing,
+    Disabled,
+    Err(Response),
+}
+
 async fn load_active_http_server(
     pool: &sqlx::SqlitePool,
     server_id: &str,
     is_local_agent: bool,
-) -> Result<McpHubServerRecord, Response> {
+) -> LocalServerLookup {
     let srv = match get_mcp_hub_server(pool, server_id).await {
         Ok(Some(s)) => s,
-        Ok(None) => return Err(StatusCode::NOT_FOUND.into_response()),
+        Ok(None) => return LocalServerLookup::Missing,
         Err(err) => {
-            return Err(json_err(
+            return LocalServerLookup::Err(json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("failed loading MCP server: {err}"),
             ));
         }
     };
-    if !srv.enabled || srv.transport != "http" {
-        return Err(json_err(
+    if !srv.enabled {
+        return LocalServerLookup::Disabled;
+    }
+    if srv.transport != "http" {
+        return LocalServerLookup::Err(json_err(
             StatusCode::SERVICE_UNAVAILABLE,
             "MCP hub server is disabled or not an HTTP proxy",
         ));
     }
     if !is_local_agent && !srv.share_with_fleet {
-        return Err(json_err(
+        return LocalServerLookup::Err(json_err(
             StatusCode::FORBIDDEN,
             "MCP hub server is not shared with fleet peers",
         ));
     }
-    Ok(srv)
+    LocalServerLookup::Active(Box::new(srv))
 }
 
 fn json_err(status: StatusCode, msg: &str) -> Response {

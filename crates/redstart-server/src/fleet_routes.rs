@@ -166,6 +166,10 @@ async fn upsert_peer_handler(
     };
     match upsert_fleet_peer(db.pool(), &req).await {
         Ok(peer) => {
+            let local = crate::mcp_hub_store::list_mcp_hub_servers(db.pool())
+                .await
+                .unwrap_or_default();
+            let _ = crate::mcp_hub_mesh::resolve_and_sync_mesh_mcp(&state, db.pool(), &local).await;
             Json(json!({ "ok": true, "peer": FleetPeerPublic::from(&peer) })).into_response()
         }
         Err(err) => err_resp(StatusCode::BAD_REQUEST, err.to_string()),
@@ -185,7 +189,16 @@ async fn delete_peer_handler(
         Err(r) => return r,
     };
     match delete_fleet_peer(db.pool(), &id).await {
-        Ok(deleted) => Json(json!({ "ok": deleted })).into_response(),
+        Ok(deleted) => {
+            if deleted {
+                let local = crate::mcp_hub_store::list_mcp_hub_servers(db.pool())
+                    .await
+                    .unwrap_or_default();
+                let _ =
+                    crate::mcp_hub_mesh::resolve_and_sync_mesh_mcp(&state, db.pool(), &local).await;
+            }
+            Json(json!({ "ok": deleted })).into_response()
+        }
         Err(err) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
 }

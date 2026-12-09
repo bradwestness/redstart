@@ -5,7 +5,9 @@ import {
   isCatalogEntryInstalled,
   type McpCatalogItem,
   parseMcpHubServers,
+  parseMcpRemoteServers,
 } from '@rs/mcp_hub';
+import { renderCatalogMcpRow, renderLocalMcpCard, renderRemoteMcpCard } from '@rs/mcp_hub_render';
 
 Deno.test('parseMcpHubServers decodes redacted server metadata safely', () => {
   const parsed = parseMcpHubServers({
@@ -86,4 +88,82 @@ Deno.test('isCatalogEntryInstalled detects already-added servers to guard catalo
   });
   assertStrictEqual(isCatalogEntryInstalled(servers, 'linear'), true);
   assertStrictEqual(isCatalogEntryInstalled(servers, 'sentry'), false);
+});
+
+Deno.test('parseMcpRemoteServers & renderers support unified local + via-host cards and provider switcher', () => {
+  const remote = parseMcpRemoteServers({
+    remote_servers: [
+      {
+        id: 'linear',
+        name: 'Linear',
+        active_host_id: 'host-ws',
+        active_host_name: 'workstation',
+        providers: [
+          {
+            host_id: 'host-ws',
+            host_name: 'workstation',
+            status: 'connected',
+            needs_reconnect: false,
+            attach_default: true,
+            require_approval_count: 1,
+          },
+          {
+            host_id: 'host-lab',
+            host_name: 'homelab',
+            status: 'auth_expired',
+            needs_reconnect: true,
+            attach_default: true,
+            require_approval_count: 0,
+          },
+        ],
+        enabled: true,
+        status: 'connected',
+        needs_reconnect: false,
+        attach_default: true,
+        require_approval_count: 1,
+        proxy_path: '/mcp-proxy/linear',
+      },
+      { id: 'broken', active_host_id: '' },
+    ],
+  });
+  assertStrictEqual(remote.length, 1);
+  assertStrictEqual(remote[0]?.providers.length, 2);
+  const remoteHtml = renderRemoteMcpCard(remote[0]!);
+  assert(remoteHtml.includes('data-mcp-remote-provider="linear"'));
+  assert(remoteHtml.includes('via workstation'));
+  assert(remoteHtml.includes('via homelab'));
+  assert(remoteHtml.includes('Use here'));
+  assert(remoteHtml.includes('Approval (1)'));
+
+  const local = parseMcpHubServers({
+    servers: [{
+      id: 'github',
+      name: 'GitHub',
+      transport: 'http',
+      auth_mode: 'oauth2',
+      status: 'connected',
+      share_with_fleet: false,
+      attach_default: true,
+      overrides_remote_hosts: ['workstation'],
+    }],
+  });
+  const localHtml = renderLocalMcpCard(local[0]!);
+  assert(localHtml.includes('data-mcp-toggle-share="github"'));
+  assert(localHtml.includes('This host only'));
+  assert(localHtml.includes('Overrides workstation'));
+
+  const catalogHtml = renderCatalogMcpRow(
+    {
+      id: 'linear',
+      name: 'Linear',
+      category: 'Issues',
+      description: 'Tracks',
+      transport: 'http',
+      auth_mode: 'oauth2',
+    },
+    false,
+    remote[0],
+  );
+  assert(catalogHtml.includes('Shared via workstation'));
+  assert(catalogHtml.includes('Add local'));
 });

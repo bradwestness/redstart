@@ -11,9 +11,12 @@ use serde_json::json;
 
 use crate::agent_mcp_inject::local_mcp_url;
 use crate::auth::RequestAuth;
+use crate::fleet_aggregate::{effective_self_identity, enabled_peers};
 use crate::fleet_routes::require_auth;
 use crate::mcp_hub_catalog::{detect_local_mcp_overlaps, search_well_known_catalog};
 use crate::mcp_hub_ledger::list_mcp_tool_ledger;
+use crate::mcp_hub_mesh::resolve_and_sync_mesh_mcp;
+use crate::mcp_hub_mesh_proxy::{patch_server_flags_handler, upsert_remote_override_handler};
 use crate::mcp_hub_oauth::{
     complete_oauth_callback, default_oauth_callback_url, resolve_oauth_callback_url,
     start_oauth_flow,
@@ -50,7 +53,12 @@ pub(crate) fn routes() -> Router<RouterState> {
             "/servers",
             get(list_servers_handler).post(upsert_server_handler),
         )
-        .route("/servers/{id}", delete(delete_server_handler))
+        .route(
+            "/servers/{id}",
+            delete(delete_server_handler).patch(patch_server_flags_handler),
+        )
+        .route("/servers/{id}/flags", post(patch_server_flags_handler))
+        .route("/remote/{id}", post(upsert_remote_override_handler))
         .route("/servers/{id}/oauth/start", post(start_oauth_handler))
         .route("/catalog", get(catalog_handler))
         .route("/ledger", get(ledger_handler))
@@ -98,12 +106,30 @@ async fn list_servers_handler(
         }
     };
     let overlaps = detect_local_mcp_overlaps(&records);
-    let servers: Vec<McpHubServerPublic> = records.iter().map(McpHubServerPublic::from).collect();
+    let mesh_view = resolve_and_sync_mesh_mcp(&state, db.pool(), &records).await;
+    let servers: Vec<McpHubServerPublic> = records
+        .iter()
+        .map(|r| {
+            let mut pub_srv = McpHubServerPublic::from(r);
+            if let Some(hosts) = mesh_view.overridden_by_local.get(&pub_srv.id) {
+                pub_srv.overrides_remote_hosts.clone_from(hosts);
+            }
+            pub_srv
+        })
+        .collect();
     let local_proxy_base = local_mcp_url()
         .and_then(|u| u.strip_suffix("/mcp").map(ToOwned::to_owned))
         .map(|base| format!("{base}/mcp-proxy"));
+    let identity = effective_self_identity(&state);
+    let has_mesh_peers = enabled_peers(&state)
+        .await
+        .iter()
+        .any(|p| p.role.as_deref() != Some("sandbox"));
     Json(json!({
         "servers": servers,
+        "remote_servers": mesh_view.remote_servers,
+        "host_name": identity.host_name,
+        "has_mesh_peers": has_mesh_peers,
         "overlaps": overlaps,
         "callback_url": default_oauth_callback_url(None),
         "local_proxy_base": local_proxy_base
@@ -175,6 +201,8 @@ async fn upsert_server_handler(
             state
                 .pending_oauth
                 .invalidate_stale_for_server(&saved.id, saved.auth_epoch);
+            let local = list_mcp_hub_servers(db.pool()).await.unwrap_or_default();
+            let _ = resolve_and_sync_mesh_mcp(&state, db.pool(), &local).await;
             broadcast_hub_refresh(&state);
             Json(McpHubServerPublic::from(&saved)).into_response()
         }
@@ -205,6 +233,8 @@ async fn delete_server_handler(
         Ok(deleted) => {
             state.pending_oauth.invalidate_server(id.trim());
             if deleted {
+                let local = list_mcp_hub_servers(db.pool()).await.unwrap_or_default();
+                let _ = resolve_and_sync_mesh_mcp(&state, db.pool(), &local).await;
                 broadcast_hub_refresh(&state);
             }
             Json(json!({ "deleted": deleted, "id": id.trim() })).into_response()
