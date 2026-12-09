@@ -9,6 +9,12 @@ use tracing::warn;
 
 use crate::agent::AgentHandle;
 use crate::mcp::{McpContext, broadcast_client_refresh, truncate_mcp_text};
+use crate::run_coord::StartDurableRunRequest;
+use crate::run_dag::{DagChildLaunchSpec, DagFanoutRequest, fanout_durable_dag};
+use crate::run_types::{
+    DagJoinPolicy, MAX_DAG_AGENT_ID_BYTES, MAX_DAG_BLACKBOARD_KEY_BYTES, sanitize_dag_label,
+};
+use crate::run_waits_mcp::resolve_target_running_run;
 use crate::scheduler_rpc::{SessionLoadPolicy, prepare_agent_session, start_agent_prompt};
 
 const MAX_CONCURRENT_DELEGATIONS: usize = 12;
@@ -141,7 +147,122 @@ pub(crate) async fn handle_delegate_prompt(
     cwd: &Path,
     ctx: &McpContext<'_>,
 ) -> Result<String, String> {
+    if args
+        .get("durable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return execute_durable_delegate_prompt(args, cwd, ctx).await;
+    }
     execute_delegate_prompt(args, cwd, ctx, true).await
+}
+
+fn opt_str_arg(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+async fn execute_durable_delegate_prompt(
+    args: &Value,
+    cwd: &Path,
+    ctx: &McpContext<'_>,
+) -> Result<String, String> {
+    let host = opt_str_arg(args, "host");
+    let wait_for_child = args
+        .get("wait_for_child")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !wait_for_child
+        && let Some(target_host) = host.as_deref()
+        && !crate::mcp_fleet::is_local_host_target(target_host)
+    {
+        return crate::mcp_fleet::forward_tool_to_host_name(
+            target_host,
+            "delegate_prompt",
+            args,
+            ctx,
+        )
+        .await;
+    }
+    let waits = ctx.waits.ok_or_else(|| {
+        "durable run coordinator unavailable for durable delegate_prompt".to_owned()
+    })?;
+    let db = ctx
+        .db
+        .ok_or_else(|| "database unavailable for durable delegate_prompt".to_owned())?;
+    let prompt = opt_str_arg(args, "prompt")
+        .ok_or_else(|| "missing required `prompt` argument".to_owned())?;
+    let agent_id = opt_str_arg(args, "agent_id")
+        .map(|s| sanitize_dag_label(&s, MAX_DAG_AGENT_ID_BYTES).to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| waits.runs().registry.default_id().to_owned());
+    let title = opt_str_arg(args, "title").map(|s| truncate_mcp_text(&s, 120));
+    let isolate_worktree = args
+        .get("isolate_worktree")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let branch = opt_str_arg(args, "branch");
+    let base_ref = opt_str_arg(args, "base_ref");
+    let blackboard_prefix = opt_str_arg(args, "blackboard_prefix");
+    let blackboard_key = opt_str_arg(args, "blackboard_key")
+        .map(|s| sanitize_dag_label(&s, MAX_DAG_BLACKBOARD_KEY_BYTES))
+        .filter(|s| !s.is_empty());
+
+    if !wait_for_child {
+        let start_req = StartDurableRunRequest {
+            prompt,
+            agent_id: Some(agent_id),
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            title,
+            recovery_policy: None,
+            isolate_worktree,
+            branch,
+            base_ref,
+        };
+        let run = waits
+            .runs()
+            .start_background_run(&start_req, cwd)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        return serde_json::to_string_pretty(&json!({
+            "status": "started",
+            "durable": true,
+            "run_id": run.run_id,
+            "agent_id": run.agent_id,
+            "cwd": run.cwd,
+            "worktree_path": run.worktree_path
+        }))
+        .map_err(|e| e.to_string());
+    }
+
+    let parent_run = resolve_target_running_run(args, cwd, ctx).await?;
+    fanout_durable_dag(
+        waits,
+        db,
+        &parent_run,
+        DagFanoutRequest {
+            join_policy: DagJoinPolicy::All,
+            quorum_count: None,
+            blackboard_prefix,
+            cwd: cwd.to_path_buf(),
+            fleet_hop: ctx.fleet_hop,
+            children: vec![DagChildLaunchSpec {
+                agent_id,
+                host,
+                role: None,
+                prompt,
+                title,
+                isolate_worktree,
+                branch,
+                base_ref,
+                blackboard_key,
+            }],
+        },
+    )
+    .await
 }
 
 /// Handles a single local `ask_council` member prompt where the parent council call already holds
@@ -239,125 +360,5 @@ async fn execute_delegate_prompt(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::AgentHandle;
-    use crate::registry::AgentRegistry;
-    use tokio::sync::broadcast;
-
-    #[cfg(unix)]
-    fn test_registry_with_script(script: &str) -> AgentRegistry {
-        let handle = AgentHandle::spawn(
-            "sh".to_owned(),
-            vec!["-c".to_owned(), script.to_owned()],
-            None,
-        );
-        AgentRegistry::single("mock", "Mock", handle)
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn delegate_prompt_rejects_active_session_and_wait_false_commits_prompt_first() {
-        let script = r#"while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-      printf '{"jsonrpc":"2.0","id":"%s","result":{"protocolVersion":1}}\n' "$id"
-      ;;
-    *'"method":"session/new"'*)
-      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-      printf '{"jsonrpc":"2.0","id":"%s","result":{"sessionId":"sess-bg-1"}}\n' "$id"
-      ;;
-    *'"method":"session/prompt"'*)
-      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-      sleep 0.25
-      printf '{"jsonrpc":"2.0","id":"%s","result":{"stopReason":"end_turn"}}\n' "$id"
-      ;;
-  esac
-done"#;
-        let registry = test_registry_with_script(script);
-        let (tx, _rx) = broadcast::channel(8);
-        let cwd = std::env::temp_dir();
-        let ctx = McpContext {
-            default_cwd: &cwd,
-            running_agents: vec!["Mock".to_owned()],
-            phone_action_tx: &tx,
-            db: None,
-            scheduler: None,
-            registry: Some(&registry),
-            host_metrics: None,
-            fleet_hop: 0,
-            pending_ops: None,
-            waits: None,
-            correlation: None,
-        };
-
-        // Start async delegated turn: prompt must already be in flight on return.
-        let started_json = handle_delegate_prompt(
-            &json!({"agent_id": "mock", "prompt": "do work", "wait": false}),
-            &cwd,
-            &ctx,
-        )
-        .await
-        .expect("async delegate start");
-        let parsed: Value = serde_json::from_str(&started_json).expect("json");
-        assert_eq!(parsed["status"], "started");
-        let sid = parsed["session_id"].as_str().expect("sid");
-        assert!(
-            registry.default_agent().has_active_turn(sid),
-            "wait=false must have active turn recorded before returning started"
-        );
-
-        // Delegating to that same active session must be rejected immediately (no deadlock!).
-        let err = handle_delegate_prompt(
-            &json!({"agent_id": "mock", "session_id": sid, "prompt": "re-enter", "wait": true}),
-            &cwd,
-            &ctx,
-        )
-        .await
-        .expect_err("must reject busy session");
-        assert!(err.contains("busy"), "got: {err}");
-
-        // Wait for background turn to finish cleanly before shutting down.
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        assert!(!registry.default_agent().has_active_turn(sid));
-        registry.shutdown_all();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn delegate_prompt_rejects_when_sync_semaphore_is_saturated() {
-        let script = "cat >/dev/null";
-        let registry = test_registry_with_script(script);
-        let (tx, _rx) = broadcast::channel(8);
-        let cwd = std::env::temp_dir();
-        let ctx = McpContext {
-            default_cwd: &cwd,
-            running_agents: vec!["Mock".to_owned()],
-            phone_action_tx: &tx,
-            db: None,
-            scheduler: None,
-            registry: Some(&registry),
-            host_metrics: None,
-            fleet_hop: 0,
-            pending_ops: None,
-            waits: None,
-            correlation: None,
-        };
-
-        let mut held = Vec::new();
-        while let Ok(p) = Arc::clone(&SYNC_DELEGATE_SEMAPHORE).try_acquire_owned() {
-            held.push(p);
-        }
-        let err = handle_delegate_prompt(
-            &json!({"agent_id": "mock", "prompt": "blocked", "wait": true}),
-            &cwd,
-            &ctx,
-        )
-        .await
-        .expect_err("must reject when sync semaphore saturated");
-        assert!(err.contains("too many concurrent synchronous delegated prompts"));
-        drop(held);
-        registry.shutdown_all();
-    }
-}
+#[path = "mcp_delegate_tests.rs"]
+mod tests;

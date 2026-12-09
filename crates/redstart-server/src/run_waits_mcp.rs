@@ -88,7 +88,7 @@ pub async fn try_call_durable_wait_tool(
     }
 }
 
-async fn resolve_target_running_run(
+pub(crate) async fn resolve_target_running_run(
     args: &Value,
     cwd: &Path,
     ctx: &McpContext<'_>,

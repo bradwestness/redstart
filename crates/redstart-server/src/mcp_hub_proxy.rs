@@ -9,6 +9,11 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 
 use crate::fleet_client::read_bounded_bytes;
+use crate::mcp_hub_ledger::{
+    InFlightLedgerGuard, LedgerClaimOutcome, claim_or_replay_tool_call,
+    extract_tool_call_ledger_key, is_successful_mcp_tool_response, ledger_conflict_jsonrpc_body,
+    rewrite_replayed_jsonrpc_id,
+};
 use crate::mcp_hub_oauth::ensure_fresh_oauth_token;
 use crate::mcp_hub_oauth_http::mcp_hub_http_client;
 use crate::mcp_hub_policy::{
@@ -83,6 +88,13 @@ pub(crate) async fn proxy_mcp_post_handler(
         return StatusCode::BAD_GATEWAY.into_response();
     };
 
+    let ledger_key = extract_tool_call_ledger_key(&server.id, &headers, &payload);
+    let ledger_guard =
+        match check_tool_ledger_before_forward(db.pool(), ledger_key.as_ref(), &payload).await {
+            Ok(guard) => guard,
+            Err(early_resp) => return early_resp,
+        };
+
     let mcp_session_hdr = headers
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
@@ -99,16 +111,36 @@ pub(crate) async fn proxy_mcp_post_handler(
     .await
     {
         Ok(res) => res,
-        Err(resp) => return resp,
+        Err(resp) => {
+            if let Some(guard) = ledger_guard {
+                let _ = guard
+                    .finalize(false, Some(resp.status().as_u16()), None, None)
+                    .await;
+            }
+            return resp;
+        }
     };
 
     filter_tools_list_response(&server, &payload, &content_type, &mut resp_bytes);
+    if let Some(guard) = ledger_guard {
+        let succeeded =
+            is_successful_mcp_tool_response(status.as_u16(), &content_type, &resp_bytes);
+        let _ = guard
+            .finalize(
+                succeeded,
+                Some(status.as_u16()),
+                Some(&content_type),
+                Some(&resp_bytes),
+            )
+            .await;
+    }
 
     build_token_blind_response(
         status,
         &content_type,
         resp_session_id.as_deref(),
         resp_bytes,
+        false,
     )
 }
 
@@ -286,11 +318,72 @@ async fn send_upstream_mcp(
     Ok((status, content_type, resp_sid, bytes))
 }
 
+async fn check_tool_ledger_before_forward(
+    pool: &sqlx::SqlitePool,
+    ledger_key: Option<&crate::mcp_hub_ledger::ToolCallLedgerKey>,
+    payload: &Value,
+) -> Result<Option<InFlightLedgerGuard>, Response> {
+    let Some(key) = ledger_key else {
+        return Ok(None);
+    };
+    let Ok(outcome) = claim_or_replay_tool_call(pool, key).await else {
+        return Ok(None);
+    };
+    match outcome {
+        LedgerClaimOutcome::Proceed { claim_token } => Ok(Some(InFlightLedgerGuard::new(
+            pool.clone(),
+            key.idempotency_key.clone(),
+            claim_token,
+        ))),
+        LedgerClaimOutcome::Replay {
+            http_status,
+            content_type,
+            body: cached_body,
+        } => {
+            let rewritten = rewrite_replayed_jsonrpc_id(payload, &content_type, &cached_body);
+            let st = StatusCode::from_u16(http_status).unwrap_or(StatusCode::OK);
+            Err(build_token_blind_response(
+                st,
+                &content_type,
+                None,
+                rewritten,
+                true,
+            ))
+        }
+        LedgerClaimOutcome::InFlight => Err(ledger_conflict_response(
+            payload,
+            "in_flight",
+            "Duplicate tool call with the same idempotency_key is already in flight; wait before retrying.",
+        )),
+        LedgerClaimOutcome::ArgsMismatch => Err(ledger_conflict_response(
+            payload,
+            "args_mismatch",
+            "Idempotency key was already used with different tool arguments; use a fresh idempotency_key.",
+        )),
+        LedgerClaimOutcome::SucceededResponseTooLarge => Err(ledger_conflict_response(
+            payload,
+            "response_too_large",
+            "Tool call with this idempotency_key already succeeded, but its response exceeded the replay cache limit; do not retry blindly.",
+        )),
+    }
+}
+
+fn ledger_conflict_response(payload: &Value, reason: &'static str, msg: &str) -> Response {
+    let body = ledger_conflict_jsonrpc_body(payload, msg);
+    let mut resp = (StatusCode::OK, Json(body)).into_response();
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-redstart-idempotency-conflict"),
+        HeaderValue::from_static(reason),
+    );
+    resp
+}
+
 fn build_token_blind_response(
     status: StatusCode,
     content_type: &str,
     mcp_session_id: Option<&str>,
     bytes: Vec<u8>,
+    replayed: bool,
 ) -> Response {
     let mut builder = Response::builder().status(status);
     if let Ok(ct) = HeaderValue::from_str(content_type) {
@@ -300,6 +393,9 @@ fn build_token_blind_response(
         && let Ok(hv) = HeaderValue::from_str(sid)
     {
         builder = builder.header("mcp-session-id", hv);
+    }
+    if replayed {
+        builder = builder.header("x-redstart-idempotency-replay", "true");
     }
     builder
         .body(axum::body::Body::from(bytes))

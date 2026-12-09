@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
+use crate::agent::AgentHandle;
 use crate::db::ServerDb;
 use crate::db_attention::now_epoch_millis;
 use crate::indexer_state::broadcast_attention_changed;
@@ -21,6 +22,56 @@ use crate::run_waits_store::{
 use crate::run_waits_types::{DurableWaitRecord, WaitKind, WaitStatus, WaitWakePayload};
 
 const POST_CANCEL_WAIT: Duration = Duration::from_secs(2);
+const WAKE_YIELD_GRACE: Duration = Duration::from_secs(2);
+const WAKE_POST_CANCEL_WAIT: Duration = Duration::from_secs(3);
+const WAKE_EXTRA_IDLE_WAIT: Duration = Duration::from_secs(1);
+
+fn is_session_busy_for_wake(agent: &AgentHandle, sid: &str) -> bool {
+    agent.has_active_turn(sid)
+        || agent.has_active_load(sid)
+        || agent.interactive().has_open_background_tool(sid)
+}
+
+/// Preempts any stale yield-safeguard task for `sid` and waits for any in-flight parking turn
+/// (or load / background tool) to settle before a woken durable run reloads and dispatches.
+pub(crate) async fn wait_for_parking_turn_idle(agent: &AgentHandle, sid: &str) {
+    let mut gen_rx = agent.child_generation();
+    let start_gen = *gen_rx.borrow();
+    let (my_preempt_gen, mut preempt_rx) = agent.preempt_and_subscribe(sid);
+    if !is_session_busy_for_wake(agent, sid) {
+        return;
+    }
+    let _ = agent
+        .wait_for_prompts_idle(
+            sid,
+            &mut gen_rx,
+            start_gen,
+            &mut preempt_rx,
+            my_preempt_gen,
+            WAKE_YIELD_GRACE,
+        )
+        .await;
+    if agent.has_active_turn(sid) {
+        let _ = agent.send_cancel_if_preempt_gen(sid, my_preempt_gen).await;
+        let _ = agent
+            .wait_for_prompts_idle(
+                sid,
+                &mut gen_rx,
+                start_gen,
+                &mut preempt_rx,
+                my_preempt_gen,
+                WAKE_POST_CANCEL_WAIT,
+            )
+            .await;
+    }
+    let extra_deadline = tokio::time::Instant::now() + WAKE_EXTRA_IDLE_WAIT;
+    while is_session_busy_for_wake(agent, sid) && tokio::time::Instant::now() < extra_deadline {
+        if *gen_rx.borrow() != start_gen || *preempt_rx.borrow() != my_preempt_gen {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
 
 async fn is_wait_still_pending_for_attempt(
     db: &ServerDb,

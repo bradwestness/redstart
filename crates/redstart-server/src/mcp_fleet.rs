@@ -204,7 +204,11 @@ fn fleet_team_and_ops_tool_definitions() -> Vec<Value> {
                     },
                     "cwd": { "type": "string", "description": "Optional working directory for council sessions." },
                     "system_context": { "type": "string", "description": "Optional brief context prepended to each member's prompt." },
-                    "timeout_secs": { "type": "integer", "description": "Per-member timeout in seconds (default 120, range 10..300)." }
+                    "timeout_secs": { "type": "integer", "description": "Per-member timeout in seconds (default 120, range 10..300)." },
+                    "durable": { "type": "boolean", "description": "If true, fan out durable child runs tracked in SQLite and park the parent in `waiting_children` until all or `quorum` children settle." },
+                    "isolate_worktree": { "type": "boolean", "description": "When durable=true, isolate each local council child in its own Git worktree." },
+                    "quorum": { "type": "integer", "description": "When durable=true, wake parent once this many children succeed (or quorum becomes impossible); omit to wait for all." },
+                    "blackboard_prefix": { "type": "string", "description": "When durable=true, shared_blackboard board/key prefix aggregated into the parent wake prompt." }
                 },
                 "required": ["prompt"]
             }

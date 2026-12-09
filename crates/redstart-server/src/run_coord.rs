@@ -124,12 +124,25 @@ impl DurableRunCoordinator {
                 };
                 if !interrupted.is_empty() {
                     let finalize_coord = coord.clone();
+                    let finalize_db = db.clone();
                     tokio::spawn(async move {
                         finalize_coord
-                            .finalize_interrupted_batch(&db, interrupted, reason, None, true)
+                            .finalize_interrupted_batch(
+                                &finalize_db,
+                                interrupted,
+                                reason,
+                                None,
+                                true,
+                            )
                             .await;
                     });
                 }
+                crate::run_dag::reconcile_stranded_remote_children(
+                    &coord,
+                    &db,
+                    coord.boot_started_at_ms,
+                )
+                .await;
             })
             .await;
     }
@@ -288,7 +301,8 @@ impl DurableRunCoordinator {
             return;
         }
 
-        let (meta_title, meta_cwd, meta_agent_id) = lookup_session_meta(db, session_id).await;
+        let (meta_title, meta_cwd, meta_agent_id) =
+            crate::run_recovery::lookup_session_meta(db, session_id).await;
         let resolved_agent = self.resolve_session_agent(agent_id, meta_agent_id, session_id);
         let cwd = self.resolve_session_cwd(&resolved_agent, session_id, meta_cwd);
 
@@ -400,20 +414,22 @@ impl DurableRunCoordinator {
         {
             return;
         }
-        self.finish_run(
+        self.finish_run_with_reply(
             db,
             &run.run_id,
             Some(run.attempt_count),
             &run.cwd,
             status,
             summary,
+            None,
         )
         .await;
     }
 
     /// Finalizes a specific durable run (`run_id`) if still `running`, capturing a post-turn
-    /// checkpoint on completion.
-    pub(crate) async fn finish_run(
+    /// checkpoint on completion and settling any parent DAG edge.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn finish_run_with_reply(
         &self,
         db: &ServerDb,
         run_id: &str,
@@ -421,6 +437,7 @@ impl DurableRunCoordinator {
         cwd: &str,
         status: RunStatus,
         summary: &str,
+        reply_excerpt: Option<&str>,
     ) {
         if finish_agent_run_for_attempt(db.pool(), run_id, expected_attempt, status, summary)
             .await
@@ -436,6 +453,16 @@ impl DurableRunCoordinator {
                     "post",
                 );
             }
+            crate::run_dag::on_child_run_settled(
+                self,
+                db,
+                run_id,
+                status,
+                Some(summary),
+                reply_excerpt,
+                None,
+            )
+            .await;
         }
     }
 
@@ -470,22 +497,4 @@ impl DurableRunCoordinator {
             }
         });
     }
-}
-
-async fn lookup_session_meta(
-    db: &ServerDb,
-    session_id: &str,
-) -> (Option<String>, Option<String>, Option<String>) {
-    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
-    sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
-        "SELECT title, cwd, agent_id FROM session_meta WHERE session_id = ?",
-    )
-    .bind(session_id)
-    .fetch_optional(db.pool())
-    .await
-    .ok()
-    .flatten()
-    .map_or((None, None, None), |(t, c, a)| {
-        (non_empty(t), non_empty(c), non_empty(a))
-    })
 }

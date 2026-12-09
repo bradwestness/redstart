@@ -409,6 +409,7 @@ pub async fn prune_expired_agent_runs(
                     .bind(run_id)
                     .execute(&mut *tx)
                     .await?;
+                crate::run_dag_store::delete_dag_children_for_parent_tx(&mut tx, run_id).await?;
                 pruned = pruned.saturating_add(res.rows_affected());
             }
         }
@@ -426,6 +427,7 @@ pub async fn prune_expired_agent_runs(
     .bind(cap)
     .execute(pool)
     .await;
+    crate::run_dag_store::prune_orphan_dag_children(pool, cap).await;
 
     Ok(pruned)
 }
@@ -435,6 +437,7 @@ pub(crate) async fn delete_terminal_runs_for_session(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     session_id: &str,
 ) -> Result<()> {
+    crate::run_dag_store::delete_terminal_dag_children_for_session_tx(tx, session_id).await?;
     sqlx::query(
         "DELETE FROM run_steps
          WHERE run_id IN (
@@ -478,7 +481,7 @@ pub async fn list_checkpoint_pruning_context(
     let ref_rows = sqlx::query(
         "SELECT pre_turn_checkpoint_ref, post_turn_checkpoint_ref
          FROM agent_runs
-         WHERE status IN ('running', 'interrupted', 'parked')",
+         WHERE status IN ('running', 'interrupted', 'parked', 'waiting_children')",
     )
     .fetch_all(pool)
     .await?;

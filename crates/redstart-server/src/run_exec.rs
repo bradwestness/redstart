@@ -1,36 +1,31 @@
 //! Background execution, resume prompt synthesis, and workspace-overlap guards for durable runs.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::agent::AgentHandle;
 use crate::db::ServerDb;
-use crate::git_worktree_parse::resolve_path_best_effort;
 use crate::indexer_state::broadcast_attention_changed;
 use crate::mcp_context_tokens::McpCorrelationContext;
-use crate::registry::AgentRegistry;
-use crate::run_checkpoints::resolve_git_repo_root;
 use crate::run_coord::DurableRunCoordinator;
+use crate::run_dag::build_dag_wake_prompt;
+use crate::run_dag_store::DagChildRecord;
 use crate::run_rehydrate::build_wake_prompt;
-use crate::run_store::{AgentRunRecord, RunStatus, finish_agent_run_for_attempt};
+use crate::run_store::{AgentRunRecord, RunStatus, get_agent_run};
 use crate::run_waits_types::DurableWaitRecord;
 use crate::scheduler_rpc::{
-    PromptCollectError, SessionLoadPolicy, prepare_agent_session, start_agent_prompt,
+    PromptCollectError, SessionLoadPolicy, StartPromptError, prepare_agent_session,
+    start_agent_prompt_if_preempt_gen,
 };
 
 const RECOVERY_PROMPT_TIMEOUT: Duration = Duration::from_mins(20);
 const AGENT_READY_TIMEOUT: Duration = Duration::from_secs(10);
-const WAKE_YIELD_GRACE: Duration = Duration::from_secs(2);
-const WAKE_POST_CANCEL_WAIT: Duration = Duration::from_secs(3);
-const WAKE_EXTRA_IDLE_WAIT: Duration = Duration::from_secs(1);
 static RECOVERY_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// RAII guard preventing delayed `indexer::on_turn_finished` / `InboundCancel` events from a
-/// yielding parked turn from prematurely finalizing a waking run owned by `execute_durable_run`.
+/// RAII guard preventing `indexer::on_turn_finished` / `InboundCancel` events from prematurely
+/// finalizing a run whose lifecycle and reply excerpt are owned by `execute_durable_run`.
 pub(crate) struct ManagedWakeRunGuard {
     runs: Arc<Mutex<HashMap<String, usize>>>,
     run_id: String,
@@ -79,15 +74,27 @@ pub(crate) fn run_exec_rpc_prefix(run_id: &str, seq: u64) -> String {
     format!("rs-run-{run_id}-{seq}")
 }
 
+fn spawn_with_mode(
+    coord: DurableRunCoordinator,
+    db: ServerDb,
+    run: AgentRunRecord,
+    prompt_mode: RunPromptMode,
+    wake_guard: ManagedWakeRunGuard,
+) {
+    tokio::spawn(async move {
+        let _wake_guard = wake_guard;
+        execute_durable_run(coord, db, run, prompt_mode).await;
+    });
+}
+
 pub(crate) fn spawn_run_execution(
     coord: DurableRunCoordinator,
     db: ServerDb,
     run: AgentRunRecord,
     prompt: String,
+    wake_guard: ManagedWakeRunGuard,
 ) {
-    tokio::spawn(async move {
-        execute_durable_run(coord, db, run, RunPromptMode::Static(prompt)).await;
-    });
+    spawn_with_mode(coord, db, run, RunPromptMode::Static(prompt), wake_guard);
 }
 
 pub(crate) fn spawn_woken_run_execution(
@@ -97,15 +104,42 @@ pub(crate) fn spawn_woken_run_execution(
     wait: DurableWaitRecord,
     wake_guard: ManagedWakeRunGuard,
 ) {
-    tokio::spawn(async move {
-        let _wake_guard = wake_guard;
-        execute_durable_run(coord, db, run, RunPromptMode::Wake(Box::new(wait))).await;
-    });
+    spawn_with_mode(
+        coord,
+        db,
+        run,
+        RunPromptMode::Wake(Box::new(wait)),
+        wake_guard,
+    );
+}
+
+pub(crate) fn spawn_dag_woken_run_execution(
+    coord: DurableRunCoordinator,
+    db: ServerDb,
+    run: AgentRunRecord,
+    children: Vec<DagChildRecord>,
+    blackboard_prefix: Option<String>,
+    wake_guard: ManagedWakeRunGuard,
+) {
+    spawn_with_mode(
+        coord,
+        db,
+        run,
+        RunPromptMode::DagWake {
+            children,
+            blackboard_prefix,
+        },
+        wake_guard,
+    );
 }
 
 enum RunPromptMode {
     Static(String),
     Wake(Box<DurableWaitRecord>),
+    DagWake {
+        children: Vec<DagChildRecord>,
+        blackboard_prefix: Option<String>,
+    },
 }
 
 async fn execute_durable_run(
@@ -115,14 +149,17 @@ async fn execute_durable_run(
     prompt_mode: RunPromptMode,
 ) {
     let Some(agent) = coord.registry.get_or_spawn(&run.agent_id) else {
-        let _ = finish_agent_run_for_attempt(
-            db.pool(),
-            &run.run_id,
-            Some(run.attempt_count),
-            RunStatus::Failed,
-            &format!("Agent `{}` unavailable", run.agent_id),
-        )
-        .await;
+        coord
+            .finish_run_with_reply(
+                &db,
+                &run.run_id,
+                Some(run.attempt_count),
+                &run.cwd,
+                RunStatus::Failed,
+                &format!("Agent `{}` unavailable", run.agent_id),
+                None,
+            )
+            .await;
         broadcast_attention_changed(
             &coord.phone_action_tx,
             Some(&run.agent_id),
@@ -144,27 +181,90 @@ async fn execute_durable_run(
     }
     let seq = next_recovery_seq();
     let prefix = run_exec_rpc_prefix(&run.run_id, seq);
-    let is_wake = matches!(prompt_mode, RunPromptMode::Wake(_));
-    let Some(prepared) = prepare_run_session(&coord, &db, &agent, &run, &prefix, is_wake).await
+    let is_wake = matches!(
+        prompt_mode,
+        RunPromptMode::Wake(_) | RunPromptMode::DagWake { .. }
+    );
+    let Some(prepared_run) = prepare_run_session(&coord, &db, &agent, &run, &prefix, is_wake).await
     else {
         return;
     };
 
-    let loaded_existing = prepared.loaded_existing;
+    let loaded_existing = prepared_run.session.loaded_existing;
     let previous_sid = run.session_id.clone();
     let prompt = match prompt_mode {
         RunPromptMode::Static(p) => p,
         RunPromptMode::Wake(wait) => {
             build_wake_prompt(&db, &run, &previous_sid, &wait, loaded_existing).await
         }
+        RunPromptMode::DagWake {
+            children,
+            blackboard_prefix,
+        } => {
+            build_dag_wake_prompt(
+                &db,
+                &run,
+                &previous_sid,
+                &children,
+                blackboard_prefix.as_deref(),
+                loaded_existing,
+            )
+            .await
+        }
     };
+    dispatch_prepared_run(&coord, &db, &agent, &run, prepared_run, &prompt, &prefix).await;
+}
 
-    match start_agent_prompt(&agent, prepared, &prompt, &prefix).await {
-        Ok(started) => collect_and_finalize_run(&coord, &db, &run, started).await,
-        Err(err) => {
+struct PreparedRunSession {
+    session: crate::scheduler_rpc::PreparedAgentSession,
+    active_ctx_token: Option<String>,
+}
+
+async fn dispatch_prepared_run(
+    coord: &DurableRunCoordinator,
+    db: &ServerDb,
+    agent: &AgentHandle,
+    run: &AgentRunRecord,
+    prepared_run: PreparedRunSession,
+    prompt: &str,
+    prefix: &str,
+) {
+    let PreparedRunSession {
+        session,
+        active_ctx_token,
+    } = prepared_run;
+    let tok = active_ctx_token.as_deref();
+    let (preempt_gen, preempt_rx) = agent.subscribe_preempt(&session.session_id);
+    let still_active = is_run_attempt_active(db, run).await;
+    if !still_active || *preempt_rx.borrow() != preempt_gen {
+        abort_preempted_run(coord, db, run, tok, still_active).await;
+        return;
+    }
+
+    match start_agent_prompt_if_preempt_gen(agent, session, prompt, prefix, preempt_gen).await {
+        Ok(started) => {
+            if is_run_attempt_cancelled_or_superseded(db, run).await {
+                if let Some(tok) = tok {
+                    coord.ctx_tokens.revoke_token(tok);
+                }
+                started.cancel().await;
+                return;
+            }
+            collect_and_finalize_run(coord, db, run, started).await;
+        }
+        Err(StartPromptError::Preempted) => {
+            let still_active = is_run_attempt_active(db, run).await;
+            abort_preempted_run(coord, db, run, tok, still_active).await;
+        }
+        Err(StartPromptError::Failed(err)) => {
+            if !is_run_attempt_active(db, run).await
+                && let Some(tok) = tok
+            {
+                coord.ctx_tokens.revoke_token(tok);
+            }
             coord
                 .on_run_interrupted(
-                    &db,
+                    db,
                     &run.run_id,
                     Some(run.attempt_count),
                     &format!("Failed dispatching prompt: {err}"),
@@ -175,6 +275,53 @@ async fn execute_durable_run(
     }
 }
 
+async fn abort_preempted_run(
+    coord: &DurableRunCoordinator,
+    db: &ServerDb,
+    run: &AgentRunRecord,
+    active_ctx_token: Option<&str>,
+    mark_cancelled_if_active: bool,
+) {
+    if let Some(tok) = active_ctx_token {
+        coord.ctx_tokens.revoke_token(tok);
+    }
+    if mark_cancelled_if_active {
+        coord
+            .finish_run_with_reply(
+                db,
+                &run.run_id,
+                Some(run.attempt_count),
+                &run.cwd,
+                RunStatus::Cancelled,
+                "Run cancelled before prompt dispatch",
+                None,
+            )
+            .await;
+    }
+}
+
+async fn is_run_attempt_active(db: &ServerDb, run: &AgentRunRecord) -> bool {
+    matches!(
+        get_agent_run(db.pool(), &run.run_id).await,
+        Ok(Some(current))
+            if current.status == RunStatus::Running && current.attempt_count == run.attempt_count
+    )
+}
+
+async fn is_run_attempt_cancelled_or_superseded(db: &ServerDb, run: &AgentRunRecord) -> bool {
+    match get_agent_run(db.pool(), &run.run_id).await {
+        Ok(Some(current)) => {
+            current.attempt_count != run.attempt_count
+                || matches!(
+                    current.status,
+                    RunStatus::Cancelled | RunStatus::Completed | RunStatus::Failed
+                )
+        }
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
 async fn prepare_run_session(
     coord: &DurableRunCoordinator,
     db: &ServerDb,
@@ -182,10 +329,13 @@ async fn prepare_run_session(
     run: &AgentRunRecord,
     prefix: &str,
     is_wake: bool,
-) -> Option<crate::scheduler_rpc::PreparedAgentSession> {
+) -> Option<PreparedRunSession> {
     let existing_sid = (!run.session_id.starts_with("pending-")).then_some(run.session_id.as_str());
     if is_wake && let Some(sid) = existing_sid {
-        wait_for_parking_turn_idle(agent, sid).await;
+        crate::run_waits_wake::wait_for_parking_turn_idle(agent, sid).await;
+    }
+    if !is_run_attempt_active(db, run).await {
+        return None;
     }
     let ctx_token = coord.ctx_tokens.issue(McpCorrelationContext {
         run_id: run.run_id.clone(),
@@ -223,21 +373,28 @@ async fn prepare_run_session(
     drop(ctx_prefix_guard);
 
     let actual_sid = prepared.session_id.clone();
-    if token_used {
+    // Unconditionally verify `status = 'running' AND attempt_count = ?` even when `session/load`
+    // kept `actual_sid == run.session_id`, so a run cancelled while loading never dispatches a turn.
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET session_id = ? WHERE run_id = ? AND status = 'running' AND attempt_count = ?",
+    )
+    .bind(&actual_sid)
+    .bind(&run.run_id)
+    .bind(run.attempt_count)
+    .execute(db.pool())
+    .await
+    .map_or(0, |r| r.rows_affected());
+    if updated == 0 {
+        coord.ctx_tokens.revoke_token(&ctx_token);
+        return None;
+    }
+    let active_ctx_token = if token_used {
         coord.ctx_tokens.update_session_id(&run.run_id, &actual_sid);
+        Some(ctx_token)
     } else {
         coord.ctx_tokens.revoke_token(&ctx_token);
-    }
-    if actual_sid != run.session_id {
-        let _ = sqlx::query(
-            "UPDATE agent_runs SET session_id = ? WHERE run_id = ? AND status = 'running' AND attempt_count = ?",
-        )
-        .bind(&actual_sid)
-        .bind(&run.run_id)
-        .bind(run.attempt_count)
-        .execute(db.pool())
-        .await;
-    }
+        None
+    };
     let _ = db
         .upsert_meta(
             &actual_sid,
@@ -247,53 +404,10 @@ async fn prepare_run_session(
             Some(&run.cwd),
         )
         .await;
-    Some(prepared)
-}
-
-fn is_session_busy_for_wake(agent: &AgentHandle, sid: &str) -> bool {
-    agent.has_active_turn(sid)
-        || agent.has_active_load(sid)
-        || agent.interactive().has_open_background_tool(sid)
-}
-
-async fn wait_for_parking_turn_idle(agent: &AgentHandle, sid: &str) {
-    let mut gen_rx = agent.child_generation();
-    let start_gen = *gen_rx.borrow();
-    // Preempt any stale post-park yield safeguard task for this session immediately.
-    let (my_preempt_gen, mut preempt_rx) = agent.preempt_and_subscribe(sid);
-    if !is_session_busy_for_wake(agent, sid) {
-        return;
-    }
-    let _ = agent
-        .wait_for_prompts_idle(
-            sid,
-            &mut gen_rx,
-            start_gen,
-            &mut preempt_rx,
-            my_preempt_gen,
-            WAKE_YIELD_GRACE,
-        )
-        .await;
-    if agent.has_active_turn(sid) {
-        let _ = agent.send_cancel_if_preempt_gen(sid, my_preempt_gen).await;
-        let _ = agent
-            .wait_for_prompts_idle(
-                sid,
-                &mut gen_rx,
-                start_gen,
-                &mut preempt_rx,
-                my_preempt_gen,
-                WAKE_POST_CANCEL_WAIT,
-            )
-            .await;
-    }
-    let extra_deadline = tokio::time::Instant::now() + WAKE_EXTRA_IDLE_WAIT;
-    while is_session_busy_for_wake(agent, sid) && tokio::time::Instant::now() < extra_deadline {
-        if *gen_rx.borrow() != start_gen || *preempt_rx.borrow() != my_preempt_gen {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    Some(PreparedRunSession {
+        session: prepared,
+        active_ctx_token,
+    })
 }
 
 async fn collect_and_finalize_run(
@@ -316,25 +430,27 @@ async fn collect_and_finalize_run(
                 (RunStatus::Completed, "Run completed")
             };
             coord
-                .finish_run(
+                .finish_run_with_reply(
                     db,
                     &run.run_id,
                     Some(run.attempt_count),
                     &run.cwd,
                     status,
                     summary,
+                    Some(collected.text.as_str()),
                 )
                 .await;
         }
         Err(PromptCollectError::Rpc(err)) => {
             coord
-                .finish_run(
+                .finish_run_with_reply(
                     db,
                     &run.run_id,
                     Some(run.attempt_count),
                     &run.cwd,
                     RunStatus::Failed,
                     &err,
+                    None,
                 )
                 .await;
         }
@@ -361,90 +477,6 @@ async fn collect_and_finalize_run(
                 .await;
         }
     }
-}
-
-pub(crate) fn build_resume_prompt(run: &AgentRunRecord) -> String {
-    let mut out = String::from(
-        "[Redstart Durable Run Recovery] The previous turn was interrupted before completion. Continue from the current workspace state.\n",
-    );
-    if let Some(ref tool) = run.last_tool_title {
-        let _ = writeln!(out, "- Last tool step: {tool}");
-    }
-    if let Some(ref plan) = run.last_plan_step {
-        let _ = writeln!(out, "- Last plan step: {plan}");
-    }
-    if let Some(ref diff) = run.diff_summary {
-        let _ = writeln!(out, "- Working tree diff since turn start: {diff}");
-    }
-    out.push_str("\nOriginal request:\n");
-    out.push_str(&run.prompt_text);
-    out
-}
-
-async fn paths_share_workspace(turn_cwd: &str, canon_target: &Path, target_root: &Path) -> bool {
-    let trimmed = turn_cwd.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let turn_canon = resolve_path_best_effort(Path::new(trimmed));
-    if turn_canon.starts_with(target_root)
-        || target_root.starts_with(&turn_canon)
-        || turn_canon.starts_with(canon_target)
-        || canon_target.starts_with(&turn_canon)
-    {
-        return true;
-    }
-    resolve_git_repo_root(&turn_canon)
-        .await
-        .is_some_and(|root| resolve_path_best_effort(&root) == target_root)
-}
-
-pub(crate) async fn has_active_turn_in_workspace(
-    registry: &AgentRegistry,
-    db: &ServerDb,
-    target: &Path,
-) -> bool {
-    let active_turns = registry.active_turns();
-    if active_turns.is_empty() {
-        return false;
-    }
-    let canon_target = resolve_path_best_effort(target);
-    let target_root = match resolve_git_repo_root(target).await {
-        Some(root) => resolve_path_best_effort(&root),
-        None => canon_target.clone(),
-    };
-    let running = registry.running_handles_with_labels();
-    for turn in &active_turns {
-        for (_, _, handle) in &running {
-            if let Some(cwd_str) = handle.session_cwd(&turn.session_id)
-                && paths_share_workspace(&cwd_str, &canon_target, &target_root).await
-            {
-                return true;
-            }
-        }
-        if let Ok(Some(cwd_str)) = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT cwd FROM session_meta WHERE session_id = ?",
-        )
-        .bind(&turn.session_id)
-        .fetch_optional(db.pool())
-        .await
-        .map(Option::flatten)
-            && paths_share_workspace(&cwd_str, &canon_target, &target_root).await
-        {
-            return true;
-        }
-        if let Ok(Some(cwd_str)) = sqlx::query_scalar::<_, String>(
-            "SELECT cwd FROM agent_runs WHERE session_id = ? AND status = 'running' ORDER BY updated_at DESC LIMIT 1",
-        )
-        .bind(&turn.session_id)
-        .fetch_optional(db.pool())
-        .await
-            && paths_share_workspace(&cwd_str, &canon_target, &target_root).await
-        {
-            return true;
-        }
-    }
-    false
 }
 
 #[cfg(test)]
