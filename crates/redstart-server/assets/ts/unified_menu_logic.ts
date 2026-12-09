@@ -1,0 +1,196 @@
+/** Pure parsing, filtering, and metadata formatting helpers for the Stage 3 unified menu. */
+import { isRecord } from '@rs/dom';
+import type { ActiveTurnInfo } from '@rs/types';
+
+export type UnifiedFilterTab = 'recent' | 'live' | 'pinned';
+
+export interface UnifiedSessionRecord {
+  host_id: string;
+  host_name: string;
+  host_web_url: string;
+  host_ws_url: string;
+  is_self: boolean;
+  agent_id: string;
+  agent_label: string;
+  session_id: string;
+  title?: string | null;
+  cwd?: string | null;
+  updated_at: number;
+  pinned: boolean;
+  archived: boolean;
+  active_turn?: ActiveTurnInfo | null;
+  live_state?: string | null;
+  message_count?: number | null;
+  revision_count?: number | null;
+}
+
+export interface FleetSessionHostSummary {
+  host_id: string;
+  host_name: string;
+  is_self: boolean;
+  reachable: boolean;
+}
+
+export interface FleetSessionAgentSummary {
+  id: string;
+  label: string;
+}
+
+export interface FleetSessionsPayload {
+  self_host_id: string;
+  self_host_name: string;
+  host_count: number;
+  reachable_hosts: number;
+  has_multiple_hosts: boolean;
+  hosts: FleetSessionHostSummary[];
+  agents: FleetSessionAgentSummary[];
+  sessions: UnifiedSessionRecord[];
+}
+
+export interface UnifiedMenuFilters {
+  tab: UnifiedFilterTab;
+  hostId: string | null;
+  agentId: string | null;
+  includeArchived: boolean;
+}
+
+export function countActiveAdvancedFilters(f: UnifiedMenuFilters): number {
+  let count = 0;
+  if (f.hostId) count += 1;
+  if (f.agentId) count += 1;
+  if (f.includeArchived) count += 1;
+  return count;
+}
+
+function parseSessionItem(raw: unknown): UnifiedSessionRecord | null {
+  if (!isRecord(raw) || typeof raw.session_id !== 'string' || !raw.session_id.trim()) return null;
+  const turn = isRecord(raw.active_turn) && typeof raw.active_turn.label === 'string'
+    ? {
+      agent_id: typeof raw.active_turn.agent_id === 'string'
+        ? raw.active_turn.agent_id
+        : (typeof raw.agent_id === 'string' ? raw.agent_id : ''),
+      session_id: typeof raw.active_turn.session_id === 'string'
+        ? raw.active_turn.session_id
+        : raw.session_id,
+      label: raw.active_turn.label,
+      started_at: typeof raw.active_turn.started_at === 'number'
+        ? raw.active_turn.started_at
+        : undefined,
+    }
+    : null;
+  return {
+    host_id: typeof raw.host_id === 'string' ? raw.host_id : '',
+    host_name: typeof raw.host_name === 'string' ? raw.host_name : '',
+    host_web_url: typeof raw.host_web_url === 'string' ? raw.host_web_url : '',
+    host_ws_url: typeof raw.host_ws_url === 'string' ? raw.host_ws_url : '',
+    is_self: raw.is_self === true,
+    agent_id: typeof raw.agent_id === 'string' ? raw.agent_id : '',
+    agent_label: typeof raw.agent_label === 'string'
+      ? raw.agent_label
+      : (typeof raw.agent_id === 'string' ? raw.agent_id : ''),
+    session_id: raw.session_id,
+    title: typeof raw.title === 'string' ? raw.title : null,
+    cwd: typeof raw.cwd === 'string' ? raw.cwd : null,
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : 0,
+    pinned: raw.pinned === true,
+    archived: raw.archived === true,
+    active_turn: turn,
+    live_state: typeof raw.live_state === 'string' ? raw.live_state : null,
+    message_count: typeof raw.message_count === 'number' ? raw.message_count : null,
+    revision_count: typeof raw.revision_count === 'number' ? raw.revision_count : null,
+  };
+}
+
+export function parseFleetSessionsPayload(raw: unknown): FleetSessionsPayload | null {
+  if (!isRecord(raw) || !Array.isArray(raw.sessions)) return null;
+  const hosts: FleetSessionHostSummary[] = Array.isArray(raw.hosts)
+    ? raw.hosts.filter(isRecord).map((h) => ({
+      host_id: typeof h.host_id === 'string' ? h.host_id : '',
+      host_name: typeof h.host_name === 'string' ? h.host_name : '',
+      is_self: h.is_self === true,
+      reachable: h.reachable !== false,
+    })).filter((h) => Boolean(h.host_id))
+    : [];
+  const agents: FleetSessionAgentSummary[] = Array.isArray(raw.agents)
+    ? raw.agents.filter(isRecord).map((a) => ({
+      id: typeof a.id === 'string' ? a.id : '',
+      label: typeof a.label === 'string' ? a.label : (typeof a.id === 'string' ? a.id : ''),
+    })).filter((a) => Boolean(a.id))
+    : [];
+  const sessions = raw.sessions.map(parseSessionItem).filter(
+    (s): s is UnifiedSessionRecord => s !== null,
+  );
+  return {
+    self_host_id: typeof raw.self_host_id === 'string' ? raw.self_host_id : '',
+    self_host_name: typeof raw.self_host_name === 'string' ? raw.self_host_name : '',
+    host_count: typeof raw.host_count === 'number' ? raw.host_count : Math.max(1, hosts.length),
+    reachable_hosts: typeof raw.reachable_hosts === 'number' ? raw.reachable_hosts : 1,
+    has_multiple_hosts: raw.has_multiple_hosts === true || hosts.length > 1,
+    hosts,
+    agents,
+    sessions,
+  };
+}
+
+export function isUnifiedSessionLive(item: UnifiedSessionRecord): boolean {
+  return Boolean(item.active_turn) || item.live_state === 'live_local';
+}
+
+export function filterUnifiedSessions(
+  items: readonly UnifiedSessionRecord[],
+  f: UnifiedMenuFilters,
+  rawQuery: string,
+): UnifiedSessionRecord[] {
+  const q = rawQuery.trim().toLowerCase();
+  return items.filter((item) => {
+    if (!f.includeArchived && item.archived) return false;
+    if (f.tab === 'live' && !isUnifiedSessionLive(item)) return false;
+    if (f.tab === 'pinned' && !item.pinned) return false;
+    if (f.hostId && item.host_id !== f.hostId) return false;
+    if (f.agentId && item.agent_id !== f.agentId) return false;
+    if (q) {
+      const hay = [
+        item.title ?? '',
+        item.cwd ?? '',
+        item.host_name,
+        item.agent_label,
+        item.agent_id,
+        item.session_id,
+      ].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+export function formatShortAge(epochSecs: number, nowMs: number = Date.now()): string {
+  if (!epochSecs || epochSecs <= 0) return '';
+  const diffSecs = Math.max(0, Math.floor(nowMs / 1000) - epochSecs);
+  if (diffSecs < 60) return 'now';
+  if (diffSecs < 3600) return `${Math.floor(diffSecs / 60)}m`;
+  if (diffSecs < 86_400) return `${Math.floor(diffSecs / 3600)}h`;
+  return `${Math.floor(diffSecs / 86_400)}d`;
+}
+
+export function folderNameFromCwd(cwd: string | null | undefined): string {
+  const clean = (cwd || '').trim().replace(/[\\/]+$/, '');
+  if (!clean) return '';
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
+}
+
+export function formatUnifiedMetaParts(
+  item: UnifiedSessionRecord,
+  showHost: boolean,
+  showAgent: boolean,
+  nowMs: number = Date.now(),
+): { agent?: string; host?: string; folder?: string; age?: string } {
+  const folder = folderNameFromCwd(item.cwd);
+  const age = formatShortAge(item.updated_at, nowMs);
+  return {
+    agent: showAgent ? (item.agent_label || item.agent_id) : undefined,
+    host: showHost ? item.host_name : undefined,
+    folder: folder || undefined,
+    age: age || undefined,
+  };
+}

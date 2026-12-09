@@ -4,7 +4,6 @@ import cc.westness.redstart.ui.theme.ThemePreference
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,30 +11,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,157 +33,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-@Composable
-internal fun DrawerHeaderBar(
-    hostName: String,
-    activeHostId: String,
-    activeUrl: String,
-    savedHosts: List<SavedHostProfile>,
-    onClose: () -> Unit,
-    onSelectHost: (SavedHostProfile) -> Unit,
-    onManageHosts: () -> Unit,
-    onScanQr: () -> Unit,
-    onNewSession: () -> Unit,
-) {
-    var hostMenuExpanded by remember { mutableStateOf(false) }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Close menu")
-        }
-        Box(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { hostMenuExpanded = true },
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = hostName.ifBlank { "Workstation" },
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Icon(
-                        imageVector = Icons.Default.ArrowDropDown,
-                        contentDescription = "Switch host",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            DropdownMenu(
-                expanded = hostMenuExpanded,
-                onDismissRequest = { hostMenuExpanded = false },
-            ) {
-                savedHosts.forEach { host ->
-                    val selected = if (activeHostId.isNotBlank()) {
-                        host.id == activeHostId
-                    } else {
-                        ServerUrlResolver.isSameHostTarget(host.baseUrl, activeUrl)
-                    }
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(
-                                    text = host.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                                Text(
-                                    text = ServerUrlResolver.displayHostAddress(host.baseUrl),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        },
-                        trailingIcon = if (selected) {
-                            {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            hostMenuExpanded = false
-                            onSelectHost(host)
-                        },
-                    )
-                }
-                if (savedHosts.isNotEmpty()) {
-                    HorizontalDivider()
-                }
-                DropdownMenuItem(
-                    text = { Text("Manage hosts") },
-                    leadingIcon = { Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    onClick = {
-                        hostMenuExpanded = false
-                        onManageHosts()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Pair new host (QR)") },
-                    leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    onClick = {
-                        hostMenuExpanded = false
-                        onScanQr()
-                    },
-                )
-            }
-        }
-        if (BuildConfig.DEBUG) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
-                modifier = Modifier.padding(end = 4.dp),
-            ) {
-                Text(
-                    text = "DEV",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-        }
-        IconButton(onClick = onNewSession, modifier = Modifier.size(40.dp)) {
-            Icon(Icons.Default.Add, contentDescription = "New session")
-        }
-    }
-}
 
 @Composable
 internal fun DrawerFooterDock(
     activeScheduleCount: Int,
+    hostsSelected: Boolean,
+    mcpSelected: Boolean,
     schedulesSelected: Boolean,
     prefsSelected: Boolean,
-    settingsSelected: Boolean,
+    onOpenHosts: () -> Unit,
+    onOpenMcp: () -> Unit,
     onOpenSchedules: () -> Unit,
     onOpenPrefs: () -> Unit,
-    onScanQr: () -> Unit,
-    onOpenConnectionSettings: () -> Unit,
 ) {
     HorizontalDivider()
     Row(
@@ -206,6 +54,20 @@ internal fun DrawerFooterDock(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        DrawerDockButton(
+            icon = Icons.Default.Dns,
+            label = "Hosts",
+            selected = hostsSelected,
+            onClick = onOpenHosts,
+            modifier = Modifier.weight(1f),
+        )
+        DrawerDockButton(
+            icon = Icons.Default.Extension,
+            label = "MCP",
+            selected = mcpSelected,
+            onClick = onOpenMcp,
+            modifier = Modifier.weight(1f),
+        )
         DrawerDockButton(
             icon = Icons.Default.Schedule,
             label = if (activeScheduleCount > 0) "Tasks ($activeScheduleCount)" else "Tasks",
@@ -218,20 +80,6 @@ internal fun DrawerFooterDock(
             label = "Prefs",
             selected = prefsSelected,
             onClick = onOpenPrefs,
-            modifier = Modifier.weight(1f),
-        )
-        DrawerDockButton(
-            icon = Icons.Default.QrCodeScanner,
-            label = "Scan QR",
-            selected = false,
-            onClick = onScanQr,
-            modifier = Modifier.weight(1f),
-        )
-        DrawerDockButton(
-            icon = Icons.Default.Settings,
-            label = "Connect",
-            selected = settingsSelected,
-            onClick = onOpenConnectionSettings,
             modifier = Modifier.weight(1f),
         )
     }

@@ -17,6 +17,7 @@ import {
 import { clearSessionNeedsInput, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
 import { patchSessionLiveAndMetaUi } from '@rs/session_badges';
+import * as unifiedMenu from '@rs/unified_menu';
 import * as wt from '@rs/worktrees';
 import type {
   ActiveTurnInfo,
@@ -27,22 +28,13 @@ import type {
 } from '@rs/types';
 
 export const RECENT_SESSION_LIMIT = 5;
-
 export interface SessionCatalogPayload {
   sessions?: SessionMetaRecord[];
   active_turns?: ActiveTurnInfo[];
 }
 
-interface ClosestCapable {
-  closest: (selector: string) => HTMLElement | null;
-}
-
-function hasClosestMethod(v: unknown): v is ClosestCapable {
-  return isRecord(v) && typeof v.closest === 'function';
-}
-
 function closestElement(target: EventTarget | null, selector: string): HTMLElement | null {
-  return hasClosestMethod(target) ? target.closest(selector) : null;
+  return isRecord(target) && typeof target.closest === 'function' ? target.closest(selector) : null;
 }
 
 export { normalizeSession, sanitizeSessionTitle, sessionRecencyScore };
@@ -122,14 +114,15 @@ export function respondPermission(
 
 export function setSessionFilter(filterName: string): void {
   state.filter = filterName;
-  $('rs-filter-chips')?.querySelectorAll<HTMLElement>('.rs-chip').forEach((c) => {
+  if (filterName === 'recent' || filterName === 'live' || filterName === 'pinned') {
+    unifiedMenu.setUnifiedFilterTab(filterName);
+  }
+  $('rs-filter-chips')?.querySelectorAll<HTMLElement>('.rs-chip[data-filter]').forEach((c) => {
     c.classList.toggle('active', c.dataset.filter === filterName);
   });
   renderSessions();
 }
-
 let delegatedSessionLists = new WeakSet<HTMLElement>();
-
 export function resetSessionsUiForTest(): void {
   delegatedSessionLists = new WeakSet<HTMLElement>();
   latestRefreshInFlight = null;
@@ -140,24 +133,28 @@ async function handleSessionListClick(ev: Event): Promise<void> {
     setSessionFilter('all');
     return;
   }
-  const sid = closestElement(ev.target, '.rs-session-row[data-session-id]')?.dataset.sessionId;
-  if (!sid) return;
+  const clickedRow = closestElement(ev.target, '.rs-session-row[data-session-id]');
+  const sid = clickedRow?.dataset.sessionId;
+  if (!sid || !clickedRow) return;
+  const isUnified = clickedRow.dataset.unified === '1';
   if (closestElement(ev.target, 'button[data-action="pin"]')) {
     ev.stopPropagation();
-    await updateMeta(sid, { pinned: !state.meta[sid]?.pinned });
-    return;
+    const pinned = isUnified ? clickedRow.dataset.pinned === '1' : Boolean(state.meta[sid]?.pinned);
+    return void (await updateMeta(sid, { pinned: !pinned }));
   }
   if (closestElement(ev.target, 'button[data-action="archive"]')) {
     ev.stopPropagation();
-    await updateMeta(sid, { archived: !state.meta[sid]?.archived });
-    return;
+    const archived = isUnified
+      ? clickedRow.dataset.archived === '1'
+      : Boolean(state.meta[sid]?.archived);
+    return void (await updateMeta(sid, { archived: !archived }));
   }
   if (closestElement(ev.target, 'button[data-action="cleanup-worktree"]')) {
-    return (ev.stopPropagation(), wt.openWorktreeCleanupForSession(sid));
+    return (ev.stopPropagation(),
+      wt.openWorktreeCleanupForSession(sid, clickedRow.dataset.cwd || null));
   }
-  const target: SessionRecord = state.sessions.find((x) => x.sessionId === sid) ?? {
-    sessionId: sid,
-  };
+  if (unifiedMenu.handleUnifiedRowSelection(clickedRow, ev)) return;
+  const target = state.sessions.find((x) => x.sessionId === sid) ?? { sessionId: sid };
   getShellEl()?.classList.remove('show-mobile-sidebar');
   void appHooks.selectSession(target);
 }
@@ -239,6 +236,10 @@ export function renderSessions(): void {
   const list = $('rs-session-list');
   if (!list) return;
   ensureSessionListDelegation(list);
+  if (unifiedMenu.renderUnifiedSessionsInto(list)) {
+    syncTabStatus();
+    return;
+  }
   const q = state.searchQuery.trim().toLowerCase();
   const matched = state.sessions
     .filter((s) => {
@@ -340,6 +341,7 @@ export async function updateMeta(
   const res = await apiPost<SessionMetaRecord>('/api/meta', { session_id: sessionId, ...patch });
   if (res) state.meta[sessionId] = res;
   renderSessions();
+  void unifiedMenu.refreshUnifiedSessions();
 }
 
 function syncCatalogActiveTurns(rawTurns: unknown[], agentId: string | null): void {
@@ -481,13 +483,13 @@ export function refreshSessions(): Promise<void> {
     }
     applySessionCatalog(catalog, agentId, activeSeqBefore);
     void wt.refreshWorktrees();
+    void unifiedMenu.refreshUnifiedSessions();
   })().finally(() => {
     if (latestRefreshInFlight?.seq === reqSeq) latestRefreshInFlight = null;
   });
   latestRefreshInFlight = { seq: reqSeq, ws, agentId, promise: run };
   return run;
 }
-
 Object.assign(appHooks, {
   renderSessions,
   sessionRecencyScore,

@@ -252,6 +252,7 @@ internal class WorktreeCoordinator(
         repoCwd: String,
         branch: String?,
         baseRef: String?,
+        onStartInWorktreePath: (suspend (String) -> Result<Unit>)? = null,
     ): Result<WorktreeInfoUi> = scope.async {
         val myEpoch = currentEpoch()
         val snap = stateFlow.value
@@ -280,7 +281,7 @@ internal class WorktreeCoordinator(
                 cur.copy(worktrees = listOf(wt) + filtered)
             }
         }
-        val sessRes = onStartNewSessionInCwd(wt.path)
+        val sessRes = (onStartInWorktreePath ?: onStartNewSessionInCwd)(wt.path)
         if (sessRes.isFailure) {
             val rolledBack = withContext(Dispatchers.IO) {
                 api.cleanup(wsUrl, snap.token, wt.path, wt.mainRepoPath, true, false, null)

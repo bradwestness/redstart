@@ -1,6 +1,6 @@
 use maud::{Markup, html};
 
-use crate::web::{ICON_SLIDERS, ICON_X, lucide};
+use crate::web::{ICON_INFO, ICON_QR, ICON_SLIDERS, ICON_X, lucide};
 
 const ICON_MIC: &str = r#"<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>"#;
 const ICON_KEY_ROUND: &str = r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>"#;
@@ -162,6 +162,30 @@ pub fn render_prefs_dialog() -> Markup {
                             div class="rs-pref-inline-ctrl" {
                                 button type="button" class="rs-sm-btn" id="rs-pref-reset-tips" { "Reset tips" }
                                 input type="checkbox" role="switch" id="rs-pref-tips-enabled" aria-label="Feature Tips & Nudges" checked;
+                            }
+                        }
+                        div class="rs-pref-row" {
+                            div class="rs-pref-copy" {
+                                strong { "Pair Android Phone" }
+                                span class="rs-muted" { "Display this host's QR code for quick Android pairing." }
+                            }
+                            div class="rs-pref-inline-ctrl" {
+                                button type="button" class="rs-sm-btn" id="rs-side-pair-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" {
+                                    (lucide(ICON_QR, 14))
+                                    span { "Pair QR" }
+                                }
+                            }
+                        }
+                        div class="rs-pref-row" {
+                            div class="rs-pref-copy" {
+                                strong { "About Redstart" }
+                                span class="rs-muted" { "Version " (crate::SERVER_VERSION) " · Server updates & links." }
+                            }
+                            div class="rs-pref-inline-ctrl" {
+                                button type="button" class="rs-sm-btn" id="rs-about-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" {
+                                    (lucide(ICON_INFO, 14))
+                                    span { "About" }
+                                }
                             }
                         }
                     }

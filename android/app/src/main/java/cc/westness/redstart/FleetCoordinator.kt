@@ -38,6 +38,8 @@ internal class FleetCoordinator(
     private val probeWakeHealth: suspend (String, String?) -> Boolean =
         { url, token -> ServerSelfUpdateApi.probeHealth(url, token) is ServerHealthProbe.Reachable },
     private val wakePollDelayMs: Long = 3_000L,
+    private val onSelectHostAndAgentSession: (hostId: String, sessionId: String, prefillDraft: String?, agentId: String?) -> Unit =
+        { hid, sid, draft, _ -> onSelectHostAndSession(hid, sid, draft) },
 ) {
     private val hostGen = AtomicLong(0L)
     private val inboxGen = AtomicLong(0L)
@@ -131,7 +133,7 @@ internal class FleetCoordinator(
         }
         val saved = FleetMergeHelpers.findSavedHost(snap, hostId, hostWsUrl, hostWebUrl)
         if (saved != null) {
-            onSelectHostAndSession(saved.id, sessionId, null)
+            onSelectHostAndAgentSession(saved.id, sessionId, null, agentId)
             return true
         }
         val msg = "Save this host in Hosts to jump directly."

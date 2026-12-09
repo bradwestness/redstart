@@ -1,0 +1,221 @@
+import { readDeepLinkAgentId } from '@rs/fleet';
+import { buildRemoteJumpUrl } from '@rs/multi_host_scopes';
+import {
+  parseLaunchTargetsPayload,
+  pickRecommendedHostForRepo,
+  resetSmartLaunchForTest,
+} from '@rs/smart_launch';
+import {
+  countActiveAdvancedFilters,
+  filterUnifiedSessions,
+  formatUnifiedMetaParts,
+  parseFleetSessionsPayload,
+  resetUnifiedMenuForTest,
+  type UnifiedMenuFilters,
+} from '@rs/unified_menu';
+
+function assertEq<T>(actual: T, expected: T, msg = ''): void {
+  if (actual !== expected) {
+    throw new Error(
+      `${msg ? `${msg}: ` : ''}expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+    );
+  }
+}
+
+Deno.test('unified_menu parses fleet sessions, filters tabs/host/agent/archived, and formats meta', () => {
+  resetUnifiedMenuForTest();
+  const parsed = parseFleetSessionsPayload({
+    self_host_id: 'h-self',
+    self_host_name: 'macbook',
+    host_count: 2,
+    reachable_hosts: 2,
+    has_multiple_hosts: true,
+    hosts: [
+      { host_id: 'h-self', host_name: 'macbook', is_self: true, reachable: true },
+      { host_id: 'h-gpu', host_name: 'gpu-box', is_self: false, reachable: true },
+    ],
+    agents: [
+      { id: 'omp', label: 'omp' },
+      { id: 'claude', label: 'Claude' },
+    ],
+    sessions: [
+      {
+        host_id: 'h-self',
+        host_name: 'macbook',
+        host_web_url: 'https://macbook.ts.net',
+        host_ws_url: 'wss://macbook.ts.net/ws',
+        is_self: true,
+        agent_id: 'omp',
+        agent_label: 'omp',
+        session_id: 's-live',
+        title: 'Build Stage 3',
+        cwd: '/Users/brad/source/redstart',
+        updated_at: 1_700_000_000,
+        pinned: false,
+        archived: false,
+        active_turn: { agent_id: 'omp', session_id: 's-live', label: 'Editing…' },
+      },
+      {
+        host_id: 'h-gpu',
+        host_name: 'gpu-box',
+        host_web_url: 'https://gpu-box.ts.net',
+        host_ws_url: 'wss://gpu-box.ts.net/ws',
+        is_self: false,
+        agent_id: 'claude',
+        agent_label: 'Claude',
+        session_id: 's-pin',
+        title: 'Train model',
+        cwd: '/home/brad/ml',
+        updated_at: 1_699_999_000,
+        pinned: true,
+        archived: false,
+      },
+      {
+        host_id: 'h-self',
+        host_name: 'macbook',
+        host_web_url: 'https://macbook.ts.net',
+        host_ws_url: 'wss://macbook.ts.net/ws',
+        is_self: true,
+        agent_id: 'omp',
+        agent_label: 'omp',
+        session_id: 's-arch',
+        title: 'Archived thread',
+        cwd: '/Users/brad/old',
+        updated_at: 1_699_000_000,
+        pinned: false,
+        archived: true,
+      },
+    ],
+  });
+  if (!parsed) throw new Error('expected parsed payload');
+  assertEq(parsed.has_multiple_hosts, true);
+  assertEq(parsed.sessions.length, 3);
+
+  const base: UnifiedMenuFilters = {
+    tab: 'recent',
+    hostId: null,
+    agentId: null,
+    includeArchived: false,
+  };
+  assertEq(countActiveAdvancedFilters(base), 0);
+  assertEq(filterUnifiedSessions(parsed.sessions, base, '').length, 2);
+  assertEq(
+    filterUnifiedSessions(parsed.sessions, { ...base, tab: 'live' }, '').map((s) => s.session_id)
+      .join(','),
+    's-live',
+  );
+  assertEq(
+    filterUnifiedSessions(parsed.sessions, { ...base, tab: 'pinned' }, '').map((s) => s.session_id)
+      .join(','),
+    's-pin',
+  );
+  assertEq(
+    filterUnifiedSessions(parsed.sessions, { ...base, hostId: 'h-gpu' }, '').map((s) =>
+      s.session_id
+    ).join(','),
+    's-pin',
+  );
+  assertEq(
+    filterUnifiedSessions(parsed.sessions, { ...base, includeArchived: true }, '').length,
+    3,
+  );
+  assertEq(
+    filterUnifiedSessions(parsed.sessions, base, 'gpu-box').map((s) => s.session_id).join(','),
+    's-pin',
+  );
+  assertEq(
+    countActiveAdvancedFilters({
+      tab: 'recent',
+      hostId: 'h-gpu',
+      agentId: 'claude',
+      includeArchived: true,
+    }),
+    3,
+  );
+  // Single-host / single-agent hiding
+  const [s0, s1] = parsed.sessions;
+  if (!s0 || !s1) throw new Error('expected sessions');
+  const singleMeta = formatUnifiedMetaParts(s0, false, false, 1_700_000_120_000);
+  assertEq(singleMeta.host, undefined);
+  assertEq(singleMeta.agent, undefined);
+  assertEq(singleMeta.folder, 'redstart');
+  assertEq(singleMeta.age, '2m');
+
+  const multiMeta = formatUnifiedMetaParts(s1, true, true, 1_700_000_120_000);
+  assertEq(multiMeta.host, 'gpu-box');
+  assertEq(multiMeta.agent, 'Claude');
+  assertEq(multiMeta.folder, 'ml');
+});
+
+Deno.test('smart_launch ranks preferred agent & online host, and deep links preserve agent param', () => {
+  resetSmartLaunchForTest();
+  const targets = parseLaunchTargetsPayload({
+    self_host_id: 'macbook',
+    self_host_name: 'macbook',
+    has_multiple_hosts: true,
+    hosts: [
+      {
+        host_id: 'macbook',
+        host_name: 'macbook',
+        is_self: true,
+        online: true,
+        can_wake: false,
+        web_url: 'https://macbook.ts.net',
+        ws_url: 'wss://macbook.ts.net/ws',
+        agents: [{ id: 'omp', name: 'omp', running: true, is_default: true }],
+      },
+      {
+        host_id: 'gpu-box',
+        host_name: 'gpu-box',
+        is_self: false,
+        online: true,
+        can_wake: true,
+        web_url: 'https://gpu-box.ts.net',
+        ws_url: 'wss://gpu-box.ts.net/ws',
+        agents: [{ id: 'claude', name: 'Claude', running: false, is_default: true }],
+      },
+    ],
+    repos: [
+      {
+        key: 'git:github.com/brad/redstart',
+        name: 'redstart',
+        recommended_host_id: 'macbook',
+        locations: [
+          {
+            host_id: 'macbook',
+            host_name: 'macbook',
+            is_self: true,
+            path: '/Users/brad/redstart',
+            online: true,
+            can_wake: false,
+            score: 155,
+            agents: ['omp'],
+          },
+          {
+            host_id: 'gpu-box',
+            host_name: 'gpu-box',
+            is_self: false,
+            path: '/home/brad/redstart',
+            online: true,
+            can_wake: true,
+            score: 150,
+            agents: ['claude'],
+          },
+        ],
+      },
+    ],
+  });
+  if (!targets) throw new Error('expected targets');
+  const repo = targets.repos[0];
+  if (!repo) throw new Error('expected repo');
+  const recOmp = pickRecommendedHostForRepo(repo, 'omp');
+  assertEq(recOmp?.host_id, 'macbook');
+  const recClaude = pickRecommendedHostForRepo(repo, 'claude');
+  assertEq(recClaude?.host_id, 'gpu-box');
+  assertEq(
+    buildRemoteJumpUrl('https://gpu-box.ts.net', 'sess-9', 'claude'),
+    'https://gpu-box.ts.net/?session=sess-9&agent=claude',
+  );
+  assertEq(readDeepLinkAgentId('?session=sess-9&agent=claude'), 'claude');
+  assertEq(readDeepLinkAgentId('?session=sess-9'), '');
+});

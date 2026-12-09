@@ -37,6 +37,8 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "tailscale_identity",
     "host_mesh",
     "tailnet_shared_mcp",
+    "unified_recents",
+    "smart_launch",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

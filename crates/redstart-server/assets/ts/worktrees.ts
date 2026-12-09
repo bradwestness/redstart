@@ -153,6 +153,7 @@ export async function createWorktreeAndStartSession(
   repoCwd: string,
   branch?: string,
   baseRef?: string,
+  targetAgentId?: string | null,
 ): Promise<WorktreeInfo> {
   const res = await apiPost<{ worktree: WorktreeInfo }>('/workspace/worktrees', {
     cwd: repoCwd,
@@ -162,7 +163,25 @@ export async function createWorktreeAndStartSession(
   const wt = res?.worktree;
   if (!wt?.path) throw new Error('Server did not return a worktree path.');
   worktreesByPath.set(normalizeWorktreePath(wt.path), wt);
-  const sid = await appHooks.startNewSession(wt.path);
+  const switchingAgent = Boolean(
+    targetAgentId && targetAgentId.trim() && targetAgentId.trim() !== state.activeAgentId,
+  );
+  let sid: string | null = null;
+  if (switchingAgent && targetAgentId) {
+    const launched = await apiPost<{ session_id?: string; agent_id?: string; cwd?: string }>(
+      '/api/fleet/launch',
+      { agent_id: targetAgentId.trim(), cwd: wt.path },
+    ).catch(() => null);
+    sid = launched?.session_id ?? null;
+    if (sid) {
+      await appHooks.jumpToAgentSession(launched?.agent_id ?? targetAgentId.trim(), {
+        sessionId: sid,
+        cwd: launched?.cwd ?? wt.path,
+      });
+    }
+  } else {
+    sid = await appHooks.startNewSession(wt.path);
+  }
   if (!sid) {
     try {
       await apiPost<CleanupWorktreeResponse>('/workspace/worktrees/cleanup', {
@@ -354,6 +373,7 @@ export function openNewWorktreeDialog(): void {
 export async function handleNewSessionFormSubmit(
   cwd: string,
   closeDialog: () => void,
+  targetAgentId?: string | null,
 ): Promise<boolean> {
   if (isWorktreeCreateBusy()) return true;
   if (newSessionMode !== 'worktree') return false;
@@ -366,7 +386,7 @@ export async function handleNewSessionFormSubmit(
   setCreateError();
   setNewSessionBusy(true);
   try {
-    const wt = await createWorktreeAndStartSession(cwd, branch, baseRef);
+    const wt = await createWorktreeAndStartSession(cwd, branch, baseRef, targetAgentId);
     if (seq === newSessionOpenSeq) {
       clearCreateBusy();
       closeDialog();
@@ -387,9 +407,9 @@ export async function handleNewSessionFormSubmit(
   return true;
 }
 
-export function openWorktreeCleanupForSession(sessionId: string): void {
+export function openWorktreeCleanupForSession(sessionId: string, cwd?: string | null): void {
   const sRec = state.sessions.find((x) => x.sessionId === sessionId);
-  const wt = getWorktreeForCwd(sRec?.cwd || state.meta[sessionId]?.cwd);
+  const wt = getWorktreeForCwd(cwd || sRec?.cwd || state.meta[sessionId]?.cwd);
   if (wt) openWorktreeCleanupDialog(wt, sessionId);
 }
 

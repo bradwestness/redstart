@@ -382,6 +382,7 @@ export function openNewSessionDialog(): void {
   if (wrap) wrap.hidden = candidates.length === 0;
   dlg.showModal();
   loadDirSuggestions(inp.value);
+  document.body?.dispatchEvent(new CustomEvent('rs:new-session-open'));
 }
 
 bindConfigPopoverDismiss();

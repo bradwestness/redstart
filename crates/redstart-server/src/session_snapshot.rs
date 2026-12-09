@@ -426,17 +426,14 @@ async fn open_session_handler(
                 false,
             ))
         });
+    let load_succeeded = outcome.loaded_from_agent || outcome.short_circuited;
     let db_opt = state.db().await;
-    if let Some(db) = db_opt {
+    if load_succeeded && let Some(db) = db_opt {
         let _ = db.record_session_agent(&session_id, &agent_id).await;
         db.mark_session_read_and_broadcast(&state.phone_action_tx, &session_id, Some(&agent_id))
             .await;
     }
-    agent.finish_session_open(
-        open_guard,
-        outcome.loaded_from_agent || outcome.short_circuited,
-        db_opt.cloned(),
-    );
+    agent.finish_session_open(open_guard, load_succeeded, db_opt.cloned());
     match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),

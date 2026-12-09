@@ -106,7 +106,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     @Volatile
     private var pendingPromptAfterConnect: QueuedPrompt? = null
     internal val serverSelfUpdate = ServerSelfUpdateCoordinator(viewModelScope, { _state.value }, { fn -> _state.update(fn) }) { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) }
-    internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, ::selectHostAndSession, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs, { v, r -> voice.configureTts(v, r, _state.value.speechPitch) }) { mode -> hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) } } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) })
+    internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, { hid, sid, draft -> selectHostAndSession(hid, sid, draft) }, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs, { v, r -> voice.configureTts(v, r, _state.value.speechPitch) }) { mode -> hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) } } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) }, onSelectHostAndAgentSession = ::selectHostAndSession)
     internal val inlineReview: InlineDiffReviewCoordinator = InlineDiffReviewCoordinator(_state, ::sendPrompt)
     internal val worktrees: WorktreeCoordinator = WorktreeCoordinator(viewModelScope, _state, ::startNewSessionInCwdForWorktree, ::refreshWorkspace, connectionEpoch::get)
     internal val gitActions: GitActionsCoordinator = GitActionsCoordinator.fromState(viewModelScope, _state, connectionEpoch::get, onRefresh = { epoch -> workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch) })
@@ -983,16 +983,14 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun togglePinSession(session: SessionInfo) = updateSessionFlag(session.id, pinned = session.id !in _state.value.pinnedSessionIds)
-
-    private fun updateSessionFlag(sessionId: String, pinned: Boolean? = null, archived: Boolean? = null) {
+    fun setSessionPinned(session: SessionInfo, pinned: Boolean, onSynced: (() -> Unit)? = null) = updateSessionFlag(session.id, pinned = pinned, onSynced = onSynced)
+    private fun updateSessionFlag(sessionId: String, pinned: Boolean? = null, archived: Boolean? = null, onSynced: (() -> Unit)? = null) {
         val cur = _state.value
         val nextPinned = pinned?.let { if (it) cur.pinnedSessionIds + sessionId else cur.pinnedSessionIds - sessionId } ?: cur.pinnedSessionIds
         val nextArchived = archived?.let { if (it) cur.archivedSessionIds + sessionId else cur.archivedSessionIds - sessionId } ?: cur.archivedSessionIds
         hostManager.updateActiveHost { it.copy(pinnedSessionIds = nextPinned, archivedSessionIds = nextArchived) }
         _state.update { it.copy(pinnedSessionIds = nextPinned, archivedSessionIds = nextArchived) }
-        if (cur.url.isNotBlank()) {
-            viewModelScope.launch(Dispatchers.IO) { WorkspaceClient.upsertSessionMeta(cur.url, cur.token, sessionId, pinned = pinned, archived = archived) }
-        }
+        if (cur.url.isNotBlank()) viewModelScope.launch(Dispatchers.IO) { WorkspaceClient.upsertSessionMeta(cur.url, cur.token, sessionId, pinned = pinned, archived = archived); if (onSynced != null) withContext(Dispatchers.Main) { onSynced() } } else onSynced?.invoke()
     }
 
     fun setThemePreference(preference: ThemePreference) { prefs.edit().putString("theme_preference", preference.name).apply(); _state.update { it.copy(themePreference = preference) }; FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, "theme", preference.name.lowercase()) }
@@ -1842,8 +1840,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun archiveSession(session: SessionInfo) = updateSessionFlag(session.id, archived = true)
-    fun unarchiveSession(session: SessionInfo) = updateSessionFlag(session.id, archived = false)
+    fun archiveSession(session: SessionInfo, onSynced: (() -> Unit)? = null) = updateSessionFlag(session.id, archived = true, onSynced = onSynced)
+    fun unarchiveSession(session: SessionInfo, onSynced: (() -> Unit)? = null) = updateSessionFlag(session.id, archived = false, onSynced = onSynced)
 
     fun closeSession(session: SessionInfo) {
         val activeClient = client ?: return

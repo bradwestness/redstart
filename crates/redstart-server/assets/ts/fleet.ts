@@ -345,6 +345,16 @@ export function readDeepLinkSessionId(search: string = globalThis.location?.sear
   }
 }
 
+/** Reads an optional `?agent=<id>` deep-link parameter from the current page URL. */
+export function readDeepLinkAgentId(search: string = globalThis.location?.search || ''): string {
+  try {
+    const params = new URLSearchParams(search);
+    return (params.get('agent') || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 /** Wires up unified multi-host UI: Hosts dialog tabs, WoL, scope toggles, cross-host search & jumps. */
 export function initFleetCommandCenter(applyTheme?: (theme: string) => void): void {
   if (applyTheme) fleetThemeApplicator = applyTheme;

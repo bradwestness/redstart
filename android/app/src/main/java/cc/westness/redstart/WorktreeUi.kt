@@ -421,6 +421,7 @@ internal fun WorktreeCleanupDialogHost(
 }
 
 @Composable
+@Suppress("LongParameterList")
 internal fun SessionDrawerSheetsHost(
     state: RedstartUiState,
     vm: RedstartViewModel,
@@ -433,43 +434,46 @@ internal fun SessionDrawerSheetsHost(
     onDismissNewSession: () -> Unit,
     onDismissCleanup: () -> Unit,
     onCloseDrawer: () -> Unit,
+    sessionActionsItem: UnifiedSessionUi? = null,
+    onSessionMetaMutated: () -> Unit = {},
 ) {
     sessionActionsTarget?.let { target ->
-        val isPinned = target.id in state.pinnedSessionIds
-        val isArchived = target.id in state.archivedSessionIds
+        val isOther = sessionActionsItem != null && sessionActionsItem.agentId.isNotBlank() && sessionActionsItem.agentId != state.activeAgentId
+        val isPinned = if (isOther) sessionActionsItem?.pinned == true else target.id in state.pinnedSessionIds
+        val isArchived = if (isOther) sessionActionsItem?.archived == true else target.id in state.archivedSessionIds
         SessionActionsBottomSheet(
             session = target,
             isPinned = isPinned,
             isArchived = isArchived,
-            canFork = state.agentCapabilities?.forkSession == true,
-            canClose = state.agentCapabilities?.closeSession == true,
-            onTogglePin = { vm.togglePinSession(target) },
+            canFork = !isOther && state.agentCapabilities?.forkSession == true,
+            canClose = !isOther && state.agentCapabilities?.closeSession == true,
+            onTogglePin = { vm.setSessionPinned(target, !isPinned, onSessionMetaMutated) },
             onToggleArchive = {
-                if (isArchived) vm.unarchiveSession(target) else vm.archiveSession(target)
+                if (isArchived) vm.unarchiveSession(target, onSessionMetaMutated)
+                else vm.archiveSession(target, onSessionMetaMutated)
             },
-            onFork = {
-                vm.forkSession(target)
-                onCloseDrawer()
-            },
+            onFork = { vm.forkSession(target); onCloseDrawer() },
             onClose = { vm.closeSession(target) },
             onDismiss = onDismissSessionActions,
         )
     }
-
     if (showNewSessionSheet) {
         NewSessionRepoBottomSheet(
             currentCwd = state.cwd,
             knownCwds = knownCwds,
             initialWorktreeMode = startInWorktreeMode,
-            onStartInCwd = { path ->
-                vm.startNewSessionInCwd(path)
-                onCloseDrawer()
-            },
+            onStartInCwd = { path -> vm.startNewSessionInCwd(path); onCloseDrawer() },
             onProbeWorktrees = { cwd -> vm.worktrees.probeRepo(cwd) },
-            onCreateWorktree = { repoCwd, branch, baseRef ->
-                vm.worktrees.createAndStartSession(repoCwd, branch, baseRef).also { res ->
-                    if (res.isSuccess) onCloseDrawer()
-                }
+            onCreateWorktree = { repoCwd, branch, baseRef, targetAgentId ->
+                createWorktreeForSelectedAgent(state, vm, repoCwd, branch, baseRef, targetAgentId, onCloseDrawer)
+            },
+            activeAgentId = state.activeAgentId,
+            availableAgents = state.availableAgents,
+            onLoadLaunchTargets = {
+                if (state.isConnected) UnifiedMenuApi.fetchLaunchTargets(state.url, state.token) else null
+            },
+            onSmartLaunch = { hostId, agentId, cwd ->
+                executeSmartLaunchFromSheet(state, vm, hostId, agentId, cwd, onCloseDrawer)
             },
             onDismiss = onDismissNewSession,
             onBrowseDirs = vm::browseDirectories,

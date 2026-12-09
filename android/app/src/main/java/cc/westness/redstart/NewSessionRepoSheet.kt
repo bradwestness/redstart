@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Folder
@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,12 +37,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NewSessionRepoBottomSheet(
+@Suppress("LongParameterList")
+internal fun NewSessionRepoBottomSheet(
     currentCwd: String,
     knownCwds: List<String>,
     onStartInCwd: (String) -> Unit,
@@ -51,7 +48,11 @@ fun NewSessionRepoBottomSheet(
     onBrowseDirs: suspend (String) -> DirectoryListUi? = { null },
     initialWorktreeMode: Boolean = false,
     onProbeWorktrees: (suspend (String) -> WorktreeListResultUi?)? = null,
-    onCreateWorktree: (suspend (repoCwd: String, branch: String?, baseRef: String?) -> Result<WorktreeInfoUi>)? = null,
+    onCreateWorktree: (suspend (repoCwd: String, branch: String?, baseRef: String?, targetAgentId: String?) -> Result<WorktreeInfoUi>)? = null,
+    activeAgentId: String? = null,
+    availableAgents: List<ServerAgentInfo> = emptyList(),
+    onLoadLaunchTargets: (suspend () -> LaunchTargetsSnapshotUi?)? = null,
+    onSmartLaunch: (suspend (hostId: String?, agentId: String?, cwd: String) -> Result<FleetLaunchResultUi>)? = null,
 ) {
     var customCwd by remember(currentCwd) { mutableStateOf(currentCwd) }
     var dirListing by remember { mutableStateOf<DirectoryListUi?>(null) }
@@ -63,153 +64,128 @@ fun NewSessionRepoBottomSheet(
     var repoInfo by remember { mutableStateOf<WorktreeListResultUi?>(null) }
     var worktreeError by remember { mutableStateOf<String?>(null) }
     var isCreatingWorktree by remember { mutableStateOf(false) }
+    var launchTargets by remember { mutableStateOf<LaunchTargetsSnapshotUi?>(null) }
+    var selectedHostId by remember { mutableStateOf<String?>(null) }
+    var selectedAgentId by remember(activeAgentId) { mutableStateOf(activeAgentId) }
+    var selectedRepoKey by remember { mutableStateOf<String?>(null) }
     val sheetScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(confirmValueChange = { !isCreatingWorktree })
+    val selectedHost = resolveSelectedLaunchHost(launchTargets, selectedHostId)
+    val isSelfTarget = isSelfLaunchHost(selectedHost)
 
-    LaunchedEffect(customCwd) {
-        delay(140)
-        isBrowsing = true
-        dirListing = onBrowseDirs(customCwd)
-        isBrowsing = false
-    }
-    LaunchedEffect(customCwd, worktreeMode) {
-        if (!worktreeMode || onProbeWorktrees == null) return@LaunchedEffect
-        delay(160)
-        val info = onProbeWorktrees(customCwd)
-        repoInfo = info
-        val (nextBase, nextAuto) = resolveAutoBaseRefUpdate(info, baseRefInput, lastAutoBaseRef)
-        baseRefInput = nextBase
-        lastAutoBaseRef = nextAuto
+    NewSessionSheetEffects(
+        customCwd = customCwd,
+        isSelfTarget = isSelfTarget,
+        worktreeMode = worktreeMode,
+        baseRefInput = baseRefInput,
+        lastAutoBaseRef = lastAutoBaseRef,
+        onLoadLaunchTargets = onLoadLaunchTargets,
+        onBrowseDirs = onBrowseDirs,
+        onProbeWorktrees = onProbeWorktrees,
+        onTargetsLoaded = { loaded ->
+            launchTargets = loaded
+            selectedHostId = selectedHostId ?: loaded.selfHostId
+        },
+        onBrowsingChanged = { isBrowsing = it },
+        onDirListingLoaded = { dirListing = it },
+        onRepoProbed = { info, nextBase, nextAuto ->
+            repoInfo = info
+            baseRefInput = nextBase
+            lastAutoBaseRef = nextAuto
+        },
+    )
+
+    val submitCwd: (String) -> Unit = { pathToLaunch ->
+        val handled = handleSmartLaunchOrFallback(
+            isSelfTarget = isSelfTarget,
+            worktreeMode = worktreeMode,
+            selectedHost = selectedHost,
+            selectedAgentId = selectedAgentId,
+            activeAgentId = activeAgentId,
+            customCwd = pathToLaunch,
+            onSmartLaunch = onSmartLaunch,
+            sheetScope = sheetScope,
+            onSetBusy = { isCreatingWorktree = it },
+            onSetError = { worktreeError = it },
+            onDismiss = onDismiss,
+        )
+        if (!handled) {
+            submitNewSessionOrWorktree(
+                worktreeMode = worktreeMode,
+                onCreateWorktree = onCreateWorktree,
+                customCwd = pathToLaunch,
+                branchInput = branchInput,
+                baseRefInput = baseRefInput,
+                selectedAgentId = selectedAgentId,
+                sheetScope = sheetScope,
+                onStartInCwd = onStartInCwd,
+                onDismiss = onDismiss,
+                onSetBusy = { isCreatingWorktree = it },
+                onSetError = { worktreeError = it },
+            )
+        }
     }
 
     ModalBottomSheet(
         onDismissRequest = { if (!isCreatingWorktree) onDismiss() },
         sheetState = sheetState,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
-        ) {
-            Text(
-                text = "New Session",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            )
-            NewSessionPathInputRow(
-                customCwd = customCwd,
-                onCwdChange = { customCwd = it },
-                worktreeMode = worktreeMode,
-                isSubmitting = isCreatingWorktree,
-                onSubmit = {
-                    submitNewSessionOrWorktree(
-                        worktreeMode = worktreeMode,
-                        onCreateWorktree = onCreateWorktree,
-                        customCwd = customCwd,
-                        branchInput = branchInput,
-                        baseRefInput = baseRefInput,
-                        sheetScope = sheetScope,
-                        onStartInCwd = onStartInCwd,
-                        onDismiss = onDismiss,
-                        onSetBusy = { isCreatingWorktree = it },
-                        onSetError = { worktreeError = it },
-                    )
-                },
-            )
-
-            if (onCreateWorktree != null) {
-                WorktreeOptionSection(
-                    worktreeMode = worktreeMode,
-                    enabled = !isCreatingWorktree,
-                    onToggle = { next ->
-                        worktreeMode = next
-                        worktreeError = null
-                    },
-                    branchInput = branchInput,
-                    onBranchChange = { branchInput = it },
-                    baseRefInput = baseRefInput,
-                    onBaseRefChange = { baseRefInput = it },
-                    repoInfo = repoInfo,
-                    errorMessage = worktreeError,
-                    isSubmitting = isCreatingWorktree,
+        NewSessionSheetBody(
+            currentCwd = currentCwd,
+            customCwd = customCwd,
+            knownCwds = knownCwds,
+            launchTargets = launchTargets,
+            availableAgents = availableAgents,
+            selectedHostId = selectedHostId,
+            selectedAgentId = selectedAgentId,
+            selectedRepoKey = selectedRepoKey,
+            isSelfTarget = isSelfTarget,
+            dirListing = dirListing,
+            isBrowsing = isBrowsing,
+            worktreeMode = worktreeMode,
+            hasCreateWorktree = onCreateWorktree != null,
+            branchInput = branchInput,
+            baseRefInput = baseRefInput,
+            repoInfo = repoInfo,
+            worktreeError = worktreeError,
+            isBusy = isCreatingWorktree,
+            onCwdChange = { customCwd = it },
+            onSelectRepo = { repo ->
+                selectedRepoKey = repo.key
+                val (nextHost, nextCwd, nextWt) = resolveRepoHostSelection(
+                    repo, selectedAgentId, selectedHostId, customCwd, worktreeMode,
                 )
-            }
-
-            DirectoryBrowserCard(
-                customCwd = customCwd,
-                dirListing = dirListing,
-                isBrowsing = isBrowsing,
-                onSelectCwd = { if (!isCreatingWorktree) customCwd = it },
-            )
-
-            if (knownCwds.isNotEmpty()) {
-                RecentDirectoriesSection(
-                    selectedCwd = if (worktreeMode) customCwd else currentCwd,
-                    knownCwds = knownCwds,
-                    enabled = !isCreatingWorktree,
-                    onSelectCwd = { path ->
-                        if (worktreeMode) {
-                            customCwd = path
-                            worktreeError = null
-                        } else {
-                            onStartInCwd(path)
-                            onDismiss()
-                        }
-                    },
-                )
-            }
-        }
-    }
-}
-
-internal fun resolveAutoBaseRefUpdate(
-    info: WorktreeListResultUi?,
-    currentBase: String,
-    lastAutoBase: String,
-): Pair<String, String> = when {
-    info?.isRepo == true -> {
-        val nextDefault = info.defaultBaseRef.orEmpty().trim()
-        if (currentBase.isBlank() || currentBase.trim() == lastAutoBase) {
-            nextDefault to nextDefault
-        } else {
-            currentBase to lastAutoBase
-        }
-    }
-    info != null && currentBase.trim() == lastAutoBase -> "" to ""
-    else -> currentBase to lastAutoBase
-}
-
-@Suppress("LongParameterList")
-private fun submitNewSessionOrWorktree(
-    worktreeMode: Boolean,
-    onCreateWorktree: (suspend (repoCwd: String, branch: String?, baseRef: String?) -> Result<WorktreeInfoUi>)?,
-    customCwd: String,
-    branchInput: String,
-    baseRefInput: String,
-    sheetScope: kotlinx.coroutines.CoroutineScope,
-    onStartInCwd: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onSetBusy: (Boolean) -> Unit,
-    onSetError: (String?) -> Unit,
-) {
-    if (worktreeMode && onCreateWorktree != null) {
-        onSetBusy(true)
-        onSetError(null)
-        sheetScope.launch {
-            val res = onCreateWorktree(customCwd.trim(), branchInput.trim(), baseRefInput.trim())
-            onSetBusy(false)
-            res.onSuccess { onDismiss() }
-                .onFailure { onSetError(it.message ?: "Failed to create worktree") }
-        }
-    } else {
-        onStartInCwd(customCwd.trim())
-        onDismiss()
+                selectedHostId = nextHost
+                customCwd = nextCwd
+                worktreeMode = nextWt
+            },
+            onSelectAgent = { selectedAgentId = it },
+            onSelectHost = { host ->
+                selectedHostId = host.hostId
+                if (!host.isSelf) worktreeMode = false
+                customCwd = resolveHostOverrideSelection(host, launchTargets, selectedRepoKey, customCwd)
+            },
+            onToggleWorktree = { next ->
+                worktreeMode = next
+                worktreeError = null
+            },
+            onBranchChange = { branchInput = it },
+            onBaseRefChange = { baseRefInput = it },
+            onSubmitCwd = submitCwd,
+            onStartRecentCwd = { path ->
+                if (worktreeMode) {
+                    customCwd = path
+                    worktreeError = null
+                } else {
+                    submitCwd(path)
+                }
+            },
+        )
     }
 }
 
 @Composable
-private fun NewSessionPathInputRow(
+internal fun NewSessionPathInputRow(
     customCwd: String,
     onCwdChange: (String) -> Unit,
     worktreeMode: Boolean,
@@ -247,7 +223,7 @@ private fun NewSessionPathInputRow(
 }
 
 @Composable
-private fun DirectoryBrowserCard(
+internal fun DirectoryBrowserCard(
     customCwd: String,
     dirListing: DirectoryListUi?,
     isBrowsing: Boolean,
@@ -400,7 +376,7 @@ private fun DirectoryEntryRow(
 }
 
 @Composable
-private fun RecentDirectoriesSection(
+internal fun RecentDirectoriesSection(
     selectedCwd: String,
     knownCwds: List<String>,
     enabled: Boolean,

@@ -1,14 +1,13 @@
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json};
+use axum::routing::{get, post};
+use serde::Serialize;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::routing::get;
-use axum::{Json, Router};
-use serde::Serialize;
-use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::agent::{ActiveTurnInfo, AgentHandle};
@@ -55,9 +54,28 @@ pub struct SessionCatalogResponse {
 
 /// Builds the Axum sub-router for host session catalog, legacy history, and active-turn APIs.
 pub(crate) fn routes() -> Router<RouterState> {
+    let create_route = Router::new()
+        .route(
+            "/api/sessions/create",
+            post(crate::session_create::create_session_handler),
+        )
+        .route(
+            "/acp/api/sessions/create",
+            post(crate::session_create::create_session_handler),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024));
+
     Router::new()
         .route("/api/sessions", get(session_catalog_handler))
         .route("/acp/api/sessions", get(session_catalog_handler))
+        .route(
+            "/api/sessions/all",
+            get(crate::fleet_sessions::host_all_sessions_handler),
+        )
+        .route(
+            "/acp/api/sessions/all",
+            get(crate::fleet_sessions::host_all_sessions_handler),
+        )
         .route("/api/active-turns", get(active_turns_handler))
         .route("/acp/api/active-turns", get(active_turns_handler))
         .route("/api/sessions/{id}/history", get(session_history_handler))
@@ -65,6 +83,7 @@ pub(crate) fn routes() -> Router<RouterState> {
             "/acp/api/sessions/{id}/history",
             get(session_history_handler),
         )
+        .merge(create_route)
 }
 
 pub(crate) fn next_catalog_seq() -> u64 {
@@ -94,7 +113,10 @@ pub(crate) async fn ensure_agent_initialized(agent: &AgentHandle, id_prefix: &st
     }
 }
 
-async fn fetch_agent_session_list(state: &RouterState, agent: &AgentHandle) -> Vec<Value> {
+pub(crate) async fn fetch_agent_session_list(
+    state: &RouterState,
+    agent: &AgentHandle,
+) -> Vec<Value> {
     if !ensure_agent_initialized(agent, "rs-cat").await {
         return Vec::new();
     }
@@ -422,6 +444,7 @@ mod tests {
                 title: Some("Custom Pinned".to_owned()),
                 cwd: None,
                 updated_at: 100,
+                agent_id: None,
             },
             SessionMeta {
                 session_id: "s1".to_owned(),
@@ -430,6 +453,7 @@ mod tests {
                 title: None,
                 cwd: None,
                 updated_at: 200,
+                agent_id: None,
             },
         ];
         let turns = vec![AgentActiveTurn {

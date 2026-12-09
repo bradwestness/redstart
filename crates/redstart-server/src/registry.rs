@@ -99,7 +99,7 @@ pub struct AgentDescriptor {
 }
 
 /// Response payload for `GET /agents`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct AgentActiveTurn {
     pub agent_id: String,
     pub session_id: String,
