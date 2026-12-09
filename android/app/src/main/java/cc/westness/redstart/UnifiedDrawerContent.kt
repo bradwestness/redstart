@@ -339,7 +339,7 @@ internal fun UnifiedSessionList(
     modifier: Modifier = Modifier,
 ) {
     val showRemoteHits = searchQuery.trim().length >= 2 &&
-        (fleetState.searching || fleetState.searchHits.any { !it.isSelf })
+        (fleetState.searchLoading || fleetState.searchHits.any { !it.isSelf })
 
     Box(modifier = modifier.fillMaxWidth()) {
         if (sessions.isEmpty() && !showRemoteHits) {
