@@ -153,7 +153,7 @@
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Light</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Android · Chat</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Driving</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Drawer</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Menu</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Android · Git Graph</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Tablet · Chat</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">Tablet · Git Graph</button>
@@ -165,7 +165,7 @@
               <article class="carousel-slide"
                        data-index="0"
                        data-title="Web UI · 3-Pane Workspace"
-                       data-desc="Multi-agent session sidebar, grouped tool runs, syntax-highlighted Markdown &amp; code cards, plan &amp; model strip, and live Git changes."
+                       data-desc="Resizable unified multi-host sidebar, grouped tool runs, syntax-highlighted code &amp; Mermaid diagrams, turn telemetry, and live Git actions."
                        aria-label="1 of 9: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
@@ -176,7 +176,7 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-workspace.png"
-                       alt="Redstart Web UI showing a 3-pane dark workspace with sessions, grouped tool calls, syntax-highlighted Rust code, and live Git changes" />
+                       alt="Redstart Web UI showing a 3-pane dark workspace with the unified multi-host sidebar, syntax-highlighted Rust code, Mermaid diagram, turn telemetry, and live Git actions" />
                 </figure>
               </article>
 
@@ -235,7 +235,7 @@
                     </p>
                     <ul class="spotlight-list">
                       <li><strong>Grouped tool runs</strong> collapse noisy file reads, edits, and command checks into clean summary pills with counts.</li>
-                      <li><strong>Syntax-highlighted code cards</strong> with copy buttons, inline diffs, and think/output token ratio sparkbars.</li>
+                      <li><strong>Rich Markdown, Mermaid diagrams &amp; code cards</strong> with copy/export controls, inline diffs, and interactive turn telemetry (<code>tok/s</code> &amp; token breakdown).</li>
                       <li><strong>One-thumb Push-to-Talk</strong> with live partial transcripts, optional raw audio clips, and streaming spoken replies.</li>
                     </ul>
                   </div>
@@ -270,25 +270,25 @@
 
               <article class="carousel-slide"
                        data-index="5"
-                       data-title="Android · Workstations, Agents &amp; Sessions"
-                       data-desc="Jump across workstations and auto-discovered ACP agents with full-text SQLite FTS5 search and a compact bottom dock."
-                       aria-label="6 of 9: Android Multi-Agent Drawer">
+                       data-title="Android · Unified Multi-Host Menu"
+                       data-desc="All-hosts recents across your tailnet, smart + New launcher, Live &amp; Pinned filters, full-text SQLite FTS5 search, and a Hosts / MCP / Tasks / Prefs dock."
+                       aria-label="6 of 9: Android Unified Multi-Host Menu">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/android-drawer.png"
-                         alt="Redstart Android navigation drawer with workstation header, multi-agent chips, session list, and bottom 4-button dock" />
+                         alt="Redstart Android unified primary menu with smart New launcher, full-text search, All/Live/Pinned/Filter chips, recents across hosts, and Hosts/MCP/Tasks/Prefs dock" />
                   </div>
                   <div class="spotlight-copy">
-                    <span class="spotlight-badge">Android · Multi-Agent</span>
-                    <h3>Workstations, Agents &amp; Sessions</h3>
+                    <span class="spotlight-badge">Android · Multi-Host</span>
+                    <h3>Unified Multi-Host Menu</h3>
                     <p>
-                      Jump across every workstation and auto-discovered ACP agent on your tailnet without touching SSH.
+                      Jump across every workstation and auto-discovered ACP agent on your tailnet from one unified menu—no SSH or manual host hopping.
                     </p>
                     <ul class="spotlight-list">
-                      <li><strong>Live agent switcher</strong> for Antigravity, Claude Code, Qwen Code, Codex, Gemini CLI, OpenCode, and Goose.</li>
-                      <li><strong>Full-text SQLite FTS5 search</strong> across session titles and past transcripts.</li>
-                      <li><strong>Compact bottom dock</strong> for scheduled cron tasks, synced preferences, QR pairing, and connection settings.</li>
+                      <li><strong>All-hosts recents &amp; smart <code>+ New</code> launcher</strong> filter by Live, Pinned, host, or agent across Antigravity, Claude Code, Qwen Code, Codex, Gemini CLI, OpenCode, and Goose.</li>
+                      <li><strong>Full-text SQLite FTS5 search</strong> across session titles, repos, hosts, and past transcripts.</li>
+                      <li><strong>Compact bottom dock</strong> for Tailscale Hosts &amp; QR pairing, the shared MCP Hub, scheduled Tasks, and synced Prefs.</li>
                     </ul>
                   </div>
                 </div>
@@ -313,7 +313,7 @@
                     </p>
                     <ul class="spotlight-list">
                       <li><strong>Native multi-branch Git commit graph</strong> with branch badges, merge rails, and per-commit diff inspection.</li>
-                      <li><strong>Working tree &amp; file browser</strong> with line-level `+N / -M` diff previews.</li>
+                      <li><strong>Working tree &amp; quick Git actions</strong> with line-level <code>+N / -M</code> diff previews plus one-tap Stage, Commit, Stash, Fetch, Pull, and Push.</li>
                       <li><strong>Live workstation telemetry</strong> for CPU load, RAM, disk, GPU temperature/VRAM, and running agents.</li>
                     </ul>
                   </div>
@@ -372,7 +372,7 @@
           <div class="coverflow-caption-bar" aria-live="polite">
             <div class="coverflow-caption-text">
               <strong id="coverflow-title">Web UI · 3-Pane Workspace</strong>
-              <span id="coverflow-desc">Multi-agent session sidebar, grouped tool runs, syntax-highlighted Markdown &amp; code cards, plan &amp; model strip, and live Git changes.</span>
+              <span id="coverflow-desc">Resizable unified multi-host sidebar, grouped tool runs, syntax-highlighted code &amp; Mermaid diagrams, turn telemetry, and live Git actions.</span>
             </div>
             <span class="coverflow-hint">Drag, scrub, or click side previews &middot; Click center to zoom</span>
           </div>
@@ -494,8 +494,8 @@
           <article class="card">
             <h3>Tailscale-Native, Zero Relays</h3>
             <p>
-              <code>redstart-server</code> binds to <code>127.0.0.1</code> behind Tailscale Serve TLS.
-              Open the built-in Web UI at <code>/</code> or pair your phone in one scan via <code>redstart-server pair</code> or the <strong>Pair Phone</strong> QR modal.
+              <code>redstart-server</code> binds to <code>127.0.0.1</code> behind Tailscale Serve TLS with automatic
+              same-tailnet identity auth and peer discovery. Open the installable Web PWA at <code>/</code> or pair your phone in one scan via <code>redstart-server pair</code>.
             </p>
           </article>
 
@@ -519,7 +519,7 @@
             <h3>Full ACP Session Controls</h3>
             <p>
               Compact TUI status strip with pinned live activity (<code>Thinking…</code>, <code>Running…</code>,
-              <code>Speaking…</code>), tappable Model / Mode / Effort chips, and context token usage pills.
+              <code>Speaking…</code>), tappable Model / Mode / Effort chips, interactive turn telemetry (<code>tok/s</code>), and durable crash-resilient sessions.
             </p>
           </article>
 

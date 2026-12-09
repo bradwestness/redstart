@@ -21,7 +21,7 @@ Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdi
 
 ### Native Android Client (Jetpack Compose)
 
-| Mobile TUI & Push-to-Talk | Multi-Agent Drawer | Workspace & Git Graph |
+| Mobile TUI & Push-to-Talk | Unified Multi-Host Menu | Workspace & Git Graph |
 | :---: | :---: | :---: |
 | ![Android Chat](assets/screenshots/android-chat.png) | ![Android Drawer](assets/screenshots/android-drawer.png) | ![Android Git History](assets/screenshots/android-history.png) |
 
