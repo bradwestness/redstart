@@ -64,6 +64,10 @@ impl AgentInteractiveTracker {
         self.pending.set_phone_action_tx(tx);
     }
 
+    pub(crate) fn set_push_dispatcher(&self, push: crate::push_dispatch::PushDispatcher) {
+        self.pending.set_push_dispatcher(push);
+    }
+
     pub(crate) fn emit_session_agent(&self, slot: &crate::indexer_queue::IndexerSlot, sid: &str) {
         if let Some(agent_id) = self.pending.agent_id() {
             crate::indexer_queue::emit_index(

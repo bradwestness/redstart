@@ -1730,7 +1730,7 @@ fun RedstartApp(
                         onEnterDrivingMode = requestEnterDrivingMode,
                         featureTipsEnabled = nudgePrefs.enabled,
                         onFeatureTipsEnabledChange = nudgeController::setTipsEnabled,
-                        onResetFeatureTips = { nudgeController.resetAll(); vm.showTransientBanner("Feature tips reset") },
+                        onResetFeatureTips = { nudgeController.resetAll(); vm.showTransientBanner("Feature tips reset") }, pushHost = PushHostContext(state.activeHostId, state.hostName, state.url, state.token),
                         onDismiss = { showSessionAudioSheet = false },
                     )
                 }

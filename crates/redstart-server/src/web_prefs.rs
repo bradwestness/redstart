@@ -84,6 +84,76 @@ pub fn render_prefs_dialog() -> Markup {
                         div class="rs-pref-row" {
                             div class="rs-pref-copy" {
                                 div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
+                                    strong { "Wake-Up Push Notifications" }
+                                    span class="rs-pref-sync-badge" id="rs-pref-push-badge" { "Off" }
+                                }
+                                span class="rs-muted" { "Self-hosted ntfy, UnifiedPush, or webhook alerts over your private tailnet—wake your phone even when closed." }
+                            }
+                            div class="rs-pref-inline-ctrl" {
+                                button type="button" class="rs-sm-btn" id="rs-pref-push-add-toggle" { "Add target" }
+                            }
+                        }
+                        div class="rs-pref-sub" id="rs-pref-push-section" {
+                            div id="rs-pref-push-status" class="rs-muted" style="font-size:0.78rem;" hidden {}
+                            div id="rs-pref-push-list" style="display:flex;flex-direction:column;gap:0.45rem;" {}
+                            form id="rs-pref-push-form" style="display:flex;flex-direction:column;gap:0.5rem;margin-top:0.35rem;" hidden {
+                                div style="display:grid;grid-template-columns:130px 1fr;gap:0.45rem;" {
+                                    select id="rs-push-kind" aria-label="Push transport" style="margin:0;font-size:0.8rem;padding:0.35rem 0.5rem;" {
+                                        option value="ntfy" { "ntfy" }
+                                        option value="webhook" { "Webhook" }
+                                        option value="unifiedpush" { "UnifiedPush" }
+                                    }
+                                    input type="text" id="rs-push-label" placeholder="Target label (e.g. Tailnet ntfy)" maxlength="128" required style="margin:0;font-size:0.8rem;padding:0.35rem 0.55rem;";
+                                }
+                                input type="url" id="rs-push-url" placeholder="https://ntfy.my-tailnet.ts.net/redstart" maxlength="1024" required style="margin:0;font-size:0.8rem;padding:0.35rem 0.55rem;";
+                                input type="password" id="rs-push-token" placeholder="Optional Bearer auth token" maxlength="512" autocomplete="off" style="margin:0;font-size:0.8rem;padding:0.35rem 0.55rem;";
+                                div id="rs-push-events" style="display:flex;flex-wrap:wrap;gap:0.4rem 0.75rem;font-size:0.76rem;" {
+                                    label style="display:inline-flex;align-items:center;gap:0.25rem;margin:0;" {
+                                        input type="checkbox" data-push-event="permission" checked;
+                                        span { "Permissions" }
+                                    }
+                                    label style="display:inline-flex;align-items:center;gap:0.25rem;margin:0;" {
+                                        input type="checkbox" data-push-event="elicitation" checked;
+                                        span { "Questions" }
+                                    }
+                                    label style="display:inline-flex;align-items:center;gap:0.25rem;margin:0;" {
+                                        input type="checkbox" data-push-event="turn_completed" checked;
+                                        span { "Turn Done" }
+                                    }
+                                    label style="display:inline-flex;align-items:center;gap:0.25rem;margin:0;" {
+                                        input type="checkbox" data-push-event="schedule" checked;
+                                        span { "Schedules" }
+                                    }
+                                    label style="display:inline-flex;align-items:center;gap:0.25rem;margin:0;" {
+                                        input type="checkbox" data-push-event="notify" checked;
+                                        span { "MCP Notify" }
+                                    }
+                                    label style="display:inline-flex;align-items:center;gap:0.25rem;margin:0;" {
+                                        input type="checkbox" data-push-event="watch" checked;
+                                        span { "Watch Alerts" }
+                                    }
+                                }
+                                div style="display:flex;justify-content:flex-end;gap:0.4rem;" {
+                                    button type="button" class="rs-sm-btn" id="rs-push-cancel" { "Cancel" }
+                                    button type="submit" class="rs-sm-btn rs-btn-accent" id="rs-push-save" { "Save target" }
+                                }
+                            }
+                        }
+                        div class="rs-pref-row" id="rs-pref-pwa-row" hidden {
+                            div class="rs-pref-copy" {
+                                div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
+                                    strong { "Install Redstart App" }
+                                    span class="rs-pref-sync-badge" id="rs-pref-pwa-badge" { "Ready" }
+                                }
+                                span class="rs-muted" { "Install Redstart as a standalone desktop or mobile web app." }
+                            }
+                            div class="rs-pref-inline-ctrl" {
+                                button type="button" class="rs-sm-btn rs-btn-accent" id="rs-pref-pwa-install" { "Install" }
+                            }
+                        }
+                        div class="rs-pref-row" {
+                            div class="rs-pref-copy" {
+                                div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
                                     strong { "Feature Tips & Nudges" }
                                     span class="rs-pref-sync-badge" title="Synced across Web, Android, and peer hosts" { "Synced" }
                                 }

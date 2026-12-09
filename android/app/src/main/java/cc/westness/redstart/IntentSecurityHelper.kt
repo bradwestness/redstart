@@ -126,30 +126,90 @@ object IntentSecurityHelper {
                 dispatchNotificationSessionIntent(activity, intent, notifSessionId, vm)
                 return
             }
+            val notifHostOnly = intent.getStringExtra(RedstartNotifications.EXTRA_HOST_ID)
+            if (!notifHostOnly.isNullOrBlank()) {
+                dispatchNotificationHostOnlyIntent(activity, intent, notifHostOnly, vm)
+                return
+            }
             val data = intent.dataString
-            if (data != null && data.startsWith("redstart://connect")) {
-                vm.handleExternalPairingUri(data)
-                return
-            }
-            if (data != null && data.startsWith("redstart://trigger")) {
-                vm.handleTriggerUri(data)
-                return
-            }
-            if (intent.action == MainActivity.ACTION_QUICK_VOICE) {
-                if (isTrustedShortcutCaller(activity, intent)) vm.requestQuickVoice()
-                return
-            }
-            if (intent.action == MainActivity.ACTION_NEW_SESSION) {
-                if (isTrustedShortcutCaller(activity, intent)) vm.startNewSession()
-                return
-            }
-            if (intent.action == Intent.ACTION_SEND) {
-                dispatchSendIntent(activity, intent, vm)
+            if (data != null && dispatchDataUri(data, vm)) return
+            when (intent.action) {
+                MainActivity.ACTION_QUICK_VOICE -> if (isTrustedShortcutCaller(activity, intent)) vm.requestQuickVoice()
+                MainActivity.ACTION_NEW_SESSION -> if (isTrustedShortcutCaller(activity, intent)) vm.startNewSession()
+                Intent.ACTION_SEND -> dispatchSendIntent(activity, intent, vm)
             }
         } catch (_: RuntimeException) {
             // Ignore malformed or unparcelable untrusted external Intent extras (e.g. BadParcelableException).
         } finally {
             activity.setIntent(Intent(activity, MainActivity::class.java))
+        }
+    }
+
+    private fun dispatchDataUri(data: String, vm: RedstartViewModel): Boolean {
+        return when {
+            data.startsWith("redstart://connect") -> { vm.handleExternalPairingUri(data); true }
+            data.startsWith("redstart://trigger") -> { vm.handleTriggerUri(data); true }
+            data.startsWith("redstart://open") -> { dispatchOpenDeepLink(data, vm); true }
+            else -> false
+        }
+    }
+
+    internal data class OpenDeepLinkTarget(
+        val hostId: String,
+        val sessionId: String?,
+        val agentId: String?,
+    )
+
+    internal fun parseOpenDeepLink(rawUri: String): OpenDeepLinkTarget? {
+        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("redstart", ignoreCase = true) ||
+            !uri.host.equals("open", ignoreCase = true)
+        ) {
+            return null
+        }
+        val hostId = uri.getQueryParameter("host_id")?.trim().orEmpty()
+        if (hostId.isEmpty() || hostId.length > 128 || containsForbiddenChars(hostId)) return null
+        val rawSession = uri.getQueryParameter("session_id")?.trim().orEmpty()
+        if (rawSession.length > 256 || containsForbiddenChars(rawSession)) return null
+        val rawAgent = uri.getQueryParameter("agent_id")?.trim().orEmpty()
+        if (rawAgent.isNotEmpty() && !ServerUrlResolver.isValidAgentSegment(rawAgent)) return null
+        return OpenDeepLinkTarget(
+            hostId = hostId,
+            sessionId = rawSession.takeIf { it.isNotEmpty() },
+            agentId = rawAgent.takeIf { it.isNotEmpty() },
+        )
+    }
+
+    private fun dispatchOpenDeepLink(rawUri: String, vm: RedstartViewModel) {
+        val target = parseOpenDeepLink(rawUri) ?: return
+        if (target.sessionId != null) {
+            vm.selectHostAndSession(target.hostId, target.sessionId, null, target.agentId)
+        } else {
+            val matched = HostProfileStore.findMatchingHost(
+                hosts = vm.state.value.savedHosts,
+                hostId = target.hostId,
+                serverHostId = target.hostId,
+            ) ?: return
+            if (matched.id != vm.state.value.activeHostId) {
+                vm.selectHostProfile(matched)
+            }
+        }
+    }
+
+    private fun dispatchNotificationHostOnlyIntent(
+        activity: Activity,
+        intent: Intent,
+        notifHostId: String,
+        vm: RedstartViewModel,
+    ) {
+        if (!hasValidInternalNonce(activity, intent)) return
+        val matched = HostProfileStore.findMatchingHost(
+            hosts = vm.state.value.savedHosts,
+            hostId = notifHostId,
+            serverHostId = notifHostId,
+        ) ?: return
+        if (matched.id != vm.state.value.activeHostId) {
+            vm.selectHostProfile(matched)
         }
     }
 

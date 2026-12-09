@@ -18,7 +18,7 @@ fn is_loopback_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn is_loopback_host_str(host: &str) -> bool {
+pub(crate) fn is_loopback_host_str(host: &str) -> bool {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower == "localhost" || lower.ends_with(".localhost") {
         return true;
@@ -58,7 +58,7 @@ fn is_always_blocked_v4(v4: Ipv4Addr) -> bool {
         || v4.is_multicast()
 }
 
-fn is_always_blocked_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_always_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_always_blocked_v4(v4),
         IpAddr::V6(v6) => {
@@ -77,7 +77,7 @@ fn is_always_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn is_private_or_internal_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_private_or_internal_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             is_always_blocked_v4(v4) || v4.is_loopback() || v4.is_private() || is_cgnat_v4(v4)

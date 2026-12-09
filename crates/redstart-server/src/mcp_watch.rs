@@ -425,6 +425,7 @@ async fn fire_watch_action(
                 "action": "notify",
                 "title": format!("Threshold Alert: {}", watch.name),
                 "body": body,
+                "watchId": watch.id,
             }
         });
         let _ = ctx.phone_action_tx.send(frame.to_string());

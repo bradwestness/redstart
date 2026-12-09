@@ -125,6 +125,7 @@ pub struct AgentRegistry {
     last_discover: Arc<Mutex<Option<Instant>>>,
     indexer_tx: Arc<Mutex<Option<crate::indexer::IndexerHandle>>>,
     phone_action_tx: Arc<Mutex<Option<broadcast::Sender<String>>>>,
+    push_dispatcher: Arc<Mutex<Option<crate::push_dispatch::PushDispatcher>>>,
 }
 
 impl AgentRegistry {
@@ -152,6 +153,7 @@ impl AgentRegistry {
             last_discover: Arc::new(Mutex::new(None)),
             indexer_tx: Arc::new(Mutex::new(None)),
             phone_action_tx: Arc::new(Mutex::new(None)),
+            push_dispatcher: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -194,6 +196,7 @@ impl AgentRegistry {
             last_discover: Arc::new(Mutex::new(Some(Instant::now()))),
             indexer_tx: Arc::new(Mutex::new(None)),
             phone_action_tx: Arc::new(Mutex::new(None)),
+            push_dispatcher: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -228,6 +231,22 @@ impl AgentRegistry {
         {
             handle.interactive().set_agent_id(id.clone());
             handle.interactive().set_phone_action_tx(tx.clone());
+        }
+    }
+
+    /// Attaches the background push dispatcher to all current and future spawned agent handles.
+    pub fn attach_push_dispatcher(&self, push: &crate::push_dispatch::PushDispatcher) {
+        *self
+            .push_dispatcher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(push.clone());
+        for handle in self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+        {
+            handle.interactive().set_push_dispatcher(push.clone());
         }
     }
 
@@ -365,6 +384,14 @@ impl AgentRegistry {
             .as_ref()
         {
             handle.interactive().set_phone_action_tx(tx.clone());
+        }
+        if let Some(push) = self
+            .push_dispatcher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            handle.interactive().set_push_dispatcher(push.clone());
         }
         guard.insert(key, handle.clone());
         Some(handle)

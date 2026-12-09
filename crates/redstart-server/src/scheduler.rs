@@ -365,6 +365,7 @@ impl SchedulerHandle {
                 "title": format!("{display_name} (failed)"),
                 "body": err,
                 "agentId": resolved_agent_id,
+                "sessionId": task.last_session_id,
                 "scheduleId": task.id,
             }
         });

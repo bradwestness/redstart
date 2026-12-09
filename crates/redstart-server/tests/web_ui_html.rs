@@ -42,6 +42,7 @@ fn has_ext(path: &str, expected: &str) -> bool {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
     let html = render_web_ui("devbox", "/tmp", "/acp").into_string();
     let doc = Html::parse_document(&html);
@@ -145,6 +146,32 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
         doc.select(&sel("script[defer]")).next().is_none(),
         "no legacy classic <script defer> tags should remain"
     );
+
+    // 6. PWA manifest, theme-color, apple-touch-icon, and wake-up push preferences controls.
+    let manifest_link = doc
+        .select(&sel(r#"head > link[rel="manifest"]"#))
+        .next()
+        .expect("PWA manifest link");
+    assert_eq!(
+        manifest_link.value().attr("href"),
+        Some("/acp/manifest.webmanifest")
+    );
+    assert!(
+        doc.select(&sel(r#"head > meta[name="theme-color"]#rs-theme-color"#))
+            .next()
+            .is_some()
+    );
+    assert!(
+        doc.select(&sel(r#"head > link[rel="apple-touch-icon"]"#))
+            .next()
+            .is_some()
+    );
+    assert!(doc.select(&sel("#rs-pref-push-section")).next().is_some());
+    assert!(doc.select(&sel("#rs-pref-push-form")).next().is_some());
+    assert!(doc.select(&sel("#rs-pref-pwa-row")).next().is_some());
+    assert!(doc.select(&sel("#rs-pref-pwa-install")).next().is_some());
+    assert!(imports.contains_key("@rs/push_prefs"));
+    assert!(imports.contains_key("@rs/pwa"));
 }
 
 #[test]

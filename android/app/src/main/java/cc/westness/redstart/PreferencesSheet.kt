@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HeadsetMic
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,8 +41,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import cc.westness.redstart.ui.theme.ThemePreference
+
+data class PushHostContext(
+    val hostId: String,
+    val hostName: String,
+    val wsUrl: String,
+    val token: String?,
+)
 
 enum class PreferencesTab(val label: String, val icon: ImageVector) {
     GENERAL("General", Icons.Default.Tune),
@@ -85,10 +94,12 @@ fun SessionAudioBottomSheet(
     featureTipsEnabled: Boolean = true,
     onFeatureTipsEnabledChange: (Boolean) -> Unit = {},
     onResetFeatureTips: () -> Unit = {},
+    pushHost: PushHostContext? = null,
     initialTab: PreferencesTab = PreferencesTab.GENERAL,
     onDismiss: () -> Unit,
 ) {
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var showPushSheet by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
@@ -138,11 +149,13 @@ fun SessionAudioBottomSheet(
                         busySendMode = busySendMode,
                         themePreference = themePreference,
                         featureTipsEnabled = featureTipsEnabled,
+                        pushHost = pushHost,
                         onEnterToSendChange = onEnterToSendChange,
                         onBusySendModeChange = onBusySendModeChange,
                         onThemePreferenceChange = onThemePreferenceChange,
                         onFeatureTipsEnabledChange = onFeatureTipsEnabledChange,
                         onResetFeatureTips = onResetFeatureTips,
+                        onOpenPushNotifications = { showPushSheet = true },
                         onOpenAbout = {
                             onDismiss()
                             onOpenAbout()
@@ -185,6 +198,16 @@ fun SessionAudioBottomSheet(
             }
         }
     }
+
+    if (showPushSheet && pushHost != null) {
+        PushNotificationsBottomSheet(
+            hostId = pushHost.hostId,
+            hostName = pushHost.hostName,
+            wsUrl = pushHost.wsUrl,
+            token = pushHost.token,
+            onDismiss = { showPushSheet = false },
+        )
+    }
 }
 
 @Suppress("LongParameterList")
@@ -194,13 +217,16 @@ private fun PreferencesGeneralTab(
     busySendMode: BusySendMode,
     themePreference: ThemePreference,
     featureTipsEnabled: Boolean,
+    pushHost: PushHostContext?,
     onEnterToSendChange: (Boolean) -> Unit,
     onBusySendModeChange: (BusySendMode) -> Unit,
     onThemePreferenceChange: (ThemePreference) -> Unit,
     onFeatureTipsEnabledChange: (Boolean) -> Unit,
     onResetFeatureTips: () -> Unit,
+    onOpenPushNotifications: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
+    val context = LocalContext.current
     AppearanceAndAboutSection(
         themePreference = themePreference,
         onThemePreferenceChange = onThemePreferenceChange,
@@ -216,6 +242,20 @@ private fun PreferencesGeneralTab(
         checked = enterToSendEnabled,
         onCheckedChange = onEnterToSendChange,
     )
+    if (pushHost != null && pushHost.wsUrl.isNotBlank()) {
+        val pushActive = UnifiedPushManager.hasEnabledPushForHost(context, pushHost.hostId)
+        HorizontalDivider()
+        PrefNavRow(
+            icon = Icons.Default.NotificationsActive,
+            title = "Wake-Up Push Notifications",
+            subtitle = if (pushActive) {
+                "Active on ${pushHost.hostName.ifBlank { "this host" }} · tap to manage ntfy / UnifiedPush"
+            } else {
+                "Configure zero-relay ntfy, UnifiedPush, or webhook wake-up alerts"
+            },
+            onClick = onOpenPushNotifications,
+        )
+    }
     HorizontalDivider()
     PrefToggleRow(
         icon = Icons.Default.AutoAwesome,

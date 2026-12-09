@@ -40,6 +40,7 @@ pub enum IndexEvent {
         session_id: String,
         stop_reason: String,
         is_error: bool,
+        suppress_push: bool,
     },
     ChildExited(Vec<String>),
     Barrier(Vec<oneshot::Sender<()>>),
@@ -97,10 +98,12 @@ impl IndexEvent {
                 let val = serde_json::from_str::<Value>(&line).ok()?;
                 let (stop_reason, is_error) =
                     crate::agent_rpc_waiter::extract_turn_finish_info(&val)?;
+                let suppress_push = crate::agent_turn_state::is_scheduled_prompt_id(val.get("id"));
                 Some(Self::TurnFinished {
                     session_id,
                     stop_reason,
                     is_error,
+                    suppress_push,
                 })
             }
             other => Some(other),
@@ -405,6 +408,7 @@ mod tests {
             session_id: "s1".to_owned(),
             stop_reason: "end_turn".to_owned(),
             is_error: false,
+            suppress_push: false,
         });
         // Drain 256 items from front, reopening space below capacity.
         for _ in 0..256 {
@@ -486,10 +490,9 @@ mod tests {
                 .iter()
                 .all(|e| matches!(e, IndexEvent::TurnFinished { .. }))
         );
-        assert!(matches!(
-            &events[20],
-            IndexEvent::Barrier(w) if !w.is_empty() && w.len() <= MAX_BARRIER_WAITERS
-        ));
+        assert!(
+            matches!(&events[20], IndexEvent::Barrier(w) if !w.is_empty() && w.len() <= MAX_BARRIER_WAITERS)
+        );
         assert!(matches!(events[21], IndexEvent::InboundPrompt { .. }));
         assert!(matches!(events[22], IndexEvent::InboundCancel { .. }));
         drop(live_rxs);

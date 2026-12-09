@@ -380,14 +380,17 @@ impl ServerDb {
     }
 
     /// Persists turn-completion attention state (skipping cancelled turns) and broadcasts updates.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn record_turn_attention_and_broadcast(
         &self,
         phone_action_tx: &tokio::sync::broadcast::Sender<String>,
+        push_dispatcher: Option<&crate::push_dispatch::PushDispatcher>,
         session_id: &str,
         agent_id: Option<&str>,
         reason_str: &str,
         is_error: bool,
         tool_status: &str,
+        suppress_push: bool,
     ) {
         if tool_status != "cancelled" {
             let preview = self
@@ -405,6 +408,38 @@ impl ServerDb {
                     now_epoch_millis(),
                 )
                 .await;
+            if !suppress_push && let Some(push) = push_dispatcher {
+                let session_title: Option<String> =
+                    sqlx::query_scalar("SELECT title FROM session_meta WHERE session_id = ?")
+                        .bind(session_id)
+                        .fetch_optional(self.pool())
+                        .await
+                        .ok()
+                        .flatten()
+                        .flatten()
+                        .filter(|t: &String| !t.trim().is_empty());
+                let title = if is_error {
+                    session_title
+                        .map_or_else(|| "Turn Failed".to_owned(), |t| format!("{t} (failed)"))
+                } else {
+                    session_title.unwrap_or_else(|| "Turn Finished".to_owned())
+                };
+                let body = preview.unwrap_or_else(|| {
+                    if is_error {
+                        "Agent turn ended with an error.".to_owned()
+                    } else {
+                        "Agent finished responding.".to_owned()
+                    }
+                });
+                push.dispatch(crate::push_dispatch::PushEventPayload {
+                    event: crate::push_dispatch::PushEventKind::TurnCompleted,
+                    title,
+                    body,
+                    agent_id: agent_id.map(str::to_owned),
+                    session_id: Some(session_id.to_owned()),
+                    priority: None,
+                });
+            }
         }
         crate::indexer_state::broadcast_turn_finished(
             phone_action_tx,

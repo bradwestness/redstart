@@ -8,11 +8,37 @@ use crate::agent_prompt_wait::now_unix_secs;
 const MAX_TRACKED_SESSIONS: usize = 512;
 const MAX_IDS_PER_SESSION: usize = 64;
 
+/// Returns `true` when an ACP JSON-RPC request/response ID belongs to a host-scheduled prompt
+/// (`sched-*`), whose completion emits a dedicated `PushEventKind::Schedule` alert rather than a
+/// generic `TurnCompleted` push.
+#[must_use]
+pub(crate) fn is_scheduled_prompt_id(id: Option<&Value>) -> bool {
+    id.and_then(Value::as_str)
+        .is_some_and(|s| s.starts_with("sched-"))
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SuppressedTurnFinish {
+    pub(crate) stop_reason: String,
+    pub(crate) is_error: bool,
+    pub(crate) suppress_push: bool,
+}
+
+impl SuppressedTurnFinish {
+    pub(crate) fn new(stop_reason: String, is_error: bool, suppress_push: bool) -> Self {
+        Self {
+            stop_reason,
+            is_error,
+            suppress_push,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveTurnEntry {
     pub(crate) prompt_ids: Vec<Value>,
     pub(crate) steer_pending: u32,
-    pub(crate) suppressed_finish: Option<(String, bool)>,
+    pub(crate) suppressed_finish: Option<SuppressedTurnFinish>,
     pub(crate) label: String,
     pub(crate) started_at: u64,
     pub(crate) last_activity: Instant,
@@ -45,6 +71,13 @@ impl ActiveTurnEntry {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct CompletePromptOutcome {
+    pub(crate) finished_sid: Option<String>,
+    pub(crate) clear_sids: Vec<String>,
+    pub(crate) notify_idle: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct ActiveTurnState {
     pub(crate) entries: HashMap<String, ActiveTurnEntry>,
@@ -52,6 +85,34 @@ pub(crate) struct ActiveTurnState {
 }
 
 impl ActiveTurnState {
+    pub(crate) fn complete_prompt(
+        &mut self,
+        resp_id: &Value,
+        finish_info: Option<&SuppressedTurnFinish>,
+    ) -> CompletePromptOutcome {
+        let mut outcome = CompletePromptOutcome::default();
+        self.entries.retain(|sid, entry| {
+            if let Some(pos) = entry.prompt_ids.iter().position(|p| p == resp_id) {
+                entry.prompt_ids.remove(pos);
+                if entry.prompt_ids.is_empty() {
+                    outcome.notify_idle = true;
+                    if finish_info.is_some() || entry.steer_pending == 0 {
+                        outcome.clear_sids.push(sid.clone());
+                    }
+                    if entry.steer_pending == 0 {
+                        outcome.finished_sid = Some(sid.clone());
+                        return false;
+                    }
+                    if let Some(info) = finish_info {
+                        entry.suppressed_finish = Some(info.clone());
+                    }
+                }
+            }
+            true
+        });
+        outcome
+    }
+
     fn prune_if_full(&mut self, keep_sid: &str) {
         if self.entries.len() < MAX_TRACKED_SESSIONS || self.entries.contains_key(keep_sid) {
             return;
@@ -75,5 +136,44 @@ impl ActiveTurnState {
             .or_insert_with(|| ActiveTurnEntry::new(label));
         entry.touch(label);
         entry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use crate::agent_interactive::AgentInteractiveTracker;
+    use crate::agent_turn_coord::ActiveTurnTracker;
+    use crate::indexer::{IndexEvent, IndexerHandle};
+
+    #[test]
+    fn scheduled_prompt_sets_suppress_push_across_dispatch_reservation() {
+        let (tx, mut rx) = IndexerHandle::test_channel();
+        let tracker = ActiveTurnTracker::with_deps(
+            Arc::new(Mutex::new(Some(tx))),
+            AgentInteractiveTracker::default(),
+        );
+
+        let sched_guard = tracker
+            .try_begin_dispatch_reservation("s-sched")
+            .expect("reserve idle session");
+        tracker.observe_stdin_line(
+            r#"{"jsonrpc":"2.0","id":"sched-7-prompt","method":"session/prompt","params":{"sessionId":"s-sched","prompt":[]}}"#,
+        );
+        let (fin, _) = tracker.observe_stdout_line(
+            r#"{"jsonrpc":"2.0","id":"sched-7-prompt","result":{"stopReason":"end_turn"}}"#,
+        );
+        assert!(fin.is_none());
+        drop(sched_guard);
+        assert!(matches!(
+            rx.try_recv().expect("scheduled deferred TurnFinished"),
+            IndexEvent::TurnFinished {
+                session_id,
+                stop_reason,
+                is_error: false,
+                suppress_push: true,
+            } if session_id == "s-sched" && stop_reason == "end_turn"
+        ));
     }
 }

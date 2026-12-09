@@ -145,4 +145,5 @@ fn parses_authenticated_healthz_and_sanitizes_control_chars_and_bounds() {
     assert_eq!(info.capabilities, vec!["version_handshake", "host_charts"]);
 
     assert!(parse_healthz_handshake(r#"{"status":"error"}"#).is_none());
+    assert!(SERVER_CAPABILITIES.contains(&"push_notifications"));
 }
