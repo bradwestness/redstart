@@ -16,7 +16,7 @@ import {
   trackChangesEtag,
 } from '@rs/changes_poll';
 import { enhanceGitActionsPanel, invalidateGitActionsForCwdChange } from '@rs/git_actions';
-import { $, getBasePrefix, getShellEl } from '@rs/dom';
+import { $, getBasePrefix } from '@rs/dom';
 import {
   abortActiveHostXhr,
   bindHostPanelEvents,
@@ -234,13 +234,7 @@ export function loadHistory(pathFilter?: string | null): void {
 }
 
 export function openFileHistory(path: string): void {
-  const shell = getShellEl();
-  if (shell) {
-    shell.classList.remove('hide-inspector');
-    if (globalThis.matchMedia?.('(max-width: 980px)').matches) {
-      shell.classList.add('show-mobile-inspector');
-    }
-  }
+  appHooks.openWorkspaceInspector(true);
   state.historyPath = path || null;
   const hist = ensureInspectorPanels().history;
   if (hist) hist.innerHTML = '<div class="rs-muted">Loading git history…</div>';

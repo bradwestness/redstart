@@ -1,5 +1,6 @@
 /** Strongly-typed global Web UI state store and cross-module callback registry. */
-import { $, getDefaultCwd, isRecord } from '@rs/dom';
+import { $, getDefaultCwd, getShellEl, isRecord } from '@rs/dom';
+import { applyOpenWorkspaceInspectorClasses } from '@rs/panel_resizers';
 import type {
   AuthRequiredTimelineItem,
   ConfigOption,
@@ -35,6 +36,7 @@ export interface AppHooks {
   updateAgentChipActivity: () => void;
   updateTopbarCwd: () => void;
   openFileHistory: (path: string) => void;
+  openWorkspaceInspector: (skipPolling?: boolean) => void;
   refreshInspector: (force?: boolean) => Promise<void> | void;
   refreshSessions: () => Promise<void>;
   refreshCurrentSessionSnapshotSilently: () => Promise<void>;
@@ -127,6 +129,10 @@ export const appHooks: AppHooks = {
   updateAgentChipActivity: () => {},
   updateTopbarCwd: () => {},
   openFileHistory: () => {},
+  openWorkspaceInspector: () => {
+    const shell = getShellEl();
+    if (shell) applyOpenWorkspaceInspectorClasses(shell);
+  },
   refreshInspector: () => {},
   refreshSessions: () => Promise.resolve(),
   refreshCurrentSessionSnapshotSilently: () => Promise.resolve(),

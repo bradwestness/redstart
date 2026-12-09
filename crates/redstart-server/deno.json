@@ -79,6 +79,7 @@
     "@rs/tts": "./assets/ts/tts.ts",
     "@rs/voice": "./assets/ts/voice.ts",
     "@rs/prefs": "./assets/ts/prefs.ts",
+    "@rs/panel_resizers": "./assets/ts/panel_resizers.ts",
     "@rs/push_prefs": "./assets/ts/push_prefs.ts",
     "@rs/pwa": "./assets/ts/pwa.ts",
     "@rs/attachments": "./assets/ts/attachments.ts",

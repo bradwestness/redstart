@@ -1279,3 +1279,25 @@ fn quota_host_suppresses_pico_aria_busy_spinner_and_nowrap() {
         "quota host must suppress Pico [aria-busy=true]::before loading spinner: {before_rule}"
     );
 }
+
+#[test]
+fn rendered_web_ui_emits_accessible_sidebar_and_inspector_resizers() {
+    let html = render_web_ui("homelab-box", "/tmp/demo", "/acp").into_string();
+    let doc = Html::parse_document(&html);
+
+    for (selector, min, max, now) in [
+        (".rs-sidebar > #rs-sidebar-resizer", "220", "520", "280"),
+        (".rs-inspector > #rs-inspector-resizer", "260", "680", "340"),
+    ] {
+        let el = doc
+            .select(&sel(selector))
+            .next()
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        assert_eq!(el.value().attr("role"), Some("separator"));
+        assert_eq!(el.value().attr("aria-orientation"), Some("vertical"));
+        assert_eq!(el.value().attr("aria-valuemin"), Some(min));
+        assert_eq!(el.value().attr("aria-valuemax"), Some(max));
+        assert_eq!(el.value().attr("aria-valuenow"), Some(now));
+        assert_eq!(el.value().attr("tabindex"), Some("0"));
+    }
+}
