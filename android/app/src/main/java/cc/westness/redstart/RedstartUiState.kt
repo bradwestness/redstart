@@ -61,6 +61,7 @@ data class RedstartUiState(
     val attentionBusyIds: Set<String> = emptySet(),
     val attentionFeedback: String? = null,
     val activeTurns: Map<String, ActiveTurnUi> = emptyMap(),
+    val sessionCatalogMeta: Map<String, SessionCatalogMetaUi> = emptyMap(),
     val sessionFilter: SessionFilter = SessionFilter.RECENT,
     val sessionSearchQuery: String = "",
     val searchSnippets: Map<String, String> = emptyMap(),

@@ -41,6 +41,7 @@ internal class SessionRefreshCoordinator<C : Any>(
     private val callbacks: SessionRefreshCallbacks,
     private val api: SessionRefreshApi = SessionRefreshApi(),
 ) {
+    private val refreshSessionsSeq = AtomicLong(0L)
     private val telemetryFetchSeq = ConcurrentHashMap<String, AtomicLong>()
     private val pendingTelemetryCatchUp = ConcurrentHashMap.newKeySet<String>()
     private val telemetryCacheLock = Any()
@@ -289,9 +290,15 @@ internal class SessionRefreshCoordinator<C : Any>(
         }
     }
 
-    private fun applyCatalogIfCurrent(myEpoch: Long, reqHostId: String, reqUrl: String, catalog: SessionCatalogUi) {
+    private fun applyCatalogIfCurrent(
+        myEpoch: Long,
+        reqSeq: Long,
+        reqHostId: String,
+        reqUrl: String,
+        catalog: SessionCatalogUi,
+    ) {
         state.update { cur ->
-            if (!isCurrentHostUrl(cur, myEpoch, reqHostId, reqUrl)) cur
+            if (!isCurrentHostUrl(cur, myEpoch, reqHostId, reqUrl) || reqSeq != refreshSessionsSeq.get()) cur
             else SessionHostApi.applyCatalogToState(
                 cur,
                 catalog,
@@ -300,10 +307,27 @@ internal class SessionRefreshCoordinator<C : Any>(
         }
     }
 
-    private fun applyClientSessionsIfCurrent(myEpoch: Long, reqHostId: String, activeClient: C, list: List<SessionInfo>) {
+    private fun applyClientSessionsIfCurrent(
+        myEpoch: Long,
+        reqSeq: Long,
+        reqHostId: String,
+        activeClient: C,
+        list: List<SessionInfo>,
+    ) {
         state.update { cur ->
-            if (myEpoch != currentEpoch() || cur.activeHostId != reqHostId || activeClient !== clientProvider()) cur
-            else cur.copy(sessions = mergeSessionsPreservingActive(list, cur.sessions, cur.sessionId, cur.cwd))
+            if (
+                myEpoch != currentEpoch() ||
+                reqSeq != refreshSessionsSeq.get() ||
+                cur.activeHostId != reqHostId ||
+                activeClient !== clientProvider()
+            ) {
+                cur
+            } else {
+                cur.copy(
+                    sessions = mergeSessionsPreservingActive(list, cur.sessions, cur.sessionId, cur.cwd),
+                    sessionCatalogMeta = emptyMap(),
+                )
+            }
         }
     }
 
@@ -317,16 +341,18 @@ internal class SessionRefreshCoordinator<C : Any>(
         val reqAgentId = s.activeAgentId
         val activeClient = clientProvider() ?: return
         if (myEpoch != currentEpoch()) return
+        val reqSeq = refreshSessionsSeq.incrementAndGet()
         scope.launch(Dispatchers.IO) {
             val catalog = api.fetchCatalog(reqUrl, reqToken, reqAgentId)
-            if (myEpoch != currentEpoch()) return@launch
+            if (myEpoch != currentEpoch() || reqSeq != refreshSessionsSeq.get()) return@launch
             if (catalog != null) {
-                applyCatalogIfCurrent(myEpoch, reqHostId, reqUrl, catalog)
+                applyCatalogIfCurrent(myEpoch, reqSeq, reqHostId, reqUrl, catalog)
                 return@launch
             }
             if (activeClient !== clientProvider()) return@launch
             val list = runCatching { listSessionsFromClient(activeClient) }.getOrNull() ?: return@launch
-            applyClientSessionsIfCurrent(myEpoch, reqHostId, activeClient, list)
+            if (myEpoch != currentEpoch() || reqSeq != refreshSessionsSeq.get()) return@launch
+            applyClientSessionsIfCurrent(myEpoch, reqSeq, reqHostId, activeClient, list)
         }
     }
 

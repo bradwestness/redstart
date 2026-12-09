@@ -196,3 +196,32 @@ pub(crate) async fn append_handoff_context(
         }
     }
 }
+
+/// Auto-resolves prior `interrupted` top-level durable runs for `session_id` once the user
+/// continues the session with a newer turn, preventing stale reboot/crash banners from lingering.
+pub(crate) async fn supersede_interrupted_runs_for_session(
+    db: &crate::db::ServerDb,
+    phone_action_tx: &tokio::sync::broadcast::Sender<String>,
+    session_id: &str,
+    agent_id: Option<&str>,
+) {
+    let now = crate::db_attention::now_epoch_millis();
+    let sql = "UPDATE agent_runs SET status = 'cancelled',
+        interrupt_reason = 'Superseded by newer turn in session',
+        updated_at = ?, completed_at = COALESCE(completed_at, ?)
+        WHERE session_id = ? AND status = 'interrupted' AND parent_run_id IS NULL";
+    if let Ok(res) = sqlx::query(sql)
+        .bind(now)
+        .bind(now)
+        .bind(session_id.trim())
+        .execute(db.pool())
+        .await
+        && res.rows_affected() > 0
+    {
+        crate::indexer_state::broadcast_attention_changed(
+            phone_action_tx,
+            agent_id,
+            Some(session_id),
+        );
+    }
+}

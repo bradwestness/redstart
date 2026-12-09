@@ -16,6 +16,7 @@ import {
 } from '@rs/state';
 import { clearSessionNeedsInput, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
+import { patchSessionLiveAndMetaUi } from '@rs/session_badges';
 import * as wt from '@rs/worktrees';
 import type {
   ActiveTurnInfo,
@@ -170,7 +171,7 @@ export function ensureSessionListDelegation(list: HTMLElement | null): void {
 }
 
 const SESSION_ROW_HTML =
-  '<div class="rs-session-meta"><div class="rs-session-title"></div><div class="rs-session-cwd" hidden></div><div class="rs-session-wt" hidden></div><div class="rs-session-live" hidden></div><div class="rs-session-snippet" hidden></div></div><div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button><button type="button" class="rs-mini-icon-btn" data-action="pin"></button><button type="button" class="rs-mini-icon-btn" data-action="archive"></button></div>';
+  '<div class="rs-session-meta"><div class="rs-session-title"></div><div class="rs-session-cwd" hidden></div><div class="rs-session-submeta" hidden></div><div class="rs-session-wt" hidden></div><div class="rs-session-live" hidden></div><div class="rs-session-snippet" hidden></div></div><div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button><button type="button" class="rs-mini-icon-btn" data-action="pin"></button><button type="button" class="rs-mini-icon-btn" data-action="archive"></button></div>';
 
 function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
   const m = state.meta[s.sessionId];
@@ -201,16 +202,7 @@ function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
   wt.patchSessionWorktreeUi(row, s);
 
   const activeTurn = state.activeTurns.get(s.sessionId);
-  const liveEl = row.querySelector<HTMLElement>('.rs-session-live');
-  if (liveEl) {
-    if (activeTurn) {
-      const liveHtml = `<span class="rs-live-dot" aria-hidden="true"></span><span>${
-        escapeHtml(activeTurn.label || 'Working…')
-      }</span>`;
-      if (liveEl.innerHTML !== liveHtml) liveEl.innerHTML = liveHtml;
-      liveEl.hidden = false;
-    } else if (!liveEl.hidden) liveEl.hidden = true;
-  }
+  patchSessionLiveAndMetaUi(row, s, activeTurn);
 
   const snippet = state.searchSnippets[s.sessionId] || '';
   const snipEl = row.querySelector<HTMLElement>('.rs-session-snippet');
@@ -429,7 +421,19 @@ export function applySessionCatalog(
         cwd,
         updated_at: updatedAt,
       };
-      nextList.push({ sessionId: sid, title, cwd, updated_at: updatedAt });
+      nextList.push({
+        sessionId: sid,
+        title,
+        cwd,
+        updated_at: updatedAt,
+        sessionRole: typeof rawEntry.session_role === 'string' ? rawEntry.session_role : null,
+        parentSessionId: typeof rawEntry.parent_session_id === 'string'
+          ? rawEntry.parent_session_id
+          : null,
+        liveState: typeof rawEntry.live_state === 'string' ? rawEntry.live_state : null,
+        messageCount: typeof rawEntry.message_count === 'number' ? rawEntry.message_count : null,
+        revisionCount: typeof rawEntry.revision_count === 'number' ? rawEntry.revision_count : null,
+      });
     }
     if (
       Array.isArray(catalog.active_turns) &&

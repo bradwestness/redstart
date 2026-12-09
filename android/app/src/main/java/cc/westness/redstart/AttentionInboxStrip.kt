@@ -181,6 +181,7 @@ internal fun AttentionStripBanner(
                 item = item,
                 compact = true,
                 enabled = !isBusy,
+                showOpen = item.sessionId != activeSessionId,
                 onJump = { onJump(item) },
                 onRespondPermission = { optId, cancelled -> onRespondPermission(item, optId, cancelled) },
                 onRespondElicitation = { action -> onRespondElicitation(item, action) },
@@ -198,6 +199,7 @@ internal fun AttentionInlineActionRow(
     item: AttentionItemUi,
     compact: Boolean,
     enabled: Boolean,
+    showOpen: Boolean = true,
     onJump: () -> Unit,
     onRespondPermission: (String?, Boolean) -> Unit,
     onRespondElicitation: (String) -> Unit,
@@ -250,19 +252,21 @@ internal fun AttentionInlineActionRow(
                 Text("Dismiss", style = MaterialTheme.typography.labelMedium)
             }
         }
-        val jumpLabel = if (item.kind == AttentionKind.ELICITATION || item.permission?.hasQuestions == true) {
-            "Jump to answer"
-        } else {
-            "Open"
-        }
-        OutlinedButton(onClick = onJump, enabled = enabled, contentPadding = btnPadding) {
-            Text(jumpLabel, style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-            )
+        if (showOpen) {
+            val jumpLabel = if (item.kind == AttentionKind.ELICITATION || item.permission?.hasQuestions == true) {
+                "Jump to answer"
+            } else {
+                "Open"
+            }
+            OutlinedButton(onClick = onJump, enabled = enabled, contentPadding = btnPadding) {
+                Text(jumpLabel, style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
     }
 }
@@ -356,14 +360,16 @@ private fun InterruptedRunInlineButtons(
             )
         }
     }
-    if (!compact) {
-        OutlinedButton(
-            onClick = { onResolve("cancel") },
-            enabled = enabled,
-            contentPadding = btnPadding,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-        ) { Text("Cancel", style = MaterialTheme.typography.labelMedium) }
-    }
+    OutlinedButton(
+        onClick = { onResolve("cancel") },
+        enabled = enabled,
+        contentPadding = btnPadding,
+        colors = if (compact) {
+            ButtonDefaults.outlinedButtonColors()
+        } else {
+            ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+        },
+    ) { Text(if (compact) "Dismiss" else "Cancel", style = MaterialTheme.typography.labelMedium) }
 }
 
 @Composable

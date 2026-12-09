@@ -1,20 +1,13 @@
 /** Core strongly-typed domain model for Redstart's vanilla TypeScript Web UI. */
 
-export type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | JsonValue[]
-  | { [key: string]: JsonValue };
-
+export type JsonValue = string | number | boolean | null | JsonValue[] | {
+  [key: string]: JsonValue;
+};
 export type JsonObject = { [key: string]: JsonValue | undefined };
-
 export interface DiffFileBoundary {
   path: string;
   oldPath: string | null;
 }
-
 export type DiffLineRole = 'hunk' | 'meta' | 'add' | 'del' | '';
 
 export interface ParsedDiffFile {
@@ -52,16 +45,15 @@ export interface SessionRecord {
   updated_at?: string | number | null;
   createdAt?: string | number | null;
   created_at?: string | number | null;
+  sessionRole?: string | null;
+  parentSessionId?: string | null;
+  liveState?: string | null;
+  messageCount?: number | null;
+  revisionCount?: number | null;
 }
 
-export interface SessionMetaRecord {
-  session_id?: string;
-  title?: string | null;
-  cwd?: string | null;
-  pinned?: boolean;
-  archived?: boolean;
-  updated_at?: number | null;
-}
+import type { SessionMetaRecord } from '@rs/session_badges';
+export type { SessionMetaRecord };
 
 export interface ConfigOptionChoice {
   value: string;

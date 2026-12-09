@@ -398,12 +398,10 @@ fn render_interrupted_run_actions(
                 }
             }
         }
-        @if !compact {
-            form hx-post=(cancel_url) hx-target="#rs-attention-host" hx-swap="innerHTML" hx-sync="#rs-attention-host:queue all" data-attention-form="1" style="margin:0;" {
-                input type="hidden" name="active_session" value=(active_session);
-                button type="submit" class="rs-sm-btn rs-attention-deny-btn" hx-disabled-elt="this" {
-                    "Cancel"
-                }
+        form hx-post=(cancel_url) hx-target="#rs-attention-host" hx-swap="innerHTML" hx-sync="#rs-attention-host:queue all" data-attention-form="1" style="margin:0;" {
+            input type="hidden" name="active_session" value=(active_session);
+            button type="submit" class=(if compact { "rs-sm-btn rs-attention-ghost-btn" } else { "rs-sm-btn rs-attention-deny-btn" }) hx-disabled-elt="this" {
+                @if compact { "Dismiss" } @else { "Cancel" }
             }
         }
     }

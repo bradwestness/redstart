@@ -186,6 +186,8 @@ pub(crate) mod server_state;
 pub mod session_catalog;
 pub(crate) mod session_cwd;
 pub mod session_load_coord;
+pub mod session_omp_disk;
+pub mod session_omp_enrich;
 pub mod session_reconcile;
 pub mod session_replay;
 pub mod session_snapshot;

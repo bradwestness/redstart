@@ -435,3 +435,35 @@ fn unix_now_secs() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+
+/// Spawns a bounded background task to capture and persist a hidden Git checkpoint for a run.
+pub(crate) fn spawn_checkpoint_capture(
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
+    db: crate::db::ServerDb,
+    run_id: String,
+    cwd: PathBuf,
+    is_pre_turn: bool,
+    step_tag: &'static str,
+) {
+    tokio::spawn(async move {
+        let Ok(_permit) = permits.acquire_owned().await else {
+            return;
+        };
+        match capture_hidden_checkpoint(&cwd, &run_id, step_tag).await {
+            Ok(Some(ckpt)) => {
+                let _ = crate::run_store::record_run_checkpoint(
+                    db.pool(),
+                    &run_id,
+                    is_pre_turn,
+                    &ckpt.checkpoint_ref,
+                    &ckpt.commit_sha,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(run_id = %run_id, step_tag, error = %err, "Failed capturing hidden Git checkpoint");
+            }
+        }
+    });
+}
