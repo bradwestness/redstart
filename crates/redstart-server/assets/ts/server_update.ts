@@ -20,9 +20,55 @@ async function readJsonRecord(res: Response): Promise<Record<string, unknown>> {
   return isRecord(raw) ? raw : {};
 }
 
+export interface AvailableServerUpdate {
+  latestVersion: string;
+  currentVersion: string;
+}
+
+const BG_CHECK_DELAY_MS = 2_400;
+let availableUpdateInfo: AvailableServerUpdate | null = null;
+let bgCheckTimer: ReturnType<typeof setTimeout> | null = null;
+let lastBgCheckedVersion = '';
+let activeBgCheckToken = 0;
+let nextBgCheckToken = 0;
+let updateOpSeq = 0;
+
+function clearBgCheckTimer(): void {
+  if (bgCheckTimer !== null) {
+    clearTimeout(bgCheckTimer);
+    bgCheckTimer = null;
+  }
+}
+
+export function getAvailableServerUpdate(): AvailableServerUpdate | null {
+  if (
+    !state.serverUpdateAvailable || state.serverUpdateBusy || !hasServerCapability('self_update')
+  ) {
+    return null;
+  }
+  return availableUpdateInfo;
+}
+
+export function setAvailableServerUpdateForTest(info: AvailableServerUpdate | null): void {
+  availableUpdateInfo = info;
+  state.serverUpdateAvailable = Boolean(info);
+}
+
+export function resetServerUpdateForTest(): void {
+  clearBgCheckTimer();
+  availableUpdateInfo = null;
+  lastBgCheckedVersion = '';
+  activeBgCheckToken = 0;
+  updateOpSeq += 1;
+}
+
 function resetStaleUpdateStatus(): void {
+  clearBgCheckTimer();
+  updateOpSeq += 1;
   state.serverUpdateAvailable = false;
+  availableUpdateInfo = null;
   setServerUpdateBusy(false, DEFAULT_SERVER_UPDATE_STATUS);
+  appHooks.syncActiveNudge();
 }
 
 export function currentHandshakeServerVersion(): string {
@@ -55,14 +101,19 @@ export function setServerUpdateBusy(busy: boolean, message?: string): void {
   }
 }
 
-export async function checkForServerUpdate(): Promise<void> {
+export async function checkForServerUpdate(opts?: { force?: boolean }): Promise<void> {
   if (state.serverUpdateBusy) return;
+  clearBgCheckTimer();
+  updateOpSeq += 1;
   const startHadHandshake = Boolean(state.serverHandshake);
   const startVersion = currentHandshakeServerVersion();
   state.serverUpdateAvailable = false;
+  availableUpdateInfo = null;
+  appHooks.syncActiveNudge();
   setServerUpdateBusy(true, 'Checking GitHub Releases…');
   try {
-    const res = await fetch(`${getBasePrefix()}/api/server/update/check`, {
+    const query = opts?.force ? '?force=1' : '';
+    const res = await fetch(`${getBasePrefix()}/api/server/update/check${query}`, {
       headers: authHeaders(),
     });
     const data = await readJsonRecord(res);
@@ -87,7 +138,12 @@ export async function checkForServerUpdate(): Promise<void> {
     }
     if (data.update_available && data.asset_available !== false && latestVer) {
       state.serverUpdateAvailable = true;
+      availableUpdateInfo = {
+        latestVersion: latestVer,
+        currentVersion: curVer || startVersion,
+      };
       setServerUpdateBusy(false, `Update available: v${latestVer} (running v${curVer}).`);
+      appHooks.evaluateNudgesSoon(600);
     } else if (latestVer && data.asset_available === false) {
       setServerUpdateBusy(false, `Release v${latestVer} has no prebuilt binary for this host.`);
     } else if (latestVer) {
@@ -101,6 +157,65 @@ export async function checkForServerUpdate(): Promise<void> {
     }
     setServerUpdateBusy(false, `Update check failed: ${getErrorMessage(err, 'network error')}`);
   }
+}
+
+/** Silent cached release check used to power contextual server-update nudges without UI noise. */
+export async function checkForServerUpdateInBackground(): Promise<void> {
+  if (state.serverUpdateBusy || activeBgCheckToken !== 0 || !hasServerCapability('self_update')) {
+    return;
+  }
+  const startVersion = currentHandshakeServerVersion();
+  if (!startVersion || lastBgCheckedVersion === startVersion) return;
+  const startOpSeq = updateOpSeq;
+  const bgToken = ++nextBgCheckToken;
+  lastBgCheckedVersion = startVersion;
+  activeBgCheckToken = bgToken;
+  try {
+    const res = await fetch(`${getBasePrefix()}/api/server/update/check`, {
+      headers: authHeaders(),
+    });
+    if (state.serverUpdateBusy || startOpSeq !== updateOpSeq) return;
+    if (!res.ok) return;
+    const data = await readJsonRecord(res);
+    if (state.serverUpdateBusy || startOpSeq !== updateOpSeq) return;
+    const curVer = strField(data, 'current_version').trim();
+    const latestVer = strField(data, 'latest_version').trim();
+    if (isServerUpdateHandshakeStale(true, startVersion, curVer)) return;
+    if (
+      data.eligible !== false && data.update_available && data.asset_available !== false &&
+      latestVer
+    ) {
+      state.serverUpdateAvailable = true;
+      availableUpdateInfo = {
+        latestVersion: latestVer,
+        currentVersion: curVer || startVersion,
+      };
+      setServerUpdateBusy(
+        false,
+        `Update available: v${latestVer} (running v${curVer || startVersion}).`,
+      );
+      appHooks.evaluateNudgesSoon(600);
+    } else {
+      state.serverUpdateAvailable = false;
+      availableUpdateInfo = null;
+      appHooks.syncActiveNudge();
+    }
+  } catch {
+    // Silent background check: ignore transient network/offline failures.
+  } finally {
+    if (activeBgCheckToken === bgToken) activeBgCheckToken = 0;
+  }
+}
+
+export function scheduleBackgroundServerUpdateCheck(delayMs = BG_CHECK_DELAY_MS): void {
+  if (!hasServerCapability('self_update')) return;
+  const curVer = currentHandshakeServerVersion();
+  if (!curVer || lastBgCheckedVersion === curVer) return;
+  if (bgCheckTimer !== null) clearTimeout(bgCheckTimer);
+  bgCheckTimer = setTimeout(() => {
+    bgCheckTimer = null;
+    void checkForServerUpdateInBackground();
+  }, delayMs);
 }
 
 export function waitForServerRestartAndReload(fromVersion: string, targetVersion: string): void {
@@ -143,11 +258,15 @@ export function waitForServerRestartAndReload(fromVersion: string, targetVersion
 
 export async function triggerServerSelfUpdate(): Promise<void> {
   if (state.serverUpdateBusy) return;
+  clearBgCheckTimer();
+  updateOpSeq += 1;
   if (!hasServerCapability('self_update')) {
     state.serverUpdateAvailable = false;
     return setServerUpdateBusy(false, 'Self-update is not enabled on this host.');
   }
   const startVersion = currentHandshakeServerVersion();
+  availableUpdateInfo = null;
+  appHooks.syncActiveNudge();
   setServerUpdateBusy(true, 'Downloading & verifying latest redstart-server…');
   try {
     const res = await fetch(`${getBasePrefix()}/api/server/update`, {
@@ -183,12 +302,20 @@ export function syncServerSelfUpdateUi(): void {
   const checkBtn = $<BoundButtonElement>('rs-server-update-check-btn');
   const applyBtn = $<BoundButtonElement>('rs-server-update-apply-btn');
   if (!enabled) {
+    clearBgCheckTimer();
+    updateOpSeq += 1;
     state.serverUpdateAvailable = false;
+    availableUpdateInfo = null;
+    appHooks.syncActiveNudge();
     if (box) box.hidden = true;
     if (applyBtn) applyBtn.hidden = true;
     const statusEl = $('rs-server-update-status');
     if (statusEl) statusEl.textContent = DEFAULT_SERVER_UPDATE_STATUS;
     return;
+  }
+  if (!state.serverUpdateAvailable) {
+    availableUpdateInfo = null;
+    appHooks.syncActiveNudge();
   }
   if (!box) return;
   box.hidden = false;
@@ -199,7 +326,7 @@ export function syncServerSelfUpdateUi(): void {
   if (checkBtn) checkBtn.disabled = Boolean(state.serverUpdateBusy);
   if (checkBtn && !checkBtn._rsBound) {
     checkBtn._rsBound = true;
-    checkBtn.addEventListener('click', () => void checkForServerUpdate());
+    checkBtn.addEventListener('click', () => void checkForServerUpdate({ force: true }));
   }
   if (applyBtn && !applyBtn._rsBound) {
     applyBtn._rsBound = true;
@@ -208,3 +335,5 @@ export function syncServerSelfUpdateUi(): void {
 }
 
 appHooks.syncServerSelfUpdateUi = syncServerSelfUpdateUi;
+appHooks.triggerServerSelfUpdate = triggerServerSelfUpdate;
+appHooks.scheduleBackgroundServerUpdateCheck = scheduleBackgroundServerUpdateCheck;

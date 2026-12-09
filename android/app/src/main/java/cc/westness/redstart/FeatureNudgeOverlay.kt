@@ -1,30 +1,10 @@
 package cc.westness.redstart
 
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,22 +17,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -168,9 +143,11 @@ internal fun RedstartNudgeOverlayHost(
     controller: FeatureNudgeController,
     anchorRegistry: NudgeAnchorRegistry,
     hasActiveOverlay: Boolean,
+    onTriggerServerUpdate: (String) -> Unit = {},
     onTipsDisabledNotice: () -> Unit,
 ) {
     TrackDiscoveredNudgeUsage(state = state, controller = controller)
+    val availableServerUpdate = rememberAvailableServerUpdate(state = state)
 
     val nudgePrefs by controller.prefs.collectAsState()
     val hasPending = remember(state.items) {
@@ -197,6 +174,8 @@ internal fun RedstartNudgeOverlayHost(
         hasDiagramItem = hasDiagram,
         dirtyGitFileCount = state.gitStatus?.files?.size ?: 0,
         availableAnchors = anchorRegistry.availableIds(),
+        availableServerUpdate = availableServerUpdate,
+        isUpdatingServer = state.isUpdatingServer,
     )
     FeatureNudgeCoachMarkHost(
         prefs = nudgePrefs,
@@ -204,6 +183,8 @@ internal fun RedstartNudgeOverlayHost(
         anchorRegistry = anchorRegistry,
         lastDismissedAtMs = controller.lastDismissedAtMs,
         onDismiss = { controller.dismiss(it) },
+        onDismissUpdateVersion = { controller.dismissUpdateVersion(it) },
+        onTriggerServerUpdate = onTriggerServerUpdate,
         onDisableTips = {
             controller.setTipsEnabled(false)
             onTipsDisabledNotice()
@@ -261,6 +242,8 @@ internal fun FeatureNudgeCoachMarkHost(
     lastDismissedAtMs: Long,
     onDismiss: (NudgeId) -> Unit,
     onDisableTips: () -> Unit,
+    onDismissUpdateVersion: (String) -> Unit = {},
+    onTriggerServerUpdate: (String) -> Unit = {},
 ) {
     val cooldownTick = rememberCooldownTick(lastDismissedAtMs)
     var containerWidthPx by remember { mutableIntStateOf(0) }
@@ -294,16 +277,19 @@ internal fun FeatureNudgeCoachMarkHost(
                 containerHeightPx = containerHeightPx,
             )
         }
-        val activeSpec = remember(prefs, effectiveContext, lastDismissedAtMs) {
-            FeatureNudgeStore.selectNextEligibleNudge(prefs, effectiveContext, lastDismissedAtMs)
+        val activeCoachMark = remember(prefs, effectiveContext, lastDismissedAtMs) {
+            FeatureNudgeStore.selectNextActiveCoachMark(prefs, effectiveContext, lastDismissedAtMs)
         } ?: return@Box
-        val anchorRect = anchorRegistry.resolveRect(activeSpec.id, containerWidthPx, containerHeightPx)
-            ?: return@Box
+        val anchorRect = anchorRegistry.resolveRect(
+            activeCoachMark.anchorId,
+            containerWidthPx,
+            containerHeightPx,
+        ) ?: return@Box
 
         var cardHeightPx by remember { mutableIntStateOf(0) }
-        var settled by remember(activeSpec.id) { mutableStateOf(false) }
+        var settled by remember(activeCoachMark.key) { mutableStateOf(false) }
 
-        LaunchedEffect(activeSpec.id) {
+        LaunchedEffect(activeCoachMark.key) {
             delay(350L)
             settled = true
         }
@@ -339,149 +325,32 @@ internal fun FeatureNudgeCoachMarkHost(
             )
         }
 
+        val dismissActive: () -> Unit = {
+            when (activeCoachMark) {
+                is ActiveCoachMark.FeatureTip -> onDismiss(activeCoachMark.spec.id)
+                is ActiveCoachMark.ServerUpdate -> onDismissUpdateVersion(activeCoachMark.info.latestVersion)
+            }
+        }
+        val primaryAction: () -> Unit = {
+            when (activeCoachMark) {
+                is ActiveCoachMark.FeatureTip -> onDismiss(activeCoachMark.spec.id)
+                is ActiveCoachMark.ServerUpdate -> onTriggerServerUpdate(activeCoachMark.info.latestVersion)
+            }
+        }
+        val secondaryAction: () -> Unit = {
+            when (activeCoachMark) {
+                is ActiveCoachMark.FeatureTip -> onDisableTips()
+                is ActiveCoachMark.ServerUpdate -> onDismissUpdateVersion(activeCoachMark.info.latestVersion)
+            }
+        }
+
         FeatureNudgeTooltipCard(
-            spec = activeSpec,
+            coachMark = activeCoachMark,
             placement = placement,
             onCardHeightMeasured = { cardHeightPx = it },
-            onDismiss = { onDismiss(activeSpec.id) },
-            onDisableTips = onDisableTips,
+            onDismiss = dismissActive,
+            onPrimaryAction = primaryAction,
+            onSecondaryAction = secondaryAction,
         )
-    }
-}
-
-@Composable
-private fun FeatureNudgeTooltipCard(
-    spec: FeatureNudgeSpec,
-    placement: NudgePlacement,
-    onCardHeightMeasured: (Int) -> Unit,
-    onDismiss: () -> Unit,
-    onDisableTips: () -> Unit,
-) {
-    val density = LocalDensity.current
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    Column(
-        modifier = Modifier
-            .offset { IntOffset(placement.leftPx, placement.topPx) }
-            .width(with(density) { placement.cardWidthPx.toDp() })
-            .onSizeChanged { onCardHeightMeasured(it.height) },
-    ) {
-        if (!placement.placeAbove) {
-            NudgePointerArrow(
-                pointingUp = true,
-                arrowCenterXPx = placement.arrowLocalXPx,
-                fillColor = surfaceColor,
-                borderColor = primaryColor.copy(alpha = 0.6f),
-            )
-        }
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = surfaceColor,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.6f)),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = primaryColor,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = spec.title,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = primaryColor,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(24.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Dismiss tip",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = spec.body,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = onDisableTips) {
-                        Text(
-                            text = "Turn off tips",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Button(onClick = onDismiss) {
-                        Text("Got it", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-        }
-        if (placement.placeAbove) {
-            NudgePointerArrow(
-                pointingUp = false,
-                arrowCenterXPx = placement.arrowLocalXPx,
-                fillColor = surfaceColor,
-                borderColor = primaryColor.copy(alpha = 0.6f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun NudgePointerArrow(
-    pointingUp: Boolean,
-    arrowCenterXPx: Float,
-    fillColor: Color,
-    borderColor: Color,
-) {
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(7.dp),
-    ) {
-        val halfBase = 7.dp.toPx()
-        val h = size.height
-        val path = Path().apply {
-            if (pointingUp) {
-                moveTo(arrowCenterXPx - halfBase, h)
-                lineTo(arrowCenterXPx, 0f)
-                lineTo(arrowCenterXPx + halfBase, h)
-            } else {
-                moveTo(arrowCenterXPx - halfBase, 0f)
-                lineTo(arrowCenterXPx, h)
-                lineTo(arrowCenterXPx + halfBase, 0f)
-            }
-            close()
-        }
-        drawPath(path = path, color = fillColor)
-        if (pointingUp) {
-            drawLine(borderColor, Offset(arrowCenterXPx - halfBase, h), Offset(arrowCenterXPx, 0f), strokeWidth = 1.dp.toPx())
-            drawLine(borderColor, Offset(arrowCenterXPx, 0f), Offset(arrowCenterXPx + halfBase, h), strokeWidth = 1.dp.toPx())
-        } else {
-            drawLine(borderColor, Offset(arrowCenterXPx - halfBase, 0f), Offset(arrowCenterXPx, h), strokeWidth = 1.dp.toPx())
-            drawLine(borderColor, Offset(arrowCenterXPx, h), Offset(arrowCenterXPx + halfBase, 0f), strokeWidth = 1.dp.toPx())
-        }
     }
 }

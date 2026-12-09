@@ -68,6 +68,8 @@ export interface AppHooks {
   stopPtt: (opts?: { cancel?: boolean }) => void;
   isPttActive: () => boolean;
   syncServerSelfUpdateUi: () => void;
+  triggerServerSelfUpdate: () => Promise<void> | void;
+  scheduleBackgroundServerUpdateCheck: () => void;
   boot: () => Promise<void> | void;
   connectAgent: (agentId: string | null) => Promise<void>;
   ensureSessionConnectedForSend: () => Promise<boolean>;
@@ -154,6 +156,8 @@ export const appHooks: AppHooks = {
   stopPtt: () => {},
   isPttActive: () => false,
   syncServerSelfUpdateUi: () => {},
+  triggerServerSelfUpdate: () => Promise.resolve(),
+  scheduleBackgroundServerUpdateCheck: () => {},
   boot: () => {},
   connectAgent: () => Promise.resolve(),
   ensureSessionConnectedForSend: () => Promise.resolve(false),

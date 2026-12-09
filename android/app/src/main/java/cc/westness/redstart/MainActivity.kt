@@ -2237,7 +2237,7 @@ fun RedstartApp(
         }
     }
     val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
-    RedstartNudgeOverlayHost(state, nudgeController, nudgeAnchors, hasAnyOverlay) { vm.showTransientBanner("Feature tips turned off") }
+    RedstartNudgeOverlayHost(state, nudgeController, nudgeAnchors, hasAnyOverlay, { ver -> vm.showTransientBanner("Updating server to v$ver…"); vm.serverSelfUpdate.triggerUpdate() }) { vm.showTransientBanner("Feature tips turned off") }
     DrivingModeHost(
         state = state,
         onCanvasTap = { vm.onDrivingModeTap(allowCancelTurn = false) },

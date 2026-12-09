@@ -50,6 +50,8 @@ sealed interface ServerHealthProbe {
 
 internal interface ServerSelfUpdateTransport {
     fun checkForUpdate(wsUrl: String, token: String?): ServerUpdateCheckOutcome
+    fun checkForUpdate(wsUrl: String, token: String?, force: Boolean): ServerUpdateCheckOutcome =
+        checkForUpdate(wsUrl, token)
     fun triggerSelfUpdate(wsUrl: String, token: String?): ServerUpdateOutcome
     fun probeHealth(wsUrl: String, token: String?): ServerHealthProbe
 }
@@ -61,10 +63,18 @@ internal object ServerSelfUpdateApi : ServerSelfUpdateTransport {
     private const val HEALTH_TIMEOUT_MS = 4_000
     private const val MAX_RESPONSE_BYTES = 64 * 1024
 
-    override fun checkForUpdate(wsUrl: String, token: String?): ServerUpdateCheckOutcome {
+    override fun checkForUpdate(wsUrl: String, token: String?): ServerUpdateCheckOutcome =
+        checkForUpdate(wsUrl, token, force = false)
+
+    override fun checkForUpdate(
+        wsUrl: String,
+        token: String?,
+        force: Boolean,
+    ): ServerUpdateCheckOutcome {
         if (wsUrl.isBlank()) return ServerUpdateCheckOutcome.Failed("No host URL configured.")
         var lastError = "Could not check for updates."
-        for (endpoint in ServerUrlResolver.candidateHttpEndpoints(wsUrl, "/api/server/update/check")) {
+        val path = if (force) "/api/server/update/check?force=1" else "/api/server/update/check"
+        for (endpoint in ServerUrlResolver.candidateHttpEndpoints(wsUrl, path)) {
             val attempt = runCatching { executeGet(endpoint, token, CHECK_TIMEOUT_MS) }
             val result = attempt.getOrNull()
             if (result != null) {
@@ -256,7 +266,9 @@ internal class ServerSelfUpdateCoordinator(
             )
         }
         activeJob = scope.launch {
-            val outcome = withContext(ioDispatcher) { transport.checkForUpdate(targetUrl, token) }
+            val outcome = withContext(ioDispatcher) {
+                transport.checkForUpdate(targetUrl, token, force = true)
+            }
             val available = isInstallableUpdate(outcome)
             val notice = formatCheckOutcome(outcome)
             val outcomeCurrentVersion = (outcome as? ServerUpdateCheckOutcome.Checked)
