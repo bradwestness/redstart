@@ -14,6 +14,7 @@ use crate::attention::{
 use crate::db::truncate_utf8_bytes;
 use crate::db_attention::now_epoch_millis;
 use crate::indexer_state::broadcast_attention_changed;
+use crate::run_recovery::RunActionError;
 use crate::server::{RouterState, is_authorized};
 use crate::web_attention_partial::render_attention_partial;
 use crate::web_auth::apply_security_headers;
@@ -57,6 +58,14 @@ pub(crate) fn routes() -> Router<RouterState> {
         .route(
             "/acp/partials/attention/{session_id}/read",
             post(partial_attention_read_handler),
+        )
+        .route(
+            "/partials/attention/run/{run_id}/{action}",
+            post(partial_attention_run_action_handler),
+        )
+        .route(
+            "/acp/partials/attention/run/{run_id}/{action}",
+            post(partial_attention_run_action_handler),
         )
         .layer(DefaultBodyLimit::max(MAX_ATTENTION_FORM_BODY_BYTES))
 }
@@ -270,4 +279,57 @@ async fn partial_attention_mark_all_read_handler(
     secured(
         render_attention_partial(&inbox, prefix_from_uri(&uri), active_sid, None).into_response(),
     )
+}
+
+async fn partial_attention_run_action_handler(
+    State(state): State<RouterState>,
+    AxumPath((run_id, action)): AxumPath<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return secured(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let form = parse_form_fields(&body).unwrap_or_default();
+    let feedback: Option<String> = match action.as_str() {
+        "resume" => match state.runs.resume_run(&run_id).await {
+            Ok(_) => Some("Resuming interrupted run…".to_owned()),
+            Err(err) => Some(run_action_feedback(&err)),
+        },
+        "rewind-retry" => match state.runs.rewind_and_retry_run(&run_id).await {
+            Ok(_) => Some("Rewound to checkpoint and retrying…".to_owned()),
+            Err(err) => Some(run_action_feedback(&err)),
+        },
+        "cancel" => match state.runs.cancel_run(&run_id).await {
+            Ok(_) => Some("Interrupted run cancelled.".to_owned()),
+            Err(err) => Some(run_action_feedback(&err)),
+        },
+        _ => return secured((StatusCode::BAD_REQUEST, "unknown run action").into_response()),
+    };
+    let inbox = collect_attention_inbox(&state).await;
+    let active_sid = clamp_active_session(form.get("active_session").map_or("", String::as_str));
+    secured(
+        render_attention_partial(
+            &inbox,
+            prefix_from_uri(&uri),
+            active_sid,
+            feedback.as_deref(),
+        )
+        .into_response(),
+    )
+}
+
+fn run_action_feedback(err: &RunActionError) -> String {
+    match err {
+        RunActionError::NotFound(_) | RunActionError::Conflict(_) => {
+            "Run was already resumed or dismissed.".to_owned()
+        }
+        RunActionError::BadRequest(msg)
+        | RunActionError::Unavailable(msg)
+        | RunActionError::Internal(msg) => {
+            format!("Could not update run: {msg}")
+        }
+    }
 }

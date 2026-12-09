@@ -14,10 +14,21 @@ pub(crate) use crate::indexer_state::should_index_outbound;
 use crate::indexer_state::{
     IndexerBuffer, broadcast_active_turns_changed, broadcast_turn_finished,
 };
+use crate::push_dispatch::PushDispatcher;
+use crate::run_coord::DurableRunCoordinator;
+use crate::run_types::RunStatus;
 
 const INDEXER_BATCH_DRAIN: usize = 256;
 const INDEXER_FLUSH_DEBOUNCE: Duration = Duration::from_millis(150);
 const MIN_INBOUND_FTS_BYTES: usize = 2;
+
+#[derive(Clone, Copy)]
+struct IndexerDeps<'a> {
+    phone_action_tx: &'a broadcast::Sender<String>,
+    on_turn_finished: Option<&'a Notify>,
+    push_dispatcher: Option<&'a PushDispatcher>,
+    runs: Option<&'a DurableRunCoordinator>,
+}
 
 /// Spawns a single sequential FIFO indexer task that persists all ACP turns, thoughts,
 /// tool calls, plans, metadata, and turn-completion notifications to SQLite.
@@ -37,21 +48,45 @@ pub fn spawn_indexer_with_wake(
     phone_action_tx: broadcast::Sender<String>,
     on_turn_finished: Option<Arc<Notify>>,
 ) -> IndexerHandle {
-    spawn_indexer_with_wake_and_push(db_cell, phone_action_tx, on_turn_finished, None)
+    spawn_indexer_with_runtime(db_cell, phone_action_tx, on_turn_finished, None, None)
 }
 
-/// Spawns the sequential FIFO indexer task with optional wake notifier and push dispatcher.
+/// Spawns the sequential FIFO indexer task wired with wake notifier and push dispatcher.
 #[must_use]
 pub fn spawn_indexer_with_wake_and_push(
     db_cell: Arc<OnceCell<ServerDb>>,
     phone_action_tx: broadcast::Sender<String>,
     on_turn_finished: Option<Arc<Notify>>,
-    push_dispatcher: Option<crate::push_dispatch::PushDispatcher>,
+    push_dispatcher: Option<PushDispatcher>,
+) -> IndexerHandle {
+    spawn_indexer_with_runtime(
+        db_cell,
+        phone_action_tx,
+        on_turn_finished,
+        push_dispatcher,
+        None,
+    )
+}
+
+/// Spawns the sequential FIFO indexer task wired with wake notifier, push dispatcher, and durable runs.
+#[must_use]
+pub fn spawn_indexer_with_runtime(
+    db_cell: Arc<OnceCell<ServerDb>>,
+    phone_action_tx: broadcast::Sender<String>,
+    on_turn_finished: Option<Arc<Notify>>,
+    push_dispatcher: Option<PushDispatcher>,
+    runs: Option<DurableRunCoordinator>,
 ) -> IndexerHandle {
     let (handle, mut rx) = IndexerHandle::channel();
     tokio::spawn(async move {
         let mut buf = IndexerBuffer::default();
         let mut flush_deadline: Option<tokio::time::Instant> = None;
+        let deps = IndexerDeps {
+            phone_action_tx: &phone_action_tx,
+            on_turn_finished: on_turn_finished.as_deref(),
+            push_dispatcher: push_dispatcher.as_ref(),
+            runs: runs.as_ref(),
+        };
         loop {
             let next_ev = if let Some(deadline) = flush_deadline {
                 tokio::select! {
@@ -71,28 +106,12 @@ pub fn spawn_indexer_with_wake_and_push(
             let Some(first_ev) = next_ev else {
                 break;
             };
-            process_event(
-                &db_cell,
-                &phone_action_tx,
-                on_turn_finished.as_deref(),
-                push_dispatcher.as_ref(),
-                &mut buf,
-                first_ev,
-            )
-            .await;
+            process_event(&db_cell, deps, &mut buf, first_ev).await;
             for _ in 1..INDEXER_BATCH_DRAIN {
                 let Some(ev) = rx.try_recv() else {
                     break;
                 };
-                process_event(
-                    &db_cell,
-                    &phone_action_tx,
-                    on_turn_finished.as_deref(),
-                    push_dispatcher.as_ref(),
-                    &mut buf,
-                    ev,
-                )
-                .await;
+                process_event(&db_cell, deps, &mut buf, ev).await;
             }
             if buf.has_dirty_deltas() {
                 if flush_deadline.is_none() {
@@ -124,9 +143,7 @@ async fn get_or_init_db(db_cell: &Arc<OnceCell<ServerDb>>) -> Option<&ServerDb> 
 
 async fn process_event(
     db_cell: &Arc<OnceCell<ServerDb>>,
-    phone_action_tx: &broadcast::Sender<String>,
-    on_turn_finished: Option<&Notify>,
-    push_dispatcher: Option<&crate::push_dispatch::PushDispatcher>,
+    deps: IndexerDeps<'_>,
     buf: &mut IndexerBuffer,
     ev: IndexEvent,
 ) {
@@ -141,18 +158,18 @@ async fn process_event(
     match ev {
         IndexEvent::Inbound(raw) => match IndexEvent::from_inbound_line(&raw) {
             Some(IndexEvent::InboundPrompt { session_id, body }) => {
-                index_inbound_prompt(db, phone_action_tx, buf, &session_id, &body).await;
+                index_inbound_prompt(db, deps, buf, &session_id, &body).await;
             }
             Some(IndexEvent::InboundCancel { session_id }) => {
-                index_inbound_cancel(db, buf, &session_id).await;
+                index_inbound_cancel(db, deps, buf, &session_id).await;
             }
             _ => {}
         },
         IndexEvent::InboundPrompt { session_id, body } => {
-            index_inbound_prompt(db, phone_action_tx, buf, &session_id, &body).await;
+            index_inbound_prompt(db, deps, buf, &session_id, &body).await;
         }
         IndexEvent::InboundCancel { session_id } => {
-            index_inbound_cancel(db, buf, &session_id).await;
+            index_inbound_cancel(db, deps, buf, &session_id).await;
         }
         IndexEvent::SessionAgent {
             session_id,
@@ -168,9 +185,7 @@ async fn process_event(
         } => {
             index_outbound_frame(
                 db,
-                phone_action_tx,
-                on_turn_finished,
-                push_dispatcher,
+                deps,
                 buf,
                 &line,
                 finished_session_id.as_deref(),
@@ -186,9 +201,7 @@ async fn process_event(
         } => {
             finalize_turn_finished(
                 db,
-                phone_action_tx,
-                on_turn_finished,
-                push_dispatcher,
+                deps,
                 buf,
                 &session_id,
                 &stop_reason,
@@ -204,9 +217,13 @@ async fn process_event(
                 let _ = db.finalize_in_progress_tools(&sid, "cancelled").await;
                 let _ = db.finalize_plan_event(&sid, "cancelled").await;
                 let aid = buf.session_agent(&sid).map(str::to_owned);
-                broadcast_turn_finished(phone_action_tx, &sid, "cancelled", aid.as_deref());
+                broadcast_turn_finished(deps.phone_action_tx, &sid, "cancelled", aid.as_deref());
+                if let Some(runs) = deps.runs {
+                    runs.on_session_interrupted(&sid, "ACP agent process exited unexpectedly")
+                        .await;
+                }
             }
-            if let Some(wake) = on_turn_finished {
+            if let Some(wake) = deps.on_turn_finished {
                 wake.notify_one();
             }
         }
@@ -221,7 +238,7 @@ async fn process_event(
 
 async fn index_inbound_prompt(
     db: &ServerDb,
-    phone_action_tx: &broadcast::Sender<String>,
+    deps: IndexerDeps<'_>,
     buf: &mut IndexerBuffer,
     sid: &str,
     body: &str,
@@ -234,23 +251,33 @@ async fn index_inbound_prompt(
             let _ = db.index_turn(sid, "You", body).await;
         }
     }
-    broadcast_active_turns_changed(phone_action_tx, sid);
-    db.mark_session_read_and_broadcast(phone_action_tx, sid, buf.session_agent(sid))
+    if let Some(runs) = deps.runs {
+        runs.on_turn_started(db, sid, buf.session_agent(sid), body)
+            .await;
+    }
+    broadcast_active_turns_changed(deps.phone_action_tx, sid);
+    db.mark_session_read_and_broadcast(deps.phone_action_tx, sid, buf.session_agent(sid))
         .await;
 }
 
-async fn index_inbound_cancel(db: &ServerDb, buf: &mut IndexerBuffer, sid: &str) {
+async fn index_inbound_cancel(
+    db: &ServerDb,
+    deps: IndexerDeps<'_>,
+    buf: &mut IndexerBuffer,
+    sid: &str,
+) {
     buf.finish_session(db, sid).await;
     let _ = db.finalize_in_progress_tools(sid, "cancelled").await;
     let _ = db.finalize_plan_event(sid, "cancelled").await;
+    if let Some(runs) = deps.runs {
+        runs.on_turn_finished(db, sid, RunStatus::Cancelled, "Cancelled by user")
+            .await;
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn finalize_turn_finished(
     db: &ServerDb,
-    phone_action_tx: &broadcast::Sender<String>,
-    on_turn_finished: Option<&Notify>,
-    push_dispatcher: Option<&crate::push_dispatch::PushDispatcher>,
+    deps: IndexerDeps<'_>,
     buf: &mut IndexerBuffer,
     sid: &str,
     reason_str: &str,
@@ -269,10 +296,18 @@ async fn finalize_turn_finished(
     };
     let _ = db.finalize_in_progress_tools(sid, tool_status).await;
     let _ = db.finalize_plan_event(sid, reason_str).await;
+    if let Some(runs) = deps.runs {
+        let run_status = match tool_status {
+            "cancelled" => RunStatus::Cancelled,
+            "failed" => RunStatus::Failed,
+            _ => RunStatus::Completed,
+        };
+        runs.on_turn_finished(db, sid, run_status, reason_str).await;
+    }
     let agent_id = buf.session_agent(sid).map(str::to_owned);
     db.record_turn_attention_and_broadcast(
-        phone_action_tx,
-        push_dispatcher,
+        deps.phone_action_tx,
+        deps.push_dispatcher,
         sid,
         agent_id.as_deref(),
         reason_str,
@@ -281,17 +316,14 @@ async fn finalize_turn_finished(
         suppress_push,
     )
     .await;
-    if let Some(wake) = on_turn_finished {
+    if let Some(wake) = deps.on_turn_finished {
         wake.notify_one();
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn index_outbound_frame(
     db: &ServerDb,
-    phone_action_tx: &broadcast::Sender<String>,
-    on_turn_finished: Option<&Notify>,
-    push_dispatcher: Option<&crate::push_dispatch::PushDispatcher>,
+    deps: IndexerDeps<'_>,
     buf: &mut IndexerBuffer,
     raw: &str,
     finished_sid: Option<&str>,
@@ -313,9 +345,6 @@ async fn index_outbound_frame(
     if is_async_queue_ack {
         return;
     }
-    // Only finalize tools/plans and broadcast `turn_finished` when ActiveTurnTracker confirms
-    // the session actually transitioned to idle (finished_sid.is_some()), including responses
-    // that omit `stopReason` (such as `session/compact`).
     if let Some(sid) = finished_sid {
         let is_scheduled_prompt = crate::agent_turn_state::is_scheduled_prompt_id(val.get("id"));
         let reason_str =
@@ -324,9 +353,7 @@ async fn index_outbound_frame(
                 .unwrap_or(if is_error_resp { "error" } else { "end_turn" });
         finalize_turn_finished(
             db,
-            phone_action_tx,
-            on_turn_finished,
-            push_dispatcher,
+            deps,
             buf,
             sid,
             reason_str,
@@ -339,13 +366,12 @@ async fn index_outbound_frame(
     if is_loading {
         return;
     }
-    index_live_session_update(db, phone_action_tx, on_turn_finished, buf, &val).await;
+    index_live_session_update(db, deps, buf, &val).await;
 }
 
 async fn index_live_session_update(
     db: &ServerDb,
-    phone_action_tx: &broadcast::Sender<String>,
-    on_turn_finished: Option<&Notify>,
+    deps: IndexerDeps<'_>,
     buf: &mut IndexerBuffer,
     val: &Value,
 ) {
@@ -397,6 +423,12 @@ async fn index_live_session_update(
                 raw_json.as_deref(),
             )
             .await;
+        if let Some(runs) = deps.runs
+            && !tc.title.trim().is_empty()
+        {
+            runs.on_step_progress(db, &tc.session_id, "tool_call", &tc.title)
+                .await;
+        }
         let name = update
             .and_then(|u| u.get("name"))
             .and_then(Value::as_str)
@@ -408,8 +440,8 @@ async fn index_live_session_update(
             &tc.title,
             &tc.status,
         ) {
-            broadcast_active_turns_changed(phone_action_tx, &tc.session_id);
-            if let Some(wake) = on_turn_finished {
+            broadcast_active_turns_changed(deps.phone_action_tx, &tc.session_id);
+            if let Some(wake) = deps.on_turn_finished {
                 wake.notify_one();
             }
         }
@@ -425,7 +457,28 @@ async fn index_live_session_update(
         buf.clear_user_echo_suppression(sid);
         buf.flush_session(db, sid, false).await;
         let _ = db.upsert_plan_event(sid, &raw_plan).await;
+        if let Some(runs) = deps.runs
+            && let Some(step_label) = extract_active_plan_step_label(update)
+        {
+            runs.on_step_progress(db, sid, "plan_update", &step_label)
+                .await;
+        }
     }
+}
+
+fn extract_active_plan_step_label(update: &Value) -> Option<String> {
+    let entries = update.get("entries").and_then(Value::as_array)?;
+    let chosen = entries
+        .iter()
+        .find(|e| e.get("status").and_then(Value::as_str) == Some("in_progress"))
+        .or_else(|| entries.last())?;
+    chosen
+        .get("content")
+        .or_else(|| chosen.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

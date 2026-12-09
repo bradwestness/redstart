@@ -18,7 +18,7 @@ use crate::fleet_aggregate::{
 use crate::fleet_client::{
     mark_peer_read, resolve_peer_elicitation, resolve_peer_permission, run_peer_schedule,
 };
-use crate::fleet_inbox_routes::toggle_fleet_schedule;
+use crate::fleet_inbox_routes::{resolve_fleet_run, toggle_fleet_schedule};
 use crate::fleet_routes::{is_self_target, resolve_target_peer};
 use crate::server::{RouterState, is_authorized};
 use crate::web_fleet_health_routes::{
@@ -60,6 +60,13 @@ struct ReadForm {
 }
 
 #[derive(Debug, Deserialize)]
+struct RunActionForm {
+    host_id: String,
+    run_id: String,
+    action: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct ToggleForm {
     enabled: String,
 }
@@ -88,6 +95,10 @@ fn sub_routes(prefix: &'static str) -> Router<RouterState> {
         .route(
             "/inbox/read",
             post(move |s, h, q, f| fleet_read_html(s, h, q, f, prefix)),
+        )
+        .route(
+            "/inbox/run",
+            post(move |s, h, q, f| fleet_run_html(s, h, q, f, prefix)),
         )
         .route(
             "/health",
@@ -253,6 +264,28 @@ async fn fleet_read_html(
     let inbox = collect_fleet_inbox(&state).await;
     Html(render_fleet_inbox_partial(&inbox, prefix, Some("Marked as read.")).into_string())
         .into_response()
+}
+
+async fn fleet_run_html(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Form(form): Form<RunActionForm>,
+    prefix: &'static str,
+) -> axum::response::Response {
+    if let Err(r) = check_auth(&state, &headers, &query) {
+        return r;
+    }
+    let fb = match resolve_fleet_run(&state, &form.host_id, &form.run_id, &form.action).await {
+        Ok(msg) => msg,
+        Err((_, axum::Json(val))) => val
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Interrupted run action failed.")
+            .to_owned(),
+    };
+    let inbox = collect_fleet_inbox(&state).await;
+    Html(render_fleet_inbox_partial(&inbox, prefix, Some(&fb)).into_string()).into_response()
 }
 
 async fn fleet_schedules_html(

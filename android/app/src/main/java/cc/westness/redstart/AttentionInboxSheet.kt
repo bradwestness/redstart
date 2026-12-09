@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +54,7 @@ internal fun AttentionInboxSheet(
     onRespondPermission: (AttentionItemUi, String?, Boolean) -> Unit,
     onRespondElicitation: (AttentionItemUi, String) -> Unit,
     onDismissUnread: (String) -> Unit,
+    onResolveInterruptedRun: (AttentionItemUi, String) -> Unit = { _, _ -> },
     onAllHostsSelected: (() -> Unit)? = null,
     allHostsContent: (@Composable () -> Unit)? = null,
 ) {
@@ -176,6 +179,9 @@ internal fun AttentionInboxSheet(
                                 onRespondElicitation(item, action)
                             },
                             onDismissUnread = { onDismissUnread(item.sessionId) },
+                            onResolveInterruptedRun = { action ->
+                                onResolveInterruptedRun(item, action)
+                            },
                         )
                     }
                 }
@@ -184,14 +190,16 @@ internal fun AttentionInboxSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AttentionInboxCard(
+internal fun AttentionInboxCard(
     item: AttentionItemUi,
     enabled: Boolean,
     onJump: () -> Unit,
     onRespondPermission: (String?, Boolean) -> Unit,
     onRespondElicitation: (String) -> Unit,
     onDismissUnread: () -> Unit,
+    onResolveInterruptedRun: (String) -> Unit = {},
 ) {
     val borderColor = when {
         item.isBlocking -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
@@ -269,6 +277,27 @@ private fun AttentionInboxCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            item.interruptedRun?.let { run ->
+                if (!run.diffSummary.isNullOrBlank() || !run.worktreePath.isNullOrBlank()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        run.diffSummary?.takeIf { it.isNotBlank() }?.let { diff ->
+                            AttentionAgentChip(
+                                label = diff,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!run.worktreePath.isNullOrBlank()) {
+                            AttentionAgentChip(
+                                label = "worktree",
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
             AttentionInlineActionRow(
                 item = item,
                 compact = false,
@@ -277,17 +306,19 @@ private fun AttentionInboxCard(
                 onRespondPermission = onRespondPermission,
                 onRespondElicitation = onRespondElicitation,
                 onDismissUnread = onDismissUnread,
+                onResolveInterruptedRun = onResolveInterruptedRun,
             )
         }
     }
 }
 
 private fun formatAttentionBreakdown(counts: AttentionCountsUi): String {
-    val parts = ArrayList<String>(3)
+    val parts = ArrayList<String>(4)
     if (counts.permissions > 0) {
         parts.add("${counts.permissions} approval${if (counts.permissions == 1) "" else "s"}")
     }
     if (counts.elicitations > 0) parts.add("${counts.elicitations} input")
+    if (counts.interruptedRuns > 0) parts.add("${counts.interruptedRuns} interrupted")
     if (counts.unreadTurns > 0) parts.add("${counts.unreadTurns} unread")
     return parts.joinToString(" · ")
 }

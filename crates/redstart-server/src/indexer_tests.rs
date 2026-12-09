@@ -16,11 +16,16 @@ async fn indexes_full_turn_fifo_without_ws_clients_and_broadcasts_turn_finished(
     let (phone_tx, mut phone_rx) = broadcast::channel(16);
     let mut buf = IndexerBuffer::default();
 
+    let deps = IndexerDeps {
+        phone_action_tx: &phone_tx,
+        on_turn_finished: None,
+        push_dispatcher: None,
+        runs: None,
+    };
+
     process_event(
         &db_cell,
-        &phone_tx,
-        None,
-        None,
+        deps,
         &mut buf,
         IndexEvent::Inbound(
             json!({
@@ -33,9 +38,7 @@ async fn indexes_full_turn_fifo_without_ws_clients_and_broadcasts_turn_finished(
     .await;
     process_event(
         &db_cell,
-        &phone_tx,
-        None,
-        None,
+        deps,
         &mut buf,
         IndexEvent::Outbound {
             line: json!({
@@ -53,9 +56,7 @@ async fn indexes_full_turn_fifo_without_ws_clients_and_broadcasts_turn_finished(
     .await;
     process_event(
         &db_cell,
-        &phone_tx,
-        None,
-        None,
+        deps,
         &mut buf,
         IndexEvent::Outbound {
             line: json!({
@@ -73,9 +74,7 @@ async fn indexes_full_turn_fifo_without_ws_clients_and_broadcasts_turn_finished(
     .await;
     process_event(
         &db_cell,
-        &phone_tx,
-        None,
-        None,
+        deps,
         &mut buf,
         IndexEvent::Outbound {
             line:

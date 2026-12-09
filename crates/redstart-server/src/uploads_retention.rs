@@ -8,6 +8,30 @@ const MAX_RETENTION_DAYS: u64 = 36_500;
 const SECS_PER_DAY: u64 = 86_400;
 const MAX_UPLOAD_ENTRIES_SCANNED: usize = 10_000;
 
+pub(crate) fn days_to_i64_secs(days: u64) -> i64 {
+    i64::try_from(days.min(MAX_RETENTION_DAYS).saturating_mul(SECS_PER_DAY)).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn parse_env_days(key: &str, default: u64) -> u64 {
+    let raw = std::env::var(key).ok().unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default;
+    }
+    trimmed.parse::<u64>().map_or_else(
+        |_| {
+            warn!(
+                env = key,
+                value = trimmed,
+                default,
+                "Invalid retention env value; using default"
+            );
+            default
+        },
+        |days| days.min(MAX_RETENTION_DAYS),
+    )
+}
+
 /// Removes regular files in `uploads_dir` older than `retention_days` without following symlinks
 /// or recursing into subdirectories.
 pub async fn prune_expired_uploads(

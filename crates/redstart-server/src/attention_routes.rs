@@ -53,6 +53,7 @@ pub(crate) fn routes() -> Router<RouterState> {
             post(mark_session_read_handler),
         )
         .layer(DefaultBodyLimit::max(MAX_ATTENTION_BODY_BYTES))
+        .merge(crate::run_routes::routes())
 }
 
 async fn get_attention_handler(

@@ -9,6 +9,8 @@ pub use crate::web_fleet_health_partial::render_fleet_health_partial;
 use crate::web_partials::encode_query_component;
 
 const ICON_PLAY_LOCAL: &str = r#"<polygon points="6 3 20 12 6 21 6 3"/>"#;
+const ICON_ROTATE_CCW: &str =
+    r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#;
 const ICON_EXTERNAL: &str = r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#;
 const ICON_CHECK: &str = r#"<path d="M20 6 9 17l-5-5"/>"#;
 const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
@@ -68,11 +70,9 @@ fn render_fleet_inbox_card(entry: &FleetAttentionItem, base_prefix: &str) -> Mar
     let kind_label = match it.kind.as_str() {
         "permission" => "Approval",
         "elicitation" => "Input",
+        "interrupted_run" => "Interrupted",
         _ => "Finished",
     };
-    let perm_post = format!("{base_prefix}/partials/fleet/inbox/permission");
-    let elicit_post = format!("{base_prefix}/partials/fleet/inbox/elicitation");
-    let read_post = format!("{base_prefix}/partials/fleet/inbox/read");
 
     html! {
         div class="rs-fleet-card" data-fleet-host=(entry.host_id) {
@@ -95,49 +95,100 @@ fn render_fleet_inbox_card(entry: &FleetAttentionItem, base_prefix: &str) -> Mar
             @if !it.summary.is_empty() {
                 div class="rs-fleet-card-sub rs-muted" { (it.summary) }
             }
+            @if let Some(run) = it.interrupted_run.as_ref() {
+                @if run.diff_summary.is_some() || run.worktree_path.is_some() {
+                    div class="rs-fleet-badges" {
+                        @if let Some(diff) = run.diff_summary.as_deref() {
+                            span class="rs-host-pill rs-mono" { (diff) }
+                        }
+                        @if run.worktree_path.is_some() {
+                            span class="rs-host-pill rs-mono" { "worktree" }
+                        }
+                    }
+                }
+            }
             div class="rs-fleet-card-actions" {
-                @if let Some(perm) = it.permission.as_ref() {
-                    @if let Some(opt) = perm.options.first() {
-                        form hx-post=(perm_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
-                            input type="hidden" name="host_id" value=(entry.host_id);
-                            input type="hidden" name="agent_id" value=(it.agent_id);
-                            input type="hidden" name="session_id" value=(it.session_id);
-                            input type="hidden" name="request_id_json" value=(perm.request_id_json);
-                            input type="hidden" name="option_id" value=(opt.option_id);
-                            button type="submit" class="rs-mini-btn" {
-                                (lucide(ICON_CHECK, 12)) " " (opt.name)
-                            }
-                        }
+                (render_fleet_inbox_card_actions(entry, base_prefix))
+            }
+        }
+    }
+}
+
+fn render_fleet_inbox_card_actions(entry: &FleetAttentionItem, base_prefix: &str) -> Markup {
+    let it = &entry.item;
+    let perm_post = format!("{base_prefix}/partials/fleet/inbox/permission");
+    let elicit_post = format!("{base_prefix}/partials/fleet/inbox/elicitation");
+    let read_post = format!("{base_prefix}/partials/fleet/inbox/read");
+    let run_post = format!("{base_prefix}/partials/fleet/inbox/run");
+
+    html! {
+        @if let Some(perm) = it.permission.as_ref() {
+            @if let Some(opt) = perm.options.first() {
+                form hx-post=(perm_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
+                    input type="hidden" name="host_id" value=(entry.host_id);
+                    input type="hidden" name="agent_id" value=(it.agent_id);
+                    input type="hidden" name="session_id" value=(it.session_id);
+                    input type="hidden" name="request_id_json" value=(perm.request_id_json);
+                    input type="hidden" name="option_id" value=(opt.option_id);
+                    button type="submit" class="rs-mini-btn" {
+                        (lucide(ICON_CHECK, 12)) " " (opt.name)
                     }
-                    form hx-post=(perm_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
-                        input type="hidden" name="host_id" value=(entry.host_id);
-                        input type="hidden" name="agent_id" value=(it.agent_id);
-                        input type="hidden" name="session_id" value=(it.session_id);
-                        input type="hidden" name="request_id_json" value=(perm.request_id_json);
-                        input type="hidden" name="cancelled" value="true";
-                        button type="submit" class="outline secondary rs-mini-btn" {
-                            (lucide(ICON_X, 12)) " Deny"
-                        }
+                }
+            }
+            form hx-post=(perm_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
+                input type="hidden" name="host_id" value=(entry.host_id);
+                input type="hidden" name="agent_id" value=(it.agent_id);
+                input type="hidden" name="session_id" value=(it.session_id);
+                input type="hidden" name="request_id_json" value=(perm.request_id_json);
+                input type="hidden" name="cancelled" value="true";
+                button type="submit" class="outline secondary rs-mini-btn" {
+                    (lucide(ICON_X, 12)) " Deny"
+                }
+            }
+        } @else if let Some(el) = it.elicitation.as_ref() {
+            form hx-post=(elicit_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
+                input type="hidden" name="host_id" value=(entry.host_id);
+                input type="hidden" name="agent_id" value=(it.agent_id);
+                input type="hidden" name="session_id" value=(it.session_id);
+                input type="hidden" name="request_id_json" value=(el.request_id_json);
+                input type="hidden" name="action" value="decline";
+                button type="submit" class="outline secondary rs-mini-btn" {
+                    (lucide(ICON_X, 12)) " Decline"
+                }
+            }
+        } @else if let Some(run) = it.interrupted_run.as_ref() {
+            form hx-post=(run_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
+                input type="hidden" name="host_id" value=(entry.host_id);
+                input type="hidden" name="run_id" value=(run.run_id);
+                input type="hidden" name="action" value="resume";
+                button type="submit" class="rs-mini-btn" {
+                    (lucide(ICON_PLAY_LOCAL, 12)) " Resume"
+                }
+            }
+            @if run.has_checkpoint {
+                form hx-post=(run_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
+                    input type="hidden" name="host_id" value=(entry.host_id);
+                    input type="hidden" name="run_id" value=(run.run_id);
+                    input type="hidden" name="action" value="rewind-retry";
+                    button type="submit" class="outline secondary rs-mini-btn" {
+                        (lucide(ICON_ROTATE_CCW, 12)) " Rewind & Retry"
                     }
-                } @else if let Some(el) = it.elicitation.as_ref() {
-                    form hx-post=(elicit_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
-                        input type="hidden" name="host_id" value=(entry.host_id);
-                        input type="hidden" name="agent_id" value=(it.agent_id);
-                        input type="hidden" name="session_id" value=(it.session_id);
-                        input type="hidden" name="request_id_json" value=(el.request_id_json);
-                        input type="hidden" name="action" value="decline";
-                        button type="submit" class="outline secondary rs-mini-btn" {
-                            (lucide(ICON_X, 12)) " Decline"
-                        }
-                    }
-                } @else {
-                    form hx-post=(read_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
-                        input type="hidden" name="host_id" value=(entry.host_id);
-                        input type="hidden" name="session_id" value=(it.session_id);
-                        button type="submit" class="outline secondary rs-mini-btn" {
-                            (lucide(ICON_CHECK, 12)) " Mark read"
-                        }
-                    }
+                }
+            }
+            form hx-post=(run_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
+                input type="hidden" name="host_id" value=(entry.host_id);
+                input type="hidden" name="run_id" value=(run.run_id);
+                input type="hidden" name="action" value="cancel";
+                button type="submit" class="outline secondary rs-mini-btn" {
+                    (lucide(ICON_X, 12)) " Cancel"
+                }
+            }
+        } @else {
+            form hx-post=(read_post) hx-target="#rs-attention-all-hosts-body" hx-swap="innerHTML" {
+                input type="hidden" name="host_id" value=(entry.host_id);
+                input type="hidden" name="session_id" value=(it.session_id);
+                button type="submit" class="outline secondary rs-mini-btn" {
+                    (lucide(ICON_CHECK, 12)) " Mark read"
                 }
             }
         }

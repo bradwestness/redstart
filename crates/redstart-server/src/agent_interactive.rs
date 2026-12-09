@@ -385,7 +385,6 @@ impl AgentInteractiveTracker {
     }
 
     #[must_use]
-    #[cfg(test)]
     pub(crate) fn is_session_loaded(&self, session_id: &str) -> bool {
         self.lock().loaded_set.contains(session_id)
     }

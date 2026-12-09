@@ -31,6 +31,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "multi_host",
     "fleet",
     "push_notifications",
+    "durable_runs",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

@@ -1,0 +1,123 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+
+use redstart_protocol::PairingUri;
+use tokio::sync::{OnceCell, broadcast};
+use tracing::warn;
+
+use crate::db::ServerDb;
+use crate::prompt_queue::PromptQueueHandle;
+use crate::registry::AgentRegistry;
+use crate::scheduler::SchedulerHandle;
+
+/// Shared application state for the HTTP/WebSocket server.
+#[derive(Clone)]
+pub struct AppState {
+    pub registry: AgentRegistry,
+    pub token: Option<Arc<String>>,
+    pub connected_clients: Arc<AtomicUsize>,
+    pub pairing: Option<PairingUri>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RouterState {
+    pub(crate) app: AppState,
+    pub(crate) phone_action_tx: broadcast::Sender<String>,
+    pub(crate) db: Arc<OnceCell<ServerDb>>,
+    pub(crate) indexer: crate::indexer::IndexerHandle,
+    pub(crate) session_loads: crate::session_replay::SessionLoadCoordinator,
+    pub(crate) scheduler: SchedulerHandle,
+    pub(crate) prompt_queue: PromptQueueHandle,
+    pub(crate) host_metrics: crate::host_metrics::HostMetricsHistory,
+    pub(crate) pending_ops: crate::mcp_ops::PendingHumanOpsStore,
+    pub(crate) pending_oauth: crate::mcp_hub_oauth::PendingOAuthStore,
+    pub(crate) runs: crate::run_coord::DurableRunCoordinator,
+    pub(crate) _watcher: crate::mcp_watch::ThresholdWatcherHandle,
+    pub(crate) _maintenance: crate::db_maintenance::MaintenanceHandle,
+}
+
+impl RouterState {
+    pub(crate) async fn db(&self) -> Option<&ServerDb> {
+        get_or_init_db(&self.db).await
+    }
+}
+
+pub(crate) async fn get_or_init_db(cell: &OnceCell<ServerDb>) -> Option<&ServerDb> {
+    cell.get_or_try_init(|| async {
+        let path = ServerDb::default_path();
+        match ServerDb::open(&path).await {
+            Ok(db) => Ok(db),
+            Err(err) => {
+                warn!(error = %err, "Failed opening persistent SQLite DB; falling back to in-memory");
+                ServerDb::open_in_memory().await
+            }
+        }
+    })
+    .await
+    .ok()
+}
+
+pub(crate) fn init_router_state(
+    state: AppState,
+    db_override: Option<ServerDb>,
+    uploads_dir: Option<PathBuf>,
+) -> RouterState {
+    let (phone_action_tx, _) = broadcast::channel::<String>(256);
+    let db = Arc::new(OnceCell::new_with(db_override));
+    let queue_wake = Arc::new(tokio::sync::Notify::new());
+    let push = crate::push_dispatch::PushDispatcher::spawn(Arc::clone(&db), &phone_action_tx);
+    let runs = crate::run_coord::DurableRunCoordinator::new(
+        Arc::clone(&db),
+        state.registry.clone(),
+        phone_action_tx.clone(),
+        push.clone(),
+    );
+    runs.spawn_boot_reconciliation();
+    let indexer_tx = crate::indexer::spawn_indexer_with_runtime(
+        Arc::clone(&db),
+        phone_action_tx.clone(),
+        Some(Arc::clone(&queue_wake)),
+        Some(push.clone()),
+        Some(runs.clone()),
+    );
+    state.registry.attach_indexer(&indexer_tx);
+    state.registry.attach_phone_action(&phone_action_tx);
+    state.registry.attach_push_dispatcher(&push);
+    let scheduler =
+        SchedulerHandle::spawn(state.registry.clone(), phone_action_tx.clone(), db.clone());
+    let prompt_queue = PromptQueueHandle::spawn_with_wake(
+        state.registry.clone(),
+        phone_action_tx.clone(),
+        db.clone(),
+        queue_wake,
+    );
+    let host_metrics = crate::host_metrics::HostMetricsHistory::spawn();
+    let watcher = crate::mcp_watch::ThresholdWatcherHandle::spawn(
+        state.registry.clone(),
+        phone_action_tx.clone(),
+        db.clone(),
+        host_metrics.clone(),
+    );
+    let maintenance = crate::db_maintenance::MaintenanceHandle::spawn(
+        db.clone(),
+        state.registry.clone(),
+        uploads_dir,
+        crate::db_maintenance::RetentionPolicy::from_env(),
+    );
+    RouterState {
+        app: state,
+        phone_action_tx,
+        db,
+        indexer: indexer_tx,
+        session_loads: crate::session_replay::SessionLoadCoordinator::default(),
+        scheduler,
+        prompt_queue,
+        host_metrics,
+        pending_ops: crate::mcp_ops::PendingHumanOpsStore::default(),
+        pending_oauth: crate::mcp_hub_oauth::PendingOAuthStore::default(),
+        runs,
+        _watcher: watcher,
+        _maintenance: maintenance,
+    }
+}

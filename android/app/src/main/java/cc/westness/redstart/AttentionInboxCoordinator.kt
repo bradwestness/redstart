@@ -181,6 +181,23 @@ internal class AttentionInboxCoordinator(
         }
     }
 
+    fun resolveInterruptedRun(item: AttentionItemUi, action: String) {
+        val run = item.interruptedRun ?: return
+        val errorMessage = when (action) {
+            "resume" -> "Could not resume interrupted run. Refreshing inbox…"
+            "rewind-retry" -> "Could not rewind checkpoint. Refreshing inbox…"
+            else -> "Could not cancel interrupted run. Refreshing inbox…"
+        }
+        dispatchInteractiveAction(item, errorMessage) { url, token ->
+            AttentionInboxApi.resolveInterruptedRun(
+                wsUrl = url,
+                token = token,
+                runId = run.runId,
+                action = action,
+            )
+        }
+    }
+
     private fun dispatchInteractiveAction(
         item: AttentionItemUi,
         errorMessage: String,

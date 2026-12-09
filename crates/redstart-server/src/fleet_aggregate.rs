@@ -221,6 +221,7 @@ pub(crate) async fn collect_fleet_inbox(state: &RouterState) -> FleetInboxRespon
         match entry.item.kind.as_str() {
             "permission" => counts.permissions += 1,
             "elicitation" => counts.elicitations += 1,
+            "interrupted_run" => counts.interrupted_runs += 1,
             _ => counts.unread_turns += 1,
         }
     }

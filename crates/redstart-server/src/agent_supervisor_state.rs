@@ -178,7 +178,7 @@ impl SupervisorState {
     }
 
     pub(crate) fn mark_running(&self, is_running: bool) {
-        self.running.store(is_running, Ordering::Relaxed);
+        self.running.store(is_running, Ordering::Release);
     }
 
     async fn send_reply_if_gen(&self, expected_gen: u64, reply: String) {
@@ -240,9 +240,13 @@ impl SupervisorState {
         self.interactive
             .observe_stdout_line_with(&line, is_loading, |ev| match ev {
                 CreatedSessionEvent::User(new_sid) => {
+                    self.interactive
+                        .emit_session_agent(&self.indexer_tx, new_sid);
                     self.auto_close.note_session_created(new_sid);
                 }
                 CreatedSessionEvent::InternalBg { req_id, session_id } => {
+                    self.interactive
+                        .emit_session_agent(&self.indexer_tx, session_id);
                     let _ = self
                         .auto_close
                         .pin_bg_created_if_waiting(req_id, session_id);
