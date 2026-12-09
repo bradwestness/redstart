@@ -406,6 +406,15 @@ internal class FleetCoordinator(
         }
     }
 
+    fun pullSyncedPrefsAsync() {
+        val snap = state.value; if (snap.url.isBlank()) return
+        val myHostGen = hostGen.get()
+        scope.launch(Dispatchers.IO) {
+            FleetApiClient.fetchSyncedPrefs(snap.url, snap.token)
+                ?.takeIf { isHostCurrent(myHostGen) }?.let(onApplySyncedPrefs)
+        }
+    }
+
     fun syncFleetState() {
         val snap = state.value
         if (snap.url.isBlank()) return
@@ -485,7 +494,7 @@ internal class FleetCoordinator(
         }
         inboxGen.incrementAndGet(); healthGen.incrementAndGet(); schedulesGen.incrementAndGet(); searchGen.incrementAndGet()
         wakeJobs.values.forEach { it.cancel() }; wakeJobs.clear()
-        searchDebounceJob?.cancel(); searchDebounceJob = null
+        searchDebounceJob?.cancel(); searchDebounceJob = null; FeatureNudgeStore.resetHostPrefsSync()
         state.update { it.copy(fleet = FleetUiState()) }
     }
 }

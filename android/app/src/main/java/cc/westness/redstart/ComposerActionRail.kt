@@ -219,7 +219,9 @@ internal fun ComposerActionRail(
                 shape = actionShape,
                 color = primaryBg,
                 border = if (!isSendMode && isListening) BorderStroke(3.dp, activeBorderColor) else null,
-                modifier = primaryModifier,
+                modifier = primaryModifier
+                    .nudgeAnchor(NudgeId.DRIVING_MODE)
+                    .nudgeAnchor(NudgeId.PROMPT_QUEUE),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     PrimaryActionIcon(

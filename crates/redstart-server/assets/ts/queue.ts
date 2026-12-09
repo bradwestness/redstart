@@ -141,6 +141,7 @@ export async function fetchSessionQueue(sid: string | null): Promise<void> {
 }
 
 export async function enqueuePrompt(sid: string | null, entry: QueuePromptEntry): Promise<void> {
+  appHooks.markNudgeUsed('prompt_queue');
   if (!sid || appHooks.isHardIncompatibleServer()) return;
   const { blocks, combinedText, attachCount } = buildQueueBlocks(entry);
   const displayLabel = (entry.text || '').replace(/\s+/g, ' ').trim() ||

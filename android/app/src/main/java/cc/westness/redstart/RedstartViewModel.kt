@@ -106,7 +106,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     @Volatile
     private var pendingPromptAfterConnect: QueuedPrompt? = null
     internal val serverSelfUpdate = ServerSelfUpdateCoordinator(viewModelScope, { _state.value }, { fn -> _state.update(fn) }) { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) }
-    internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, ::selectHostAndSession, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs) { v, r -> voice.configureTts(v, r, _state.value.speechPitch) } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) })
+    internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, ::selectHostAndSession, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs, { v, r -> voice.configureTts(v, r, _state.value.speechPitch) }) { mode -> hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) } } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) })
     internal val inlineReview: InlineDiffReviewCoordinator = InlineDiffReviewCoordinator(_state, ::sendPrompt)
     internal val worktrees: WorktreeCoordinator = WorktreeCoordinator(viewModelScope, _state, ::startNewSessionInCwdForWorktree, ::refreshWorkspace, connectionEpoch::get)
     internal val gitActions: GitActionsCoordinator = GitActionsCoordinator.fromState(viewModelScope, _state, connectionEpoch::get, onRefresh = { epoch -> workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch) })
@@ -238,13 +238,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         RedstartPrefsStore.loadInitialUiState(prefs) { mediaButton.setEnabled(it) }
 
     fun selectVoice(voiceName: String?) {
-        prefs.edit().apply { if (voiceName.isNullOrBlank()) remove("tts_voice_name") else putString("tts_voice_name", voiceName) }.apply()
-        _state.update { it.copy(selectedVoiceName = voiceName) }
-        voice.setVoice(voiceName, preview = true)
+        val norm = voiceName?.trim()?.ifEmpty { null }
+        prefs.edit().apply { if (norm == null) remove("tts_voice_name") else putString("tts_voice_name", norm) }.apply()
+        _state.update { it.copy(selectedVoiceName = norm) }; voice.setVoice(norm, preview = true); FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, "tts_voice", norm.orEmpty())
     }
 
     fun setSpeechRate(rate: Float) {
-        val c = rate.coerceIn(0.75f, 1.75f); prefs.edit().putFloat("tts_speech_rate", c).apply(); _state.update { it.copy(speechRate = c) }; voice.setSpeechRate(c)
+        val c = rate.coerceIn(0.75f, 1.75f); prefs.edit().putFloat("tts_speech_rate", c).apply(); _state.update { it.copy(speechRate = c) }; voice.setSpeechRate(c); FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, "tts_rate", c.toString(), debounceMs = 250L)
     }
 
     fun setSpeechPitch(pitch: Float) {
@@ -257,26 +257,26 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         val next = !_state.value.voiceRepliesEnabled
         prefs.edit().putBoolean("voice_replies_enabled", next).apply { if (!next) putBoolean("hands_free_loop", false) }.apply()
         if (!next) voice.stopSpeaking()
-        _state.update { SessionLifecycleReducers.applyToggleVoiceReplies(it, next) }
+        _state.update { SessionLifecycleReducers.applyToggleVoiceReplies(it, next) }; FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, "voice_replies", next.toString())
     }
 
     fun setHandsFreeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("hands_free_loop", enabled).apply { if (enabled) putBoolean("voice_replies_enabled", true) }.apply()
-        if (!enabled) voice.cancelListening()
+        if (!enabled) voice.cancelListening(); if (enabled) FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, "voice_replies", "true")
         _state.update { it.copy(handsFreeEnabled = enabled, voiceRepliesEnabled = enabled || it.voiceRepliesEnabled) }
     }
 
-    private inline fun updateBoolPref(key: String, enabled: Boolean, crossinline updater: (RedstartUiState) -> RedstartUiState) {
-        prefs.edit().putBoolean(key, enabled).apply()
-        _state.update { updater(it) }
+    private inline fun updateBoolPref(key: String, enabled: Boolean, syncKey: String? = null, crossinline updater: (RedstartUiState) -> RedstartUiState) {
+        prefs.edit().putBoolean(key, enabled).apply(); _state.update { updater(it) }
+        syncKey?.let { FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, it, enabled.toString()) }
     }
 
-    fun setRawAudioPromptsEnabled(enabled: Boolean) = updateBoolPref("raw_audio_prompts", enabled) { it.copy(rawAudioPromptsEnabled = enabled) }
+    fun setRawAudioPromptsEnabled(enabled: Boolean) = updateBoolPref("raw_audio_prompts", enabled, "ptt_raw_audio") { it.copy(rawAudioPromptsEnabled = enabled) }
     fun setVolumeKeyPttEnabled(enabled: Boolean) = updateBoolPref("volume_key_ptt_enabled", enabled) { it.copy(volumeKeyPttEnabled = enabled) }
     fun setMediaButtonEnabled(enabled: Boolean) { updateBoolPref("media_button_enabled", enabled) { it.copy(mediaButtonEnabled = enabled) }; mediaButton.setEnabled(enabled) }
-    fun setPttAutoSendEnabled(enabled: Boolean) = updateBoolPref("ptt_auto_send", enabled) { it.copy(pttAutoSendEnabled = enabled) }
-    fun setEnterToSendEnabled(enabled: Boolean) = updateBoolPref("enter_to_send", enabled) { it.copy(enterToSendEnabled = enabled) }
-    fun setConciseModeEnabled(enabled: Boolean) = updateBoolPref("concise_mode_enabled", enabled) { it.copy(conciseModeEnabled = enabled) }
+    fun setPttAutoSendEnabled(enabled: Boolean) = updateBoolPref("ptt_auto_send", enabled, "ptt_auto_send") { it.copy(pttAutoSendEnabled = enabled) }
+    fun setEnterToSendEnabled(enabled: Boolean) = updateBoolPref("enter_to_send", enabled, "enter_to_send") { it.copy(enterToSendEnabled = enabled) }
+    fun setConciseModeEnabled(enabled: Boolean) = updateBoolPref("concise_mode_enabled", enabled, "concise_mode") { it.copy(conciseModeEnabled = enabled) }
 
     private fun currentSystemPromptAppend(): String? =
         if (_state.value.conciseModeEnabled) ElicitationStateReducers.CONCISE_MODE_SYSTEM_PROMPT else null
@@ -324,13 +324,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         prefs.edit().putString("busy_send_mode", mode.wireValue).apply()
         hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) }
         _state.update { it.copy(busySendMode = mode) }
-        val snap = _state.value
-        val url = snap.url.trim()
+        val snap = _state.value; val url = snap.url.trim()
         if (url.isNotEmpty()) {
             val tok = snap.token
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { WorkspaceClient.saveClientState(url, tok, busySendMode = mode.wireValue) }
-            }
+            viewModelScope.launch(Dispatchers.IO) { runCatching { WorkspaceClient.saveClientState(url, tok, busySendMode = mode.wireValue) } }
+            FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, "busy_send_mode", mode.wireValue)
         }
     }
 
@@ -999,7 +997,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setThemePreference(preference: ThemePreference) { prefs.edit().putString("theme_preference", preference.name).apply(); _state.update { it.copy(themePreference = preference) } }
+    fun setThemePreference(preference: ThemePreference) { prefs.edit().putString("theme_preference", preference.name).apply(); _state.update { it.copy(themePreference = preference) }; FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, "theme", preference.name.lowercase()) }
 
     fun toggleConnectionEditor() {
         val next = !_state.value.showConnectionEditor
@@ -1285,7 +1283,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             expectedHostId = connHostId,
         )
         if (epoch != connectionEpoch.get()) return
-        refreshAvailableAgents(expectedEpoch = epoch); gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch)
+        refreshAvailableAgents(expectedEpoch = epoch); gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch); syncActiveTurns(expectedEpoch = epoch); attentionCoordinator.refresh(expectedEpoch = epoch); fleet.pullSyncedPrefsAsync()
         refreshQueueForSession(activeSession, expectedEpoch = epoch); scheduleIdleBackgroundIndexing(expectedEpoch = epoch)
         if (lateAction != null) {
             dispatchPendingPostConnectAction(epoch, lateAction, activeSession)

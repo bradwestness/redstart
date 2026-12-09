@@ -81,6 +81,19 @@ pub fn render_prefs_dialog() -> Markup {
                                 input type="checkbox" role="switch" id="rs-pref-notifications" aria-label="Browser Notifications" checked;
                             }
                         }
+                        div class="rs-pref-row" {
+                            div class="rs-pref-copy" {
+                                div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
+                                    strong { "Feature Tips & Nudges" }
+                                    span class="rs-pref-sync-badge" title="Synced across Web, Android, and peer hosts" { "Synced" }
+                                }
+                                span class="rs-muted" { "Show occasional in-context hints for shortcuts and features." }
+                            }
+                            div class="rs-pref-inline-ctrl" {
+                                button type="button" class="rs-sm-btn" id="rs-pref-reset-tips" { "Reset tips" }
+                                input type="checkbox" role="switch" id="rs-pref-tips-enabled" aria-label="Feature Tips & Nudges" checked;
+                            }
+                        }
                     }
 
                     div class="rs-prefs-list" id="rs-prefs-panel-voice" role="tabpanel" aria-labelledby="rs-prefs-tab-voice" data-prefs-panel="voice" hidden {

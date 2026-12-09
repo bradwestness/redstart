@@ -1,6 +1,18 @@
 /** Composer action button mode sync, preferences dialog, and voice/notification controls. */
 import { $, getShellEl, lucideSvg } from '@rs/dom';
-import { pushFleetPrefs } from '@rs/fleet';
+import {
+  hasSyncedBusySendModeFromFleet,
+  markBusySendModeSyncedFromFleet,
+  pushFleetPrefs,
+} from '@rs/fleet';
+import {
+  hideActiveNudge,
+  initNudges,
+  resetAllNudges,
+  scheduleNudgeEvaluation,
+  setFeatureTipsEnabled,
+  syncTipsPrefControl,
+} from '@rs/nudges';
 import { appHooks, persistClientState, state } from '@rs/state';
 import {
   getBrowserNotificationStatus,
@@ -153,12 +165,15 @@ export function applyPrefsUI(): void {
     b.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
   syncNotificationPrefsUI();
+  syncTipsPrefControl();
   setChecked('rs-pref-enter-send', prefs.enterToSend);
   setChecked('rs-pref-ptt-autosend', prefs.pttAutoSend);
   const cbVoice = setChecked('rs-pref-voice-replies', prefs.voiceReplies);
   if (cbVoice) cbVoice.disabled = !ttsSupported;
   setChecked('rs-pref-concise-mode', Boolean(prefs.conciseMode));
   setHidden('rs-pref-tts-controls', !ttsSupported || !prefs.voiceReplies);
+  const ttsVoiceEl = $<HTMLSelectElement>('rs-pref-tts-voice');
+  if (ttsVoiceEl) ttsVoiceEl.value = prefs.ttsVoice;
   const rateInput = $<HTMLInputElement>('rs-pref-tts-rate');
   if (rateInput) rateInput.value = String(prefs.ttsRate);
   const rateVal = $('rs-pref-tts-rate-val');
@@ -176,8 +191,12 @@ export function normalizeBusySendMode(mode: unknown): 'queue' | 'interrupt' {
   return String(mode || '').toLowerCase() === 'interrupt' ? 'interrupt' : 'queue';
 }
 
-export function applyBusySendModeFromServer(mode: unknown): void {
+export function applyBusySendModeFromServer(
+  mode: unknown,
+  opts?: { fromBoot?: boolean },
+): void {
   if (!mode) return;
+  if (opts?.fromBoot && hasSyncedBusySendModeFromFleet()) return;
   const next = normalizeBusySendMode(mode);
   if (prefs.busySendMode === next) return;
   prefs.busySendMode = next;
@@ -187,10 +206,12 @@ export function applyBusySendModeFromServer(mode: unknown): void {
 
 export function setBusySendMode(mode: unknown): void {
   const next = normalizeBusySendMode(mode);
+  markBusySendModeSyncedFromFleet();
   prefs.busySendMode = next;
   writePref('rs_pref_busy_send_mode', next);
   applyPrefsUI();
   persistClientState({ busy_send_mode: next });
+  void pushFleetPrefs({ busy_send_mode: next });
 }
 
 export function setVoiceRepliesEnabled(next: unknown): void {
@@ -206,6 +227,7 @@ export function setVoiceRepliesEnabled(next: unknown): void {
     } catch { /* ignore unlock failure */ }
   }
   applyPrefsUI();
+  void pushFleetPrefs({ voice_replies: prefs.voiceReplies ? 'true' : 'false' });
 }
 
 export type PrefsTabId = 'general' | 'voice' | 'auth';
@@ -334,9 +356,13 @@ function bindClick(id: string, handler: () => void | Promise<void>): void {
 }
 
 export function bindPrefsEvents(): void {
+  initNudges();
   bindActionButtonEvents();
   bindClick('rs-tts-btn', () => setVoiceRepliesEnabled(!prefs.voiceReplies));
-  bindClick('rs-side-prefs-btn', () => openPrefsDialog('general'));
+  bindClick('rs-side-prefs-btn', () => {
+    hideActiveNudge();
+    openPrefsDialog('general');
+  });
   $('rs-prefs-tabs')?.querySelectorAll<HTMLElement>('[data-prefs-tab]').forEach((btn) => {
     btn.onclick = () => selectPrefsTab((btn.dataset.prefsTab as PrefsTabId) || 'general');
   });
@@ -349,6 +375,7 @@ export function bindPrefsEvents(): void {
     prefsDialog.addEventListener('click', (ev: MouseEvent) => {
       if (ev.target === prefsDialog) prefsDialog.close();
     });
+    prefsDialog.addEventListener('close', () => scheduleNudgeEvaluation(600));
   }
   $('rs-pref-busy-mode')?.querySelectorAll<HTMLElement>('[data-busy-mode]').forEach((btn) => {
     btn.onclick = () => setBusySendMode(btn.dataset.busyMode);
@@ -356,6 +383,7 @@ export function bindPrefsEvents(): void {
   const setNotifEnabled = async (enabled: boolean, alwaysRequest: boolean) => {
     prefs.browserNotifications = enabled;
     writePref('rs_pref_browser_notifications', enabled ? '1' : '0');
+    void pushFleetPrefs({ browser_notifications: enabled ? 'true' : 'false' });
     if (enabled && (alwaysRequest || getBrowserNotificationStatus() === 'default')) {
       await requestBrowserNotificationPermission();
     }
@@ -402,6 +430,9 @@ export function bindPrefsEvents(): void {
     };
   }
   bindClick('rs-pref-tts-stop', ttsStop);
+  const cbTips = $<HTMLInputElement>('rs-pref-tips-enabled');
+  if (cbTips) cbTips.onchange = () => setFeatureTipsEnabled(Boolean(cbTips.checked));
+  bindClick('rs-pref-reset-tips', resetAllNudges);
 }
 
 appHooks.syncComposerActionButton = syncComposerActionButton;

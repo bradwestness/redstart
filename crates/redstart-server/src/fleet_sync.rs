@@ -149,16 +149,33 @@ pub async fn merge_remote_sync_bundle(
 
     // 4. Merge allowlisted UI & voice preferences by `(updated_at, source_host_id)`.
     for pref in remote.prefs.iter().take(MAX_SYNCED_PREFS) {
+        let key = pref.key.trim();
+        let val = pref.value.trim();
         if upsert_synced_pref_lww_on(
             &mut tx,
-            pref.key.trim(),
-            pref.value.trim(),
+            key,
+            val,
             pref.updated_at,
             pref.source_host_id.trim(),
         )
         .await?
         {
             stats.prefs_applied += 1;
+            if key == "busy_send_mode"
+                && let Some(mode) = crate::db_types::normalize_busy_send_mode(val)
+            {
+                sqlx::query(
+                    "INSERT INTO client_state (key, value, updated_at)
+                     VALUES ('busy_send_mode', ?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at",
+                )
+                .bind(mode)
+                .bind(now_epoch_secs())
+                .execute(&mut *tx)
+                .await?;
+            }
         }
     }
 

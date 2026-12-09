@@ -2,6 +2,7 @@
 import { authHeaders } from '@rs/api';
 import { escapeHtml, getBasePrefix, isRecord, lucideSvg } from '@rs/dom';
 import { hydrateSvgSourceCode } from '@rs/highlight';
+import { appHooks } from '@rs/state';
 import {
   closeSvgExportMenu,
   closeSvgExportMenuForCard,
@@ -293,6 +294,7 @@ export function hydrateSvgCard(
       card.dataset.svgReady = '0';
     }
     applySvgCardView(card);
+    if (card.dataset.svgReady === '1') appHooks.evaluateNudgesSoon(700);
   });
 }
 

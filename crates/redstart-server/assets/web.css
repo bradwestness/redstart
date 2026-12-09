@@ -3211,3 +3211,80 @@ dialog > article {
   border: 1px solid var(--rs-border);
   background: var(--rs-surface-2);
 }
+
+/* Contextual feature-discovery nudges & anchored coach marks */
+.rs-nudge-popover {
+  position: fixed;
+  z-index: 940;
+  border-radius: 0.65rem;
+  border: 1px solid rgba(var(--rs-accent-rgb), 0.52);
+  background: var(--rs-surface);
+  color: inherit;
+  padding: 0.68rem 0.78rem;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(var(--rs-accent-rgb), 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  animation: rs-panel-in var(--rs-dur-med) var(--rs-ease) both;
+}
+.rs-nudge-arrow {
+  position: absolute;
+  left: var(--rs-nudge-arrow-x, 50%);
+  width: 10px;
+  height: 10px;
+  background: var(--rs-surface);
+  border-left: 1px solid rgba(var(--rs-accent-rgb), 0.52);
+  border-top: 1px solid rgba(var(--rs-accent-rgb), 0.52);
+  transform: translateX(-50%) rotate(45deg);
+}
+.rs-nudge-popover[data-placement="bottom"] .rs-nudge-arrow {
+  top: -6px;
+}
+.rs-nudge-popover[data-placement="top"] .rs-nudge-arrow {
+  bottom: -6px;
+  transform: translateX(-50%) rotate(225deg);
+}
+.rs-nudge-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+.rs-nudge-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--rs-accent);
+}
+.rs-nudge-body {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.42;
+  color: var(--rs-muted);
+}
+.rs-nudge-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.1rem;
+}
+.rs-nudge-mute {
+  margin: 0;
+  padding: 0.15rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.rs-nudge-mute:hover {
+  color: inherit;
+  text-decoration: underline;
+}
+.rs-nudge-anchor-ring {
+  box-shadow: 0 0 0 2px rgba(var(--rs-accent-rgb), 0.55), 0 0 0 5px rgba(var(--rs-accent-rgb), 0.14) !important;
+  transition: box-shadow 180ms ease;
+}

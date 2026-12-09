@@ -82,7 +82,7 @@ export interface AppHooks {
   }) => Promise<void> | void;
   isConciseModeEnabled: () => boolean;
   resetReplayState: () => void;
-  applyBusySendModeFromServer: (mode: string) => void;
+  applyBusySendModeFromServer: (mode: string, opts?: { fromBoot?: boolean }) => void;
   refreshSchedules: () => void;
   handlePhoneBridgeAction: (params: Record<string, unknown>) => boolean;
   ttsSpeakChunk: (text: string) => void;
@@ -99,6 +99,10 @@ export interface AppHooks {
   refreshAttentionInbox: (force?: boolean) => void;
   handleAttentionTurnFinished: (sessionId: string | null) => void;
   jumpToAgentSession: (agentId: string | null, session: SessionRecord) => Promise<void>;
+  markNudgeUsed: (id: string) => void;
+  evaluateNudgesSoon: (delayMs?: number) => void;
+  hideActiveNudge: () => void;
+  syncActiveNudge: () => void;
 }
 
 export const appHooks: AppHooks = {
@@ -176,6 +180,10 @@ export const appHooks: AppHooks = {
   refreshAttentionInbox: () => {},
   handleAttentionTurnFinished: () => {},
   jumpToAgentSession: () => Promise.resolve(),
+  markNudgeUsed: () => {},
+  evaluateNudgesSoon: () => {},
+  hideActiveNudge: () => {},
+  syncActiveNudge: () => {},
 };
 
 export function createInitialState(): WebState {

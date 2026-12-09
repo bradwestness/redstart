@@ -43,6 +43,7 @@ export function renderPendingAttachments(): void {
     row.hidden = true;
     return;
   }
+  appHooks.hideActiveNudge();
   row.hidden = false;
   row.style.cssText = 'display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center;';
   state.pendingImages.forEach((img, idx) => {

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HeadsetMic
@@ -81,6 +82,9 @@ fun SessionAudioBottomSheet(
     onStopSpeaking: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onEnterDrivingMode: () -> Unit = {},
+    featureTipsEnabled: Boolean = true,
+    onFeatureTipsEnabledChange: (Boolean) -> Unit = {},
+    onResetFeatureTips: () -> Unit = {},
     initialTab: PreferencesTab = PreferencesTab.GENERAL,
     onDismiss: () -> Unit,
 ) {
@@ -133,9 +137,12 @@ fun SessionAudioBottomSheet(
                         enterToSendEnabled = enterToSendEnabled,
                         busySendMode = busySendMode,
                         themePreference = themePreference,
+                        featureTipsEnabled = featureTipsEnabled,
                         onEnterToSendChange = onEnterToSendChange,
                         onBusySendModeChange = onBusySendModeChange,
                         onThemePreferenceChange = onThemePreferenceChange,
+                        onFeatureTipsEnabledChange = onFeatureTipsEnabledChange,
+                        onResetFeatureTips = onResetFeatureTips,
                         onOpenAbout = {
                             onDismiss()
                             onOpenAbout()
@@ -180,14 +187,18 @@ fun SessionAudioBottomSheet(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun PreferencesGeneralTab(
     enterToSendEnabled: Boolean,
     busySendMode: BusySendMode,
     themePreference: ThemePreference,
+    featureTipsEnabled: Boolean,
     onEnterToSendChange: (Boolean) -> Unit,
     onBusySendModeChange: (BusySendMode) -> Unit,
     onThemePreferenceChange: (ThemePreference) -> Unit,
+    onFeatureTipsEnabledChange: (Boolean) -> Unit,
+    onResetFeatureTips: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
     AppearanceAndAboutSection(
@@ -205,6 +216,24 @@ private fun PreferencesGeneralTab(
         checked = enterToSendEnabled,
         onCheckedChange = onEnterToSendChange,
     )
+    HorizontalDivider()
+    PrefToggleRow(
+        icon = Icons.Default.AutoAwesome,
+        title = "Feature Tips & Nudges",
+        subtitle = "Show occasional in-context hints for gestures and shortcuts (synced)",
+        checked = featureTipsEnabled,
+        onCheckedChange = onFeatureTipsEnabledChange,
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 52.dp, end = 20.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        TextButton(onClick = onResetFeatureTips) {
+            Text("Reset tips")
+        }
+    }
 }
 
 @Suppress("LongParameterList")

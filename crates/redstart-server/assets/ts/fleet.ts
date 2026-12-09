@@ -2,6 +2,13 @@
 import { apiGet, apiPost } from '@rs/api';
 import { $, escapeHtml } from '@rs/dom';
 import { initMultiHostScopes, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
+import {
+  applySyncedNudgePrefs,
+  hideActiveNudge,
+  markNudgeUsed,
+  setNudgePrefPusher,
+} from '@rs/nudges';
+import { appHooks } from '@rs/state';
 import { prefs, writePref } from '@rs/tts';
 
 export type HostsDialogTab = 'switch' | 'health';
@@ -28,6 +35,26 @@ const WOL_MAX_WAIT_MS = 60_000;
 let activeHostsTab: HostsDialogTab = 'switch';
 let wakePollTimer: ReturnType<typeof setTimeout> | null = null;
 let wakePollGen = 0;
+let busySendModeSyncedFromFleet = false;
+let fleetThemeApplicator: ((theme: string) => void) | undefined;
+let prefsSyncGen = 0;
+const boundSyncBtns = new WeakSet<HTMLElement>();
+
+export function hasSyncedBusySendModeFromFleet(): boolean {
+  return busySendModeSyncedFromFleet;
+}
+
+export function markBusySendModeSyncedFromFleet(): void {
+  busySendModeSyncedFromFleet = true;
+}
+
+export function resetFleetForTest(): void {
+  stopWakePoll();
+  activeHostsTab = 'switch';
+  busySendModeSyncedFromFleet = false;
+  fleetThemeApplicator = undefined;
+  prefsSyncGen += 1;
+}
 
 function stopWakePoll(): void {
   wakePollGen += 1;
@@ -60,8 +87,10 @@ export interface FleetHtmxXhr {
 
 export interface FleetHtmxEventDetail {
   target?: { id?: string } | null;
+  elt?: { id?: string } | null;
   xhr?: FleetHtmxXhr | null;
   shouldSwap?: boolean;
+  successful?: boolean;
 }
 
 /**
@@ -226,44 +255,71 @@ function pollForAwakeHost(targetName: string, targetWeb: string): void {
 export async function syncFleetPrefsFromHost(
   applyTheme?: (theme: string) => void,
 ): Promise<void> {
+  if (applyTheme) fleetThemeApplicator = applyTheme;
+  const themeFn = applyTheme ?? fleetThemeApplicator;
+  const myGen = ++prefsSyncGen;
   try {
     const res = await apiGet<FleetPrefsJson>('/api/fleet/prefs');
+    if (myGen !== prefsSyncGen) return;
     const map = res?.prefs;
-    if (!map) return;
-    if (map.theme && applyTheme) {
+    if (!map) {
+      applySyncedNudgePrefs(null);
+      return;
+    }
+    if (
+      (map.theme === 'system' || map.theme === 'light' || map.theme === 'dark') &&
+      themeFn
+    ) {
       try {
         localStorage.setItem('rs_theme_pref', map.theme);
       } catch { /* ignore */ }
-      applyTheme(map.theme);
+      themeFn(map.theme);
+    }
+    if (map.busy_send_mode === 'queue' || map.busy_send_mode === 'interrupt') {
+      busySendModeSyncedFromFleet = true;
+      prefs.busySendMode = map.busy_send_mode;
+      writePref('rs_pref_busy_send_mode', prefs.busySendMode);
     }
     if (map.enter_to_send === 'true' || map.enter_to_send === 'false') {
       prefs.enterToSend = map.enter_to_send === 'true';
-      writePref('rs_enter_to_send', prefs.enterToSend ? '1' : '0');
+      writePref('rs_pref_enter_to_send', prefs.enterToSend ? '1' : '0');
+    }
+    if (map.browser_notifications === 'true' || map.browser_notifications === 'false') {
+      prefs.browserNotifications = map.browser_notifications === 'true';
+      writePref('rs_pref_browser_notifications', prefs.browserNotifications ? '1' : '0');
     }
     if (map.voice_replies === 'true' || map.voice_replies === 'false') {
       prefs.voiceReplies = map.voice_replies === 'true';
-      writePref('rs_voice_replies', prefs.voiceReplies ? '1' : '0');
+      writePref('rs_pref_voice_replies', prefs.voiceReplies ? '1' : '0');
     }
     if (map.concise_mode === 'true' || map.concise_mode === 'false') {
       prefs.conciseMode = map.concise_mode === 'true';
-      writePref('rs_concise_mode', prefs.conciseMode ? '1' : '0');
+      writePref('rs_pref_concise_mode', prefs.conciseMode ? '1' : '0');
     }
     if (map.ptt_auto_send === 'true' || map.ptt_auto_send === 'false') {
       prefs.pttAutoSend = map.ptt_auto_send === 'true';
-      writePref('rs_ptt_auto_send', prefs.pttAutoSend ? '1' : '0');
+      writePref('rs_pref_ptt_auto_send', prefs.pttAutoSend ? '1' : '0');
     }
-    if (map.tts_voice) {
+    if (map.ptt_raw_audio === 'true' || map.ptt_raw_audio === 'false') {
+      prefs.pttRawAudio = map.ptt_raw_audio === 'true';
+      writePref('rs_pref_ptt_raw_audio', prefs.pttRawAudio ? '1' : '0');
+    }
+    if (typeof map.tts_voice === 'string') {
       prefs.ttsVoice = map.tts_voice;
-      writePref('rs_tts_voice', map.tts_voice);
+      writePref('rs_pref_tts_voice', map.tts_voice);
     }
     if (map.tts_rate) {
       const rate = Number(map.tts_rate);
       if (Number.isFinite(rate) && rate >= 0.5 && rate <= 2.0) {
         prefs.ttsRate = rate;
-        writePref('rs_tts_rate', String(rate));
+        writePref('rs_pref_tts_rate', String(rate));
       }
     }
+    appHooks.applyPrefsUI();
+    applySyncedNudgePrefs(map);
   } catch {
+    if (myGen !== prefsSyncGen) return;
+    applySyncedNudgePrefs(null);
     // Ignore when connected to an older server without /api/fleet/prefs.
   }
 }
@@ -288,7 +344,9 @@ export function readDeepLinkSessionId(search: string = globalThis.location?.sear
 }
 
 /** Wires up unified multi-host UI: Hosts dialog tabs, WoL, scope toggles, cross-host search & jumps. */
-export function initFleetCommandCenter(): void {
+export function initFleetCommandCenter(applyTheme?: (theme: string) => void): void {
+  if (applyTheme) fleetThemeApplicator = applyTheme;
+  setNudgePrefPusher(pushFleetPrefs);
   initMultiHostScopes();
 
   const dlg = $<HTMLDialogElement>('rs-hosts-dialog');
@@ -297,6 +355,8 @@ export function initFleetCommandCenter(): void {
   const bodyGuard = createFleetBodyRequestGuard('rs-hosts-list');
 
   document.body?.addEventListener('rs:hosts-open', () => {
+    hideActiveNudge();
+    markNudgeUsed('host_switcher');
     setFeedbackHtml('');
     loadHostsTab(activeHostsTab);
   });
@@ -322,6 +382,14 @@ export function initFleetCommandCenter(): void {
   });
 
   $('rs-hosts-refresh-btn')?.addEventListener('click', () => loadHostsTab(activeHostsTab, true));
+  const syncBtn = $('rs-hosts-sync-btn');
+  if (syncBtn && !boundSyncBtns.has(syncBtn)) {
+    boundSyncBtns.add(syncBtn);
+    syncBtn.addEventListener('htmx:afterRequest', (ev: Event) => {
+      const detail = (ev as CustomEvent<FleetHtmxEventDetail>).detail;
+      if (detail?.successful) void syncFleetPrefsFromHost(fleetThemeApplicator);
+    });
+  }
 
   dlg.querySelectorAll<HTMLButtonElement>('[data-hosts-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {

@@ -82,6 +82,14 @@ export interface MockElement {
   setSelectionRange: (start: number, end: number) => void;
   scrollTo: (opts?: unknown) => void;
   scrollIntoView: (opts?: unknown) => void;
+  getBoundingClientRect?: () => {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
   pause?: () => void;
   load?: () => void;
   _rsLoadedAuthSrc?: string;

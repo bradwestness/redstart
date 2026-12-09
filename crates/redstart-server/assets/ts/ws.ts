@@ -345,7 +345,9 @@ export async function boot(): Promise<void> {
     if (saved) {
       state.savedState = saved;
       if (saved.active_cwd) state.cwd = saved.active_cwd;
-      if (saved.busy_send_mode) appHooks.applyBusySendModeFromServer(saved.busy_send_mode);
+      if (saved.busy_send_mode) {
+        appHooks.applyBusySendModeFromServer(saved.busy_send_mode, { fromBoot: true });
+      }
     }
     appHooks.updateTopbarCwd();
     const { agents, defaultAgent } = parseAgentCatalog(rawCat);

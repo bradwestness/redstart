@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,6 +66,12 @@ internal fun McpHubBottomSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val nudgeAnchors = LocalNudgeAnchors.current
+    val overlayToken = remember { Any() }
+    DisposableEffect(nudgeAnchors, overlayToken) {
+        nudgeAnchors?.registerOverlay(overlayToken)
+        onDispose { nudgeAnchors?.unregisterOverlay(overlayToken) }
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
