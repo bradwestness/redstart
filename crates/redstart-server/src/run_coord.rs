@@ -1,9 +1,10 @@
 //! Durable agent run coordinator: startup stranded-run recovery, ACP child crash detection,
 //! and pre-/post-turn hidden Git checkpointing.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::{OnceCell, Semaphore, broadcast};
 use tracing::{info, warn};
@@ -32,6 +33,8 @@ pub struct DurableRunCoordinator {
     pub(crate) registry: AgentRegistry,
     pub(crate) phone_action_tx: broadcast::Sender<String>,
     pub(crate) push: PushDispatcher,
+    pub(crate) ctx_tokens: crate::mcp_context_tokens::McpContextTokenStore,
+    pub(crate) managed_wake_runs: Arc<Mutex<HashMap<String, usize>>>,
     checkpoint_permits: Arc<Semaphore>,
     boot_started_at_ms: i64,
     boot_reconcile_armed: Arc<AtomicBool>,
@@ -51,11 +54,22 @@ impl DurableRunCoordinator {
             registry,
             phone_action_tx,
             push,
+            ctx_tokens: crate::mcp_context_tokens::McpContextTokenStore::default(),
+            managed_wake_runs: Arc::new(Mutex::new(HashMap::new())),
             checkpoint_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_CHECKPOINTS)),
             boot_started_at_ms: now_epoch_millis(),
             boot_reconcile_armed: Arc::new(AtomicBool::new(false)),
             boot_reconciled: Arc::new(OnceCell::new()),
         }
+    }
+
+    #[must_use]
+    pub fn with_ctx_tokens(
+        mut self,
+        ctx_tokens: crate::mcp_context_tokens::McpContextTokenStore,
+    ) -> Self {
+        self.ctx_tokens = ctx_tokens;
+        self
     }
 
     pub(crate) async fn db(&self) -> Option<ServerDb> {
@@ -208,6 +222,7 @@ impl DurableRunCoordinator {
 
         let mut auto_resume_ids = Vec::new();
         for run in &interrupted {
+            self.ctx_tokens.release_run_binding(&run.run_id);
             let diff = compute_checkpoint_diff_summary(
                 &PathBuf::from(&run.cwd),
                 run.pre_turn_checkpoint_ref.as_deref(),
@@ -377,6 +392,14 @@ impl DurableRunCoordinator {
         let Ok(Some(run)) = get_active_run_for_session(db.pool(), session_id).await else {
             return;
         };
+        if self
+            .managed_wake_runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&run.run_id)
+        {
+            return;
+        }
         self.finish_run(
             db,
             &run.run_id,
@@ -402,15 +425,17 @@ impl DurableRunCoordinator {
         if finish_agent_run_for_attempt(db.pool(), run_id, expected_attempt, status, summary)
             .await
             .unwrap_or(false)
-            && status == RunStatus::Completed
         {
-            self.spawn_checkpoint_capture(
-                db.clone(),
-                run_id.to_owned(),
-                PathBuf::from(cwd),
-                false,
-                "post",
-            );
+            self.ctx_tokens.release_run_binding(run_id);
+            if status == RunStatus::Completed {
+                self.spawn_checkpoint_capture(
+                    db.clone(),
+                    run_id.to_owned(),
+                    PathBuf::from(cwd),
+                    false,
+                    "post",
+                );
+            }
         }
     }
 
@@ -451,30 +476,16 @@ async fn lookup_session_meta(
     db: &ServerDb,
     session_id: &str,
 ) -> (Option<String>, Option<String>, Option<String>) {
-    let row = sqlx::query("SELECT title, cwd, agent_id FROM session_meta WHERE session_id = ?")
-        .bind(session_id)
-        .fetch_optional(db.pool())
-        .await
-        .ok()
-        .flatten();
-    match row {
-        Some(r) => {
-            use sqlx::Row as _;
-            (
-                r.try_get::<Option<String>, _>("title")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty()),
-                r.try_get::<Option<String>, _>("cwd")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty()),
-                r.try_get::<Option<String>, _>("agent_id")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty()),
-            )
-        }
-        None => (None, None, None),
-    }
+    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
+        "SELECT title, cwd, agent_id FROM session_meta WHERE session_id = ?",
+    )
+    .bind(session_id)
+    .fetch_optional(db.pool())
+    .await
+    .ok()
+    .flatten()
+    .map_or((None, None, None), |(t, c, a)| {
+        (non_empty(t), non_empty(c), non_empty(a))
+    })
 }

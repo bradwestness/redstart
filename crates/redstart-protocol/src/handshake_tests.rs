@@ -147,4 +147,5 @@ fn parses_authenticated_healthz_and_sanitizes_control_chars_and_bounds() {
     assert!(parse_healthz_handshake(r#"{"status":"error"}"#).is_none());
     assert!(SERVER_CAPABILITIES.contains(&"push_notifications"));
     assert!(SERVER_CAPABILITIES.contains(&"durable_runs"));
+    assert!(SERVER_CAPABILITIES.contains(&"durable_waits"));
 }

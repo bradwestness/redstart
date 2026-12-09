@@ -168,6 +168,25 @@ impl AgentHandle {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
     }
 
+    /// Attaches the server's per-session MCP correlation token store to this agent handle.
+    pub fn attach_ctx_tokens(
+        &self,
+        agent_id: String,
+        store: crate::mcp_context_tokens::McpContextTokenStore,
+    ) {
+        self.canonical.attach_ctx_tokens(agent_id, store);
+    }
+
+    /// Temporarily binds a durable-run RPC ID prefix to an issued `/mcp/ctx/<token>` URL.
+    #[must_use]
+    pub(crate) fn bind_rpc_prefix_ctx_token(
+        &self,
+        prefix: &str,
+        token: &str,
+    ) -> crate::mcp_context_tokens::RpcPrefixCtxTokenGuard {
+        self.canonical.bind_rpc_prefix_ctx_token(prefix, token)
+    }
+
     /// Subscribes to child-process generation bumps (incremented on every subprocess exit/restart).
     #[must_use]
     pub fn child_generation(&self) -> watch::Receiver<u64> {
@@ -529,17 +548,20 @@ impl AgentHandle {
         line: String,
     ) -> Result<bool> {
         check_single_line(&line)?;
+        if self.active_turns.has_active_turn(session_id) {
+            return Ok(false);
+        }
         let permit = self
             .stdin_tx
             .reserve()
             .await
             .map_err(|_| anyhow!("ACP agent supervisor channel closed"))?;
         let line = self.canonical.rewrite_session_cwd(line);
-        let line = self.canonical.rewrite_inbound_phase2(line);
         Ok(self.active_turns.try_commit_load_if_idle(
             session_id,
             Value::String(req_id.to_owned()),
             || {
+                let line = self.canonical.rewrite_inbound_phase2(line);
                 self.live_empty.observe_stdin_line(&line);
                 self.canonical.observe_stdin_line(&line);
                 self.interactive.observe_stdin_line(&line);
@@ -766,7 +788,7 @@ impl AgentHandle {
                         if queued.contains(&sid) || self.auto_close.is_protected(&sid) {
                             continue;
                         }
-                        let _ = self.close_session_if_idle(start_turn_gen, &sid).await;
+                        let _ = self.close_session_if_idle(start_turn_gen, &sid, None).await;
                     }
                 }
             }
@@ -777,7 +799,33 @@ impl AgentHandle {
         }
     }
 
-    async fn close_session_if_idle(&self, expected_turn_gen: u64, session_id: &str) -> bool {
+    /// Evicts an idle parked durable-run session from ACP agent RAM via `session/close`
+    /// unless it is currently active or pinned by an open UI client.
+    pub(crate) async fn try_hibernate_parked_session(
+        &self,
+        session_id: &str,
+        has_connected_clients: bool,
+    ) -> bool {
+        if !self.is_running()
+            || !self.supports_session_close()
+            || self.is_session_live(session_id)
+            || !self
+                .auto_close
+                .try_authorize_hibernation(session_id, has_connected_clients, false)
+        {
+            return false;
+        }
+        let expected_turn_gen = self.active_turns.current_reset_gen();
+        self.close_session_if_idle(expected_turn_gen, session_id, Some(has_connected_clients))
+            .await
+    }
+
+    async fn close_session_if_idle(
+        &self,
+        expected_turn_gen: u64,
+        session_id: &str,
+        hibernation_clients: Option<bool>,
+    ) -> bool {
         let Ok(Ok(permit)) =
             tokio::time::timeout(AUTO_CLOSE_RPC_TIMEOUT, self.stdin_tx.reserve()).await
         else {
@@ -796,7 +844,14 @@ impl AgentHandle {
         let committed =
             self.active_turns
                 .try_commit_close_if_idle(expected_turn_gen, session_id, || {
-                    if self.auto_close.is_protected(session_id) {
+                    let allowed = match hibernation_clients {
+                        Some(has_clients) => {
+                            self.auto_close
+                                .try_authorize_hibernation(session_id, has_clients, true)
+                        }
+                        None => !self.auto_close.is_protected(session_id),
+                    };
+                    if !allowed {
                         return false;
                     }
                     self.live_empty.observe_stdin_line(&close_req);

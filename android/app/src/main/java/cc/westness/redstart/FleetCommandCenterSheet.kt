@@ -410,16 +410,17 @@ internal fun RedstartAttentionSheetHost(
         onJump = vm::jumpToAttentionItem,
         onRespondPermission = vm::respondAttentionPermission,
         onRespondElicitation = vm::respondAttentionElicitation,
-        onDismissUnread = vm::markAttentionSessionRead, onResolveInterruptedRun = vm.attentionCoordinator::resolveInterruptedRun,
+        onDismissUnread = vm::markAttentionSessionRead, onResolveInterruptedRun = vm.attentionCoordinator::resolveInterruptedRun, onResolveParkedWait = vm.attentionCoordinator::resolveParkedWait,
         onAllHostsSelected = { vm.fleet.selectTab(FleetTab.INBOX) },
         allHostsContent = {
             AllHostsInboxContent(
                 fleet = state.fleet,
-                onApprovePermission = { e, opt -> vm.fleet.respondPermission(e, opt, cancelled = false) },
-                onDenyPermission = { e -> vm.fleet.respondPermission(e, null, cancelled = true) },
-                onDeclineElicitation = { e -> vm.fleet.respondElicitation(e, "decline") },
-                onMarkRead = vm.fleet::markRead,
-                onResolveInterruptedRun = vm.fleet::resolveInterruptedRun,
+                onApprovePermission = { e, opt -> vm.fleet.inbox.respondPermission(e, opt, cancelled = false) },
+                onDenyPermission = { e -> vm.fleet.inbox.respondPermission(e, null, cancelled = true) },
+                onDeclineElicitation = { e -> vm.fleet.inbox.respondElicitation(e, "decline") },
+                onMarkRead = vm.fleet.inbox::markRead,
+                onResolveInterruptedRun = vm.fleet.inbox::resolveInterruptedRun,
+                onResolveParkedWait = vm.fleet.inbox::resolveParkedWait,
                 onJump = { e ->
                     onDismiss()
                     if (!vm.fleet.jumpToHostSession(e.hostId, e.hostWsUrl, e.hostWebUrl, e.isSelf, e.item.sessionId, e.item.agentId)) {

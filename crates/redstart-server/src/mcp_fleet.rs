@@ -81,6 +81,9 @@ pub fn mcp_request_needs_db(payload: &Value) -> bool {
                 | "watch_threshold"
                 | "shared_blackboard"
                 | "ask_council"
+                | "wait_for_human"
+                | "sleep_run"
+                | "wait_for_event"
         )
     )
 }

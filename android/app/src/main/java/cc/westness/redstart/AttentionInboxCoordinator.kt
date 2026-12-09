@@ -198,6 +198,23 @@ internal class AttentionInboxCoordinator(
         }
     }
 
+    fun resolveParkedWait(item: AttentionItemUi, request: ParkedWaitActionRequest) {
+        val wait = item.parkedWait ?: return
+        val errorMessage = when (request.action) {
+            "respond" -> "Could not send response to parked run. Refreshing inbox…"
+            "wake" -> "Could not wake parked run. Refreshing inbox…"
+            else -> "Could not cancel parked run. Refreshing inbox…"
+        }
+        dispatchInteractiveAction(item, errorMessage) { url, token ->
+            AttentionInboxApi.resolveParkedWait(
+                wsUrl = url,
+                token = token,
+                waitId = wait.waitId,
+                request = request,
+            )
+        }
+    }
+
     private fun dispatchInteractiveAction(
         item: AttentionItemUi,
         errorMessage: String,

@@ -222,6 +222,12 @@ pub(crate) async fn collect_fleet_inbox(state: &RouterState) -> FleetInboxRespon
             "permission" => counts.permissions += 1,
             "elicitation" => counts.elicitations += 1,
             "interrupted_run" => counts.interrupted_runs += 1,
+            "parked_wait" => {
+                counts.parked_waits += 1;
+                if entry.item.priority <= 2 {
+                    counts.waiting_human += 1;
+                }
+            }
             _ => counts.unread_turns += 1,
         }
     }

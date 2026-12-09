@@ -1,24 +1,72 @@
 //! Background execution, resume prompt synthesis, and workspace-overlap guards for durable runs.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::agent::AgentHandle;
 use crate::db::ServerDb;
 use crate::git_worktree_parse::resolve_path_best_effort;
 use crate::indexer_state::broadcast_attention_changed;
+use crate::mcp_context_tokens::McpCorrelationContext;
 use crate::registry::AgentRegistry;
 use crate::run_checkpoints::resolve_git_repo_root;
 use crate::run_coord::DurableRunCoordinator;
+use crate::run_rehydrate::build_wake_prompt;
 use crate::run_store::{AgentRunRecord, RunStatus, finish_agent_run_for_attempt};
+use crate::run_waits_types::DurableWaitRecord;
 use crate::scheduler_rpc::{
     PromptCollectError, SessionLoadPolicy, prepare_agent_session, start_agent_prompt,
 };
 
 const RECOVERY_PROMPT_TIMEOUT: Duration = Duration::from_mins(20);
 const AGENT_READY_TIMEOUT: Duration = Duration::from_secs(10);
+const WAKE_YIELD_GRACE: Duration = Duration::from_secs(2);
+const WAKE_POST_CANCEL_WAIT: Duration = Duration::from_secs(3);
+const WAKE_EXTRA_IDLE_WAIT: Duration = Duration::from_secs(1);
 static RECOVERY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// RAII guard preventing delayed `indexer::on_turn_finished` / `InboundCancel` events from a
+/// yielding parked turn from prematurely finalizing a waking run owned by `execute_durable_run`.
+pub(crate) struct ManagedWakeRunGuard {
+    runs: Arc<Mutex<HashMap<String, usize>>>,
+    run_id: String,
+}
+
+impl Drop for ManagedWakeRunGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = guard.get_mut(&self.run_id) {
+            if *count <= 1 {
+                guard.remove(&self.run_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+#[must_use]
+pub(crate) fn begin_managed_wake(
+    coord: &DurableRunCoordinator,
+    run_id: &str,
+) -> ManagedWakeRunGuard {
+    let mut guard = coord
+        .managed_wake_runs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard.entry(run_id.to_owned()).or_insert(0) += 1;
+    ManagedWakeRunGuard {
+        runs: Arc::clone(&coord.managed_wake_runs),
+        run_id: run_id.to_owned(),
+    }
+}
 
 pub(crate) fn next_recovery_seq() -> u64 {
     RECOVERY_SEQ.fetch_add(1, Ordering::Relaxed)
@@ -38,15 +86,33 @@ pub(crate) fn spawn_run_execution(
     prompt: String,
 ) {
     tokio::spawn(async move {
-        execute_durable_run(coord, db, run, prompt).await;
+        execute_durable_run(coord, db, run, RunPromptMode::Static(prompt)).await;
     });
+}
+
+pub(crate) fn spawn_woken_run_execution(
+    coord: DurableRunCoordinator,
+    db: ServerDb,
+    run: AgentRunRecord,
+    wait: DurableWaitRecord,
+    wake_guard: ManagedWakeRunGuard,
+) {
+    tokio::spawn(async move {
+        let _wake_guard = wake_guard;
+        execute_durable_run(coord, db, run, RunPromptMode::Wake(Box::new(wait))).await;
+    });
+}
+
+enum RunPromptMode {
+    Static(String),
+    Wake(Box<DurableWaitRecord>),
 }
 
 async fn execute_durable_run(
     coord: DurableRunCoordinator,
     db: ServerDb,
     run: AgentRunRecord,
-    prompt: String,
+    prompt_mode: RunPromptMode,
 ) {
     let Some(agent) = coord.registry.get_or_spawn(&run.agent_id) else {
         let _ = finish_agent_run_for_attempt(
@@ -78,32 +144,90 @@ async fn execute_durable_run(
     }
     let seq = next_recovery_seq();
     let prefix = run_exec_rpc_prefix(&run.run_id, seq);
-    let existing_sid = (!run.session_id.starts_with("pending-")).then_some(run.session_id.as_str());
-    let prepared = match prepare_agent_session(
-        &agent,
-        existing_sid,
-        &run.cwd,
-        &prefix,
-        SessionLoadPolicy::FallbackToNew,
-    )
-    .await
-    {
-        Ok(p) => p,
+    let is_wake = matches!(prompt_mode, RunPromptMode::Wake(_));
+    let Some(prepared) = prepare_run_session(&coord, &db, &agent, &run, &prefix, is_wake).await
+    else {
+        return;
+    };
+
+    let loaded_existing = prepared.loaded_existing;
+    let previous_sid = run.session_id.clone();
+    let prompt = match prompt_mode {
+        RunPromptMode::Static(p) => p,
+        RunPromptMode::Wake(wait) => {
+            build_wake_prompt(&db, &run, &previous_sid, &wait, loaded_existing).await
+        }
+    };
+
+    match start_agent_prompt(&agent, prepared, &prompt, &prefix).await {
+        Ok(started) => collect_and_finalize_run(&coord, &db, &run, started).await,
         Err(err) => {
             coord
                 .on_run_interrupted(
                     &db,
                     &run.run_id,
                     Some(run.attempt_count),
+                    &format!("Failed dispatching prompt: {err}"),
+                    false,
+                )
+                .await;
+        }
+    }
+}
+
+async fn prepare_run_session(
+    coord: &DurableRunCoordinator,
+    db: &ServerDb,
+    agent: &AgentHandle,
+    run: &AgentRunRecord,
+    prefix: &str,
+    is_wake: bool,
+) -> Option<crate::scheduler_rpc::PreparedAgentSession> {
+    let existing_sid = (!run.session_id.starts_with("pending-")).then_some(run.session_id.as_str());
+    if is_wake && let Some(sid) = existing_sid {
+        wait_for_parking_turn_idle(agent, sid).await;
+    }
+    let ctx_token = coord.ctx_tokens.issue(McpCorrelationContext {
+        run_id: run.run_id.clone(),
+        session_id: run.session_id.clone(),
+        agent_id: run.agent_id.clone(),
+        cwd: run.cwd.clone(),
+    });
+    let ctx_prefix_guard = agent.bind_rpc_prefix_ctx_token(prefix, &ctx_token);
+    let prepared = match prepare_agent_session(
+        agent,
+        existing_sid,
+        &run.cwd,
+        prefix,
+        SessionLoadPolicy::FallbackToNew,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(err) => {
+            drop(ctx_prefix_guard);
+            coord.ctx_tokens.revoke_token(&ctx_token);
+            coord
+                .on_run_interrupted(
+                    db,
+                    &run.run_id,
+                    Some(run.attempt_count),
                     &format!("Failed preparing session: {err}"),
                     false,
                 )
                 .await;
-            return;
+            return None;
         }
     };
+    let token_used = ctx_prefix_guard.was_used();
+    drop(ctx_prefix_guard);
 
     let actual_sid = prepared.session_id.clone();
+    if token_used {
+        coord.ctx_tokens.update_session_id(&run.run_id, &actual_sid);
+    } else {
+        coord.ctx_tokens.revoke_token(&ctx_token);
+    }
     if actual_sid != run.session_id {
         let _ = sqlx::query(
             "UPDATE agent_runs SET session_id = ? WHERE run_id = ? AND status = 'running' AND attempt_count = ?",
@@ -123,20 +247,52 @@ async fn execute_durable_run(
             Some(&run.cwd),
         )
         .await;
+    Some(prepared)
+}
 
-    match start_agent_prompt(&agent, prepared, &prompt, &prefix).await {
-        Ok(started) => collect_and_finalize_run(&coord, &db, &run, started).await,
-        Err(err) => {
-            coord
-                .on_run_interrupted(
-                    &db,
-                    &run.run_id,
-                    Some(run.attempt_count),
-                    &format!("Failed dispatching prompt: {err}"),
-                    false,
-                )
-                .await;
+fn is_session_busy_for_wake(agent: &AgentHandle, sid: &str) -> bool {
+    agent.has_active_turn(sid)
+        || agent.has_active_load(sid)
+        || agent.interactive().has_open_background_tool(sid)
+}
+
+async fn wait_for_parking_turn_idle(agent: &AgentHandle, sid: &str) {
+    let mut gen_rx = agent.child_generation();
+    let start_gen = *gen_rx.borrow();
+    // Preempt any stale post-park yield safeguard task for this session immediately.
+    let (my_preempt_gen, mut preempt_rx) = agent.preempt_and_subscribe(sid);
+    if !is_session_busy_for_wake(agent, sid) {
+        return;
+    }
+    let _ = agent
+        .wait_for_prompts_idle(
+            sid,
+            &mut gen_rx,
+            start_gen,
+            &mut preempt_rx,
+            my_preempt_gen,
+            WAKE_YIELD_GRACE,
+        )
+        .await;
+    if agent.has_active_turn(sid) {
+        let _ = agent.send_cancel_if_preempt_gen(sid, my_preempt_gen).await;
+        let _ = agent
+            .wait_for_prompts_idle(
+                sid,
+                &mut gen_rx,
+                start_gen,
+                &mut preempt_rx,
+                my_preempt_gen,
+                WAKE_POST_CANCEL_WAIT,
+            )
+            .await;
+    }
+    let extra_deadline = tokio::time::Instant::now() + WAKE_EXTRA_IDLE_WAIT;
+    while is_session_busy_for_wake(agent, sid) && tokio::time::Instant::now() < extra_deadline {
+        if *gen_rx.borrow() != start_gen || *preempt_rx.borrow() != my_preempt_gen {
+            break;
         }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -292,87 +448,5 @@ pub(crate) async fn has_active_turn_in_workspace(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::OutboundFrame;
-    use crate::agent_auto_close::AutoCloseCoordinator;
-    use crate::agent_interactive::{AgentInteractiveTracker, CreatedSessionEvent};
-    use crate::agent_load_tracker::{
-        ClientLoadTracker, is_internal_host_rpc_frame, is_reserved_internal_rpc_id_str,
-        reject_reserved_client_rpc_id, validate_client_rpc_metadata,
-    };
-
-    #[test]
-    fn run_exec_rpc_prefix_is_reserved_filtered_and_isolated_for_bg_auto_close() {
-        let prefix = run_exec_rpc_prefix("run-abc", 7);
-        assert_eq!(prefix, "rs-run-run-abc-7");
-
-        let mut client_tracker = ClientLoadTracker::default();
-        for suffix in ["init", "load", "new", "prompt"] {
-            let rpc_id = format!("{prefix}-{suffix}");
-            assert!(
-                is_reserved_internal_rpc_id_str(&rpc_id),
-                "{rpc_id} must be recognized as a reserved host-internal RPC ID"
-            );
-
-            let inbound_spoof = format!(
-                r#"{{"jsonrpc":"2.0","id":"{rpc_id}","method":"session/list","params":{{}}}}"#
-            );
-            assert!(reject_reserved_client_rpc_id(&inbound_spoof).is_some());
-            assert!(validate_client_rpc_metadata(&inbound_spoof).is_some());
-
-            let outbound_resp = format!(r#"{{"jsonrpc":"2.0","id":"{rpc_id}","result":{{}}}}"#);
-            assert!(is_internal_host_rpc_frame(&outbound_resp));
-            let frame = OutboundFrame {
-                seq: None,
-                line: outbound_resp,
-                finished_session_id: None,
-                is_loading: false,
-                loading_session_id: None,
-            };
-            assert!(
-                client_tracker.transform_outbound(&frame).is_none(),
-                "internal response for {rpc_id} must not leak to WebSocket clients"
-            );
-        }
-
-        // Verify session/new under run_exec prefix emits InternalBg and pins via bg_pins without
-        // hijacking the interactive user's active session keep.
-        let new_id = format!("{prefix}-new");
-        let interactive = AgentInteractiveTracker::default();
-        let auto_close = AutoCloseCoordinator::default();
-        let user_open = auto_close.begin_session_open(None, "s-user-active");
-        drop(auto_close.finish_session_open(user_open, true, true, None));
-        let mut bg_guard = auto_close.begin_bg_session_create(None, &new_id);
-
-        interactive.observe_stdin_line(&format!(
-            r#"{{"jsonrpc":"2.0","id":"{new_id}","method":"session/new","params":{{}}}}"#
-        ));
-        let created = interactive.observe_stdout_line_with(
-            &format!(r#"{{"jsonrpc":"2.0","id":"{new_id}","result":{{"sessionId":"s-bg-run"}}}}"#),
-            false,
-            |ev| match ev {
-                CreatedSessionEvent::InternalBg { req_id, session_id } => {
-                    assert!(auto_close.pin_bg_created_if_waiting(req_id, session_id));
-                }
-                CreatedSessionEvent::User(sid) => {
-                    panic!("run_exec session/new must not emit User({sid})");
-                }
-            },
-        );
-        assert_eq!(
-            created,
-            Some(CreatedSessionEvent::InternalBg {
-                req_id: new_id,
-                session_id: "s-bg-run".to_owned(),
-            })
-        );
-        assert!(auto_close.is_protected("s-user-active"));
-        assert!(auto_close.is_protected("s-bg-run"));
-        let (keep, _, _) = auto_close.snapshot_for_pass().expect("snapshot");
-        assert_eq!(keep, "s-user-active");
-
-        bg_guard.mark_reserved();
-        drop(bg_guard);
-    }
-}
+#[path = "run_exec_tests.rs"]
+mod tests;

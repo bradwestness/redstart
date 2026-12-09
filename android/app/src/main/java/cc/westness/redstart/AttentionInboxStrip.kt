@@ -111,6 +111,7 @@ internal fun AttentionStripBanner(
     onDismissUnread: (String) -> Unit,
     onOpenInbox: () -> Unit,
     onResolveInterruptedRun: (AttentionItemUi, String) -> Unit = { _, _ -> },
+    onResolveParkedWait: (AttentionItemUi, ParkedWaitActionRequest) -> Unit = { _, _ -> },
 ) {
     val item = AttentionInboxApi.pickStripItem(inbox.items, activeSessionId) ?: return
     val isBusy = item.id in busyIds
@@ -185,6 +186,7 @@ internal fun AttentionStripBanner(
                 onRespondElicitation = { action -> onRespondElicitation(item, action) },
                 onDismissUnread = { onDismissUnread(item.sessionId) },
                 onResolveInterruptedRun = { action -> onResolveInterruptedRun(item, action) },
+                onResolveParkedWait = { req -> onResolveParkedWait(item, req) },
             )
         }
     }
@@ -201,6 +203,7 @@ internal fun AttentionInlineActionRow(
     onRespondElicitation: (String) -> Unit,
     onDismissUnread: () -> Unit,
     onResolveInterruptedRun: (String) -> Unit = {},
+    onResolveParkedWait: (ParkedWaitActionRequest) -> Unit = {},
 ) {
     val btnPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
     FlowRow(
@@ -229,6 +232,13 @@ internal fun AttentionInlineActionRow(
                 enabled = enabled,
                 btnPadding = btnPadding,
                 onResolve = onResolveInterruptedRun,
+            )
+            AttentionKind.PARKED_WAIT -> ParkedWaitInlineButtons(
+                wait = item.parkedWait,
+                compact = compact,
+                enabled = enabled,
+                btnPadding = btnPadding,
+                onResolve = onResolveParkedWait,
             )
             AttentionKind.UNREAD_TURN -> OutlinedButton(
                 onClick = onDismissUnread,
@@ -410,6 +420,7 @@ internal fun attentionKindIcon(item: AttentionItemUi): ImageVector = when {
     item.kind == AttentionKind.PERMISSION -> Icons.Rounded.Security
     item.kind == AttentionKind.ELICITATION -> Icons.AutoMirrored.Rounded.HelpOutline
     item.kind == AttentionKind.INTERRUPTED_RUN -> Icons.Rounded.History
+    item.kind == AttentionKind.PARKED_WAIT -> parkedWaitKindIcon(item)
     item.isError -> Icons.Rounded.ErrorOutline
     else -> Icons.Rounded.CheckCircle
 }
@@ -425,6 +436,7 @@ internal fun attentionKindLabel(item: AttentionItemUi): String = when {
     item.kind == AttentionKind.PERMISSION -> "Approval needed"
     item.kind == AttentionKind.ELICITATION -> "Input needed"
     item.kind == AttentionKind.INTERRUPTED_RUN -> "Interrupted run"
+    item.kind == AttentionKind.PARKED_WAIT -> parkedWaitKindLabel(item)
     item.isError -> "Turn failed"
     else -> "Finished"
 }

@@ -145,9 +145,12 @@ export function parseAttentionSummaryDataset(
   const permissions = num(el.dataset.permissions);
   const elicitations = num(el.dataset.elicitations);
   const interrupted = num(el.dataset.interrupted);
+  const waitingHuman = num(el.dataset.waitingHuman);
+  const parked = num(el.dataset.parked);
   const unread = num(el.dataset.unread);
-  const total = num(el.dataset.total) || (permissions + elicitations + interrupted + unread);
-  return { total, blocking: permissions + elicitations + interrupted, unread };
+  const total = num(el.dataset.total) ||
+    (permissions + elicitations + interrupted + parked + unread);
+  return { total, blocking: permissions + elicitations + interrupted + waitingHuman, unread };
 }
 
 export function syncAttentionSummaryFromDom(): void {

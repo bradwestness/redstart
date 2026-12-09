@@ -49,6 +49,7 @@ impl ThresholdWatcherHandle {
         phone_action_tx: broadcast::Sender<String>,
         db: Arc<OnceCell<ServerDb>>,
         host_metrics: HostMetricsHistory,
+        waits: Option<crate::run_waits::DurableWaitCoordinator>,
     ) -> Self {
         let handle = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(WATCH_POLL_INTERVAL);
@@ -59,9 +60,14 @@ impl ThresholdWatcherHandle {
                 let Some(db_ref) = db.get() else {
                     continue;
                 };
-                if let Err(err) =
-                    evaluate_all_enabled_watches(db_ref, &registry, &phone_action_tx, &host_metrics)
-                        .await
+                if let Err(err) = evaluate_all_enabled_watches(
+                    db_ref,
+                    &registry,
+                    &phone_action_tx,
+                    &host_metrics,
+                    waits.as_ref(),
+                )
+                .await
                 {
                     warn!(error = %err, "Threshold watcher cycle failed");
                 }
@@ -344,6 +350,7 @@ async fn evaluate_all_enabled_watches(
     registry: &AgentRegistry,
     phone_action_tx: &broadcast::Sender<String>,
     host_metrics: &HostMetricsHistory,
+    waits: Option<&crate::run_waits::DurableWaitCoordinator>,
 ) -> Result<()> {
     let watches: Vec<ThresholdWatch> = list_watches(db.pool())
         .await?
@@ -371,6 +378,8 @@ async fn evaluate_all_enabled_watches(
         host_metrics: Some(host_metrics),
         fleet_hop: 0,
         pending_ops: None,
+        waits,
+        correlation: None,
     };
     let now = now_epoch_secs();
     for watch in watches {
@@ -429,6 +438,32 @@ async fn fire_watch_action(
             }
         });
         let _ = ctx.phone_action_tx.send(frame.to_string());
+    }
+    if let Some(waits) = ctx.waits {
+        let payload = json!({
+            "watch_id": watch.id,
+            "name": watch.name,
+            "metric": watch.metric,
+            "comparator": watch.comparator,
+            "threshold": watch.threshold,
+            "value": value,
+            "host_name": host_name,
+            "summary": body,
+        });
+        let _ = waits
+            .publish_event(
+                &format!("watch/{}", watch.id),
+                Some(payload.clone()),
+                "watch_threshold",
+            )
+            .await;
+        let _ = waits
+            .publish_event(
+                &format!("watch/{}", watch.metric),
+                Some(payload),
+                "watch_threshold",
+            )
+            .await;
     }
     if let Some(prompt) = watch.action_prompt.as_deref()
         && ctx.registry.is_some()

@@ -67,6 +67,14 @@ pub(crate) fn routes() -> Router<RouterState> {
             "/acp/partials/attention/run/{run_id}/{action}",
             post(partial_attention_run_action_handler),
         )
+        .route(
+            "/partials/attention/wait/{wait_id}/{action}",
+            post(partial_attention_wait_action_handler),
+        )
+        .route(
+            "/acp/partials/attention/wait/{wait_id}/{action}",
+            post(partial_attention_wait_action_handler),
+        )
         .layer(DefaultBodyLimit::max(MAX_ATTENTION_FORM_BODY_BYTES))
 }
 
@@ -332,4 +340,56 @@ fn run_action_feedback(err: &RunActionError) -> String {
             format!("Could not update run: {msg}")
         }
     }
+}
+
+async fn partial_attention_wait_action_handler(
+    State(state): State<RouterState>,
+    AxumPath((wait_id, action)): AxumPath<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    if !is_authorized(state.app.token.as_deref(), &headers, &query) {
+        return secured(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let form = parse_form_fields(&body).unwrap_or_default();
+    let feedback: Option<String> = match action.as_str() {
+        "respond" => {
+            let approved = form.get("approved").and_then(|v| match v.as_str() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            });
+            let resp = crate::run_waits_types::DurableHumanResponse {
+                approved,
+                text: form.get("text").cloned(),
+                selected_option: form.get("selected_option").cloned(),
+            };
+            match state.waits.respond_human_wait(&wait_id, resp).await {
+                Ok(_) => Some("Response sent — waking parked run…".to_owned()),
+                Err(err) => Some(run_action_feedback(&err)),
+            }
+        }
+        "wake" => match state.waits.wake_wait_early(&wait_id).await {
+            Ok(_) => Some("Waking parked run…".to_owned()),
+            Err(err) => Some(run_action_feedback(&err)),
+        },
+        "cancel" => match state.waits.cancel_wait(&wait_id, "Cancelled by user").await {
+            Ok(_) => Some("Parked run cancelled.".to_owned()),
+            Err(err) => Some(run_action_feedback(&err)),
+        },
+        _ => return secured((StatusCode::BAD_REQUEST, "unknown wait action").into_response()),
+    };
+    let inbox = collect_attention_inbox(&state).await;
+    let active_sid = clamp_active_session(form.get("active_session").map_or("", String::as_str));
+    secured(
+        render_attention_partial(
+            &inbox,
+            prefix_from_uri(&uri),
+            active_sid,
+            feedback.as_deref(),
+        )
+        .into_response(),
+    )
 }

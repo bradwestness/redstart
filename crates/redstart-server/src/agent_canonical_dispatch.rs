@@ -371,6 +371,9 @@ fn handle_session_lifecycle_response(
             .and_then(|r| r.get("sessionId"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        guard
+            .ctx_binding
+            .complete_new_session(resp_id, sid.as_deref());
         let mut changed = guard.phase2.augment_session_response(value, false);
         if let Some(sid) = sid {
             if let Some(ref cwd) = req_cwd {

@@ -3,6 +3,10 @@ use maud::{Markup, html};
 use crate::attention::{AttentionInboxResponse, AttentionItem, AttentionPermissionOption};
 use crate::db_attention::now_epoch_millis;
 use crate::web::lucide;
+use crate::web_attention_waits::{
+    parked_wait_kind_label, render_parked_wait_actions, render_parked_wait_icon,
+    render_parked_wait_meta,
+};
 use crate::web_partials::encode_query_component;
 
 pub(crate) const ICON_BELL: &str = r#"<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>"#;
@@ -28,8 +32,10 @@ pub fn render_attention_partial(
     active_session: &str,
     feedback: Option<&str>,
 ) -> Markup {
-    let blocking_count =
-        inbox.counts.permissions + inbox.counts.elicitations + inbox.counts.interrupted_runs;
+    let blocking_count = inbox.counts.permissions
+        + inbox.counts.elicitations
+        + inbox.counts.interrupted_runs
+        + inbox.counts.waiting_human;
     let total = inbox.counts.total;
     let badge_class = if blocking_count > 0 {
         "rs-inbox-badge is-blocking"
@@ -64,6 +70,8 @@ pub fn render_attention_partial(
             data-permissions=(inbox.counts.permissions)
             data-elicitations=(inbox.counts.elicitations)
             data-interrupted=(inbox.counts.interrupted_runs)
+            data-waiting-human=(inbox.counts.waiting_human)
+            data-parked=(inbox.counts.parked_waits)
             data-unread=(inbox.counts.unread_turns)
             data-feedback=[feedback]
             hidden {}
@@ -188,6 +196,7 @@ fn render_inbox_item(
         "permission" => "Approval needed",
         "elicitation" => "Input needed",
         "interrupted_run" => "Interrupted run",
+        "parked_wait" => parked_wait_kind_label(item),
         _ if is_error_status(item.status.as_deref()) => "Turn failed",
         _ => "Finished",
     };
@@ -227,6 +236,9 @@ fn render_inbox_item(
                         }
                     }
                 }
+                @if let Some(ref wait) = item.parked_wait {
+                    (render_parked_wait_meta(wait, now_ms))
+                }
             }
             div class="rs-attention-card-actions" {
                 (render_inline_quick_actions(item, base_prefix, active_session, false))
@@ -264,6 +276,7 @@ fn render_inline_quick_actions(
         "interrupted_run" => {
             render_interrupted_run_actions(item, base_prefix, active_session, compact)
         }
+        "parked_wait" => render_parked_wait_actions(item, base_prefix, active_session, compact),
         _ => render_unread_actions(item, base_prefix, active_session),
     }
 }
@@ -417,6 +430,7 @@ fn render_kind_icon(item: &AttentionItem, size: u8) -> Markup {
         "permission" => lucide(ICON_SHIELD_ALERT, size),
         "elicitation" => lucide(ICON_HELP_CIRCLE, size),
         "interrupted_run" => lucide(ICON_ROTATE_CCW, size),
+        "parked_wait" => render_parked_wait_icon(item, size),
         _ if is_error_status(item.status.as_deref()) => lucide(ICON_ALERT_CIRCLE, size),
         _ => lucide(ICON_CHECK_CIRCLE, size),
     }

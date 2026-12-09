@@ -113,6 +113,31 @@ pub struct AgentsResponse {
     pub agents: Vec<AgentDescriptor>,
 }
 
+#[derive(Default)]
+struct RegistryHooks {
+    indexer_tx: Option<crate::indexer::IndexerHandle>,
+    phone_action_tx: Option<broadcast::Sender<String>>,
+    push_dispatcher: Option<crate::push_dispatch::PushDispatcher>,
+    ctx_tokens: Option<crate::mcp_context_tokens::McpContextTokenStore>,
+}
+
+impl RegistryHooks {
+    fn apply(&self, id: &str, handle: &AgentHandle) {
+        if let Some(ref tx) = self.indexer_tx {
+            handle.attach_indexer(tx.clone());
+        }
+        if let Some(ref tx) = self.phone_action_tx {
+            handle.interactive().set_phone_action_tx(tx.clone());
+        }
+        if let Some(ref push) = self.push_dispatcher {
+            handle.interactive().set_push_dispatcher(push.clone());
+        }
+        if let Some(ref store) = self.ctx_tokens {
+            handle.attach_ctx_tokens(id.to_owned(), store.clone());
+        }
+    }
+}
+
 /// Manages one or more named ACP agent subprocesses with lazy spawning for secondary agents
 /// and optional live auto-discovery of newly installed ACP CLIs.
 #[derive(Clone)]
@@ -123,9 +148,7 @@ pub struct AgentRegistry {
     specs: Arc<Mutex<Vec<AgentSpec>>>,
     handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
     last_discover: Arc<Mutex<Option<Instant>>>,
-    indexer_tx: Arc<Mutex<Option<crate::indexer::IndexerHandle>>>,
-    phone_action_tx: Arc<Mutex<Option<broadcast::Sender<String>>>>,
-    push_dispatcher: Arc<Mutex<Option<crate::push_dispatch::PushDispatcher>>>,
+    hooks: Arc<Mutex<RegistryHooks>>,
 }
 
 impl AgentRegistry {
@@ -151,9 +174,7 @@ impl AgentRegistry {
             specs: Arc::new(Mutex::new(vec![spec])),
             handles: Arc::new(Mutex::new(map)),
             last_discover: Arc::new(Mutex::new(None)),
-            indexer_tx: Arc::new(Mutex::new(None)),
-            phone_action_tx: Arc::new(Mutex::new(None)),
-            push_dispatcher: Arc::new(Mutex::new(None)),
+            hooks: Arc::new(Mutex::new(RegistryHooks::default())),
         }
     }
 
@@ -194,60 +215,63 @@ impl AgentRegistry {
             specs: Arc::new(Mutex::new(specs)),
             handles: Arc::new(Mutex::new(map)),
             last_discover: Arc::new(Mutex::new(Some(Instant::now()))),
-            indexer_tx: Arc::new(Mutex::new(None)),
-            phone_action_tx: Arc::new(Mutex::new(None)),
-            push_dispatcher: Arc::new(Mutex::new(None)),
+            hooks: Arc::new(Mutex::new(RegistryHooks::default())),
         }
     }
 
-    /// Attaches the sequential SQLite indexer to all current and future spawned agent handles.
-    pub fn attach_indexer(&self, tx: &crate::indexer::IndexerHandle) {
-        *self
-            .indexer_tx
+    fn attach_hook(
+        &self,
+        set: impl FnOnce(&mut RegistryHooks),
+        apply: impl Fn(&str, &AgentHandle),
+    ) {
+        set(&mut self
+            .hooks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx.clone());
-        for handle in self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-        {
-            handle.attach_indexer(tx.clone());
-        }
-    }
-
-    /// Attaches the server's host-wide `redstart/phone_action` broadcast sender to all current and
-    /// future spawned agent handles so cross-agent attention updates reach every connected client.
-    pub fn attach_phone_action(&self, tx: &broadcast::Sender<String>) {
-        *self
-            .phone_action_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner));
         for (id, handle) in self
             .handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
         {
-            handle.interactive().set_agent_id(id.clone());
-            handle.interactive().set_phone_action_tx(tx.clone());
+            apply(id, handle);
         }
+    }
+
+    /// Attaches the sequential SQLite indexer to all current and future spawned agent handles.
+    pub fn attach_indexer(&self, tx: &crate::indexer::IndexerHandle) {
+        self.attach_hook(
+            |h| h.indexer_tx = Some(tx.clone()),
+            |_, handle| handle.attach_indexer(tx.clone()),
+        );
+    }
+
+    /// Attaches the server's host-wide `redstart/phone_action` broadcast sender to all current and
+    /// future spawned agent handles so cross-agent attention updates reach every connected client.
+    pub fn attach_phone_action(&self, tx: &broadcast::Sender<String>) {
+        self.attach_hook(
+            |h| h.phone_action_tx = Some(tx.clone()),
+            |id, handle| {
+                handle.interactive().set_agent_id(id.to_owned());
+                handle.interactive().set_phone_action_tx(tx.clone());
+            },
+        );
     }
 
     /// Attaches the background push dispatcher to all current and future spawned agent handles.
     pub fn attach_push_dispatcher(&self, push: &crate::push_dispatch::PushDispatcher) {
-        *self
-            .push_dispatcher
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(push.clone());
-        for handle in self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-        {
-            handle.interactive().set_push_dispatcher(push.clone());
-        }
+        self.attach_hook(
+            |h| h.push_dispatcher = Some(push.clone()),
+            |_, handle| handle.interactive().set_push_dispatcher(push.clone()),
+        );
+    }
+
+    /// Attaches the per-session MCP correlation token store to all current and future agent handles.
+    pub fn attach_ctx_tokens(&self, store: &crate::mcp_context_tokens::McpContextTokenStore) {
+        self.attach_hook(
+            |h| h.ctx_tokens = Some(store.clone()),
+            |id, handle| handle.attach_ctx_tokens(id.to_owned(), store.clone()),
+        );
     }
 
     /// Returns an already-spawned handle for `id` without lazily starting a new subprocess.
@@ -369,30 +393,10 @@ impl AgentRegistry {
         let handle =
             AgentHandle::spawn_with_id(Some(key.clone()), spec.command, spec.args, spec.cwd);
         handle.interactive().set_agent_id(key.clone());
-        if let Some(tx) = self
-            .indexer_tx
+        self.hooks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            handle.attach_indexer(tx.clone());
-        }
-        if let Some(tx) = self
-            .phone_action_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            handle.interactive().set_phone_action_tx(tx.clone());
-        }
-        if let Some(push) = self
-            .push_dispatcher
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            handle.interactive().set_push_dispatcher(push.clone());
-        }
+            .apply(&key, &handle);
         guard.insert(key, handle.clone());
         Some(handle)
     }

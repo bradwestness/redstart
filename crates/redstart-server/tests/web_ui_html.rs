@@ -789,6 +789,7 @@ fn sample_fleet_attention_item(
             permission: None,
             elicitation: None,
             interrupted_run: None,
+            parked_wait: None,
         },
     }
 }
@@ -820,6 +821,8 @@ fn fleet_jump_urls_preserve_subpath_and_root_endpoints() {
                 permissions: 0,
                 elicitations: 0,
                 interrupted_runs: 0,
+                parked_waits: 0,
+                waiting_human: 0,
                 unread_turns: 2,
                 total: 2,
             },
@@ -1079,6 +1082,8 @@ fn attention_partial_renders_interrupted_run_card_and_htmx_recovery_actions() {
             permissions: 0,
             elicitations: 0,
             interrupted_runs: 1,
+            parked_waits: 0,
+            waiting_human: 0,
             unread_turns: 0,
         },
         items: vec![AttentionItem {
@@ -1108,6 +1113,7 @@ fn attention_partial_renders_interrupted_run_card_and_htmx_recovery_actions() {
                 worktree_path: Some("/tmp/wt-run-42".to_owned()),
                 attempt_count: 1,
             }),
+            parked_wait: None,
         }],
     };
 
@@ -1145,4 +1151,110 @@ fn attention_partial_renders_interrupted_run_card_and_htmx_recovery_actions() {
     assert!(endpoints.contains(&"/acp/partials/attention/run/run-42/resume"));
     assert!(endpoints.contains(&"/acp/partials/attention/run/run-42/rewind-retry"));
     assert!(endpoints.contains(&"/acp/partials/attention/run/run-42/cancel"));
+}
+
+#[test]
+fn attention_partial_renders_parked_wait_human_and_event_cards() {
+    use redstart_server::attention::{AttentionInboxResponse, AttentionParkedWaitData};
+    use redstart_server::web_attention_partial::render_attention_partial;
+
+    let inbox = AttentionInboxResponse {
+        counts: AttentionCounts {
+            total: 2,
+            permissions: 0,
+            elicitations: 0,
+            interrupted_runs: 0,
+            parked_waits: 2,
+            waiting_human: 1,
+            unread_turns: 0,
+        },
+        items: vec![
+            AttentionItem {
+                id: "wait:wait-h1".to_owned(),
+                kind: "parked_wait".to_owned(),
+                priority: 2,
+                agent_id: "agy".to_owned(),
+                agent_label: "AGY".to_owned(),
+                session_id: "sess-h1".to_owned(),
+                session_title: "Prod deploy".to_owned(),
+                cwd: Some("/repo/app".to_owned()),
+                schedule_name: None,
+                summary: "Approve production rollout?".to_owned(),
+                status: Some("human".to_owned()),
+                created_at_ms: 1_796_600_000_000,
+                permission: None,
+                elicitation: None,
+                interrupted_run: None,
+                parked_wait: Some(AttentionParkedWaitData {
+                    wait_id: "wait-h1".to_owned(),
+                    run_id: "run-h1".to_owned(),
+                    wait_kind: "human".to_owned(),
+                    title: "Approve rollout".to_owned(),
+                    prompt: "Approve production rollout?".to_owned(),
+                    input_kind: Some("confirm".to_owned()),
+                    options: Vec::new(),
+                    topic: None,
+                    wake_at_ms: None,
+                    hibernated: false,
+                }),
+            },
+            AttentionItem {
+                id: "wait:wait-e1".to_owned(),
+                kind: "parked_wait".to_owned(),
+                priority: 3,
+                agent_id: "qwen".to_owned(),
+                agent_label: "Qwen".to_owned(),
+                session_id: "sess-e1".to_owned(),
+                session_title: "CI Watcher".to_owned(),
+                cwd: Some("/repo/app".to_owned()),
+                schedule_name: None,
+                summary: "Waiting for CI".to_owned(),
+                status: Some("event".to_owned()),
+                created_at_ms: 1_796_600_000_000,
+                permission: None,
+                elicitation: None,
+                interrupted_run: None,
+                parked_wait: Some(AttentionParkedWaitData {
+                    wait_id: "wait-e1".to_owned(),
+                    run_id: "run-e1".to_owned(),
+                    wait_kind: "event".to_owned(),
+                    title: "Waiting for CI".to_owned(),
+                    prompt: "Waiting for CI".to_owned(),
+                    input_kind: None,
+                    options: Vec::new(),
+                    topic: Some("ci/pr-42".to_owned()),
+                    wake_at_ms: None,
+                    hibernated: true,
+                }),
+            },
+        ],
+    };
+
+    let html = render_attention_partial(&inbox, "/acp", "other-session", None).into_string();
+    let doc = Html::parse_fragment(&html);
+
+    let summary_sel = Selector::parse("#rs-attention-summary").unwrap();
+    let summary = doc.select(&summary_sel).next().expect("summary");
+    assert_eq!(summary.value().attr("data-waiting-human"), Some("1"));
+    assert_eq!(summary.value().attr("data-parked"), Some("2"));
+
+    let cards_sel =
+        Selector::parse("article.rs-attention-card[data-attention-kind='parked_wait']").unwrap();
+    let cards: Vec<_> = doc.select(&cards_sel).collect();
+    assert_eq!(cards.len(), 2);
+
+    let all_text: String = cards.iter().flat_map(scraper::ElementRef::text).collect();
+    assert!(all_text.contains("Waiting for you"));
+    assert!(all_text.contains("Waiting for event"));
+    assert!(all_text.contains("ci/pr-42"));
+    assert!(all_text.contains("hibernated"));
+
+    let form_sel = Selector::parse("form[hx-post]").unwrap();
+    let endpoints: Vec<&str> = doc
+        .select(&form_sel)
+        .filter_map(|f| f.value().attr("hx-post"))
+        .collect();
+    assert!(endpoints.contains(&"/acp/partials/attention/wait/wait-h1/respond"));
+    assert!(endpoints.contains(&"/acp/partials/attention/wait/wait-e1/wake"));
+    assert!(endpoints.contains(&"/acp/partials/attention/wait/wait-e1/cancel"));
 }

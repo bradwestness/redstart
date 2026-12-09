@@ -55,6 +55,7 @@ internal fun AttentionInboxSheet(
     onRespondElicitation: (AttentionItemUi, String) -> Unit,
     onDismissUnread: (String) -> Unit,
     onResolveInterruptedRun: (AttentionItemUi, String) -> Unit = { _, _ -> },
+    onResolveParkedWait: (AttentionItemUi, ParkedWaitActionRequest) -> Unit = { _, _ -> },
     onAllHostsSelected: (() -> Unit)? = null,
     allHostsContent: (@Composable () -> Unit)? = null,
 ) {
@@ -182,6 +183,9 @@ internal fun AttentionInboxSheet(
                             onResolveInterruptedRun = { action ->
                                 onResolveInterruptedRun(item, action)
                             },
+                            onResolveParkedWait = { req ->
+                                onResolveParkedWait(item, req)
+                            },
                         )
                     }
                 }
@@ -200,6 +204,7 @@ internal fun AttentionInboxCard(
     onRespondElicitation: (String) -> Unit,
     onDismissUnread: () -> Unit,
     onResolveInterruptedRun: (String) -> Unit = {},
+    onResolveParkedWait: (ParkedWaitActionRequest) -> Unit = {},
 ) {
     val borderColor = when {
         item.isBlocking -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
@@ -298,6 +303,9 @@ internal fun AttentionInboxCard(
                     }
                 }
             }
+            item.parkedWait?.let { wait ->
+                ParkedWaitMetadataChips(wait)
+            }
             AttentionInlineActionRow(
                 item = item,
                 compact = false,
@@ -307,6 +315,7 @@ internal fun AttentionInboxCard(
                 onRespondElicitation = onRespondElicitation,
                 onDismissUnread = onDismissUnread,
                 onResolveInterruptedRun = onResolveInterruptedRun,
+                onResolveParkedWait = onResolveParkedWait,
             )
         }
     }
@@ -319,6 +328,9 @@ private fun formatAttentionBreakdown(counts: AttentionCountsUi): String {
     }
     if (counts.elicitations > 0) parts.add("${counts.elicitations} input")
     if (counts.interruptedRuns > 0) parts.add("${counts.interruptedRuns} interrupted")
+    if (counts.waitingHuman > 0) parts.add("${counts.waitingHuman} awaiting reply")
+    val passiveParked = (counts.parkedWaits - counts.waitingHuman).coerceAtLeast(0)
+    if (passiveParked > 0) parts.add("$passiveParked parked")
     if (counts.unreadTurns > 0) parts.add("${counts.unreadTurns} unread")
     return parts.joinToString(" · ")
 }

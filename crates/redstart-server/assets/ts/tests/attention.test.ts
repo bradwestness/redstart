@@ -69,6 +69,22 @@ Deno.test('attention: partial URL, cross-agent tab status, jump handoff, and aut
       { total: 2, blocking: 1, unread: 1 },
     );
 
+    // Human parked waits count as blocking; passive sleeping/event waits only count in total.
+    const parkedEl = makeMockEl('div', 'rs-attention-summary');
+    parkedEl.dataset = {
+      total: '3',
+      permissions: '0',
+      elicitations: '0',
+      interrupted: '0',
+      waitingHuman: '1',
+      parked: '2',
+      unread: '1',
+    };
+    assert.deepStrictEqual(
+      parseAttentionSummaryDataset(parkedEl as unknown as HTMLElement),
+      { total: 3, blocking: 1, unread: 1 },
+    );
+
     syncAttentionSummaryFromDom();
     assert.strictEqual(inboxBtn.classList.contains('has-blocking'), true);
     assert.strictEqual(inboxBtn.title, 'Needs attention (3)');

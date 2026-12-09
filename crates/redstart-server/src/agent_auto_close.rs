@@ -439,6 +439,30 @@ impl AutoCloseCoordinator {
         Some(AutoCloseRunningGuard::new(self.clone()))
     }
 
+    /// Authorizes evicting `session_id` to hibernate a parked run, optionally clearing `st.keep`
+    /// when no clients are connected.
+    #[must_use]
+    pub(crate) fn try_authorize_hibernation(
+        &self,
+        session_id: &str,
+        has_connected_clients: bool,
+        clear_keep: bool,
+    ) -> bool {
+        let mut st = self.lock();
+        let in_grace = st.pending_created.as_ref().is_some_and(|(sid, at)| {
+            sid == session_id && Instant::now().saturating_duration_since(*at) < CREATED_GRACE
+        });
+        let pinned =
+            st.opening_pins.contains_key(session_id) || st.bg_pins.contains_key(session_id);
+        if pinned || in_grace || (has_connected_clients && st.keep.as_deref() == Some(session_id)) {
+            return false;
+        }
+        if clear_keep && st.keep.as_deref() == Some(session_id) {
+            st.keep = None;
+        }
+        true
+    }
+
     /// Requests a sweep for whatever `keep` session is currently recorded (used when a
     /// superseded open guard or unreserved background-create guard is dropped).
     pub(crate) fn request_resweep_current(&self) -> Option<AutoCloseRunningGuard> {

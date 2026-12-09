@@ -19,6 +19,7 @@ use crate::fleet_client::{
     encode_uri_segment, fetch_peer_schedules, mark_peer_read, peer_post_json,
     resolve_peer_elicitation, resolve_peer_permission, run_peer_schedule, upsert_peer_schedule,
 };
+use crate::fleet_inbox_waits::{FleetWaitActionRequest, resolve_fleet_wait};
 use crate::fleet_routes::{is_self_target, require_auth, resolve_target_peer};
 use crate::run_coord::RunActionError;
 use crate::run_types::validate_run_id;
@@ -65,6 +66,7 @@ pub(crate) fn inbox_and_schedule_routes() -> Router<RouterState> {
         .route("/inbox/elicitation", post(fleet_elicitation_handler))
         .route("/inbox/read", post(fleet_read_handler))
         .route("/inbox/run", post(fleet_run_action_handler))
+        .route("/inbox/wait", post(fleet_wait_action_handler))
         .route("/schedules", get(fleet_schedules_handler))
         .route(
             "/schedules/{host_id}/{id}/run",
@@ -279,7 +281,22 @@ async fn fleet_run_action_handler(
     }
 }
 
-fn map_run_error(err: RunActionError) -> (StatusCode, Json<serde_json::Value>) {
+async fn fleet_wait_action_handler(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(req): Json<FleetWaitActionRequest>,
+) -> impl IntoResponse {
+    if let Err(resp) = require_auth(&state, &headers, &query) {
+        return resp.into_response();
+    }
+    match resolve_fleet_wait(&state, &req).await {
+        Ok(msg) => Json(json!({"ok": true, "message": msg})).into_response(),
+        Err(resp) => resp.into_response(),
+    }
+}
+
+pub(crate) fn map_run_error(err: RunActionError) -> (StatusCode, Json<serde_json::Value>) {
     match err {
         RunActionError::BadRequest(msg) => (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))),
         RunActionError::NotFound(msg) => (StatusCode::NOT_FOUND, Json(json!({"error": msg}))),

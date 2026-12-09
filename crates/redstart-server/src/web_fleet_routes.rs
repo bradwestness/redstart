@@ -19,6 +19,7 @@ use crate::fleet_client::{
     mark_peer_read, resolve_peer_elicitation, resolve_peer_permission, run_peer_schedule,
 };
 use crate::fleet_inbox_routes::{resolve_fleet_run, toggle_fleet_schedule};
+use crate::fleet_inbox_waits::{FleetWaitActionRequest, resolve_fleet_wait};
 use crate::fleet_routes::{is_self_target, resolve_target_peer};
 use crate::server::{RouterState, is_authorized};
 use crate::web_fleet_health_routes::{
@@ -67,6 +68,19 @@ struct RunActionForm {
 }
 
 #[derive(Debug, Deserialize)]
+struct WaitActionForm {
+    host_id: String,
+    wait_id: String,
+    action: String,
+    #[serde(default)]
+    approved: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    selected_option: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct ToggleForm {
     enabled: String,
 }
@@ -99,6 +113,10 @@ fn sub_routes(prefix: &'static str) -> Router<RouterState> {
         .route(
             "/inbox/run",
             post(move |s, h, q, f| fleet_run_html(s, h, q, f, prefix)),
+        )
+        .route(
+            "/inbox/wait",
+            post(move |s, h, q, f| fleet_wait_html(s, h, q, f, prefix)),
         )
         .route(
             "/health",
@@ -282,6 +300,45 @@ async fn fleet_run_html(
             .get("error")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("Interrupted run action failed.")
+            .to_owned(),
+    };
+    let inbox = collect_fleet_inbox(&state).await;
+    Html(render_fleet_inbox_partial(&inbox, prefix, Some(&fb)).into_string()).into_response()
+}
+
+async fn fleet_wait_html(
+    State(state): State<RouterState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Form(form): Form<WaitActionForm>,
+    prefix: &'static str,
+) -> axum::response::Response {
+    if let Err(r) = check_auth(&state, &headers, &query) {
+        return r;
+    }
+    let approved = form.approved.as_deref().and_then(|v| {
+        if v.eq_ignore_ascii_case("true") || v == "1" {
+            Some(true)
+        } else if v.eq_ignore_ascii_case("false") || v == "0" {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    let req = FleetWaitActionRequest {
+        host_id: form.host_id,
+        wait_id: form.wait_id,
+        action: form.action,
+        approved,
+        text: form.text.filter(|s| !s.trim().is_empty()),
+        selected_option: form.selected_option.filter(|s| !s.trim().is_empty()),
+    };
+    let fb = match resolve_fleet_wait(&state, &req).await {
+        Ok(msg) => msg,
+        Err((_, axum::Json(val))) => val
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Parked run action failed.")
             .to_owned(),
     };
     let inbox = collect_fleet_inbox(&state).await;

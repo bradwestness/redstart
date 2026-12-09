@@ -288,6 +288,8 @@ done"#;
             host_metrics: None,
             fleet_hop: 0,
             pending_ops: None,
+            waits: None,
+            correlation: None,
         };
 
         // Start async delegated turn: prompt must already be in flight on return.
@@ -339,6 +341,8 @@ done"#;
             host_metrics: None,
             fleet_hop: 0,
             pending_ops: None,
+            waits: None,
+            correlation: None,
         };
 
         let mut held = Vec::new();

@@ -29,6 +29,8 @@ pub struct McpContext<'a> {
     pub host_metrics: Option<&'a crate::host_metrics::HostMetricsHistory>,
     pub fleet_hop: u8,
     pub pending_ops: Option<&'a crate::mcp_ops::PendingHumanOpsStore>,
+    pub waits: Option<&'a crate::run_waits::DurableWaitCoordinator>,
+    pub correlation: Option<crate::mcp_context_tokens::McpCorrelationContext>,
 }
 
 /// Handles a single JSON-RPC 2.0 MCP Streamable HTTP request (`POST /mcp`).
@@ -349,6 +351,7 @@ fn tool_definitions() -> Value {
         arr.extend(crate::mcp_phone_bridge::extra_tool_definitions());
         crate::mcp_fleet::attach_host_param_to_tools(arr);
         arr.extend(crate::mcp_fleet::fleet_tool_definitions());
+        arr.extend(crate::run_waits_mcp::durable_wait_tool_definitions());
     }
     tools
 }
@@ -650,6 +653,10 @@ async fn dispatch_extension_tool(
     if let Some(res) = crate::mcp_fleet::try_call_fleet_tool(name, args, cwd, ctx).await {
         return res;
     }
+    if let Some(res) = crate::run_waits_mcp::try_call_durable_wait_tool(name, args, cwd, ctx).await
+    {
+        return res;
+    }
     Err(format!("unknown tool `{name}`"))
 }
 
@@ -929,6 +936,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn lists_tools_and_dispatches_phone_actions() {
         let (tx, mut rx) = broadcast::channel::<String>(8);
         let cwd = std::env::current_dir().expect("cwd");
@@ -943,6 +951,8 @@ mod tests {
             host_metrics: None,
             fleet_hop: 0,
             pending_ops: None,
+            waits: None,
+            correlation: None,
         };
 
         let list_resp = handle_mcp_request(
@@ -1058,6 +1068,8 @@ mod tests {
             host_metrics: None,
             fleet_hop: 0,
             pending_ops: None,
+            waits: None,
+            correlation: None,
         };
         let hist_resp = handle_mcp_request(
             &json!({
@@ -1096,6 +1108,8 @@ mod tests {
             host_metrics: None,
             fleet_hop: 0,
             pending_ops: None,
+            waits: None,
+            correlation: None,
         };
         let store_resp = handle_mcp_request(
             &json!({
@@ -1169,6 +1183,8 @@ mod tests {
             host_metrics: None,
             fleet_hop: 0,
             pending_ops: None,
+            waits: None,
+            correlation: None,
         };
         let resp_modern = handle_mcp_request(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),

@@ -59,18 +59,14 @@ internal class FleetCoordinator(
     }
 
     fun open(tab: FleetTab = FleetTab.INBOX) {
-        state.update { it.copy(fleet = it.fleet.copy(isOpen = true, activeTab = tab, feedback = null)) }
-        refreshActiveTab(tab)
+        state.update { it.copy(fleet = it.fleet.copy(isOpen = true)) }
+        selectTab(tab)
     }
 
     fun dismiss() = state.update { it.copy(fleet = it.fleet.copy(isOpen = false, feedback = null)) }
 
     fun selectTab(tab: FleetTab) {
         state.update { it.copy(fleet = it.fleet.copy(activeTab = tab, feedback = null)) }
-        refreshActiveTab(tab)
-    }
-
-    private fun refreshActiveTab(tab: FleetTab = state.value.fleet.activeTab) {
         when (tab) {
             FleetTab.INBOX -> refreshInbox()
             FleetTab.HEALTH -> refreshHealth(checkUpdates = false)
@@ -101,6 +97,8 @@ internal class FleetCoordinator(
         }
     }
 
+    val inbox = FleetInboxActionController(::launchInboxAction)
+
     private fun launchInboxAction(entry: FleetAttentionItemUi, run: suspend (RedstartUiState) -> String?) {
         val snap = state.value
         val myHostGen = hostGen.get()
@@ -113,44 +111,6 @@ internal class FleetCoordinator(
                 cur.copy(inboxBusyKeys = cur.inboxBusyKeys - key, feedback = feedback ?: cur.feedback)
             }
             if (isHostCurrent(myHostGen)) refreshInbox()
-        }
-    }
-
-    fun respondPermission(entry: FleetAttentionItemUi, optionId: String?, cancelled: Boolean) {
-        val perm = entry.item.permission ?: return
-        launchInboxAction(entry) { snap ->
-            val ok = FleetMergeHelpers.dispatchPermission(snap, entry, perm.requestIdJson, optionId, cancelled)
-            if (ok) {
-                if (cancelled) "Denied on ${entry.hostName}." else "Approved on ${entry.hostName}."
-            } else {
-                "Could not send permission to ${entry.hostName}."
-            }
-        }
-    }
-
-    fun respondElicitation(entry: FleetAttentionItemUi, action: String) {
-        val el = entry.item.elicitation ?: return
-        launchInboxAction(entry) { snap ->
-            val ok = FleetMergeHelpers.dispatchElicitation(snap, entry, el.requestIdJson, action)
-            if (ok) "Sent response to ${entry.hostName}." else "Failed on ${entry.hostName}."
-        }
-    }
-
-    fun markRead(entry: FleetAttentionItemUi) = launchInboxAction(entry) { snap ->
-        FleetMergeHelpers.dispatchMarkRead(snap, entry)
-        null
-    }
-
-    fun resolveInterruptedRun(entry: FleetAttentionItemUi, action: String) {
-        val run = entry.item.interruptedRun ?: return
-        launchInboxAction(entry) { snap ->
-            val ok = FleetMergeHelpers.dispatchInterruptedRun(snap, entry, run.runId, action)
-            val label = when (action) {
-                "resume" -> "Resumed run"
-                "rewind-retry" -> "Rewound & retried"
-                else -> "Cancelled run"
-            }
-            if (ok) "$label on ${entry.hostName}." else "Run action failed on ${entry.hostName}."
         }
     }
 
