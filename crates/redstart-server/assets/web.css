@@ -3445,3 +3445,120 @@ dialog > article {
 .rs-err-text {
   color: #f87171 !important;
 }
+
+/* Stage 3: Unified Primary Menu & Smart + New Launcher */
+.rs-brand-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  flex: 1;
+}
+.rs-new-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0.32rem 0.68rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.1;
+  cursor: pointer;
+  flex-shrink: 0;
+  width: auto;
+}
+.rs-menu-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: nowrap;
+}
+.rs-filter-trigger {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.rs-filter-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--rs-accent);
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+.rs-filter-popover {
+  margin-top: 0.45rem;
+  padding: 0.55rem 0.6rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.rs-filter-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--rs-border);
+}
+.rs-filter-archived-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--rs-muted);
+  cursor: pointer;
+}
+.rs-filter-archived-lbl input {
+  margin: 0;
+  width: auto;
+}
+.rs-topbar-host-agent {
+  font-size: 0.73rem;
+  color: var(--rs-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.rs-session-host-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.02rem 0.32rem;
+  border-radius: 0.3rem;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface-2);
+  font-size: 0.67rem;
+  color: var(--rs-text);
+}
+.rs-session-agent-tag {
+  font-size: 0.68rem;
+  color: var(--rs-accent);
+  font-weight: 600;
+}
+.rs-host-dot-online {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #22c55e;
+  margin-right: 0.3rem;
+}
+.rs-host-dot-offline {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--rs-muted);
+  opacity: 0.6;
+  margin-right: 0.3rem;
+}

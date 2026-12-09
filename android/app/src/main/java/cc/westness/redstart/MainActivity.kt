@@ -132,7 +132,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
 import uniffi.redstart_core.ConfigOptionInfo
-
+import uniffi.redstart_core.SessionInfo
 class MainActivity : ComponentActivity() {
     private val vm: RedstartViewModel by viewModels()
     private val foregroundToken = Any()
@@ -464,7 +464,8 @@ fun RedstartApp(
     var showNewSessionRepoSheet by remember { mutableStateOf(false) }
     var newSessionWorktreeMode by remember { mutableStateOf(false) }
     var worktreeCleanupTarget by remember { mutableStateOf<WorktreeCleanupTarget?>(null) }
-    var sessionActionsTarget by remember { mutableStateOf<uniffi.redstart_core.SessionInfo?>(null) }
+    var sessionActionsTarget by remember { mutableStateOf<SessionInfo?>(null) }
+    var sessionActionsItem by remember { mutableStateOf<UnifiedSessionUi?>(null) }
     var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
     var showSessionAudioSheet by remember { mutableStateOf(false) }
     var showWorkspaceSheet by remember { mutableStateOf(false) }
@@ -475,13 +476,17 @@ fun RedstartApp(
     var showAuthSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
     var showAttentionSheet by remember { mutableStateOf(false) }
-    var searchAllHosts by remember { mutableStateOf(false) }
+    var showMcpHubSheet by remember { mutableStateOf(false) }
+    var unifiedFilters by remember { mutableStateOf(UnifiedFilterState()) }
+    var unifiedSnapshot by remember { mutableStateOf<FleetSessionsSnapshotUi?>(null) }
+    var unifiedRefreshTick by remember { mutableStateOf(0) }
     LaunchedEffect(state.isDrivingMode) {
         if (state.isDrivingMode) {
             showAttachSheet = false
             showNewSessionRepoSheet = false
             worktreeCleanupTarget = null
             sessionActionsTarget = null
+            sessionActionsItem = null
             activeConfigSheet = null
             showSessionAudioSheet = false
             showWorkspaceSheet = false
@@ -491,6 +496,7 @@ fun RedstartApp(
             showAuthSheet = false
             showUsageSheet = false
             showAttentionSheet = false
+            showMcpHubSheet = false
             vm.fleet.dismiss()
             if (drawerState.isOpen) drawerState.close()
         }
@@ -498,12 +504,30 @@ fun RedstartApp(
     LaunchedEffect(state.activeHostId, state.url) {
         worktreeCleanupTarget = null
         showNewSessionRepoSheet = false
-        searchAllHosts = false
+        showMcpHubSheet = false
+        unifiedSnapshot = null
+        unifiedFilters = UnifiedFilterState()
     }
-    LaunchedEffect(drawerState.isOpen) {
+    LaunchedEffect(
+        drawerState.isOpen,
+        state.isConnected,
+        state.activeHostId,
+        state.url,
+        state.token,
+        unifiedFilters.includeArchived,
+        unifiedRefreshTick,
+    ) {
         if (drawerState.isOpen) {
             vm.refreshSessions()
             vm.syncActiveTurns()
+            if (state.isConnected) {
+                val fetched = UnifiedMenuApi.fetchFleetSessions(
+                    wsUrl = state.url,
+                    token = state.token,
+                    includeArchived = unifiedFilters.includeArchived,
+                )
+                if (fetched != null) unifiedSnapshot = fetched
+            }
         }
     }
     val appVersion = remember(context) {
@@ -530,59 +554,58 @@ fun RedstartApp(
             .distinct()
             .take(12)
     }
-    val pinnedCount = remember(state.sessions, state.pinnedSessionIds, state.archivedSessionIds) {
-        state.sessions.count { it.id in state.pinnedSessionIds && it.id !in state.archivedSessionIds }
-    }
-    val archivedCount = remember(state.sessions, state.archivedSessionIds) {
-        state.sessions.count { it.id in state.archivedSessionIds }
-    }
-    val filteredSessions = remember(
+    val unifiedSessionsFiltered = remember(
+        unifiedSnapshot,
+        unifiedFilters,
+        state.sessionSearchQuery,
         state.sessions,
-        state.sessionId,
         state.pinnedSessionIds,
         state.archivedSessionIds,
-        state.sessionFilter,
-        state.sessionSearchQuery,
-        state.searchSnippets,
+        state.activeTurns,
+        state.hostName,
+        state.activeAgentId,
+        state.availableAgents,
     ) {
-        val q = state.sessionSearchQuery.trim()
-        val base = if (q.isNotEmpty()) {
-            state.sessions.filter { s ->
-                s.title?.contains(q, ignoreCase = true) == true ||
-                    s.cwd?.contains(q, ignoreCase = true) == true ||
-                    s.id.contains(q, ignoreCase = true) ||
-                    s.id in state.searchSnippets
-            }
-        } else {
-            when (state.sessionFilter) {
-                SessionFilter.RECENT -> state.sessions.filterNot { it.id in state.archivedSessionIds }
-                SessionFilter.PINNED -> state.sessions.filter {
-                    it.id in state.pinnedSessionIds && it.id !in state.archivedSessionIds
+        val snap = unifiedSnapshot
+        val base = if (snap != null) {
+            snap.sessions.map { item ->
+                val isActiveAgentRow = item.isSelf &&
+                    (state.activeAgentId.isNullOrBlank() || item.agentId == state.activeAgentId)
+                if (!isActiveAgentRow) {
+                    item
+                } else {
+                    item.copy(
+                        pinned = item.sessionId in state.pinnedSessionIds,
+                        archived = item.sessionId in state.archivedSessionIds,
+                        activeTurnLabel = state.activeTurns[item.sessionId]?.label ?: item.activeTurnLabel,
+                    )
                 }
-                SessionFilter.ARCHIVED -> state.sessions.filter { it.id in state.archivedSessionIds }
-                SessionFilter.ALL -> state.sessions
             }
-        }
-        val pinned = base.filter { it.id in state.pinnedSessionIds }
-        val rest = base.filterNot { it.id in state.pinnedSessionIds }
-        pinned + rest
-    }
-    val recentLimit = 5
-    val isCappedRecent = state.sessionSearchQuery.isBlank() &&
-        state.sessionFilter == SessionFilter.RECENT &&
-        filteredSessions.size > recentLimit
-    val visibleSessions = remember(filteredSessions, isCappedRecent, state.sessionId) {
-        if (!isCappedRecent) {
-            filteredSessions
         } else {
-            val top = filteredSessions.take(recentLimit)
-            val current = state.sessionId?.let { sid ->
-                if (top.any { it.id == sid }) null else filteredSessions.firstOrNull { it.id == sid }
+            val activeLabel = state.availableAgents.firstOrNull { it.id == state.activeAgentId }?.label
+                ?: state.activeAgentId.orEmpty()
+            state.sessions.map { s ->
+                UnifiedSessionUi(
+                    hostId = state.activeHostId.ifBlank { "self" },
+                    hostName = state.hostName.ifBlank { "This host" },
+                    hostWebUrl = "",
+                    hostWsUrl = state.url,
+                    isSelf = true,
+                    agentId = state.activeAgentId.orEmpty(),
+                    agentLabel = activeLabel,
+                    sessionId = s.id,
+                    title = s.title,
+                    cwd = s.cwd,
+                    updatedAt = state.sessionCatalogMeta[s.id]?.updatedAt ?: 0L,
+                    pinned = s.id in state.pinnedSessionIds,
+                    archived = s.id in state.archivedSessionIds,
+                    activeTurnLabel = state.activeTurns[s.id]?.label,
+                    liveState = state.sessionCatalogMeta[s.id]?.liveState,
+                )
             }
-            if (current != null) top + current else top
         }
+        UnifiedMenuLogic.filterSessions(base, unifiedFilters, state.sessionSearchQuery)
     }
-
     var pendingChatDownloadPath by remember { mutableStateOf<String?>(null) }
     val latestCwd by rememberUpdatedState(state.cwd)
     val triggerHostFileDownload: (String) -> Unit = remember(vm) {
@@ -662,252 +685,89 @@ fun RedstartApp(
             .suppressBehindDrivingMode(state.isDrivingMode),
         drawerContent = {
             ModalDrawerSheet {
-                DrawerHeaderBar(
-                    hostName = state.hostName,
-                    activeHostId = state.activeHostId,
-                    activeUrl = state.url,
-                    savedHosts = state.savedHosts,
+                UnifiedDrawerHeader(
                     onClose = { scope.launch { drawerState.close() } },
-                    onSelectHost = { host ->
-                        if (host.id != state.activeHostId) { nudgeController.markUsed(NudgeId.HOST_SWITCHER); vm.selectHostProfile(host) }
-                        scope.launch { drawerState.close() }
-                    },
-                    onManageHosts = {
-                        scope.launch { drawerState.close() }
-                        vm.openHostManager()
-                    },
-                    onScanQr = {
-                        scope.launch { drawerState.close() }
-                        onScanQr()
-                    },
                     onNewSession = {
                         newSessionWorktreeMode = false
                         showNewSessionRepoSheet = true
                     },
                 )
                 HorizontalDivider()
-                if (state.availableAgents.isNotEmpty()) {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(state.availableAgents, key = { it.id }) { agent ->
-                            val agentBusy = state.activeTurns.values.any { it.agentId == agent.id }
-                            FilterChip(
-                                selected = agent.id == state.activeAgentId,
-                                onClick = {
-                                    if (agent.id != state.activeAgentId) vm.selectAgent(agent)
-                                    scope.launch { drawerState.close() }
-                                },
-                                label = { Text(agent.label) },
-                                trailingIcon = if (agentBusy) {
-                                    {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(7.dp),
-                                        ) {}
-                                    }
-                                } else null,
-                            )
+                val drawerAgents = unifiedSnapshot?.agents?.takeIf { it.isNotEmpty() }
+                    ?: state.availableAgents.map { FleetSessionAgentUi(it.id, it.label) }
+                UnifiedSearchAndFilterBar(
+                    searchQuery = state.sessionSearchQuery,
+                    onSearchChange = { q ->
+                        vm.updateSessionSearch(q)
+                        if (state.isConnected) {
+                            vm.fleet.updateSearchQuery(if (q.trim().length >= 2) q else "")
                         }
-                    }
-                    HorizontalDivider()
-                }
-                // Compact search + Active / Pinned / Archived / All filter bar.
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
+                    },
+                    filters = unifiedFilters,
+                    onFiltersChange = { unifiedFilters = it },
+                    hosts = unifiedSnapshot?.hosts.orEmpty(),
+                    agents = drawerAgents,
+                )
+                UnifiedSessionList(
+                    sessions = unifiedSessionsFiltered,
+                    activeSessionId = state.sessionId,
+                    activeAgentId = state.activeAgentId,
+                    showHostTag = unifiedSnapshot?.hasMultipleHosts == true,
+                    showAgentTag = drawerAgents.size > 1,
+                    searchQuery = state.sessionSearchQuery,
+                    fleetState = state.fleet,
+                    worktrees = state.worktrees,
+                    onSelect = { item ->
+                        scope.launch { drawerState.close() }
+                        if (item.isSelf && (item.agentId.isBlank() || item.agentId == state.activeAgentId)) {
+                            val local = state.sessions.firstOrNull { it.id == item.sessionId }
+                                ?: SessionInfo(id = item.sessionId, title = item.title, cwd = item.cwd)
+                            vm.selectSession(local)
+                        } else {
+                            val ok = vm.fleet.jumpToHostSession(
+                                hostId = item.hostId,
+                                hostWsUrl = item.hostWsUrl,
+                                hostWebUrl = item.hostWebUrl,
+                                isSelf = item.isSelf,
+                                sessionId = item.sessionId,
+                                agentId = item.agentId,
                             )
-                            TextField(
-                                value = state.sessionSearchQuery,
-                                onValueChange = { q ->
-                                    vm.updateSessionSearch(q)
-                                    if (searchAllHosts) vm.fleet.updateSearchQuery(q)
-                                },
-                                singleLine = true,
-                                placeholder = {
-                                    Text(
-                                        "Search sessions & messages…",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                    )
-                                },
-                                textStyle = MaterialTheme.typography.bodySmall,
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    disabledContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    disabledIndicatorColor = Color.Transparent,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (state.sessionSearchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        vm.updateSessionSearch("")
-                                        if (searchAllHosts) vm.fleet.updateSearchQuery("")
-                                    },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Clear search",
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
+                            if (!ok) vm.openHostManager()
                         }
-                    }
-
-                    if (state.isConnected && state.sessionSearchQuery.isNotBlank()) {
-                        FilterChip(
-                            selected = searchAllHosts,
-                            onClick = {
-                                searchAllHosts = !searchAllHosts
-                                vm.fleet.updateSearchQuery(if (searchAllHosts) state.sessionSearchQuery else "")
-                            },
-                            label = { Text("All hosts") },
-                        )
-                    } else if (state.sessionSearchQuery.isBlank() &&
-                        (state.sessions.size > recentLimit || pinnedCount > 0 || archivedCount > 0)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            FilterChip(
-                                selected = state.sessionFilter == SessionFilter.RECENT,
-                                onClick = { vm.setSessionFilter(SessionFilter.RECENT) },
-                                label = { Text("Recent") },
-                            )
-                            if (pinnedCount > 0) {
-                                FilterChip(
-                                    selected = state.sessionFilter == SessionFilter.PINNED,
-                                    onClick = { vm.setSessionFilter(SessionFilter.PINNED) },
-                                    label = { Text("Pinned ($pinnedCount)") },
-                                )
-                            }
-                            if (archivedCount > 0) {
-                                FilterChip(
-                                    selected = state.sessionFilter == SessionFilter.ARCHIVED,
-                                    onClick = { vm.setSessionFilter(SessionFilter.ARCHIVED) },
-                                    label = { Text("Archived ($archivedCount)") },
-                                )
-                            }
-                            FilterChip(
-                                selected = state.sessionFilter == SessionFilter.ALL,
-                                onClick = { vm.setSessionFilter(SessionFilter.ALL) },
-                                label = { Text("All (${state.sessions.size})") },
-                            )
+                    },
+                    onOpenLocalActions = { item ->
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        sessionActionsItem = item
+                        sessionActionsTarget = state.sessions.firstOrNull { it.id == item.sessionId }
+                            ?: SessionInfo(id = item.sessionId, title = item.title, cwd = item.cwd)
+                    },
+                    onCleanupWorktree = { wt, sid -> worktreeCleanupTarget = WorktreeCleanupTarget(wt, sid) },
+                    onJumpRemoteHit = { hit ->
+                        scope.launch { drawerState.close() }
+                        if (!vm.fleet.jumpToHostSession(hit.hostId, hit.hostWsUrl, hit.hostWebUrl, hit.isSelf, hit.sessionId)) {
+                            vm.openHostManager()
                         }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
-                    val showRemoteSearch = searchAllHosts && state.isConnected && state.sessionSearchQuery.isNotBlank()
-                    if (visibleSessions.isEmpty() && !showRemoteSearch) {
-                        Text(
-                            text = when {
-                                state.sessionSearchQuery.isNotBlank() -> "No matching sessions or messages."
-                                state.sessionFilter == SessionFilter.ARCHIVED -> "No archived sessions."
-                                state.sessionFilter == SessionFilter.PINNED -> "No pinned sessions."
-                                else -> "No recent sessions yet."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
-                    } else {
-                        @OptIn(ExperimentalFoundationApi::class)
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(visibleSessions, key = { it.id }) { session ->
-                            SessionDrawerRow(
-                                session = session,
-                                isSelected = session.id == state.sessionId,
-                                isPinned = session.id in state.pinnedSessionIds,
-                                isAwaitingAttention = session.id in state.sessionsAwaitingAttention,
-                                activeTurn = state.activeTurns[session.id],
-                                catalogMeta = state.sessionCatalogMeta[session.id],
-                                snippet = if (state.sessionSearchQuery.isNotBlank()) {
-                                    state.searchSnippets[session.id]
-                                } else {
-                                    null
-                                },
-                                worktrees = state.worktrees,
-                                onSelect = {
-                                    vm.selectSession(session)
-                                    scope.launch { drawerState.close() }
-                                },
-                                onLongPress = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    sessionActionsTarget = session
-                                },
-                                onOpenActions = { sessionActionsTarget = session },
-                                onCleanupWorktree = { wt -> worktreeCleanupTarget = WorktreeCleanupTarget(wt, session.id) },
-                            )
-                        }
-
-                        if (isCappedRecent) {
-                            item(key = "toggle_all_sessions") {
-                                TextButton(
-                                    onClick = { vm.setSessionFilter(SessionFilter.ALL) },
-                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                ) {
-                                    Text("Show all (${filteredSessions.size})…")
-                                }
-                            }
-                        }
-                        if (showRemoteSearch) {
-                            item(key = "remote_search_hits") {
-                                DrawerRemoteSearchSection(
-                                    query = state.sessionSearchQuery,
-                                    fleet = state.fleet,
-                                    onJumpHit = { hit ->
-                                        scope.launch { drawerState.close() }
-                                        if (!vm.fleet.jumpToHostSession(hit.hostId, hit.hostWsUrl, hit.hostWebUrl, hit.isSelf, hit.sessionId)) {
-                                            vm.openHostManager()
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    }
-                }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
                 DrawerFooterDock(
                     activeScheduleCount = state.schedules.count { it.enabled },
+                    hostsSelected = state.showHostManager || state.showConnectionEditor,
+                    mcpSelected = showMcpHubSheet,
                     schedulesSelected = showSchedulesSheet,
                     prefsSelected = showSessionAudioSheet || showVoiceSettingsSheet,
-                    settingsSelected = state.showConnectionEditor,
+                    onOpenHosts = {
+                        scope.launch { drawerState.close() }
+                        if (state.savedHosts.isNotEmpty() || state.isConnected) {
+                            vm.openHostManager()
+                        } else {
+                            vm.toggleConnectionEditor()
+                        }
+                    },
+                    onOpenMcp = {
+                        scope.launch { drawerState.close() }
+                        showMcpHubSheet = true
+                    },
                     onOpenSchedules = {
                         scope.launch { drawerState.close() }
                         vm.refreshSchedules()
@@ -916,14 +776,6 @@ fun RedstartApp(
                     onOpenPrefs = {
                         scope.launch { drawerState.close() }
                         showSessionAudioSheet = true
-                    },
-                    onScanQr = {
-                        scope.launch { drawerState.close() }
-                        onScanQr()
-                    },
-                    onOpenConnectionSettings = {
-                        scope.launch { drawerState.close() }
-                        if (state.savedHosts.isNotEmpty()) vm.openHostManager() else vm.toggleConnectionEditor()
                     },
                 )
             }
@@ -1207,7 +1059,13 @@ fun RedstartApp(
                     ErrorBannerCard(msg, targetSid, { sid -> vm.selectAgentAndSession(state.bannerAgentId, sid) }, vm::dismissBanner)
                 }
 
-                HostAndFleetSheets(state = state, vm = vm, onScanQr = onScanQr)
+                HostAndFleetSheets(
+                    state = state,
+                    vm = vm,
+                    onScanQr = onScanQr,
+                    showMcpHub = showMcpHubSheet,
+                    onShowMcpHubChange = { showMcpHubSheet = it },
+                )
 
                 if (!state.isDrivingMode && state.showConnectionEditor) {
                     ConnectionSettingsBottomSheet(
@@ -1726,10 +1584,15 @@ fun RedstartApp(
                     showNewSessionSheet = showNewSessionRepoSheet,
                     startInWorktreeMode = newSessionWorktreeMode,
                     cleanupTarget = worktreeCleanupTarget,
-                    onDismissSessionActions = { sessionActionsTarget = null },
+                    onDismissSessionActions = {
+                        sessionActionsTarget = null
+                        sessionActionsItem = null
+                    },
                     onDismissNewSession = { showNewSessionRepoSheet = false },
                     onDismissCleanup = { worktreeCleanupTarget = null },
                     onCloseDrawer = { scope.launch { drawerState.close() } },
+                    sessionActionsItem = sessionActionsItem,
+                    onSessionMetaMutated = { unifiedRefreshTick += 1 },
                 )
                 }
 
@@ -2146,7 +2009,7 @@ fun RedstartApp(
             }
         }
     }
-    val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
+    val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || showMcpHubSheet || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
     RedstartNudgeOverlayHost(state, nudgeController, nudgeAnchors, hasAnyOverlay, { ver -> vm.showTransientBanner("Updating server to v$ver…"); vm.serverSelfUpdate.triggerUpdate() }) { vm.showTransientBanner("Feature tips turned off") }
     DrivingModeHost(
         state = state,

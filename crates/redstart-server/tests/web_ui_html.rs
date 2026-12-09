@@ -82,19 +82,13 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
         "apply button must start hidden until update check confirms installable release"
     );
 
-    // 3b. Unified Hosts switcher button & HTMX dialog are present in the Web UI shell,
-    // and multi-host scope toggles live inside Notifications, Tasks, and Sidebar Search (no standalone Fleet modal).
+    // 3b. Unified Hosts dialog & multi-host scope bars in Notifications and Tasks.
     assert!(doc.select(&sel("#rs-host-switcher-btn")).next().is_some());
     assert!(doc.select(&sel("#rs-hosts-dialog")).next().is_some());
     assert!(doc.select(&sel("#rs-fleet-btn")).next().is_none());
     assert!(doc.select(&sel("#rs-fleet-dialog")).next().is_none());
     assert!(doc.select(&sel("#rs-attention-scope-bar")).next().is_some());
     assert!(doc.select(&sel("#rs-sched-scope-bar")).next().is_some());
-    assert!(
-        doc.select(&sel("#rs-search-all-hosts-btn"))
-            .next()
-            .is_some()
-    );
     let switch_tab = doc
         .select(&sel(r#"[data-hosts-tab="switch"]"#))
         .next()
@@ -103,7 +97,6 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
         switch_tab.value().attr("hx-get"),
         Some("/acp/partials/hosts")
     );
-
     // 4. <script type="importmap"> is in <head>, valid JSON, and precedes <script type="module">.
     let importmap = doc
         .select(&sel(r#"head > script[type="importmap"]"#))
@@ -172,6 +165,38 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
     assert!(doc.select(&sel("#rs-pref-pwa-install")).next().is_some());
     assert!(imports.contains_key("@rs/push_prefs"));
     assert!(imports.contains_key("@rs/pwa"));
+}
+
+#[test]
+fn rendered_web_ui_stage3_unified_primary_menu_and_footer_dock() {
+    let html = render_web_ui("workstation", "/srv/project", "/acp").into_string();
+    let doc = Html::parse_document(&html);
+    for id in [
+        ".rs-sidebar-dock #rs-host-switcher-btn",
+        ".rs-sidebar-dock #rs-mcp-hub-btn",
+        ".rs-sidebar-dock #rs-side-schedules-btn",
+        ".rs-sidebar-dock #rs-side-prefs-btn",
+        "#rs-menu-filter-btn",
+        "#rs-menu-filter-popover",
+        "#rs-topbar-host-agent",
+        "#rs-smart-repos",
+        "#rs-smart-agents",
+        "#rs-smart-hosts",
+        "#rs-prefs-dialog #rs-side-pair-btn",
+        "#rs-prefs-dialog #rs-about-btn",
+    ] {
+        assert!(doc.select(&sel(id)).next().is_some(), "missing {id}");
+    }
+    for removed in [
+        ".rs-topbar-actions #rs-mcp-hub-btn",
+        "#rs-agent-chips",
+        "#rs-search-all-hosts-btn",
+    ] {
+        assert!(
+            doc.select(&sel(removed)).next().is_none(),
+            "unexpected {removed}"
+        );
+    }
 }
 
 #[test]

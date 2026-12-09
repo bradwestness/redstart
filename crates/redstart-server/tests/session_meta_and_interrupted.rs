@@ -453,6 +453,7 @@ fn revision_folding_preserves_newer_revision_under_pinned_root_and_unarchived_pa
             title: None,
             cwd: None,
             updated_at: 1000,
+            agent_id: None,
         },
         SessionMeta {
             session_id: "s-arch-rev".to_owned(),
@@ -461,6 +462,7 @@ fn revision_folding_preserves_newer_revision_under_pinned_root_and_unarchived_pa
             title: None,
             cwd: None,
             updated_at: 2000,
+            agent_id: None,
         },
     ];
     let merged = merge_session_catalog(&raw, &metas, &[]);

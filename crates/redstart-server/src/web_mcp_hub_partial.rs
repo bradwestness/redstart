@@ -5,19 +5,6 @@ use crate::web::{ICON_REFRESH, lucide};
 const ICON_PLUG: &str = r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#;
 const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 
-/// Renders the topbar MCP Hub button (`#rs-mcp-hub-btn`) alongside the Fleet button.
-#[must_use]
-pub(crate) fn render_mcp_hub_topbar_button() -> Markup {
-    html! {
-        button type="button" class="outline secondary rs-icon-btn"
-            id="rs-mcp-hub-btn"
-            title="MCP OAuth Hub & Catalog"
-            aria-label="MCP OAuth Hub & Catalog" {
-            (lucide(ICON_PLUG, 17))
-        }
-    }
-}
-
 /// Renders the `<dialog id="rs-mcp-hub-dialog">` modal shell for managing remote/local MCP servers.
 #[must_use]
 pub(crate) fn render_mcp_hub_dialog() -> Markup {

@@ -301,7 +301,7 @@ class WorktreeSessionsTest {
                         worktrees = emptyList(),
                     )
                 },
-                onCreateWorktree = { _, _, _ -> Result.success(sampleWorktree()) },
+                onCreateWorktree = { _, _, _, _ -> Result.success(sampleWorktree()) },
             )
         }
         composeRule.onNodeWithText("beta").performScrollTo().performClick()

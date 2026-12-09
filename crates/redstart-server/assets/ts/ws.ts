@@ -2,7 +2,7 @@
 import { apiGet, rejectPendingRpcs, rpcCall, wsUrlForAgent } from '@rs/api';
 import { renderConfigOptions } from '@rs/config_popover';
 import { $, getErrorMessage, getShellEl, isRecord } from '@rs/dom';
-import { readDeepLinkSessionId } from '@rs/fleet';
+import { readDeepLinkAgentId, readDeepLinkSessionId } from '@rs/fleet';
 import { renderTimelineLoadingShimmer, selectSession, startNewSession } from '@rs/history';
 import { renderSlashPopup } from '@rs/mentions';
 import { applyAuthCapabilitiesFromInit, renderPrefsAuthSection } from '@rs/phase3';
@@ -20,6 +20,7 @@ import { clearLocalAgentTabStatus, getSessionDisplayTitle, syncTabStatus } from 
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
 import type { AgentDescriptor, SavedClientState, SessionRecord } from '@rs/types';
 import { renderUsagePill, resetAgentQuotaState } from '@rs/usage';
+import { refreshUnifiedSessions, syncTopbarHostAgent } from '@rs/unified_menu';
 import * as hs from '@rs/ws_handshake';
 import { handleWsMessage } from '@rs/ws_messages';
 
@@ -198,6 +199,7 @@ export function connectAgent(
     (expectedSid ? getSessionDisplayTitle(expectedSid) : '') || 'Loading…',
   );
   syncTabStatus();
+  syncTopbarHostAgent();
   setText('rs-conn-status', 'Connecting…');
   const ws = new WebSocket(wsUrlForAgent(agentId));
   state.ws = ws;
@@ -211,6 +213,7 @@ export function connectAgent(
     try {
       if (!await initializeWsHandshake(ws, true)) return;
       await Promise.all([refreshSessions(), plan.syncActiveTurns()]);
+      void refreshUnifiedSessions();
       if (state.ws !== ws) return;
       if (state.loadSeq === connectLoadSeq) {
         const deepLinkSid = readDeepLinkSessionId();
@@ -353,11 +356,23 @@ export async function boot(): Promise<void> {
     appHooks.updateTopbarCwd();
     const { agents, defaultAgent } = parseAgentCatalog(rawCat);
     state.agents = agents;
-    const initialAgent = saved?.active_agent_id && state.agents.some((a) =>
-        a.id === saved.active_agent_id
-      )
-      ? saved.active_agent_id
-      : defaultAgent;
+    const deepLinkAgent = readDeepLinkAgentId();
+    const hasDeepLinkAgent = Boolean(
+      deepLinkAgent && state.agents.some((a) => a.id === deepLinkAgent),
+    );
+    if (hasDeepLinkAgent) {
+      try {
+        const url = new URL(globalThis.location.href);
+        url.searchParams.delete('agent');
+        globalThis.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      } catch { /* ignore */ }
+    }
+    const initialAgent = hasDeepLinkAgent
+      ? deepLinkAgent
+      : (saved?.active_agent_id && state.agents.some((a) => a.id === saved.active_agent_id)
+        ? saved.active_agent_id
+        : defaultAgent);
+    syncTopbarHostAgent();
     const wrap = $('rs-agent-chips');
     if (wrap) {
       wrap.innerHTML = '';

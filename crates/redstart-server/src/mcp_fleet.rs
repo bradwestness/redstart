@@ -1,7 +1,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use axum::http::HeaderMap;
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::{Value, json};
 
@@ -25,6 +24,8 @@ const HOST_FORWARDABLE_TOOLS: &[&str] = &[
     "watch_threshold",
     "shared_blackboard",
     "homelab_op",
+    "search_sessions",
+    "read_session_history",
 ];
 
 /// Tools whose schema is augmented with an optional `host` property when returned by `tools/list`.
@@ -33,17 +34,11 @@ const HOST_AUGMENTED_TOOLS: &[&str] = &[
     "homelab_services",
     "gpu_processes",
     "delegate_prompt",
+    "search_sessions",
+    "read_session_history",
 ];
 
-/// Parses the inbound `X-Redstart-Fleet-Hop` header (defaults to `0`).
-#[must_use]
-pub fn parse_fleet_hop(headers: &HeaderMap) -> u8 {
-    headers
-        .get("x-redstart-fleet-hop")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u8>().ok())
-        .unwrap_or(0)
-}
+pub use crate::fleet_sessions_types::parse_fleet_hop;
 
 /// Returns `true` when an MCP JSON-RPC request requires access to `ServerDb`.
 #[must_use]

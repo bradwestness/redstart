@@ -230,10 +230,11 @@ internal fun HostAndFleetSheets(
     state: RedstartUiState,
     vm: RedstartViewModel,
     onScanQr: () -> Unit,
+    showMcpHub: Boolean = false,
+    onShowMcpHubChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val reconnectScope = rememberCoroutineScope()
-    var showMcpHub by remember(state.activeHostId) { mutableStateOf(false) }
 
     if (!state.isDrivingMode && state.showHostManager) {
         UnifiedHostsBottomSheet(
@@ -242,7 +243,7 @@ internal fun HostAndFleetSheets(
             onScanQr = onScanQr,
             onOpenMcpHub = {
                 vm.closeHostManager()
-                showMcpHub = true
+                onShowMcpHubChange(true)
             },
         )
     }
@@ -251,7 +252,7 @@ internal fun HostAndFleetSheets(
         McpHubBottomSheet(
             wsUrl = state.url,
             token = state.token,
-            onDismiss = { showMcpHub = false },
+            onDismiss = { onShowMcpHubChange(false) },
             onNotice = vm::showBannerNotice,
         )
     }

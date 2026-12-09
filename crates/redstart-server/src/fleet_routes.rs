@@ -65,6 +65,15 @@ pub(crate) fn routes() -> Router<RouterState> {
         .route("/wol", post(local_wol_handler))
         .route("/prefs", get(list_prefs_handler).post(upsert_prefs_handler))
         .route("/sync", post(fleet_sync_handler))
+        .route(
+            "/sessions",
+            get(crate::fleet_sessions::fleet_sessions_handler),
+        )
+        .route(
+            "/launch-targets",
+            get(crate::fleet_launch::launch_targets_handler),
+        )
+        .route("/launch", post(crate::fleet_launch::fleet_launch_handler))
         .merge(inbox_and_schedule_routes())
         .layer(DefaultBodyLimit::max(FLEET_JSON_LIMIT));
 

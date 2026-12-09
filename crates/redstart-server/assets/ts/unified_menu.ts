@@ -1,0 +1,362 @@
+/** Stage 3: Unified cross-host + cross-agent Recents menu, Filter popover, and topbar context. */
+import { apiGet } from '@rs/api';
+import { $, escapeHtml, getShellEl, lucideSvg } from '@rs/dom';
+import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
+import { appHooks, state } from '@rs/state';
+import * as wt from '@rs/worktrees';
+import {
+  countActiveAdvancedFilters,
+  filterUnifiedSessions,
+  type FleetSessionAgentSummary,
+  type FleetSessionHostSummary,
+  type FleetSessionsPayload,
+  folderNameFromCwd,
+  formatShortAge,
+  formatUnifiedMetaParts,
+  isUnifiedSessionLive,
+  parseFleetSessionsPayload,
+  type UnifiedFilterTab,
+  type UnifiedMenuFilters,
+  type UnifiedSessionRecord,
+} from '@rs/unified_menu_logic';
+
+export {
+  countActiveAdvancedFilters,
+  filterUnifiedSessions,
+  type FleetSessionAgentSummary,
+  type FleetSessionHostSummary,
+  type FleetSessionsPayload,
+  folderNameFromCwd,
+  formatShortAge,
+  formatUnifiedMetaParts,
+  isUnifiedSessionLive,
+  parseFleetSessionsPayload,
+  type UnifiedFilterTab,
+  type UnifiedMenuFilters,
+  type UnifiedSessionRecord,
+};
+
+let unifiedPayload: FleetSessionsPayload | null = null;
+let unifiedFetchGen = 0;
+let menuInitialized = false;
+const filters: UnifiedMenuFilters = {
+  tab: 'recent',
+  hostId: null,
+  agentId: null,
+  includeArchived: false,
+};
+
+export function resetUnifiedMenuForTest(): void {
+  unifiedPayload = null;
+  unifiedFetchGen = 0;
+  menuInitialized = false;
+  filters.tab = 'recent';
+  filters.hostId = null;
+  filters.agentId = null;
+  filters.includeArchived = false;
+}
+
+export function getUnifiedPayload(): FleetSessionsPayload | null {
+  return unifiedPayload;
+}
+
+export function getUnifiedFilters(): Readonly<UnifiedMenuFilters> {
+  return filters;
+}
+
+export function setUnifiedFilterTab(tab: UnifiedFilterTab): void {
+  filters.tab = tab;
+}
+
+/** Quietly updates `<host> · <agent>` in the active chat topbar. */
+export function syncTopbarHostAgent(): void {
+  const el = $('rs-topbar-host-agent');
+  if (!el) return;
+  const hostName = (el.dataset.hostName || unifiedPayload?.self_host_name || '').trim();
+  const activeAgent = state.agents.find((a) => a.id === state.activeAgentId);
+  const agentName = (activeAgent?.label || activeAgent?.name || state.activeAgentId || '').trim();
+  const parts = [hostName, agentName].filter(Boolean);
+  el.textContent = parts.join(' · ') || 'Redstart';
+}
+
+function renderFilterPopoverControls(): void {
+  const payload = unifiedPayload;
+  const hostsWrap = $('rs-filter-hosts-wrap');
+  const hostChips = $('rs-filter-host-chips');
+  if (hostsWrap && hostChips) {
+    const showHosts = Boolean(payload && payload.hosts.length > 1);
+    hostsWrap.hidden = !showHosts;
+    if (showHosts && payload) {
+      hostChips.innerHTML = '';
+      const allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.className = 'rs-chip' + (filters.hostId === null ? ' active' : '');
+      allBtn.textContent = 'All hosts';
+      allBtn.onclick = () => {
+        filters.hostId = null;
+        syncFilterUi();
+        appHooks.renderSessions();
+      };
+      hostChips.appendChild(allBtn);
+      for (const h of payload.hosts) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'rs-chip' + (filters.hostId === h.host_id ? ' active' : '');
+        b.textContent = h.is_self ? `${h.host_name} (this)` : h.host_name;
+        b.onclick = () => {
+          filters.hostId = filters.hostId === h.host_id ? null : h.host_id;
+          syncFilterUi();
+          appHooks.renderSessions();
+        };
+        hostChips.appendChild(b);
+      }
+    }
+  }
+
+  const agentsWrap = $('rs-filter-agents-wrap');
+  const agentChips = $('rs-filter-agent-chips');
+  const agents = payload?.agents.length ? payload.agents : state.agents.map((a) => ({
+    id: a.id,
+    label: a.label ?? a.name ?? a.id,
+  }));
+  if (agentsWrap && agentChips) {
+    const showAgents = agents.length > 1;
+    agentsWrap.hidden = !showAgents;
+    if (showAgents) {
+      agentChips.innerHTML = '';
+      const allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.className = 'rs-chip' + (filters.agentId === null ? ' active' : '');
+      allBtn.textContent = 'All agents';
+      allBtn.onclick = () => {
+        filters.agentId = null;
+        syncFilterUi();
+        appHooks.renderSessions();
+      };
+      agentChips.appendChild(allBtn);
+      for (const a of agents) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'rs-chip' + (filters.agentId === a.id ? ' active' : '');
+        b.textContent = a.label;
+        b.onclick = () => {
+          filters.agentId = filters.agentId === a.id ? null : a.id;
+          syncFilterUi();
+          appHooks.renderSessions();
+        };
+        agentChips.appendChild(b);
+      }
+    }
+  }
+}
+
+export function syncFilterUi(): void {
+  const badge = $('rs-menu-filter-badge');
+  const resetBtn = $('rs-filter-reset-btn');
+  const filterBtn = $('rs-menu-filter-btn');
+  const archivedCb = $<HTMLInputElement>('rs-filter-archived-cb');
+  const count = countActiveAdvancedFilters(filters);
+  if (badge) {
+    badge.hidden = count === 0;
+    badge.textContent = String(count);
+  }
+  if (resetBtn) resetBtn.hidden = count === 0;
+  if (filterBtn) filterBtn.classList.toggle('active', count > 0);
+  if (archivedCb) archivedCb.checked = filters.includeArchived;
+  renderFilterPopoverControls();
+}
+
+export async function refreshUnifiedSessions(): Promise<void> {
+  const gen = ++unifiedFetchGen;
+  const archived = filters.includeArchived ? 'true' : 'false';
+  try {
+    const raw = await apiGet<unknown>(`/api/fleet/sessions?limit=60&include_archived=${archived}`);
+    if (gen !== unifiedFetchGen) return;
+    const parsed = parseFleetSessionsPayload(raw);
+    if (!parsed) return;
+    unifiedPayload = parsed;
+    syncFilterUi();
+    syncTopbarHostAgent();
+    appHooks.renderSessions();
+  } catch {
+    // Older server without /api/fleet/sessions: sessions.ts falls back cleanly to local state.sessions.
+  }
+}
+
+/** Renders the unified cross-host + cross-agent session list into `list`. Returns true if rendered. */
+export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
+  const payload = unifiedPayload;
+  if (!payload) return false;
+  const query = $<HTMLInputElement>('rs-search-input')?.value ?? '';
+  const merged = overlayLocalLiveState(payload.sessions);
+  const matched = filterUnifiedSessions(merged, filters, query);
+  const showHost = payload.has_multiple_hosts;
+  const showAgent = payload.agents.length > 1 || state.agents.length > 1;
+
+  if (!matched.length) {
+    list.innerHTML = `<div class="rs-muted" style="padding:0.5rem 0.4rem;">${
+      query.trim() ? 'No matching sessions.' : 'No sessions yet.'
+    }</div>`;
+    return true;
+  }
+
+  list.innerHTML = matched.map((item) => {
+    const isActive = item.is_self && item.session_id === state.sessionId &&
+      (!state.activeAgentId || item.agent_id === state.activeAgentId);
+    const live = isUnifiedSessionLive(item);
+    const title = escapeHtml(
+      (item.title || '').trim() || folderNameFromCwd(item.cwd) || item.session_id,
+    );
+    const parts = formatUnifiedMetaParts(item, showHost, showAgent);
+    const metaBits: string[] = [];
+    if (parts.agent) {
+      metaBits.push(`<span class="rs-session-agent-tag">${escapeHtml(parts.agent)}</span>`);
+    }
+    if (parts.host) {
+      metaBits.push(`<span class="rs-session-host-tag rs-mono">${escapeHtml(parts.host)}</span>`);
+    }
+    if (parts.folder) metaBits.push(`<span class="rs-mono">${escapeHtml(parts.folder)}</span>`);
+    if (parts.age) metaBits.push(`<span>${escapeHtml(parts.age)}</span>`);
+    const pinPrefix = item.pinned
+      ? `<span style="color:var(--rs-accent);margin-right:0.25rem">${lucideSvg('pin', 12)}</span>`
+      : '';
+    const liveDot = live ? '<span class="rs-live-dot" title="Active"></span>' : '';
+    const actions = item.is_self
+      ? `<div class="rs-row-actions">` +
+        `<button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button>` +
+        `<button type="button" class="rs-mini-icon-btn${
+          item.pinned ? ' active' : ''
+        }" data-action="pin" title="${item.pinned ? 'Unpin session' : 'Pin session'}" aria-label="${
+          item.pinned ? 'Unpin session' : 'Pin session'
+        }">${lucideSvg('pin', 14)}</button>` +
+        `<button type="button" class="rs-mini-icon-btn" data-action="archive" title="${
+          item.archived ? 'Restore session' : 'Archive session'
+        }" aria-label="${item.archived ? 'Restore session' : 'Archive session'}">${
+          lucideSvg(item.archived ? 'archiveRestore' : 'archive', 14)
+        }</button></div>`
+      : '';
+    return (
+      `<div class="rs-session-row${isActive ? ' active' : ''}" role="button" tabindex="0"` +
+      ` data-unified="1" data-session-id="${escapeHtml(item.session_id)}"` +
+      ` data-agent-id="${escapeHtml(item.agent_id)}" data-is-self="${item.is_self ? '1' : '0'}"` +
+      ` data-pinned="${item.pinned ? '1' : '0'}" data-archived="${item.archived ? '1' : '0'}"` +
+      ` data-host-url="${escapeHtml(item.host_web_url)}" data-cwd="${
+        escapeHtml(item.cwd ?? '')
+      }">` +
+      `<div class="rs-session-meta">` +
+      `<div class="rs-session-title">${liveDot}${pinPrefix}${title}</div>` +
+      `<div class="rs-session-submeta">${metaBits.join('<span>·</span>')}</div>` +
+      `<div class="rs-session-wt" hidden></div></div>${actions}</div>`
+    );
+  }).join('');
+
+  list.querySelectorAll<HTMLElement>('.rs-session-row[data-is-self="1"]').forEach((row) => {
+    const sid = row.dataset.sessionId;
+    if (!sid) return;
+    wt.patchSessionWorktreeUi(row, { sessionId: sid, cwd: row.dataset.cwd || null });
+  });
+  return true;
+}
+
+function overlayLocalLiveState(items: readonly UnifiedSessionRecord[]): UnifiedSessionRecord[] {
+  const activeAgent = state.activeAgentId || '';
+  const seenSelf = new Set<string>();
+  const updated = items.map((item) => {
+    if (!item.is_self) return item;
+    seenSelf.add(item.session_id);
+    const meta = state.meta[item.session_id];
+    const activeTurn = state.activeTurns.get(item.session_id) ?? item.active_turn ?? null;
+    return {
+      ...item,
+      pinned: meta?.pinned ?? item.pinned,
+      archived: meta?.archived ?? item.archived,
+      title: meta?.title || item.title,
+      active_turn: activeTurn,
+    };
+  });
+  if (unifiedPayload && activeAgent) {
+    const activeLabel = state.agents.find((a) => a.id === activeAgent)?.label ?? activeAgent;
+    for (const s of state.sessions) {
+      if (!s.sessionId || seenSelf.has(s.sessionId)) continue;
+      const meta = state.meta[s.sessionId];
+      updated.unshift({
+        host_id: unifiedPayload.self_host_id,
+        host_name: unifiedPayload.self_host_name,
+        host_web_url: '',
+        host_ws_url: '',
+        is_self: true,
+        agent_id: activeAgent,
+        agent_label: activeLabel,
+        session_id: s.sessionId,
+        title: meta?.title || s.title || null,
+        cwd: meta?.cwd || s.cwd || null,
+        updated_at: Math.floor(Date.now() / 1000),
+        pinned: Boolean(meta?.pinned),
+        archived: Boolean(meta?.archived),
+        active_turn: state.activeTurns.get(s.sessionId) ?? null,
+      });
+    }
+  }
+  return updated;
+}
+
+export function handleUnifiedRowSelection(row: HTMLElement, ev: MouseEvent | Event): boolean {
+  if (row.dataset.unified !== '1') return false;
+  const sid = (row.dataset.sessionId || '').trim();
+  if (!sid) return false;
+  const agentId = (row.dataset.agentId || '').trim() || null;
+  const isSelf = row.dataset.isSelf === '1';
+  const hostUrl = (row.dataset.hostUrl || '').trim();
+  const cwd = (row.dataset.cwd || '').trim() || undefined;
+  getShellEl()?.classList.remove('show-mobile-sidebar');
+  if (isSelf) {
+    const existing = state.sessions.find((s) => s.sessionId === sid) ?? { sessionId: sid, cwd };
+    if (agentId && agentId !== state.activeAgentId) {
+      void appHooks.jumpToAgentSession(agentId, existing);
+    } else {
+      void appHooks.selectSession(existing);
+    }
+    return true;
+  }
+  const jumpUrl = buildRemoteJumpUrl(hostUrl, sid, agentId ?? undefined);
+  if (isSafeHostJumpUrl(jumpUrl)) {
+    const metaClick = ev instanceof MouseEvent && (ev.metaKey || ev.ctrlKey);
+    if (metaClick) globalThis.open(jumpUrl, '_blank', 'noopener');
+    else globalThis.location.assign(jumpUrl);
+  }
+  return true;
+}
+
+export function initUnifiedMenu(): void {
+  if (menuInitialized || typeof document === 'undefined') return;
+  menuInitialized = true;
+  const filterBtn = $('rs-menu-filter-btn');
+  const popover = $('rs-menu-filter-popover');
+  const archivedCb = $<HTMLInputElement>('rs-filter-archived-cb');
+  const resetBtn = $('rs-filter-reset-btn');
+
+  filterBtn?.addEventListener('click', () => {
+    if (!popover) return;
+    const nextOpen = popover.hidden;
+    popover.hidden = !nextOpen;
+    filterBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    if (nextOpen) renderFilterPopoverControls();
+  });
+
+  archivedCb?.addEventListener('change', () => {
+    filters.includeArchived = Boolean(archivedCb.checked);
+    syncFilterUi();
+    void refreshUnifiedSessions();
+  });
+
+  resetBtn?.addEventListener('click', () => {
+    filters.hostId = null;
+    filters.agentId = null;
+    filters.includeArchived = false;
+    syncFilterUi();
+    void refreshUnifiedSessions();
+  });
+
+  syncTopbarHostAgent();
+  void refreshUnifiedSessions();
+}

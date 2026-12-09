@@ -32,6 +32,12 @@ import { appHooks, showTransientNotice, state } from '@rs/state';
 import { refreshAllSvgCardsForTheme } from '@rs/svg_cards';
 import { bindTabStatusEvents } from '@rs/tab_status';
 import { bindTtsVoiceList, ttsSpeakChunk, ttsStop } from '@rs/tts';
+import {
+  getSelectedLaunchAgentId,
+  handleSmartLaunchSubmit,
+  prepareSmartLaunchOnOpen,
+} from '@rs/smart_launch';
+import { initUnifiedMenu } from '@rs/unified_menu';
 import { bindUsagePopoverControls } from '@rs/usage';
 import { bindViewerEvents, downloadWorkspaceFile } from '@rs/viewer';
 import { bindVoicePagehide } from '@rs/voice';
@@ -247,15 +253,25 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
     newForm.onsubmit = async (ev: SubmitEvent) => {
       ev.preventDefault();
       const targetCwd = cwdInp?.value.trim() || state.cwd;
-      if (await handleNewSessionFormSubmit(targetCwd, () => newDlg?.close())) return;
+      if (await handleSmartLaunchSubmit(targetCwd, () => newDlg?.close())) return;
+      if (
+        await handleNewSessionFormSubmit(
+          targetCwd,
+          () => newDlg?.close(),
+          getSelectedLaunchAgentId(),
+        )
+      ) return;
       newDlg?.close();
       shell.classList.remove('show-mobile-sidebar');
       await startNewSession(targetCwd);
     };
   }
+  document.body?.addEventListener('rs:new-session-open', () => prepareSmartLaunchOnOpen());
   const pairDlg = $<HTMLDialogElement>('rs-pair-dialog');
+  const prefsDlg = $<HTMLDialogElement>('rs-prefs-dialog');
   const openPair = (): void => {
     shell.classList.remove('show-mobile-sidebar');
+    if (prefsDlg?.open) prefsDlg.close();
     void api.loadAuthImageInto($<HTMLImageElement>('rs-pair-qr-img'), '/pair.svg');
     pairDlg?.showModal();
   };
@@ -269,12 +285,12 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
   const aboutDlg = $<HTMLDialogElement>('rs-about-dialog');
   onClick('rs-about-btn', () => {
     shell.classList.remove('show-mobile-sidebar');
+    if (prefsDlg?.open) prefsDlg.close();
     if (aboutDlg && !aboutDlg.open) aboutDlg.showModal();
   });
   onClicks(['rs-about-close', 'rs-about-done'], () => aboutDlg?.close());
   const hostsDlg = $<HTMLDialogElement>('rs-hosts-dialog');
   onClick('rs-host-switcher-btn', () => {
-    shell.classList.remove('show-mobile-sidebar');
     if (hostsDlg && !hostsDlg.open) {
       hostsDlg.showModal();
       document.body.dispatchEvent(new CustomEvent('rs:hosts-open'));
@@ -338,7 +354,11 @@ export function bindShellControls(shell: HTMLElement): () => void {
   );
   applyThemePref(getStoredThemePref());
   onClick('rs-export-btn', exportCurrentTranscript);
-  bindChips('rs-filter-chips', (b) => setSessionFilter(b.dataset.filter || 'recent'));
+  bindChips(
+    'rs-filter-chips',
+    (b) => setSessionFilter(b.dataset.filter || 'recent'),
+    '.rs-chip[data-filter]',
+  );
   bindChips(
     'rs-inspector-tabs',
     (b) => b.dataset.tab && inspector.switchInspectorTab(b.dataset.tab),
@@ -461,6 +481,7 @@ export function initWebUi(): void {
   bindDialogs(shell, urlParams);
   initMcpHub();
   initChangesPill();
+  initUnifiedMenu();
   initWorktreesUi();
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));

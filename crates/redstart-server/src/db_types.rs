@@ -10,6 +10,8 @@ pub struct SessionMeta {
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -25,7 +25,7 @@ pub(crate) fn lucide(path: &str, size: u8) -> Markup {
 
 const ICON_PLUS: &str = r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#;
 const ICON_MENU: &str = r#"<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>"#;
-const ICON_QR: &str = r#"<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#;
+pub(crate) const ICON_QR: &str = r#"<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#;
 const ICON_DOWNLOAD: &str = r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>"#;
 const ICON_PANEL_RIGHT_CLOSE: &str = r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/>"#;
 pub(crate) const ICON_REFRESH: &str = r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#;
@@ -34,15 +34,16 @@ const ICON_SEND: &str = r#"<path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7
 const ICON_SQUARE: &str = r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#;
 pub(crate) const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 const ICON_CLOCK: &str = r#"<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>"#;
-const ICON_INFO: &str =
+pub(crate) const ICON_INFO: &str =
     r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#;
 pub(crate) const ICON_FOLDER: &str = r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#;
 pub(crate) const ICON_ARROW_UP: &str = r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#;
 pub(crate) const ICON_ARROW_DOWN: &str = r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#;
 const ICON_VOLUME_X: &str = r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#;
 pub(crate) const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
-const ICON_CHEVRONS_UP_DOWN: &str = r#"<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>"#;
-const ICON_GLOBE: &str = r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#;
+const ICON_SERVER: &str = r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>"#;
+const ICON_PLUG: &str = r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#;
+const ICON_FILTER: &str = r#"<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>"#;
 
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell with fingerprinted static assets.
 #[must_use]
@@ -84,36 +85,46 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     aside class="rs-sidebar" {
                         div class="rs-sidebar-resizer" id="rs-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="220" aria-valuemax="520" aria-valuenow="280" tabindex="0" title="Drag to resize sidebar (double-click to reset)" {}
                         div class="rs-brand" {
-                            button type="button" class="rs-brand-trigger" id="rs-host-switcher-btn" title="Switch Redstart host" aria-label="Switch Redstart host" {
+                            div class="rs-brand-identity" {
                                 img src=(favicon_href) alt="Redstart" class="rs-logo";
-                                div style="min-width:0;text-align:left;flex:1;" {
-                                    strong { "Redstart" }
-                                    div class="rs-muted rs-mono rs-brand-host-row" id="rs-host-label" {
-                                        span class="rs-host-label-text" { (host_name) }
-                                        (lucide(ICON_CHEVRONS_UP_DOWN, 12))
-                                    }
-                                }
+                                strong { "Redstart" }
                             }
-                            button type="button" class="rs-icon-btn rs-btn-accent" id="rs-new-session-btn" title="New session" aria-label="New session" { (lucide(ICON_PLUS, 17)) }
-                        }
-
-                        div class="rs-section" style="padding:0.45rem 0.75rem;" {
-                            div class="rs-chips" id="rs-agent-chips" {}
+                            button type="button" class="rs-new-pill-btn rs-btn-accent" id="rs-new-session-btn" title="New session" aria-label="New session" {
+                                (lucide(ICON_PLUS, 15))
+                                span { "New" }
+                            }
                         }
 
                         div class="rs-section" {
                             div class="rs-search-row" {
-                                input type="search" id="rs-search-input" placeholder="Search sessions…" autocomplete="off";
-                                button type="button" class="rs-search-scope-btn" id="rs-search-all-hosts-btn" aria-pressed="false" title="Search across all trusted hosts" {
-                                    (lucide(ICON_GLOBE, 13))
-                                    span { "All hosts" }
+                                input type="search" id="rs-search-input" placeholder="Search sessions, repos, hosts…" autocomplete="off";
+                            }
+                            div class="rs-chips rs-menu-filter-bar" id="rs-filter-chips" {
+                                button type="button" class="rs-chip active" data-filter="recent" { "All" }
+                                button type="button" class="rs-chip" data-filter="live" { "Live" }
+                                button type="button" class="rs-chip" data-filter="pinned" { "Pinned" }
+                                button type="button" class="rs-chip rs-filter-trigger" id="rs-menu-filter-btn" aria-expanded="false" aria-controls="rs-menu-filter-popover" title="Filter by host, agent, or archived" {
+                                    (lucide(ICON_FILTER, 12))
+                                    span { "Filter" }
+                                    span id="rs-menu-filter-badge" class="rs-filter-badge" hidden {}
                                 }
                             }
-                            div class="rs-chips" id="rs-filter-chips" {
-                                button type="button" class="rs-chip active" data-filter="recent" { "Recent" }
-                                button type="button" class="rs-chip" data-filter="pinned" { "Pinned" }
-                                button type="button" class="rs-chip" data-filter="archived" { "Archived" }
-                                button type="button" class="rs-chip" data-filter="all" { "All" }
+                            div class="rs-filter-popover" id="rs-menu-filter-popover" hidden {
+                                div id="rs-filter-hosts-wrap" hidden {
+                                    div class="rs-section-label" { "Host" }
+                                    div class="rs-chips" id="rs-filter-host-chips" {}
+                                }
+                                div id="rs-filter-agents-wrap" hidden {
+                                    div class="rs-section-label" { "Agent" }
+                                    div class="rs-chips" id="rs-filter-agent-chips" {}
+                                }
+                                div class="rs-filter-popover-foot" {
+                                    label class="rs-filter-archived-lbl" {
+                                        input type="checkbox" id="rs-filter-archived-cb";
+                                        span { "Show archived" }
+                                    }
+                                    button type="button" class="rs-mini-btn outline secondary" id="rs-filter-reset-btn" hidden { "Reset" }
+                                }
                             }
                         }
 
@@ -125,21 +136,21 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
 
                         div class="rs-sidebar-footer rs-sidebar-dock" {
+                            button type="button" class="rs-dock-btn" id="rs-host-switcher-btn" title="Hosts & Tailnet Mesh" aria-label="Hosts and Tailnet Mesh" {
+                                (lucide(ICON_SERVER, 16))
+                                span { "Hosts" }
+                            }
+                            button type="button" class="rs-dock-btn" id="rs-mcp-hub-btn" title="MCP OAuth Hub & Catalog" aria-label="MCP OAuth Hub" {
+                                (lucide(ICON_PLUG, 16))
+                                span { "MCP" }
+                            }
                             button type="button" class="rs-dock-btn" id="rs-side-schedules-btn" title="Scheduled Tasks" aria-label="Scheduled Tasks" {
                                 (lucide(ICON_CLOCK, 16))
                                 span { "Tasks" }
                             }
-                            button type="button" class="rs-dock-btn" id="rs-side-prefs-btn" title="Preferences & Appearance" aria-label="Preferences" {
+                            button type="button" class="rs-dock-btn" id="rs-side-prefs-btn" title="Preferences, Pair QR & About" aria-label="Preferences" {
                                 (lucide(ICON_SLIDERS, 16))
                                 span { "Prefs" }
-                            }
-                            button type="button" class="rs-dock-btn" id="rs-side-pair-btn" title="Show Pairing QR" aria-label="Show Pairing QR" {
-                                (lucide(ICON_QR, 16))
-                                span { "Pair QR" }
-                            }
-                            button type="button" class="rs-dock-btn" id="rs-about-btn" title=(format!("About Redstart v{}", crate::SERVER_VERSION)) aria-label="About Redstart" {
-                                (lucide(ICON_INFO, 16))
-                                span { "About" }
                             }
                         }
                     }
@@ -151,6 +162,8 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             div class="rs-title-block" {
                                 strong id="rs-session-title" { "Redstart" }
                                 div class="rs-title-meta" {
+                                    span class="rs-topbar-host-agent rs-mono" id="rs-topbar-host-agent" data-host-name=(host_name) { (host_name) }
+                                    span class="rs-title-sep" { "·" }
                                     button type="button" class="rs-topbar-cwd rs-mono" id="rs-topbar-cwd" title=(default_cwd) aria-label="Toggle workspace panel" {
                                         (lucide(ICON_FOLDER, 12))
                                         span id="rs-topbar-cwd-text" { (default_cwd) }
@@ -160,7 +173,6 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 }
                             }
                             div class="rs-topbar-actions" {
-                                (crate::web_fleet_partial::render_fleet_topbar_button())
                                 button type="button" class="rs-icon-btn rs-inbox-btn" id="rs-inbox-btn" title="Needs attention inbox" aria-label="Needs attention inbox" aria-expanded="false" {
                                     (lucide(ICON_BELL, 17))
                                     span id="rs-inbox-badge" class="rs-inbox-badge" hidden {}
@@ -291,6 +303,18 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                     strong { "New Session" }
                 }
                 form id="rs-new-session-form" style="margin:0;display:flex;flex-direction:column;gap:0.7rem;" {
+                    div id="rs-smart-repos-wrap" hidden {
+                        div class="rs-section-label" { "Projects" }
+                        div class="rs-chips" id="rs-smart-repos" {}
+                    }
+                    div id="rs-smart-agents-wrap" hidden {
+                        div class="rs-section-label" { "Agent" }
+                        div class="rs-chips" id="rs-smart-agents" {}
+                    }
+                    div id="rs-smart-hosts-wrap" hidden {
+                        div class="rs-section-label" { "Host" }
+                        div class="rs-chips" id="rs-smart-hosts" {}
+                    }
                     label style="margin:0;" {
                         "Working directory"
                         input type="text" id="rs-new-cwd-input" class="rs-mono" placeholder="/path/to/repo (Tab to autocomplete)" autocomplete="off" style="margin-top:0.3rem;margin-bottom:0;font-size:0.85rem;";

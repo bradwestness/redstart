@@ -1,0 +1,152 @@
+package cc.westness.redstart
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UnifiedMenuApiTest {
+    @Test
+    fun parsesAndFiltersUnifiedSessionsAcrossHostsAndAgents() {
+        val json = JSONObject(
+            """
+            {
+              "self_host_id": "h-self",
+              "self_host_name": "macbook",
+              "has_multiple_hosts": true,
+              "hosts": [
+                {"host_id": "h-self", "host_name": "macbook", "is_self": true, "reachable": true},
+                {"host_id": "h-gpu", "host_name": "gpu-box", "is_self": false, "reachable": true}
+              ],
+              "agents": [
+                {"id": "omp", "label": "omp"},
+                {"id": "claude", "label": "Claude"}
+              ],
+              "sessions": [
+                {
+                  "host_id": "h-self",
+                  "host_name": "macbook",
+                  "host_web_url": "https://macbook.ts.net",
+                  "host_ws_url": "wss://macbook.ts.net/ws",
+                  "is_self": true,
+                  "agent_id": "omp",
+                  "agent_label": "omp",
+                  "session_id": "s-live",
+                  "title": "Primary menu",
+                  "cwd": "/Users/brad/redstart",
+                  "updated_at": 1700000000,
+                  "pinned": false,
+                  "archived": false,
+                  "active_turn": {"label": "Working…"}
+                },
+                {
+                  "host_id": "h-gpu",
+                  "host_name": "gpu-box",
+                  "host_web_url": "https://gpu-box.ts.net",
+                  "host_ws_url": "wss://gpu-box.ts.net/ws",
+                  "is_self": false,
+                  "agent_id": "claude",
+                  "agent_label": "Claude",
+                  "session_id": "s-pin",
+                  "title": "Train run",
+                  "cwd": "/home/brad/ml",
+                  "updated_at": 1699999000,
+                  "pinned": true,
+                  "archived": false
+                },
+                {
+                  "host_id": "h-self",
+                  "host_name": "macbook",
+                  "is_self": true,
+                  "agent_id": "omp",
+                  "agent_label": "omp",
+                  "session_id": "s-arch",
+                  "title": "Archived",
+                  "updated_at": 1699000000,
+                  "pinned": false,
+                  "archived": true
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val snap = UnifiedMenuApi.parseFleetSessionsSnapshot(json)
+        assertTrue(snap.hasMultipleHosts)
+        assertEquals(2, snap.hosts.size)
+        assertEquals(3, snap.sessions.size)
+
+        val defaultVisible = UnifiedMenuLogic.filterSessions(snap.sessions, UnifiedFilterState(), "")
+        assertEquals(listOf("s-live", "s-pin"), defaultVisible.map { it.sessionId })
+
+        val liveOnly = UnifiedMenuLogic.filterSessions(
+            snap.sessions,
+            UnifiedFilterState(tab = UnifiedFilterTab.LIVE),
+            "",
+        )
+        assertEquals(listOf("s-live"), liveOnly.map { it.sessionId })
+
+        val pinnedOnly = UnifiedMenuLogic.filterSessions(
+            snap.sessions,
+            UnifiedFilterState(tab = UnifiedFilterTab.PINNED),
+            "",
+        )
+        assertEquals(listOf("s-pin"), pinnedOnly.map { it.sessionId })
+
+        val byHost = UnifiedMenuLogic.filterSessions(
+            snap.sessions,
+            UnifiedFilterState(hostId = "h-gpu"),
+            "",
+        )
+        assertEquals(listOf("s-pin"), byHost.map { it.sessionId })
+
+        val withArchived = UnifiedMenuLogic.filterSessions(
+            snap.sessions,
+            UnifiedFilterState(includeArchived = true),
+            "",
+        )
+        assertEquals(3, withArchived.size)
+        assertEquals(2, UnifiedFilterState(hostId = "h-gpu", includeArchived = true).advancedCount)
+        assertEquals("redstart", UnifiedMenuLogic.folderName("/Users/brad/redstart/"))
+        assertEquals("2m", UnifiedMenuLogic.formatShortAge(1_700_000_000L, 1_700_000_120_000L))
+    }
+
+    @Test
+    fun parsesLaunchTargetsAndRecommendsHostMatchingPreferredAgent() {
+        val json = JSONObject(
+            """
+            {
+              "self_host_id": "macbook",
+              "self_host_name": "macbook",
+              "has_multiple_hosts": true,
+              "hosts": [
+                {"host_id": "macbook", "host_name": "macbook", "is_self": true, "online": true, "agents": [{"id": "omp", "name": "omp", "is_default": true}]},
+                {"host_id": "gpu-box", "host_name": "gpu-box", "is_self": false, "online": true, "can_wake": true, "agents": [{"id": "claude", "name": "Claude", "is_default": true}]}
+              ],
+              "repos": [
+                {
+                  "key": "git:github.com/brad/redstart",
+                  "name": "redstart",
+                  "recommended_host_id": "macbook",
+                  "locations": [
+                    {"host_id": "macbook", "host_name": "macbook", "is_self": true, "path": "/Users/brad/redstart", "online": true, "score": 155, "agents": ["omp"]},
+                    {"host_id": "gpu-box", "host_name": "gpu-box", "is_self": false, "path": "/home/brad/redstart", "online": true, "can_wake": true, "score": 150, "agents": ["claude"]}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val targets = UnifiedMenuApi.parseLaunchTargetsSnapshot(json)
+        assertTrue(targets.hasMultipleHosts)
+        assertEquals("macbook", UnifiedMenuLogic.pickRecommendedHost(targets.repos.first(), "omp")?.hostId)
+        assertEquals("gpu-box", UnifiedMenuLogic.pickRecommendedHost(targets.repos.first(), "claude")?.hostId)
+
+        val launched = UnifiedMenuApi.parseFleetLaunchResult(
+            JSONObject("""{"is_self":false,"host_id":"gpu-box","host_name":"gpu-box","host_web_url":"https://gpu-box.ts.net","host_ws_url":"wss://gpu-box.ts.net/ws","agent_id":"claude","session_id":"s-42","cwd":"/home/brad/redstart","waking":false}"""),
+        )
+        assertFalse(launched.isSelf)
+        assertEquals("s-42", launched.sessionId)
+        assertEquals("claude", launched.agentId)
+    }
+}

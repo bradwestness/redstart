@@ -59,17 +59,18 @@ export function isSafeHostJumpUrl(rawUrl: string): boolean {
   }
 }
 
-export function buildRemoteJumpUrl(webUrl: string, sessionId: string): string {
+export function buildRemoteJumpUrl(webUrl: string, sessionId: string, agentId?: string): string {
   const noHash = webUrl.trim().split('#')[0] || '';
   const base = noHash.endsWith('/ui/') ? noHash.slice(0, -1) : noHash;
   if (!base) return '';
   const encoded = encodeURIComponent(sessionId);
-  if (base.includes('?')) return `${base}&session=${encoded}`;
+  const agentSuffix = agentId?.trim() ? `&agent=${encodeURIComponent(agentId.trim())}` : '';
+  if (base.includes('?')) return `${base}&session=${encoded}${agentSuffix}`;
   const schemeIdx = base.indexOf('://');
   if (schemeIdx >= 0 && !base.slice(schemeIdx + 3).includes('/')) {
-    return `${base}/?session=${encoded}`;
+    return `${base}/?session=${encoded}${agentSuffix}`;
   }
-  return `${base}?session=${encoded}`;
+  return `${base}?session=${encoded}${agentSuffix}`;
 }
 
 export interface ScopedHtmxXhr {
@@ -264,11 +265,12 @@ function initSidebarCrossHostSearch(): void {
   const btn = $<HTMLButtonElement>('rs-search-all-hosts-btn');
   const inp = $<HTMLInputElement>('rs-search-input');
   const remoteList = $('rs-remote-search-list');
-  if (!btn || !inp || !remoteList) return;
+  if (!inp || !remoteList) return;
 
-  let allHosts = false;
+  // When the legacy toggle button is absent (Stage 3 unified menu), cross-host search is always on.
+  let allHosts = !btn;
   let searchSeq = 0;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timer: number | undefined;
 
   const clearRemote = (): void => {
     remoteList.hidden = true;
@@ -278,6 +280,10 @@ function initSidebarCrossHostSearch(): void {
   const renderHits = (hits: FleetSearchHitJson[], hostCount: number): void => {
     const remoteOnly = hits.filter((h) => !h.is_self);
     if (!remoteOnly.length) {
+      if (!btn && hostCount <= 1) {
+        clearRemote();
+        return;
+      }
       remoteList.innerHTML =
         `<div class="rs-remote-search-divider">Other hosts (${hostCount} searched)</div>` +
         `<div class="rs-muted" style="padding:0.35rem 0.55rem;font-size:0.78rem;">No matches on other hosts.</div>`;
@@ -313,9 +319,6 @@ function initSidebarCrossHostSearch(): void {
       return;
     }
     const mySeq = ++searchSeq;
-    remoteList.innerHTML = `<div class="rs-remote-search-divider">Other hosts</div>` +
-      `<div class="rs-muted" style="padding:0.35rem 0.55rem;font-size:0.78rem;">Searching across hosts…</div>`;
-    remoteList.hidden = false;
     void apiGet<FleetSearchJson>(`/api/fleet/search?q=${encodeURIComponent(q)}&limit=12`)
       .then((res) => {
         if (mySeq !== searchSeq || !allHosts) return;
@@ -326,16 +329,16 @@ function initSidebarCrossHostSearch(): void {
       });
   };
 
-  btn.addEventListener('click', () => {
+  btn?.addEventListener('click', () => {
     allHosts = !allHosts;
     btn.classList.toggle('active', allHosts);
     btn.setAttribute('aria-pressed', allHosts ? 'true' : 'false');
-    if (timer !== null) clearTimeout(timer);
+    clearTimeout(timer);
     runSearch();
   });
 
   inp.addEventListener('input', () => {
-    if (timer !== null) clearTimeout(timer);
+    clearTimeout(timer);
     if (!allHosts || inp.value.trim().length < 2) {
       searchSeq += 1;
       clearRemote();

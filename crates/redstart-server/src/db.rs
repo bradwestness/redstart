@@ -343,7 +343,7 @@ impl ServerDb {
     /// Lists all stored session metadata records.
     pub async fn list_meta(&self) -> Result<Vec<SessionMeta>> {
         let rows = sqlx::query(
-            "SELECT session_id, pinned, archived, title, cwd, updated_at
+            "SELECT session_id, pinned, archived, title, cwd, updated_at, agent_id
              FROM session_meta
              ORDER BY pinned DESC, updated_at DESC
              LIMIT 1000",
@@ -360,6 +360,7 @@ impl ServerDb {
                 title: r.get("title"),
                 cwd: r.get("cwd"),
                 updated_at: r.get("updated_at"),
+                agent_id: r.try_get("agent_id").ok().flatten(),
             })
             .collect())
     }
@@ -396,7 +397,7 @@ impl ServerDb {
 
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let existing = sqlx::query(
-            "SELECT pinned, archived, title, cwd FROM session_meta WHERE session_id = ?",
+            "SELECT pinned, archived, title, cwd, agent_id FROM session_meta WHERE session_id = ?",
         )
         .bind(trimmed_id)
         .fetch_optional(&mut *tx)
@@ -410,6 +411,9 @@ impl ServerDb {
             .is_some_and(|r| r.get::<i64, _>("archived") != 0);
         let prev_title: Option<String> = existing.as_ref().and_then(|r| r.get("title"));
         let prev_cwd: Option<String> = existing.as_ref().and_then(|r| r.get("cwd"));
+        let prev_agent_id: Option<String> = existing
+            .as_ref()
+            .and_then(|r| r.try_get::<Option<String>, _>("agent_id").ok().flatten());
 
         let next_pinned = pinned.unwrap_or(prev_pinned);
         let next_archived = archived.unwrap_or(prev_archived);
@@ -418,14 +422,15 @@ impl ServerDb {
         let now = now_epoch_secs();
 
         sqlx::query(
-            "INSERT INTO session_meta (session_id, pinned, archived, title, cwd, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)
+            "INSERT INTO session_meta (session_id, pinned, archived, title, cwd, updated_at, agent_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(session_id) DO UPDATE SET
                 pinned = excluded.pinned,
                 archived = excluded.archived,
                 title = excluded.title,
                 cwd = excluded.cwd,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                agent_id = COALESCE(session_meta.agent_id, excluded.agent_id)",
         )
         .bind(trimmed_id)
         .bind(i64::from(next_pinned))
@@ -433,6 +438,7 @@ impl ServerDb {
         .bind(&next_title)
         .bind(&next_cwd)
         .bind(now)
+        .bind(&prev_agent_id)
         .execute(&mut *tx)
         .await?;
 
@@ -445,6 +451,7 @@ impl ServerDb {
             title: next_title,
             cwd: next_cwd,
             updated_at: now,
+            agent_id: prev_agent_id,
         })
     }
 

@@ -15,12 +15,6 @@ const ICON_EXTERNAL: &str = r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path
 const ICON_CHECK: &str = r#"<path d="M20 6 9 17l-5-5"/>"#;
 const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 
-/// Renders the topbar MCP Hub button (multi-host controls are unified into Hosts, Inbox, Tasks, and Search).
-#[must_use]
-pub(crate) fn render_fleet_topbar_button() -> Markup {
-    crate::web_mcp_hub_partial::render_mcp_hub_topbar_button()
-}
-
 /// Renders the companion MCP Hub dialog (the standalone Fleet Command Center dialog is unified into existing surfaces).
 #[must_use]
 pub(crate) fn render_fleet_dialog(_base_prefix: &str) -> Markup {

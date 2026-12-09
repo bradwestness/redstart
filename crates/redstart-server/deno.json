@@ -90,6 +90,9 @@
     "@rs/nudge_dom": "./assets/ts/nudge_dom.ts",
     "@rs/nudges": "./assets/ts/nudges.ts",
     "@rs/fleet": "./assets/ts/fleet.ts",
+    "@rs/unified_menu": "./assets/ts/unified_menu.ts",
+    "@rs/unified_menu_logic": "./assets/ts/unified_menu_logic.ts",
+    "@rs/smart_launch": "./assets/ts/smart_launch.ts",
     "@rs/fleet_ops": "./assets/ts/fleet_ops.ts",
     "@rs/composer": "./assets/ts/composer.ts",
     "@rs/ui": "./assets/ts/ui.ts"
