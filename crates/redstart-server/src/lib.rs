@@ -106,6 +106,8 @@ mod mcp_hub_cache;
 pub mod mcp_hub_catalog;
 pub mod mcp_hub_ledger;
 pub(crate) mod mcp_hub_ledger_key;
+pub mod mcp_hub_mesh;
+pub mod mcp_hub_mesh_proxy;
 pub mod mcp_hub_oauth;
 mod mcp_hub_oauth_http;
 mod mcp_hub_policy;

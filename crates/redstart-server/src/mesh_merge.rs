@@ -124,10 +124,21 @@ pub fn merge_effective_peers(
         if manual.host_id.as_deref() == Some(self_host_id) {
             continue;
         }
+        let manual_dns = manual
+            .tailnet_dns_name
+            .as_deref()
+            .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .or_else(|| extract_url_host_lower(&manual.web_url));
         let mesh_match = manual
             .host_id
             .as_deref()
             .and_then(|hid| mesh_by_host_id.get(&hid.to_ascii_lowercase()).copied())
+            .filter(|mp| {
+                manual_dns
+                    .as_deref()
+                    .is_none_or(|md| md.eq_ignore_ascii_case(mp.dns_name.trim_end_matches('.')))
+            })
             .or_else(|| {
                 manual
                     .tailnet_dns_name

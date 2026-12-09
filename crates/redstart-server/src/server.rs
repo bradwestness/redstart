@@ -117,6 +117,24 @@ pub fn build_router_with_db_and_auth(
     ))
 }
 
+/// Builds the Axum router with explicit `ServerDb` and `TailscaleAuthConfig`, also returning
+/// its `MeshRegistry` handle so integration tests can inject verified sibling peers.
+pub fn build_router_with_db_auth_and_mesh(
+    state: AppState,
+    db: ServerDb,
+    tailscale_auth: crate::auth::TailscaleAuthConfig,
+) -> (Router, crate::mesh_registry::MeshRegistry) {
+    let rs = crate::server_state::init_router_state_with_auth(
+        state,
+        Some(db),
+        None,
+        tailscale_auth,
+        false,
+    );
+    let mesh = rs.mesh.clone();
+    (build_router_inner(rs), mesh)
+}
+
 fn workspace_routes(prefix: &str) -> Router<RouterState> {
     Router::new()
         .route(

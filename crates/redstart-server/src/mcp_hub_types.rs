@@ -202,6 +202,8 @@ pub struct McpHubServerPublic {
     pub proxy_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailnet_proxy_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides_remote_hosts: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -247,6 +249,7 @@ impl From<&McpHubServerRecord> for McpHubServerPublic {
             enabled: r.enabled,
             proxy_path,
             tailnet_proxy_url,
+            overrides_remote_hosts: Vec::new(),
             created_at: r.created_at,
             updated_at: r.updated_at,
         }
@@ -402,9 +405,10 @@ pub(crate) fn merge_existing_credentials(
         attach_default: req
             .attach_default
             .unwrap_or_else(|| existing.is_none_or(|e| e.attach_default)),
-        share_with_fleet: req
-            .share_with_fleet
-            .unwrap_or_else(|| existing.is_some_and(|e| e.share_with_fleet)),
+        share_with_fleet: p.transport == "http"
+            && req
+                .share_with_fleet
+                .unwrap_or_else(|| existing.is_some_and(|e| e.share_with_fleet)),
         allowlist: p
             .allowlist
             .clone()

@@ -155,7 +155,10 @@ impl MeshRegistry {
 
     /// Spawns a periodic background refresh loop when Tailscale auth is not disabled.
     #[must_use]
-    pub(crate) fn start_background_refresh(&self) -> MeshRefreshHandle {
+    pub(crate) fn start_background_refresh(
+        &self,
+        db: Arc<tokio::sync::OnceCell<crate::db::ServerDb>>,
+    ) -> MeshRefreshHandle {
         if self.auth_cfg.mode == TailscaleAuthMode::Off {
             return MeshRefreshHandle { task: None };
         }
@@ -166,7 +169,14 @@ impl MeshRegistry {
             // Delay the first live tick slightly so startup is instantaneous.
             interval.tick().await;
             loop {
-                let _ = registry.refresh_now(false).await;
+                let discovered = registry.refresh_now(false).await;
+                if let Some(server_db) = crate::server_state::get_or_init_db(&db).await {
+                    crate::mcp_hub_mesh::sync_remote_mcp_attach_cache_from_db(
+                        server_db.pool(),
+                        &discovered,
+                    )
+                    .await;
+                }
                 interval.tick().await;
             }
         });
@@ -247,16 +257,37 @@ impl MeshRegistry {
             .filter_map(std::future::ready)
             .collect()
             .await;
+        // Disambiguate colliding `host_id` claims across distinct Tailscale DNS names so a
+        // compromised sibling claiming another host's `host_id` + `"000"` name cannot displace it.
+        let mut id_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for p in &verified {
+            if p.role != "sandbox" {
+                *id_counts.entry(p.host_id.to_ascii_lowercase()).or_insert(0) += 1;
+            }
+        }
+        for p in &mut verified {
+            if p.role != "sandbox"
+                && id_counts
+                    .get(&p.host_id.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or(0)
+                    > 1
+            {
+                let digest = crate::fleet_transfer::sha256_hex(p.dns_name.as_bytes());
+                p.host_id = format!("dns-{}", &digest[..12]);
+            }
+        }
         verified.sort_by(|a, b| {
             let a_sb = a.role == "sandbox";
             let b_sb = b.role == "sandbox";
             a_sb.cmp(&b_sb)
+                .then_with(|| a.dns_name.cmp(&b.dns_name))
                 .then_with(|| {
                     a.host_name
                         .to_ascii_lowercase()
                         .cmp(&b.host_name.to_ascii_lowercase())
                 })
-                .then_with(|| a.dns_name.cmp(&b.dns_name))
         });
         let mut seen_host_ids = std::collections::HashSet::new();
         verified.retain(|p| seen_host_ids.insert(p.host_id.to_ascii_lowercase()));

@@ -79,6 +79,77 @@ class McpHubTest {
     }
 
     @Test
+    fun parsesRemoteSharedMcpProvidersAndLocalOverrides() {
+        val snap = parseMcpHubSnapshot(
+            JSONObject().apply {
+                put("host_name", "macbook")
+                put("has_mesh_peers", true)
+                put(
+                    "servers",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("id", "github")
+                            put("name", "GitHub")
+                            put("transport", "http")
+                            put("status", "connected")
+                            put("share_with_fleet", false)
+                            put("overrides_remote_hosts", JSONArray(listOf("workstation")))
+                        },
+                    ),
+                )
+                put(
+                    "remote_servers",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("id", "linear")
+                            put("name", "Linear")
+                            put("active_host_id", "host-ws")
+                            put("active_host_name", "workstation")
+                            put("enabled", true)
+                            put("status", "connected")
+                            put("needs_reconnect", false)
+                            put("attach_default", true)
+                            put("require_approval_count", 2)
+                            put(
+                                "providers",
+                                JSONArray()
+                                    .put(
+                                        JSONObject().apply {
+                                            put("host_id", "host-ws")
+                                            put("host_name", "workstation")
+                                            put("status", "connected")
+                                            put("needs_reconnect", false)
+                                            put("attach_default", true)
+                                            put("require_approval_count", 2)
+                                        },
+                                    )
+                                    .put(
+                                        JSONObject().apply {
+                                            put("host_id", "host-lab")
+                                            put("host_name", "homelab")
+                                            put("status", "auth_expired")
+                                            put("needs_reconnect", true)
+                                        },
+                                    ),
+                            )
+                        },
+                    ),
+                )
+            },
+        )
+        assertEquals("macbook", snap.hostName)
+        assertTrue(snap.hasMeshPeers)
+        assertEquals(listOf("workstation"), snap.servers[0].overridesRemoteHosts)
+        assertEquals(1, snap.remoteServers.size)
+        val linear = snap.remoteServers[0]
+        assertEquals("linear", linear.id)
+        assertEquals("workstation", linear.activeHostName)
+        assertEquals(2, linear.providers.size)
+        assertEquals(2, linear.requireApprovalCount)
+        assertTrue(linear.enabled)
+    }
+
+    @Test
     fun parsesReconnectPhoneActionAndClearsOnHostSwitch() {
         val ev = parsePhoneBridgeEvent(
             JSONObject().apply {
