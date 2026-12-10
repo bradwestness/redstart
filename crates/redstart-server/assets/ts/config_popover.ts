@@ -347,20 +347,41 @@ export function loadDirSuggestions(rawPath?: string): void {
   htmx.ajax('GET', url, { target: '#rs-dir-list', swap: 'innerHTML' });
 }
 
+function normalizeRecentDirKey(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '')
+    .replace(/[\\/]+$/, '');
+}
+
+/** Deduplicates recent directory paths (ignoring trailing slashes and macOS /private aliases). */
+export function dedupeRecentDirectories(
+  rawPaths: readonly (string | null | undefined)[],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawPaths) {
+    const cleaned = (raw || '').trim();
+    if (!cleaned) continue;
+    const key = normalizeRecentDirKey(cleaned) || cleaned;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
 export function openNewSessionDialog(): void {
   const dlg = $<HTMLDialogElement>('rs-new-session-dialog');
   const inp = $<HTMLInputElement>('rs-new-cwd-input');
   if (!dlg || !inp) return;
   inp.value = state.cwd || '';
-  const seen = new Set<string>();
   const defaultCwd = getShellEl()?.dataset.defaultCwd;
-  const candidates = [state.cwd, defaultCwd, ...(state.sessions || []).map((s) => s.cwd)]
-    .map((c) => (c || '').trim())
-    .filter((c) => {
-      if (!c || seen.has(c)) return false;
-      seen.add(c);
-      return true;
-    });
+  const candidates = dedupeRecentDirectories([
+    state.cwd,
+    defaultCwd,
+    ...(state.sessions || []).map((s) => s.cwd),
+  ]);
   const chips = $('rs-recent-cwds');
   if (chips) {
     chips.innerHTML = '';

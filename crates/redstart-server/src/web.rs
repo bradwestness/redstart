@@ -338,26 +338,31 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                         div class="rs-section-label" { "Host" }
                         div class="rs-chips" id="rs-smart-hosts" {}
                     }
-                    label style="margin:0;" {
-                        "Working directory"
-                        input type="text" id="rs-new-cwd-input" class="rs-mono" placeholder="/path/to/repo (Tab to autocomplete)" autocomplete="off" style="margin-top:0.3rem;margin-bottom:0;font-size:0.85rem;";
-                    }
-                    div class="rs-dir-browser" id="rs-dir-browser" {
-                        div class="rs-dir-bar" {
-                            span id="rs-dir-current" class="rs-mono rs-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" { "/" }
-                            div style="display:flex;gap:0.3rem;flex-shrink:0;" {
-                                button type="button" class="outline secondary rs-mini-btn" id="rs-dir-up-btn" title="Parent directory" {
-                                    (lucide(ICON_ARROW_UP, 13))
-                                    span { "Up" }
+                    details class="rs-disclosure-section" id="rs-new-session-custom-dir" {
+                        summary { "Custom directory & recent paths" }
+                        div class="rs-disclosure-body" {
+                            label style="margin:0;" {
+                                "Working directory"
+                                input type="text" id="rs-new-cwd-input" class="rs-mono" placeholder="/path/to/repo (Tab to autocomplete)" autocomplete="off" style="margin-top:0.3rem;margin-bottom:0;font-size:0.85rem;";
+                            }
+                            div class="rs-dir-browser" id="rs-dir-browser" {
+                                div class="rs-dir-bar" {
+                                    span id="rs-dir-current" class="rs-mono rs-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" { "/" }
+                                    div style="display:flex;gap:0.3rem;flex-shrink:0;" {
+                                        button type="button" class="outline secondary rs-mini-btn" id="rs-dir-up-btn" title="Parent directory" {
+                                            (lucide(ICON_ARROW_UP, 13))
+                                            span { "Up" }
+                                        }
+                                        button type="button" class="outline secondary rs-mini-btn" id="rs-dir-home-btn" title="Home directory" { "~" }
+                                    }
                                 }
-                                button type="button" class="outline secondary rs-mini-btn" id="rs-dir-home-btn" title="Home directory" { "~" }
+                                div class="rs-dir-list" id="rs-dir-list" {}
+                            }
+                            div id="rs-recent-cwds-wrap" {
+                                div class="rs-section-label" { "Recent Directories" }
+                                div class="rs-chips" id="rs-recent-cwds" {}
                             }
                         }
-                        div class="rs-dir-list" id="rs-dir-list" {}
-                    }
-                    div id="rs-recent-cwds-wrap" {
-                        div class="rs-section-label" { "Recent Directories" }
-                        div class="rs-chips" id="rs-recent-cwds" {}
                     }
                     footer style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.25rem;" {
                         button type="button" class="outline secondary rs-sm-btn" id="rs-new-session-cancel" { "Cancel" }

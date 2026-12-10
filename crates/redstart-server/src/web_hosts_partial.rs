@@ -143,8 +143,8 @@ pub fn render_hosts_list_partial(
             }
         }
 
-        div class="rs-hosts-section-label" { "Saved Bookmarks" }
         @if !overview.saved_hosts.is_empty() {
+            div class="rs-hosts-section-label" { "Saved Bookmarks" }
             div class="rs-hosts-group" {
                 @for bookmark in &overview.saved_hosts {
                     (render_saved_bookmark_row(bookmark, base_prefix))
@@ -152,15 +152,18 @@ pub fn render_hosts_list_partial(
             }
         }
 
-        form class="rs-host-add-form"
-            hx-post=(post_url)
-            hx-target="#rs-hosts-list"
-            hx-swap="innerHTML" {
-            input type="text" name="name" placeholder="Host name (e.g. homelab)" required maxlength="128" autocomplete="off";
-            input type="url" name="url" placeholder="https://homelab.tailnet.ts.net:8444/" required maxlength="1024" autocomplete="off";
-            button type="submit" class="secondary" { "Save Host" }
+        details class="rs-disclosure-section" open[error_msg.is_some()] {
+            summary { "+ Add host bookmark" }
+            form class="rs-host-add-form"
+                hx-post=(post_url)
+                hx-target="#rs-hosts-list"
+                hx-swap="innerHTML" {
+                input type="text" name="name" placeholder="Host name (e.g. homelab)" required maxlength="128" autocomplete="off";
+                input type="url" name="url" placeholder="https://homelab.tailnet.ts.net:8444/" required maxlength="1024" autocomplete="off";
+                button type="submit" class="rs-sm-btn rs-btn-accent" { "Save Host" }
+            }
         }
-        p class="rs-muted" style="font-size:0.74rem;margin:0.45rem 0 0;" {
+        p class="rs-muted" style="font-size:0.74rem;margin:0.5rem 0 0;" {
             "Zero-relay direct switching: each host authenticates directly on its own Tailscale origin."
         }
     }

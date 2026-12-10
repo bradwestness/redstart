@@ -1,4 +1,5 @@
 import { readDeepLinkAgentId } from '@rs/fleet';
+import { dedupeRecentDirectories } from '@rs/config_popover';
 import { buildRemoteJumpUrl } from '@rs/multi_host_scopes';
 import {
   parseLaunchTargetsPayload,
@@ -252,4 +253,18 @@ Deno.test('formatUnifiedSessionTitle replaces raw UUIDs and empty titles with re
     formatUnifiedSessionTitle('', null, 'custom-session-1'),
     'custom-session-1',
   );
+});
+
+Deno.test('dedupeRecentDirectories normalizes trailing slashes and macOS /private aliases', () => {
+  const result = dedupeRecentDirectories([
+    '/private/tmp/demo/projects/beacon-api/',
+    '/tmp/demo/projects/beacon-api',
+    '/Users/alex/src/redstart',
+    '/Users/alex/src/redstart/',
+    '',
+    null,
+  ]);
+  assertEq(result.length, 2);
+  assertEq(result[0], '/private/tmp/demo/projects/beacon-api/');
+  assertEq(result[1], '/Users/alex/src/redstart');
 });

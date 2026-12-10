@@ -45,12 +45,9 @@ pub fn render_prefs_dialog() -> Markup {
                                 button type="button" class="rs-pref-seg-btn" data-theme-pref="dark" { "Dark" }
                             }
                         }
-                        div class="rs-pref-row rs-pref-row-stack" {
+                        div class="rs-pref-row rs-pref-row-stack" title="Synced across Web and Android via redstart-server" {
                             div class="rs-pref-copy" {
-                                div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
-                                    strong { "Sending While Busy" }
-                                    span class="rs-pref-sync-badge" title="Synced across Web and Android via redstart-server" { "Synced" }
-                                }
+                                strong { "Sending While Busy" }
                                 span class="rs-muted" { "Queue follow-up messages or interrupt immediately during an active turn." }
                             }
                             div class="rs-pref-seg" id="rs-pref-busy-mode" role="radiogroup" aria-label="Sending while busy" {
@@ -93,7 +90,7 @@ pub fn render_prefs_dialog() -> Markup {
                                 button type="button" class="rs-sm-btn" id="rs-pref-push-add-toggle" { "Add target" }
                             }
                         }
-                        div class="rs-pref-sub" id="rs-pref-push-section" {
+                        div class="rs-pref-sub" id="rs-pref-push-section" hidden {
                             div id="rs-pref-push-status" class="rs-muted" style="font-size:0.78rem;" hidden {}
                             div id="rs-pref-push-list" style="display:flex;flex-direction:column;gap:0.45rem;" {}
                             form id="rs-pref-push-form" style="display:flex;flex-direction:column;gap:0.5rem;margin-top:0.35rem;" hidden {
@@ -151,12 +148,9 @@ pub fn render_prefs_dialog() -> Markup {
                                 button type="button" class="rs-sm-btn rs-btn-accent" id="rs-pref-pwa-install" { "Install" }
                             }
                         }
-                        div class="rs-pref-row" {
+                        div class="rs-pref-row" title="Synced across Web, Android, and peer hosts" {
                             div class="rs-pref-copy" {
-                                div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
-                                    strong { "Feature Tips & Nudges" }
-                                    span class="rs-pref-sync-badge" title="Synced across Web, Android, and peer hosts" { "Synced" }
-                                }
+                                strong { "Feature Tips & Nudges" }
                                 span class="rs-muted" { "Show occasional in-context hints for shortcuts and features." }
                             }
                             div class="rs-pref-inline-ctrl" {

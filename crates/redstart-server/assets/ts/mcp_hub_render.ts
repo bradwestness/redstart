@@ -180,7 +180,7 @@ export function renderLocalMcpCard(s: McpHubServerItem): string {
     }</span>`
     : '';
   const detail = s.endpoint_url || s.stdio_command || '';
-  return `<div style="padding:0.6rem 0.7rem;border:1px solid var(--rs-border);border-radius:0.55rem;margin-bottom:0.45rem;display:flex;flex-direction:column;gap:0.35rem;">` +
+  return `<div class="rs-mcp-row">` +
     `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">` +
     `<div style="min-width:0;"><strong>${escapeHtml(s.name)}</strong> ` +
     `<span style="font-size:0.72rem;color:${badgeColor};font-weight:600;">· ${statusLabel}</span>` +
@@ -227,9 +227,7 @@ export function renderRemoteMcpCard(r: McpRemoteServerItem): string {
       ? `Reconnect required on ${r.active_host_name}`
       : `Tokens stay on ${r.active_host_name}`,
   ].filter(Boolean).join(' · ');
-  return `<div style="padding:0.6rem 0.7rem;border:1px solid var(--rs-border);border-radius:0.55rem;margin-bottom:0.45rem;display:flex;flex-direction:column;gap:0.35rem;${
-    r.enabled ? '' : 'opacity:0.68;'
-  }">` +
+  return `<div class="rs-mcp-row"${r.enabled ? '' : ' style="opacity:0.68;"'}>` +
     `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">` +
     `<div style="min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:0.35rem;">` +
     `<strong>${escapeHtml(r.name)}</strong>${providerControl}` +
@@ -256,11 +254,11 @@ export function renderCatalogMcpRow(
     }" style="margin:0;padding:0.25rem 0.6rem;font-size:0.74rem;flex-shrink:0;">${
       c.auth_mode === 'oauth2' ? 'Add & Connect' : 'Add'
     }</button>`;
-  return `<div style="padding:0.55rem 0.65rem;border:1px solid var(--rs-border);border-radius:0.5rem;margin-bottom:0.4rem;display:flex;align-items:center;justify-content:space-between;gap:0.6rem;">` +
-    `<div style="min-width:0;"><strong>${escapeHtml(c.name)}</strong> ` +
-    `<span class="rs-chip" style="font-size:0.66rem;padding:0.05rem 0.35rem;">${
-      escapeHtml(c.category)
-    }</span>` +
-    `<div class="rs-muted" style="font-size:0.75rem;">${escapeHtml(c.description)}</div></div>` +
+  return `<div class="rs-mcp-row rs-mcp-catalog-row">` +
+    `<div style="min-width:0;flex:1;"><strong>${escapeHtml(c.name)}</strong> ` +
+    `<span class="rs-mcp-cat-tag">${escapeHtml(c.category)}</span>` +
+    `<div class="rs-muted" style="font-size:0.75rem;margin-top:0.1rem;">${
+      escapeHtml(c.description)
+    }</div></div>` +
     `${actionHtml}</div>`;
 }
