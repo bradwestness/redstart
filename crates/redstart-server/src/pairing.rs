@@ -41,6 +41,44 @@ pub fn tailscale_bin() -> &'static str {
     "tailscale"
 }
 
+/// Builds a synchronous `std::process::Command` for the local Tailscale CLI.
+///
+/// Always sets `TAILSCALE_BE_CLI=1` because macOS's dual GUI/CLI binary
+/// (`/Applications/Tailscale.app/Contents/MacOS/Tailscale`) checks
+/// `TAILSCALE_BE_CLI`/`SHLVL`/`TERM`/`TERM_PROGRAM` and otherwise launches GUI mode
+/// (printing an error and exiting 0) when spawned under `launchd`.
+#[must_use]
+pub fn tailscale_command() -> Command {
+    let mut cmd = Command::new(tailscale_bin());
+    cmd.env("TAILSCALE_BE_CLI", "1");
+    cmd
+}
+
+/// Builds an asynchronous `tokio::process::Command` for the local Tailscale CLI with
+/// `TAILSCALE_BE_CLI=1` forced for headless daemon/service environments (such as macOS `launchd`).
+#[must_use]
+pub fn tailscale_async_command() -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(tailscale_bin());
+    cmd.env("TAILSCALE_BE_CLI", "1");
+    cmd
+}
+
+/// Formats a bounded single-line snippet of unexpected CLI stdout for diagnostics.
+#[must_use]
+pub(crate) fn cli_stdout_snippet(text: &str) -> String {
+    let compact: String = text
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(160)
+        .collect();
+    if compact.is_empty() {
+        "<empty>".to_owned()
+    } else {
+        compact
+    }
+}
+
 fn is_valid_dns_name(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 253
