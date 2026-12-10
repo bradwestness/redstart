@@ -1,0 +1,230 @@
+/* ==========================================================================
+   Redstart Design System — Tokens, Surface Ladder & Pico Normalization
+   ========================================================================== */
+
+@property --rs-sidebar-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 280px;
+}
+@property --rs-inspector-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 340px;
+}
+
+:root {
+  /* Typography */
+  --rs-font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  --rs-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+
+  /* Brand & Accent */
+  --rs-accent: #dd633a;
+  --rs-accent-soft: #f09b7d;
+  --rs-accent-rgb: 221, 99, 58;
+  --rs-accent-tint: rgba(var(--rs-accent-rgb), 0.14);
+  --rs-accent-tint-strong: rgba(var(--rs-accent-rgb), 0.22);
+
+  /* Dark Surface Ladder (Obsidian Studio: deep canvas -> quiet chrome -> elevated surface -> tonal fill) */
+  --rs-bg: #14171d;
+  --rs-chrome: #181c23;
+  --rs-surface: #1d222b;
+  --rs-surface-alt: #1a1f28;
+  --rs-surface-2: #242a36;
+  --rs-border: rgba(255, 255, 255, 0.065);
+  --rs-border-strong: rgba(255, 255, 255, 0.12);
+  --rs-text: #d4dae6;
+  --rs-muted: #858f9f;
+  --rs-hover-wash: rgba(255, 255, 255, 0.055);
+  --rs-seg-active-bg: #2e3545;
+  --rs-seg-active-fg: #eef2f9;
+
+  /* Radius & Elevation Scale */
+  --rs-radius-xs: 4px;
+  --rs-radius-sm: 6px;
+  --rs-radius-md: 10px;
+  --rs-radius-lg: 14px;
+  --rs-radius-pill: 999px;
+  --rs-content-max: 820px;
+  --rs-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --rs-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --rs-backdrop-bg: rgba(8, 10, 14, 0.62);
+
+  /* Syntax Highlighting (Dark) */
+  --hl-kw: #ff7b72;
+  --hl-str: #a5d6ff;
+  --hl-num: #79c0ff;
+  --hl-cmt: #8b949e;
+  --hl-type: #ffa657;
+  --hl-fn: #d2a8ff;
+  --hl-ann: #d2a8ff;
+  --hl-prop: #79c0ff;
+  --hl-op: #ff7b72;
+  --hl-diff-add: #86efac;
+  --hl-diff-del: #fca5a5;
+  --hl-diff-hunk: #93c5fd;
+  --hl-diff-meta: #94a3b8;
+
+  /* Motion */
+  --rs-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --rs-dur-fast: 140ms;
+  --rs-dur-med: 180ms;
+  --rs-dur-panel: 220ms;
+
+  /* Pico CSS Token Normalization (dark baseline) */
+  --pico-font-size: 14px;
+  --pico-line-height: 1.5;
+  --pico-border-radius: var(--rs-radius-sm);
+  --pico-switch-background-color: rgba(148, 163, 184, 0.28);
+  --pico-switch-thumb-box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+/* Apply Pico -> Redstart token bindings across root, dark, and light so Pico's [data-theme] blocks never bleed */
+:root,
+:root[data-theme="dark"],
+:root[data-theme="light"] {
+  --pico-background-color: var(--rs-bg);
+  --pico-card-background-color: var(--rs-surface);
+  --pico-card-sectioning-background-color: var(--rs-surface);
+  --pico-card-border-color: var(--rs-border);
+  --pico-color: var(--rs-text);
+  --pico-muted-color: var(--rs-muted);
+  --pico-muted-border-color: var(--rs-border);
+  --pico-primary: var(--rs-accent);
+  --pico-primary-background: var(--rs-accent);
+  --pico-primary-border: var(--rs-accent);
+  --pico-primary-hover: var(--rs-accent);
+  --pico-primary-hover-background: var(--rs-accent);
+  --pico-primary-hover-border: var(--rs-accent);
+  --pico-primary-focus: rgba(var(--rs-accent-rgb), 0.28);
+  --pico-primary-inverse: #ffffff;
+  --pico-secondary-background: var(--rs-surface-2);
+  --pico-secondary-border: var(--rs-border-strong);
+  --pico-secondary-hover-background: var(--rs-seg-active-bg);
+  --pico-secondary-hover-border: var(--rs-border-strong);
+  --pico-secondary-inverse: var(--rs-text);
+  --pico-form-element-background-color: var(--rs-bg);
+  --pico-form-element-active-background-color: var(--rs-bg);
+  --pico-form-element-border-color: var(--rs-border-strong);
+  --pico-form-element-active-border-color: rgba(var(--rs-accent-rgb), 0.55);
+  --pico-form-element-focus-color: rgba(var(--rs-accent-rgb), 0.22);
+  --pico-form-element-color: var(--rs-text);
+  --pico-form-element-placeholder-color: var(--rs-muted);
+  --pico-switch-checked-background-color: var(--rs-accent);
+  --pico-switch-color: #ffffff;
+}
+
+:root[data-theme="light"] {
+  --rs-accent: #cc5229;
+  --rs-accent-soft: #b9441c;
+  --rs-accent-rgb: 204, 82, 41;
+  --rs-accent-tint: rgba(var(--rs-accent-rgb), 0.11);
+  --rs-accent-tint-strong: rgba(var(--rs-accent-rgb), 0.18);
+
+  /* Light Surface Ladder (Alabaster Studio: crisp canvas -> quiet sidebar -> pure elevated surface) */
+  --rs-bg: #f8f9fb;
+  --rs-chrome: #f2f4f7;
+  --rs-surface: #ffffff;
+  --rs-surface-alt: #f4f6f9;
+  --rs-surface-2: #ebeef3;
+  --rs-border: rgba(15, 23, 42, 0.075);
+  --rs-border-strong: rgba(15, 23, 42, 0.14);
+  --rs-text: #1f242d;
+  --rs-muted: #5d6676;
+  --rs-hover-wash: rgba(15, 23, 42, 0.045);
+  --rs-seg-active-bg: #ffffff;
+  --rs-seg-active-fg: #181c23;
+
+  --rs-shadow-modal: 0 24px 56px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --rs-shadow-popover: 0 10px 28px rgba(15, 23, 42, 0.11), 0 0 0 1px rgba(15, 23, 42, 0.07);
+  --rs-backdrop-bg: rgba(15, 23, 42, 0.32);
+
+  /* Syntax Highlighting (Light) */
+  --hl-kw: #cf222e;
+  --hl-str: #0a3069;
+  --hl-num: #0550ae;
+  --hl-cmt: #6e7781;
+  --hl-type: #953800;
+  --hl-fn: #8250df;
+  --hl-ann: #8250df;
+  --hl-prop: #0550ae;
+  --hl-op: #cf222e;
+  --hl-diff-add: #1a7f37;
+  --hl-diff-del: #cf222e;
+  --hl-diff-hunk: #0969da;
+  --hl-diff-meta: #57606a;
+
+  --pico-switch-background-color: rgba(15, 23, 42, 0.18);
+  --pico-switch-thumb-box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+}
+
+/* Per-agent brand accent palettes */
+[data-agent="qwen"] { --rs-accent: #8b5cf6; --rs-accent-soft: #b59bfa; --rs-accent-rgb: 139, 92, 246; }
+[data-theme="light"][data-agent="qwen"] { --rs-accent: #7c3aed; --rs-accent-soft: #6d28d9; --rs-accent-rgb: 124, 58, 237; }
+[data-agent="claude"] { --rs-accent: #d97757; --rs-accent-soft: #eba085; --rs-accent-rgb: 217, 119, 87; }
+[data-theme="light"][data-agent="claude"] { --rs-accent: #c4623e; --rs-accent-soft: #a94f2e; --rs-accent-rgb: 196, 98, 62; }
+[data-agent="codex"] { --rs-accent: #10a37f; --rs-accent-soft: #5fd1b4; --rs-accent-rgb: 16, 163, 127; }
+[data-theme="light"][data-agent="codex"] { --rs-accent: #0d8a6a; --rs-accent-soft: #0a7257; --rs-accent-rgb: 13, 138, 106; }
+[data-agent="gemini"] { --rs-accent: #4285f4; --rs-accent-soft: #85b3f9; --rs-accent-rgb: 66, 133, 244; }
+[data-theme="light"][data-agent="gemini"] { --rs-accent: #2563eb; --rs-accent-soft: #1d4ed8; --rs-accent-rgb: 37, 99, 235; }
+[data-agent="opencode"] { --rs-accent: #06b6d4; --rs-accent-soft: #67d9ec; --rs-accent-rgb: 6, 182, 212; }
+[data-theme="light"][data-agent="opencode"] { --rs-accent: #0891b2; --rs-accent-soft: #0e7490; --rs-accent-rgb: 8, 145, 178; }
+[data-agent="goose"] { --rs-accent: #eab308; --rs-accent-soft: #f5d262; --rs-accent-rgb: 234, 179, 8; }
+[data-theme="light"][data-agent="goose"] { --rs-accent: #ca8a04; --rs-accent-soft: #a16207; --rs-accent-rgb: 202, 138, 4; }
+[data-agent="omp"] { --rs-accent: #ec4899; --rs-accent-soft: #f58ec0; --rs-accent-rgb: 236, 72, 153; }
+[data-theme="light"][data-agent="omp"] { --rs-accent: #db2777; --rs-accent-soft: #be185d; --rs-accent-rgb: 219, 39, 119; }
+
+/* Unified Accent Checkboxes & Toggle Switches (overrides Pico & native blue controls) */
+input[type="checkbox"]:not([role="switch"]) {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  min-height: 15px;
+  border-radius: var(--rs-radius-xs);
+  border: 1px solid var(--rs-border-strong);
+  background-color: var(--rs-bg);
+  accent-color: var(--rs-accent);
+  vertical-align: middle;
+  transition: background-color var(--rs-dur-fast) ease, border-color var(--rs-dur-fast) ease;
+}
+input[type="checkbox"]:not([role="switch"]):checked {
+  background-color: var(--rs-accent);
+  border-color: var(--rs-accent);
+}
+input[type="checkbox"]:not([role="switch"]):focus-visible {
+  box-shadow: 0 0 0 2px rgba(var(--rs-accent-rgb), 0.3);
+}
+
+input[type="checkbox"][role="switch"] {
+  width: 34px;
+  height: 20px;
+  border-radius: var(--rs-radius-pill);
+  border: 1px solid transparent;
+  background-color: var(--pico-switch-background-color);
+  transition: background-color var(--rs-dur-fast) var(--rs-ease), border-color var(--rs-dur-fast) ease;
+}
+input[type="checkbox"][role="switch"]:checked {
+  background-color: var(--rs-accent);
+  border-color: var(--rs-accent);
+}
+input[type="checkbox"][role="switch"]:focus-visible {
+  box-shadow: 0 0 0 2px rgba(var(--rs-accent-rgb), 0.3);
+}
+
+/* Unified Dialog Backdrop & Surface Elevation (single scrim layer on ::backdrop to avoid double-stacking) */
+dialog {
+  background-color: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+dialog::backdrop {
+  background-color: var(--rs-backdrop-bg);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+dialog > article {
+  border-radius: var(--rs-radius-lg);
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface);
+  box-shadow: var(--rs-shadow-modal);
+}

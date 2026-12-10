@@ -11,7 +11,7 @@ pub const PWA_ICON_192_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 /// Embedded 512x512 PNG brand icon for PWA manifest (any & maskable).
 pub const PWA_ICON_512_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
 
-const THEME_COLOR_DARK: &str = "#1a1e26";
+const THEME_COLOR_DARK: &str = "#14171d";
 
 /// Builds the Axum sub-router serving PWA manifest, auth-safe service worker, and icons
 /// on both root and `/acp` prefixes.
@@ -99,7 +99,7 @@ pub fn render_service_worker_js(base_prefix: &str) -> String {
         r#"const CACHE_NAME = 'redstart-static-{version}';
 const ASSETS_PREFIX = '{assets_prefix}';
 const PWA_PREFIX = '{pwa_prefix}';
-const OFFLINE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Redstart — Offline</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#1a1e26;color:#cad1de;font:15px/1.5 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;padding:24px}}main{{max-width:380px;background:#20252f;border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:24px;text-align:center}}h1{{margin:0 0 8px;font-size:1.15rem}}p{{margin:0 0 18px;color:#848e9f;font-size:.9rem}}button{{background:#dd633a;color:#fff;border:0;border-radius:8px;padding:9px 18px;font-weight:600;cursor:pointer}}</style></head><body><main><h1>Host Unreachable</h1><p>Check that Tailscale is connected and redstart-server is running on your host.</p><button type="button" onclick="location.reload()">Retry</button></main></body></html>';
+const OFFLINE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Redstart — Offline</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#14171d;color:#d4dae6;font:15px/1.5 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;padding:24px}}main{{max-width:380px;background:#1d222b;border:1px solid rgba(255,255,255,.07);border-radius:14px;padding:24px;text-align:center}}h1{{margin:0 0 8px;font-size:1.15rem}}p{{margin:0 0 18px;color:#858f9f;font-size:.9rem}}button{{background:#dd633a;color:#fff;border:0;border-radius:8px;padding:9px 18px;font-weight:600;cursor:pointer}}</style></head><body><main><h1>Host Unreachable</h1><p>Check that Tailscale is connected and redstart-server is running on your host.</p><button type="button" onclick="location.reload()">Retry</button></main></body></html>';
 
 self.addEventListener('install', (event) => {{
   event.waitUntil(self.skipWaiting());

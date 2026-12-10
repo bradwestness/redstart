@@ -200,11 +200,11 @@ Deno.test(
         initPwa();
         assertStrictEqual(registeredUrl, '/acp/sw.js');
         assertStrictEqual(registeredScope, '/acp/');
-        assertStrictEqual(meta.getAttribute('content'), '#f6f7fa');
+        assertStrictEqual(meta.getAttribute('content'), '#f8f9fb');
 
         doc.documentElement.setAttribute('data-theme', 'dark');
         syncThemeColorMeta();
-        assertStrictEqual(meta.getAttribute('content'), '#1a1e26');
+        assertStrictEqual(meta.getAttribute('content'), '#14171d');
 
         let prompted = false;
         const bip = {

@@ -606,9 +606,8 @@ fn css_rule_body<'a>(css: &'a str, marker: &str) -> &'a str {
 
 #[test]
 fn split_diff_code_cells_soft_wrap_instead_of_invalid_table_cell_overflow() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
-    let rule_body = css_rule_body(&css, ".rs-diff-split td.rs-diff-code {");
+    let css = web_assets::web_css_source();
+    let rule_body = css_rule_body(css, ".rs-diff-split td.rs-diff-code {");
     assert!(
         rule_body.contains("white-space: pre-wrap"),
         "split code cells must soft-wrap to avoid bleeding across columns: {rule_body}"
@@ -629,16 +628,15 @@ fn split_diff_code_cells_soft_wrap_instead_of_invalid_table_cell_overflow() {
 
 #[test]
 fn diff_table_cells_reset_pico_opaque_background_and_preserve_muted_cells() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
+    let css = web_assets::web_css_source();
 
-    let table_rule = css_rule_body(&css, ".rs-diff-table {");
+    let table_rule = css_rule_body(css, ".rs-diff-table {");
     assert!(
         table_rule.contains("color: inherit"),
         "diff table must inherit container text color over Pico table default: {table_rule}"
     );
 
-    let td_rule = css_rule_body(&css, ".rs-diff-table td {");
+    let td_rule = css_rule_body(css, ".rs-diff-table td {");
     assert!(
         td_rule.contains("background: transparent")
             || td_rule.contains("background-color: transparent"),
@@ -649,19 +647,19 @@ fn diff_table_cells_reset_pico_opaque_background_and_preserve_muted_cells() {
         "diff table cells must inherit tr text color over Pico's td color: {td_rule}"
     );
 
-    let ln_rule = css_rule_body(&css, ".rs-diff-table td.rs-diff-ln {");
+    let ln_rule = css_rule_body(css, ".rs-diff-table td.rs-diff-ln {");
     assert!(
         ln_rule.contains("color: var(--rs-muted)"),
         "line-number cells must keep muted color with higher specificity than .rs-diff-table td: {ln_rule}"
     );
 
-    let muted_rule = css_rule_body(&css, ".rs-diff-table td.rs-muted {");
+    let muted_rule = css_rule_body(css, ".rs-diff-table td.rs-muted {");
     assert!(
         muted_rule.contains("color: var(--rs-muted)"),
         "no-newline meta cells must keep muted color with higher specificity than .rs-diff-table td: {muted_rule}"
     );
 
-    let sign_rule = css_rule_body(&css, ".rs-diff-table td.rs-diff-sign {");
+    let sign_rule = css_rule_body(css, ".rs-diff-table td.rs-diff-sign {");
     assert!(
         !sign_rule.contains("!important"),
         "unified sign cell padding must not use !important so split mode padding overrides cleanly: {sign_rule}"
@@ -670,15 +668,14 @@ fn diff_table_cells_reset_pico_opaque_background_and_preserve_muted_cells() {
 
 #[test]
 fn split_diff_gutter_columns_fit_four_digit_line_numbers_without_overflow() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
+    let css = web_assets::web_css_source();
 
-    let col_ln = css_rule_body(&css, ".rs-diff-split col.rs-split-col-ln {");
-    let col_sign = css_rule_body(&css, ".rs-diff-split col.rs-split-col-sign {");
-    let col_code = css_rule_body(&css, ".rs-diff-split col.rs-split-col-code {");
-    let td_ln = css_rule_body(&css, ".rs-diff-split td.rs-diff-ln {");
-    let td_sign = css_rule_body(&css, ".rs-diff-split td.rs-diff-sign {");
-    let td_code = css_rule_body(&css, ".rs-diff-split td.rs-diff-code {");
+    let col_ln = css_rule_body(css, ".rs-diff-split col.rs-split-col-ln {");
+    let col_sign = css_rule_body(css, ".rs-diff-split col.rs-split-col-sign {");
+    let col_code = css_rule_body(css, ".rs-diff-split col.rs-split-col-code {");
+    let td_ln = css_rule_body(css, ".rs-diff-split td.rs-diff-ln {");
+    let td_sign = css_rule_body(css, ".rs-diff-split td.rs-diff-sign {");
+    let td_code = css_rule_body(css, ".rs-diff-split td.rs-diff-code {");
 
     assert!(
         col_ln.contains("width: 6ch")
@@ -991,9 +988,8 @@ fn schedule_error_banner_lives_outside_hidden_wizard_form_and_form_sets_novalida
         .expect("cleared OOB #rs-sched-error");
     assert!(cleared_el.value().attr("hidden").is_some());
 
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
-    let err_rule = css_rule_body(&css, ".rs-sched-error {");
+    let css = web_assets::web_css_source();
+    let err_rule = css_rule_body(css, ".rs-sched-error {");
     assert!(
         err_rule.contains("padding:"),
         ".rs-sched-error must define padding for both list and wizard views: {err_rule}"
@@ -1300,17 +1296,16 @@ fn attention_partial_renders_parked_wait_human_and_event_cards() {
 
 #[test]
 fn quota_host_suppresses_pico_aria_busy_spinner_and_nowrap() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let css = fs::read_to_string(manifest_dir.join("assets/web.css")).expect("read web.css");
+    let css = web_assets::web_css_source();
 
-    let host_rule = css_rule_body(&css, ".rs-usage-quota-host[aria-busy=\"true\"] {");
+    let host_rule = css_rule_body(css, ".rs-usage-quota-host[aria-busy=\"true\"] {");
     assert!(
         host_rule.contains("white-space: normal"),
         "quota host must override Pico [aria-busy=true] nowrap: {host_rule}"
     );
 
     let before_rule = css_rule_body(
-        &css,
+        css,
         ".rs-usage-quota-host[aria-busy=\"true\"]::before,\n.rs-usage-quota-host[aria-busy=\"true\"]:not(:empty)::before {",
     );
     assert!(
@@ -1338,6 +1333,95 @@ fn rendered_web_ui_emits_accessible_sidebar_and_inspector_resizers() {
         assert_eq!(el.value().attr("aria-valuemax"), Some(max));
         assert_eq!(el.value().attr("aria-valuenow"), Some(now));
         assert_eq!(el.value().attr("tabindex"), Some("0"));
+    }
+}
+
+#[test]
+fn compiled_web_css_bundles_modular_layers_and_normalizes_pico_controls() {
+    let css = web_assets::web_css_source();
+    for marker in [
+        "--rs-chrome:",
+        "--rs-border-strong:",
+        "--rs-radius-lg:",
+        "--rs-content-max:",
+        "--pico-primary-background: var(--rs-accent)",
+        "--pico-switch-checked-background-color: var(--rs-accent)",
+        "input[type=\"checkbox\"]:not([role=\"switch\"]) {",
+        "input[type=\"checkbox\"][role=\"switch\"] {",
+        "dialog > article {",
+        ".rs-shell {",
+        ".rs-timeline {",
+        ".rs-diff-table {",
+        ".rs-prefs-article {",
+    ] {
+        assert!(
+            css.contains(marker),
+            "compiled web.css bundle missing expected Phase 1 marker: {marker}"
+        );
+    }
+
+    // Verify every modular CSS layer under assets/css/ has balanced braces so a broken rule
+    // cannot silently swallow downstream layers.
+    let css_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/css");
+    let mut css_files: Vec<_> = fs::read_dir(&css_dir)
+        .expect("read assets/css")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| has_ext(&p.to_string_lossy(), "css"))
+        .collect();
+    css_files.sort();
+    assert!(
+        css_files.len() >= 6,
+        "expected modular CSS layers in assets/css"
+    );
+    for path in css_files {
+        let raw = fs::read_to_string(&path).expect("read css layer");
+        let mut depth: i32 = 0;
+        let mut in_comment = false;
+        let mut in_string: Option<u8> = None;
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if let Some(quote) = in_string {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    in_string = None;
+                }
+                i += 1;
+                continue;
+            }
+            if !in_comment && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                in_comment = true;
+                i += 2;
+                continue;
+            }
+            if in_comment && i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                in_comment = false;
+                i += 2;
+                continue;
+            }
+            if !in_comment {
+                if bytes[i] == b'"' || bytes[i] == b'\'' {
+                    in_string = Some(bytes[i]);
+                } else if bytes[i] == b'{' {
+                    depth += 1;
+                } else if bytes[i] == b'}' {
+                    depth -= 1;
+                    assert!(depth >= 0, "unexpected closing brace in {}", path.display());
+                }
+            }
+            i += 1;
+        }
+        assert!(!in_comment, "unclosed block comment in {}", path.display());
+        assert!(
+            in_string.is_none(),
+            "unclosed string literal in {}",
+            path.display()
+        );
+        assert_eq!(depth, 0, "unbalanced braces in {}", path.display());
     }
 }
 

@@ -6,8 +6,8 @@ interface BeforeInstallPromptEvent extends Event {
   readonly userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-const THEME_COLOR_DARK = '#1a1e26';
-const THEME_COLOR_LIGHT = '#f6f7fa';
+const THEME_COLOR_DARK = '#14171d';
+const THEME_COLOR_LIGHT = '#f8f9fb';
 
 let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 let pwaInitialized = false;

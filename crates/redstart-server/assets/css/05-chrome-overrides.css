@@ -1,0 +1,401 @@
+/* Motion grammar, quiet-ink chrome overrides, and reduced-motion accessibility */
+/* Unified motion grammar across drawers, modals, popovers, and disclosures */
+@keyframes rs-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes rs-panel-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rs-dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes rs-reveal {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rs-item-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rs-stream-block-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rs-token-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes rs-caret-blink {
+  0%, 45% { opacity: 0.92; }
+  60%, 100% { opacity: 0.16; }
+}
+.rs-enter {
+  animation: rs-item-in 240ms var(--rs-ease) both;
+}
+.rs-stream-block-in {
+  animation: rs-stream-block-in 220ms var(--rs-ease) both;
+}
+.rs-token-fade {
+  animation: rs-token-fade 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.rs-agent-body.rs-streaming > p:last-child::after,
+.rs-agent-body.rs-streaming > h1:last-child::after,
+.rs-agent-body.rs-streaming > h2:last-child::after,
+.rs-agent-body.rs-streaming > h3:last-child::after,
+.rs-agent-body.rs-streaming > h4:last-child::after,
+.rs-agent-body.rs-streaming > h5:last-child::after,
+.rs-agent-body.rs-streaming > h6:last-child::after,
+.rs-agent-body.rs-streaming > blockquote:last-child::after,
+.rs-agent-body.rs-streaming > ul:last-child > li:last-child::after,
+.rs-agent-body.rs-streaming > ol:last-child > li:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 2.5px;
+  height: 1.05em;
+  border-radius: 1.5px;
+  margin-left: 3px;
+  background: var(--rs-accent);
+  vertical-align: -0.15em;
+  animation: rs-caret-blink 1.05s ease-in-out infinite;
+}
+dialog[open] {
+  animation: rs-dialog-in var(--rs-dur-med) var(--rs-ease) both;
+}
+dialog[open]::backdrop {
+  animation: rs-fade-in var(--rs-dur-fast) ease both;
+}
+details.rs-tool-group[open] > .rs-tool-group-body,
+details.rs-tool-card[open] > :not(summary) {
+  animation: rs-reveal var(--rs-dur-fast) var(--rs-ease) both;
+}
+.rs-dock-btn, .rs-mini-icon-btn, .rs-topbar-cwd, .rs-brand-trigger, .rs-plan-chip,
+.rs-file-row, .rs-tree-row, .rs-graph-row, .rs-attach-btn, button.rs-icon-btn {
+  transition:
+    background-color var(--rs-dur-fast) ease,
+    border-color var(--rs-dur-fast) ease,
+    color var(--rs-dur-fast) ease,
+    transform 100ms ease;
+}
+.rs-continue-banner {
+  animation: rs-reveal var(--rs-dur-med) var(--rs-ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rs-shell, .rs-sidebar, .rs-inspector, .rs-drawer-backdrop, .rs-jump-latest-btn,
+  button.rs-stop-btn, button.rs-primary-btn, .rs-plan-progress-fill, .rs-timeline {
+    transition: none !important;
+  }
+  dialog[open], dialog[open]::backdrop, .rs-drop-overlay, .rs-plan-bar, .rs-usage-popover,
+  .rs-attention-popover, .rs-attention-strip,
+  .rs-config-popover, .rs-slash-popup, .rs-queue-tray, .rs-continue-banner, .rs-enter, .rs-stream-block-in,
+  .rs-token-fade, .rs-activity-pill, .rs-activity-text.is-swapping,
+  .rs-agent-body.rs-streaming > *::after,
+  .rs-agent-body.rs-streaming > ul:last-child > li:last-child::after,
+  .rs-agent-body.rs-streaming > ol:last-child > li:last-child::after,
+  details.rs-tool-group[open] > .rs-tool-group-body,
+  details.rs-tool-card[open] > :not(summary) {
+    animation: none !important;
+  }
+}
+
+
+/* ==========================================================================
+   Mist Slate Studio — Architectural Visual Pass (Low-Radius, Flush Hairlines)
+   ========================================================================== */
+html, body { color: var(--rs-text); }
+
+/* Borderless quiet ink icon & action buttons (override Pico outline boxes) */
+button.rs-icon-btn,
+button.outline.secondary.rs-icon-btn,
+a.rs-icon-btn,
+a.outline.secondary.rs-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 0.42rem;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--rs-muted);
+  box-shadow: none;
+  transition: background-color var(--rs-dur-fast) ease, color var(--rs-dur-fast) ease;
+}
+button.rs-icon-btn:hover,
+button.outline.secondary.rs-icon-btn:hover,
+a.rs-icon-btn:hover,
+a.outline.secondary.rs-icon-btn:hover {
+  border-color: transparent;
+  background: var(--rs-hover-wash);
+  color: var(--rs-text);
+}
+button.rs-icon-btn.active,
+button.outline.secondary.rs-icon-btn.active {
+  border-color: transparent;
+  background: rgba(var(--rs-accent-rgb), 0.18);
+  color: var(--rs-accent-soft);
+}
+button.rs-icon-btn.rs-btn-accent,
+button.rs-sm-btn.rs-btn-accent,
+button.rs-new-pill-btn.rs-btn-accent {
+  border-color: transparent;
+  background: rgba(var(--rs-accent-rgb), 0.2);
+  color: var(--rs-accent-soft);
+  font-weight: 600;
+}
+button.rs-icon-btn.rs-btn-accent:hover,
+button.rs-sm-btn.rs-btn-accent:hover,
+button.rs-new-pill-btn.rs-btn-accent:hover {
+  background: var(--rs-accent);
+  color: #161920;
+}
+[data-theme="light"] button.rs-icon-btn.rs-btn-accent:hover,
+[data-theme="light"] button.rs-sm-btn.rs-btn-accent:hover,
+[data-theme="light"] button.rs-new-pill-btn.rs-btn-accent:hover {
+  color: #ffffff;
+}
+button.rs-icon-btn.rs-btn-danger:hover,
+button.rs-sm-btn.rs-btn-danger:hover {
+  background: rgba(232, 140, 140, 0.14);
+  color: #e88c8c;
+}
+
+button.rs-sm-btn,
+button.outline.secondary.rs-sm-btn,
+a.rs-sm-btn,
+a.outline.secondary.rs-sm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.32rem;
+  padding: 0.28rem 0.62rem;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 0.8rem;
+  font-weight: 550;
+  box-shadow: none;
+  transition: background-color var(--rs-dur-fast) ease, color var(--rs-dur-fast) ease;
+}
+button.rs-sm-btn:hover,
+button.outline.secondary.rs-sm-btn:hover,
+a.rs-sm-btn:hover,
+a.outline.secondary.rs-sm-btn:hover {
+  border-color: transparent;
+  background: var(--rs-hover-wash);
+  color: var(--rs-text);
+}
+
+button.rs-mini-btn,
+button.outline.secondary.rs-mini-btn,
+a.rs-mini-btn,
+a.outline.secondary.rs-mini-btn {
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--rs-muted);
+  box-shadow: none;
+}
+button.rs-mini-btn:hover,
+button.outline.secondary.rs-mini-btn:hover,
+a.rs-mini-btn:hover,
+a.outline.secondary.rs-mini-btn:hover {
+  border-color: transparent;
+  background: var(--rs-hover-wash);
+  color: var(--rs-text);
+}
+
+/* Low-radius architectural refinements across chrome */
+.rs-chip {
+  border-radius: 4px;
+  border-color: transparent;
+  background: transparent;
+}
+.rs-chip:hover { background: var(--rs-hover-wash); color: var(--rs-text); }
+.rs-chip.active {
+  background: rgba(var(--rs-accent-rgb), 0.18);
+  border-color: transparent;
+  color: var(--rs-accent-soft);
+}
+.rs-session-row {
+  position: relative;
+  border-radius: 5px;
+  min-width: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--rs-text);
+  text-align: left;
+  box-shadow: none;
+  padding: 0.44rem 0.58rem;
+}
+.rs-session-row:hover {
+  background: var(--rs-hover-wash);
+  border-color: transparent;
+}
+.rs-session-row.active {
+  background: rgba(var(--rs-accent-rgb), 0.14);
+  border-color: rgba(var(--rs-accent-rgb), 0.28);
+}
+.rs-session-meta { flex: 1; min-width: 0; overflow: hidden; }
+.rs-session-title {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.87rem;
+  font-weight: 500;
+  line-height: 1.35;
+  min-width: 0;
+  color: var(--rs-text);
+}
+.rs-session-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.rs-pin-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--rs-accent);
+  flex-shrink: 0;
+}
+.rs-session-submeta {
+  display: flex;
+  align-items: center;
+  gap: 0.28rem;
+  margin-top: 0.12rem;
+  font-size: 0.72rem;
+  color: var(--rs-muted);
+  opacity: 0.88;
+  line-height: 1.25;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.rs-session-submeta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rs-meta-sep {
+  flex-shrink: 0;
+  opacity: 0.45;
+}
+.rs-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.1rem;
+  flex-shrink: 0;
+}
+@media (hover: hover) {
+  .rs-session-row .rs-row-actions {
+    position: absolute;
+    right: 0.35rem;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 0.15rem 0.15rem 0.15rem 1.2rem;
+    border-radius: 4px;
+    background: linear-gradient(90deg, transparent 0%, var(--rs-surface) 32%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--rs-dur-fast) ease;
+  }
+  .rs-session-row:hover .rs-row-actions,
+  .rs-session-row:focus-within .rs-row-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .rs-session-row.active:hover .rs-row-actions,
+  .rs-session-row.active:focus-within .rs-row-actions {
+    background: linear-gradient(90deg, transparent 0%, var(--rs-surface-2) 32%);
+  }
+}
+.rs-session-cwd {
+  display: flex;
+  align-items: center;
+  gap: 0.28rem;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 0.1rem;
+  font-family: var(--rs-font-mono);
+  font-size: 0.7rem;
+  line-height: 1.25;
+  color: var(--rs-muted);
+  opacity: 0.82;
+}
+.rs-session-cwd[hidden] { display: none !important; }
+.rs-session-cwd > svg { flex-shrink: 0; opacity: 0.78; }
+.rs-session-cwd-path {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+.rs-session-cwd-path > bdi { unicode-bidi: isolate; }
+.rs-topbar-cwd {
+  border-radius: 4px;
+  border-color: transparent;
+  background: var(--rs-surface-2);
+}
+.rs-topbar-cwd:hover {
+  border-color: transparent;
+  background: var(--rs-hover-wash);
+  color: var(--rs-accent-soft);
+}
+.rs-dock-btn { border-radius: 4px; }
+.rs-dock-btn:hover { border-color: transparent; background: var(--rs-hover-wash); }
+.rs-attach-btn {
+  border-radius: 4px;
+  border-color: transparent;
+  background: transparent;
+}
+.rs-attach-btn:hover {
+  border-color: transparent;
+  background: var(--rs-hover-wash);
+  color: var(--rs-text);
+}
+button.rs-primary-btn,
+button.rs-stop-btn {
+  border-radius: 4px;
+}
+button.rs-primary-btn {
+  border-color: transparent;
+  background: rgba(var(--rs-accent-rgb), 0.22);
+  color: var(--rs-accent-soft);
+}
+button.rs-primary-btn:hover {
+  background: var(--rs-accent);
+  color: #161920;
+}
+[data-theme="light"] button.rs-primary-btn:hover { color: #ffffff; }
+.rs-composer-dock {
+  margin: 0;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  background: var(--rs-surface);
+  box-shadow: none;
+}
+@media (max-width: 1024px) {
+  .rs-composer-dock { margin: 0; border-radius: 0; padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px)); }
+}
+.rs-viewer-article,
+dialog > article {
+  border-radius: var(--rs-radius-lg);
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface);
+  box-shadow: var(--rs-shadow-modal);
+}
+.rs-viewer-hdr {
+  background: var(--rs-surface);
+  border-bottom: 1px solid var(--rs-border);
+}
+

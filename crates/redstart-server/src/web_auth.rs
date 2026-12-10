@@ -52,7 +52,7 @@ pub fn render_unlock_page(host_name: &str, base_prefix: &str, error: Option<&str
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                meta name="theme-color" content="#1a1e26";
+                meta name="theme-color" content="#14171d";
                 meta name="apple-mobile-web-app-capable" content="yes";
                 meta name="apple-mobile-web-app-title" content="Redstart";
                 title { "Unlock Redstart — " (host_name) }
