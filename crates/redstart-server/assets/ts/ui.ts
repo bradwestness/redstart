@@ -42,7 +42,7 @@ import { initUnifiedMenu } from '@rs/unified_menu';
 import { bindUsagePopoverControls } from '@rs/usage';
 import { bindViewerEvents, downloadWorkspaceFile } from '@rs/viewer';
 import { bindVoicePagehide } from '@rs/voice';
-import { boot } from '@rs/ws';
+import { boot, didOtherDeviceSwitchSession } from '@rs/ws';
 import { handleNewSessionFormSubmit, initWorktreesUi, isWorktreeCreateBusy } from '@rs/worktrees';
 import { consumeHandoffDraftFromUrl, initWorktreeTeleportUi } from '@rs/worktree_teleport';
 import { isHardIncompatibleServer } from '@rs/ws_handshake';
@@ -433,10 +433,7 @@ async function handleVisibilityChange(): Promise<void> {
   }
   try {
     const latest = await api.apiGet<unknown>('/api/state');
-    const sid = isRecord(latest) && typeof latest.active_session_id === 'string'
-      ? latest.active_session_id
-      : '';
-    if (sid && sid !== state.sessionId) show('Another device switched sessions.');
+    if (didOtherDeviceSwitchSession(latest)) show('Another device switched sessions.');
     void plan.syncActiveTurns();
     void syncPendingFleetOps();
     if (state.sessionId) markSessionReadAndRefresh(state.sessionId);

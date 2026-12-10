@@ -505,7 +505,8 @@ fun RedstartApp(
             if (drawerState.isOpen) drawerState.close()
         }
     }
-    LaunchedEffect(state.activeHostId, state.url) {
+    val canonicalHostUrl = remember(state.url) { ServerUrlResolver.canonicalHostBaseUrl(state.url) }
+    LaunchedEffect(state.activeHostId, canonicalHostUrl) {
         worktreeCleanupTarget = null
         showNewSessionRepoSheet = false
         showMcpHubSheet = false
@@ -738,6 +739,7 @@ fun RedstartApp(
                                 isSelf = item.isSelf,
                                 sessionId = item.sessionId,
                                 agentId = item.agentId,
+                                fallbackCwd = item.cwd,
                             )
                             if (!ok) vm.openHostManager()
                         }
@@ -751,7 +753,7 @@ fun RedstartApp(
                     onCleanupWorktree = { wt, sid -> worktreeCleanupTarget = WorktreeCleanupTarget(wt, sid) },
                     onJumpRemoteHit = { hit ->
                         scope.launch { drawerState.close() }
-                        if (!vm.fleet.jumpToHostSession(hit.hostId, hit.hostWsUrl, hit.hostWebUrl, hit.isSelf, hit.sessionId)) {
+                        if (!vm.fleet.jumpToHostSession(hit.hostId, hit.hostWsUrl, hit.hostWebUrl, hit.isSelf, hit.sessionId, agentId = hit.agentId, fallbackCwd = hit.cwd)) {
                             vm.openHostManager()
                         }
                     },

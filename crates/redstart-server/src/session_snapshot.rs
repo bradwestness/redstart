@@ -42,7 +42,7 @@ struct OpenSessionRequest {
 
 /// Complete host-owned session snapshot returned by `POST /api/sessions/{id}/open` and
 /// `GET /api/sessions/{id}/snapshot`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 pub struct SessionSnapshotResponse {
     pub session_id: String,
     pub agent_id: String,
@@ -276,10 +276,18 @@ async fn build_snapshot_response(
     let Some(db) = state.db().await else {
         return Err("database unavailable".to_owned());
     };
+    let stored_meta = db.get_session_meta(&session_id).await.ok().flatten();
+    let active_before = find_active_turn(&agent_id, agent, &session_id);
+    if !outcome.loaded_from_agent
+        && active_before.is_none()
+        && agent.session_cwd(&session_id).is_none()
+        && crate::session_cwd::meta_owned_by_other_agent(stored_meta.as_ref(), &agent_id)
+    {
+        return Ok(empty_snapshot_response(session_id, agent_id, agent));
+    }
 
     // Capture `replay_seq` BEFORE flushing the indexer barrier so every event with
     // `seq <= replay_seq` is guaranteed to be committed in SQLite before we read.
-    let active_before = find_active_turn(&agent_id, agent, &session_id);
     let replay_seq = agent.latest_seq();
     state.indexer.flush().await;
 
@@ -288,7 +296,6 @@ async fn build_snapshot_response(
         .await
         .map_err(|e| e.to_string())?;
     let mut active_turn = find_active_turn(&agent_id, agent, &session_id);
-
     // If an active turn finished during the snapshot read (including a fast turn that started and
     // ended after `active_before`), flush once more and re-read so finalized tool/plan statuses
     // match `active_turn = None` (keeping the earlier safe `replay_seq`). Re-sample `active_turn`
@@ -331,7 +338,8 @@ async fn build_snapshot_response(
         agent.interactive().pending_for_session(&session_id);
     let resolved_cwd = agent
         .session_cwd(&session_id)
-        .filter(|c| Path::new(c).is_dir());
+        .filter(|c| Path::new(c).is_dir())
+        .or_else(|| crate::session_cwd::valid_stored_session_cwd(stored_meta.as_ref(), &agent_id));
 
     Ok(SessionSnapshotResponse {
         session_id,
@@ -391,6 +399,13 @@ async fn open_session_handler(
     let Some((agent_id, agent)) = resolve_agent(&state, requested_agent) else {
         return (StatusCode::NOT_FOUND, "Unknown ACP agent").into_response();
     };
+    let db_opt = state.db().await;
+    let stored_meta = if let Some(db) = db_opt {
+        db.get_session_meta(&session_id).await.ok().flatten()
+    } else {
+        None
+    };
+    let stored_cwd = crate::session_cwd::valid_stored_session_cwd(stored_meta.as_ref(), &agent_id);
     let default_cwd = agent.default_cwd();
     let req_cwd = req
         .cwd
@@ -402,6 +417,7 @@ async fn open_session_handler(
         .session_cwd(&session_id)
         .filter(|c| Path::new(c).is_dir());
     let cwd = known_cwd
+        .or(stored_cwd)
         .or_else(|| req_cwd.clone().filter(|c| Path::new(c).is_dir()))
         .or_else(|| fallback_existing_dir(default_cwd.as_deref()))
         .or(req_cwd)
@@ -426,8 +442,7 @@ async fn open_session_handler(
                 false,
             ))
         });
-    let load_succeeded = outcome.loaded_from_agent || outcome.short_circuited;
-    let db_opt = state.db().await;
+    let load_succeeded = outcome.loaded_from_agent;
     if load_succeeded && let Some(db) = db_opt {
         let _ = db.record_session_agent(&session_id, &agent_id).await;
         db.mark_session_read_and_broadcast(&state.phone_action_tx, &session_id, Some(&agent_id))
@@ -461,5 +476,19 @@ async fn session_snapshot_handler(
     match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+    }
+}
+
+fn empty_snapshot_response(
+    session_id: String,
+    agent_id: String,
+    agent: &AgentHandle,
+) -> SessionSnapshotResponse {
+    SessionSnapshotResponse {
+        session_id,
+        agent_id,
+        replay_seq: agent.latest_seq(),
+        available_commands: agent.cached_available_commands(),
+        ..SessionSnapshotResponse::default()
     }
 }

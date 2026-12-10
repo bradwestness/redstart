@@ -67,6 +67,7 @@ data class FleetSearchHitUi(
     val hostWsUrl: String,
     val isSelf: Boolean,
     val sessionId: String,
+    val agentId: String? = null,
     val sessionTitle: String? = null,
     val cwd: String? = null,
     val snippet: String,

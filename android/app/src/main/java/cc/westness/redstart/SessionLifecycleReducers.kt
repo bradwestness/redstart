@@ -144,11 +144,23 @@ internal object SessionLifecycleReducers {
     ): RedstartUiState {
         val hostCleared = if (switchingHost) clearHostScopedState(current) else current
         val targetCleared = if (switchingTarget) {
-            hostCleared.copy(
+            hostCleared.clearUsage().copy(
+                sessionId = null,
+                items = emptyList(),
+                planSteps = emptyList(),
+                configOptions = emptyList(),
+                slashCommands = emptyList(),
                 isGenerating = false,
                 activityLabel = null,
                 sessions = emptyList(),
                 sessionCatalogMeta = emptyMap(),
+                gitStatus = null,
+                workspaceFiles = emptyList(),
+                activeFilePreview = null,
+                loadingFilePreviewTitle = null,
+                filePreviewError = null,
+                worktrees = emptyList(),
+                inlineReview = InlineDiffReviewState(),
             )
         } else {
             hostCleared
@@ -236,8 +248,7 @@ internal object SessionLifecycleReducers {
     ): String? {
         val inferred = ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl)
         return when {
-            switchingHost -> inferred
-            switchingTarget -> inferred ?: currentAgentId
+            switchingHost || switchingTarget -> inferred
             else -> currentAgentId
         }
     }

@@ -12,6 +12,7 @@ import { refreshSessions, renderSessions } from '@rs/sessions';
 import {
   appHooks,
   applyAgentAccentTheme,
+  getTabSessionForAgent,
   persistClientState,
   pickPreferredSession,
   state,
@@ -40,6 +41,24 @@ const closeWsQuietly = (ws: WebSocket | null): void => {
     ws?.close();
   } catch { /* ignore */ }
 };
+
+let pendingConnectTarget: { agent: string | null; session: SessionRecord | null } | null = null;
+
+function stripDeepLinkUrlParams(): void {
+  try {
+    const url = new URL(globalThis.location.href);
+    let changed = false;
+    if (url.searchParams.has('session')) {
+      url.searchParams.delete('session');
+      changed = true;
+    }
+    if (url.searchParams.has('agent')) {
+      url.searchParams.delete('agent');
+      changed = true;
+    }
+    if (changed) globalThis.history.replaceState({}, '', url.pathname + url.search + url.hash);
+  } catch { /* ignore */ }
+}
 
 function formatAgentInfoLabel(init: unknown): string {
   const info = isRecord(init) && isRecord(init.agentInfo) ? init.agentInfo : null;
@@ -144,6 +163,7 @@ export function connectAgent(
   rejectPendingRpcs('Connection switched');
   closeWsQuietly(state.ws);
   state.activeAgentId = agentId;
+  pendingConnectTarget = { agent: agentId, session: targetSession };
   applyAgentAccentTheme(agentId);
   Object.assign(state, {
     sessionId: null,
@@ -176,12 +196,17 @@ export function connectAgent(
   renderConfigOptions();
   renderUsagePill();
   renderSessions();
-  renderTimeline(true);
+  const deepLinkAgent = readDeepLinkAgentId();
+  const deepLinkMatchesAgent = !deepLinkAgent || deepLinkAgent === agentId;
+  const deepLinkSid = deepLinkMatchesAgent ? readDeepLinkSessionId() : '';
+  const tabSid = getTabSessionForAgent(agentId);
   const rawExpectedSid = targetSession?.sessionId ||
+    deepLinkSid ||
+    tabSid ||
     (agentId && state.savedState.last_sessions_by_agent[agentId]) ||
     (state.savedState.active_agent_id === agentId ? state.savedState.active_session_id : null) ||
     null;
-  const expectedSid = targetSession?.sessionId
+  const expectedSid = (targetSession?.sessionId || deepLinkSid)
     ? rawExpectedSid
     : (rawExpectedSid && !state.meta[rawExpectedSid]?.archived ? rawExpectedSid : null);
   const expectedCached = expectedSid ? state.sessionCache.get(expectedSid) ?? null : null;
@@ -212,33 +237,46 @@ export function connectAgent(
     setHidden('rs-continue-banner', true);
     try {
       if (!await initializeWsHandshake(ws, true)) return;
-      await Promise.all([refreshSessions(), plan.syncActiveTurns()]);
-      void refreshUnifiedSessions();
       if (state.ws !== ws) return;
-      if (state.loadSeq === connectLoadSeq) {
-        const deepLinkSid = readDeepLinkSessionId();
-        let preferred = targetSession
-          ? (state.sessions.find((s) => s.sessionId === targetSession.sessionId) ?? targetSession)
-          : null;
-        if (!preferred && deepLinkSid) {
-          preferred = state.sessions.find((s) => s.sessionId === deepLinkSid) ?? {
-            sessionId: deepLinkSid,
-          };
-          try {
-            const url = new URL(globalThis.location.href);
-            url.searchParams.delete('session');
-            globalThis.history.replaceState({}, '', url.pathname + url.search + url.hash);
-          } catch { /* ignore */ }
+      const urlAgent = readDeepLinkAgentId();
+      const deepLinkSid = (!urlAgent || urlAgent === agentId) ? readDeepLinkSessionId() : '';
+      const immediateTarget = targetSession ??
+        (deepLinkSid ? { sessionId: deepLinkSid } : null);
+      if (state.loadSeq === connectLoadSeq && immediateTarget) {
+        pendingConnectTarget = null;
+        stripDeepLinkUrlParams();
+        await Promise.all([
+          plan.syncActiveTurns(),
+          refreshSessions(),
+          selectSession(immediateTarget, true),
+        ]);
+        if (state.ws === ws && state.sessionId === immediateTarget.sessionId) {
+          const resolvedTitle = getSessionDisplayTitle(state.sessionId);
+          if (resolvedTitle) {
+            setText('rs-session-title', resolvedTitle);
+            syncTabStatus();
+          }
         }
-        if (!preferred) preferred = pickPreferredSession(agentId);
-        if (preferred) await selectSession(preferred, true);
-        else if (
-          !await startNewSession() && state.ws === ws && state.loadSeq === connectLoadSeq &&
-          !state.sessionId
-        ) {
-          const curTitle = $('rs-session-title');
-          if (curTitle && curTitle.textContent === 'Loading…') curTitle.textContent = 'New session';
-          renderTimeline();
+        void refreshUnifiedSessions();
+      } else {
+        await Promise.all([plan.syncActiveTurns(), refreshSessions()]);
+        void refreshUnifiedSessions();
+        if (state.ws !== ws) return;
+        if (state.loadSeq === connectLoadSeq) {
+          pendingConnectTarget = null;
+          stripDeepLinkUrlParams();
+          const preferred = pickPreferredSession(agentId);
+          if (preferred) await selectSession(preferred, true);
+          else if (
+            !await startNewSession() && state.ws === ws && state.loadSeq === connectLoadSeq &&
+            !state.sessionId
+          ) {
+            const curTitle = $('rs-session-title');
+            if (curTitle && curTitle.textContent === 'Loading…') {
+              curTitle.textContent = 'New session';
+            }
+            renderTimeline();
+          }
         }
       }
       if (state.ws !== ws) return;
@@ -275,8 +313,11 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
     return true;
   }
   const targetAgent = state.activeAgentId;
-  const targetSessionId = state.sessionId;
-  const targetCwd = state.cwd;
+  const pendingSession = pendingConnectTarget?.agent === targetAgent
+    ? pendingConnectTarget.session
+    : null;
+  const targetSessionId = state.sessionId || pendingSession?.sessionId || null;
+  const targetCwd = state.cwd || pendingSession?.cwd || null;
   if (
     state.reconnectSendPromise && state.reconnectSendTarget?.agent === targetAgent &&
     state.reconnectSendTarget.sessionId === targetSessionId
@@ -315,14 +356,19 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
         await refreshSessions();
         if (state.ws !== ws) return finish(false);
         if (targetSessionId) {
-          const match = state.sessionId === targetSessionId
-            ? state.sessions.find((s) => s.sessionId === targetSessionId)
+          const stillTargetsSame = state.sessionId === targetSessionId ||
+            (!state.sessionId && pendingSession?.sessionId === targetSessionId);
+          const match = stillTargetsSame
+            ? (state.sessions.find((s) => s.sessionId === targetSessionId) ??
+              (pendingSession?.sessionId === targetSessionId ? pendingSession : null))
             : null;
           if (!match) return finish(false);
+          pendingConnectTarget = null;
+          stripDeepLinkUrlParams();
           await selectSession(match, true);
         } else {
           if (state.sessionId) return finish(false);
-          const preferred = state.sessions.find((s) => !state.meta[s.sessionId]?.archived);
+          const preferred = pickPreferredSession(targetAgent);
           if (preferred) await selectSession(preferred, true);
           else await startNewSession(targetCwd);
         }
@@ -357,21 +403,19 @@ export async function boot(): Promise<void> {
     const { agents, defaultAgent } = parseAgentCatalog(rawCat);
     state.agents = agents;
     const deepLinkAgent = readDeepLinkAgentId();
+    const deepLinkSession = readDeepLinkSessionId();
     const hasDeepLinkAgent = Boolean(
       deepLinkAgent && state.agents.some((a) => a.id === deepLinkAgent),
     );
-    if (hasDeepLinkAgent) {
-      try {
-        const url = new URL(globalThis.location.href);
-        url.searchParams.delete('agent');
-        globalThis.history.replaceState({}, '', url.pathname + url.search + url.hash);
-      } catch { /* ignore */ }
-    }
     const initialAgent = hasDeepLinkAgent
       ? deepLinkAgent
       : (saved?.active_agent_id && state.agents.some((a) => a.id === saved.active_agent_id)
         ? saved.active_agent_id
         : defaultAgent);
+    const initialTarget: SessionRecord | null = deepLinkSession &&
+        (!deepLinkAgent || hasDeepLinkAgent)
+      ? { sessionId: deepLinkSession }
+      : null;
     syncTopbarHostAgent();
     const wrap = $('rs-agent-chips');
     if (wrap) {
@@ -384,6 +428,7 @@ export async function boot(): Promise<void> {
         b.textContent = a.label ?? a.name ?? a.id;
         b.onclick = () => {
           if (hs.isHardIncompatibleServer()) return;
+          stripDeepLinkUrlParams();
           wrap.querySelectorAll('.rs-chip').forEach((c) => c.classList.remove('active'));
           b.classList.add('active');
           persistClientState({ active_agent_id: a.id });
@@ -393,7 +438,7 @@ export async function boot(): Promise<void> {
       }
     }
     plan.updateAgentChipActivity();
-    void connectAgent(initialAgent);
+    void connectAgent(initialAgent, initialTarget);
   } catch {
     void connectAgent(null);
   }
@@ -415,12 +460,21 @@ export async function jumpToAgentSession(
   wrap?.querySelectorAll<HTMLElement>('.rs-chip').forEach((chip) =>
     chip.classList.toggle('active', chip.dataset.agentId === cleanAgent)
   );
+  stripDeepLinkUrlParams();
   persistClientState({
     active_agent_id: cleanAgent,
     active_session_id: target.sessionId,
     ...(target.cwd ? { active_cwd: target.cwd } : {}),
   });
   await connectAgent(cleanAgent, target);
+}
+
+export function didOtherDeviceSwitchSession(latest: unknown): boolean {
+  if (!isRecord(latest) || typeof latest.active_session_id !== 'string') return false;
+  const sid = latest.active_session_id;
+  if (!sid || sid === state.sessionId) return false;
+  const remoteAgent = typeof latest.active_agent_id === 'string' ? latest.active_agent_id : '';
+  return !remoteAgent || !state.activeAgentId || remoteAgent === state.activeAgentId;
 }
 
 appHooks.boot = boot;

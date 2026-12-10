@@ -155,7 +155,8 @@ pub(crate) fn serve_web_ui_with_auth(
                 let cookie =
                     build_session_cookie(expected_trimmed, headers, base_prefix, public_url);
                 let mut resp = StatusCode::SEE_OTHER.into_response();
-                if let Ok(loc) = HeaderValue::from_str(clean_redirect_path) {
+                let redirect_target = build_clean_redirect_location(clean_redirect_path, query);
+                if let Ok(loc) = HeaderValue::from_str(&redirect_target) {
                     resp.headers_mut().insert(header::LOCATION, loc);
                 }
                 if let Ok(ck) = HeaderValue::from_str(&cookie) {
@@ -193,4 +194,66 @@ pub(crate) fn serve_web_ui_with_auth(
     let mut resp = render_web_ui(host_name, default_cwd, base_prefix).into_response();
     apply_security_headers(resp.headers_mut());
     resp
+}
+
+/// Builds the post-`?token=` 303 redirect target preserving safe non-token deep-link query params
+/// (`session`, `agent`, `tab`, `draft_id`, etc.) while stripping `token`.
+pub(crate) fn build_clean_redirect_location(
+    clean_redirect_path: &str,
+    query: &HashMap<String, String>,
+) -> String {
+    let mut pairs: Vec<(&str, &str)> = query
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("token"))
+        .filter(|(k, v)| {
+            !k.is_empty() && !k.chars().any(char::is_control) && !v.chars().any(char::is_control)
+        })
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    if pairs.is_empty() {
+        return clean_redirect_path.to_owned();
+    }
+    pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let encoded: Vec<String> = pairs
+        .into_iter()
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                crate::fleet_client::encode_uri_segment(k),
+                crate::fleet_client::encode_uri_segment(v)
+            )
+        })
+        .collect();
+    let sep = if clean_redirect_path.contains('?') {
+        "&"
+    } else {
+        "?"
+    };
+    format!("{clean_redirect_path}{sep}{}", encoded.join("&"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_redirect_preserves_deep_link_params_and_strips_token() {
+        let mut q = HashMap::new();
+        q.insert("token".to_owned(), "super-secret".to_owned());
+        q.insert("TOKEN".to_owned(), "also-secret".to_owned());
+        q.insert("session".to_owned(), "sess/1 2".to_owned());
+        q.insert("agent".to_owned(), "claude".to_owned());
+        q.insert("draft_id".to_owned(), "d-42".to_owned());
+        q.insert("bad".to_owned(), "line1\r\nInjected: 1".to_owned());
+
+        let loc = build_clean_redirect_location("/acp/ui", &q);
+        assert_eq!(
+            loc,
+            "/acp/ui?agent=claude&draft_id=d-42&session=sess%2F1%202"
+        );
+        assert!(!loc.contains("secret"));
+
+        let only_tok = HashMap::from([("token".to_owned(), "abc".to_owned())]);
+        assert_eq!(build_clean_redirect_location("/", &only_tok), "/");
+    }
 }

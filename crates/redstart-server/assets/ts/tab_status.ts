@@ -119,7 +119,7 @@ export function getSessionDisplayTitle(sessionId: string | null | undefined): st
   }
   if (!sessionId || sessionId === state.sessionId) {
     const domTitle = String($('rs-session-title')?.textContent || '').trim();
-    if (domTitle && domTitle !== 'Redstart') return domTitle;
+    if (domTitle && domTitle !== 'Redstart' && domTitle !== 'Loading…') return domTitle;
   }
   return '';
 }

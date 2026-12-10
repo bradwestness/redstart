@@ -10,6 +10,7 @@ interface FleetSearchHitJson {
   host_web_url: string;
   is_self: boolean;
   session_id: string;
+  agent_id?: string | null;
   session_title?: string | null;
   snippet: string;
   from_local_index?: boolean;
@@ -294,11 +295,13 @@ function initSidebarCrossHostSearch(): void {
       const title = escapeHtml((hit.session_title || '').trim() || hit.session_id);
       const badge = escapeHtml(hit.from_local_index ? `${hit.host_name} · Cached` : hit.host_name);
       const snip = escapeHtml(hit.snippet || '');
-      const jumpUrl = escapeHtml(buildRemoteJumpUrl(hit.host_web_url, hit.session_id));
+      const agentId = (hit.agent_id || '').trim();
+      const jumpUrl = escapeHtml(buildRemoteJumpUrl(hit.host_web_url, hit.session_id, agentId));
       return (
         `<button type="button" class="rs-remote-search-row" data-fleet-jump="1"` +
         ` data-fleet-is-self="0" data-fleet-url="${jumpUrl}"` +
-        ` data-fleet-session="${escapeHtml(hit.session_id)}">` +
+        ` data-fleet-session="${escapeHtml(hit.session_id)}"` +
+        ` data-fleet-agent="${escapeHtml(agentId)}">` +
         `<div style="display:flex;align-items:center;gap:0.35rem;min-width:0;">` +
         `<span class="rs-host-pill rs-mono">${badge}</span>` +
         `<span class="rs-session-title" style="flex:1;min-width:0;">${title}</span>` +

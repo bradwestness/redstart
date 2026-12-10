@@ -60,7 +60,7 @@ pub fn render_fleet_inbox_partial(
 fn render_fleet_inbox_card(entry: &FleetAttentionItem, base_prefix: &str) -> Markup {
     let it = &entry.item;
     let host_badge = format!("{} · {}", entry.host_name, it.agent_label);
-    let jump_url = build_jump_url(&entry.host_web_url, &it.session_id);
+    let jump_url = build_jump_url(&entry.host_web_url, &it.session_id, Some(&it.agent_id));
     let kind_label = match it.kind.as_str() {
         "permission" => "Approval",
         "elicitation" => "Input",
@@ -310,7 +310,7 @@ pub fn render_fleet_search_partial(resp: &FleetSearchResponse, base_prefix: &str
             }
             div class="rs-fleet-list" {
                 @for hit in &resp.hits {
-                    @let jump_url = build_jump_url(&hit.host_web_url, &hit.session_id);
+                    @let jump_url = build_jump_url(&hit.host_web_url, &hit.session_id, hit.agent_id.as_deref());
                     div class="rs-fleet-card" {
                         div class="rs-fleet-card-top" {
                             span class="rs-host-pill rs-mono" { (hit.host_name) }
@@ -319,7 +319,7 @@ pub fn render_fleet_search_partial(resp: &FleetSearchResponse, base_prefix: &str
                                 data-fleet-is-self=(if hit.is_self { "1" } else { "0" })
                                 data-fleet-url=(jump_url)
                                 data-fleet-session=(hit.session_id)
-                                data-fleet-agent="" {
+                                data-fleet-agent=(hit.agent_id.as_deref().unwrap_or("")) {
                                 (lucide(ICON_EXTERNAL, 12))
                                 (if hit.is_self { " Open" } else { " Switch" })
                             }
@@ -335,20 +335,24 @@ pub fn render_fleet_search_partial(resp: &FleetSearchResponse, base_prefix: &str
     }
 }
 
-fn build_jump_url(host_web_url: &str, session_id: &str) -> String {
+fn build_jump_url(host_web_url: &str, session_id: &str, agent_id: Option<&str>) -> String {
     let trimmed = host_web_url.trim().split('#').next().unwrap_or("");
     let base = trimmed
         .strip_suffix("/ui/")
         .map_or(trimmed, |_| &trimmed[..trimmed.len() - 1]);
     let encoded = encode_query_component(session_id);
+    let agent_suffix = agent_id
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map_or_default(|a| format!("&agent={}", encode_query_component(a)));
     if base.contains('?') {
-        format!("{base}&session={encoded}")
+        format!("{base}&session={encoded}{agent_suffix}")
     } else if base
         .split_once("://")
         .is_some_and(|(_, rest)| !rest.contains('/'))
     {
-        format!("{base}/?session={encoded}")
+        format!("{base}/?session={encoded}{agent_suffix}")
     } else {
-        format!("{base}?session={encoded}")
+        format!("{base}?session={encoded}{agent_suffix}")
     }
 }

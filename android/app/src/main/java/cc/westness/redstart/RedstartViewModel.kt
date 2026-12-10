@@ -11,6 +11,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1079,6 +1081,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             val detachedClient = clientHolder.takeForDisconnect()
             suppressErrorDialog = isAutoReconnect
             hostManager.commitConnectStart(resolvedHost, trimmedUrl, p.cwd, effectiveToken, isAutoReconnect, switchingTarget, switchingHost)
+            if (switchingTarget && !switchingHost) {
+                val d = draftFor(p.preferredSessionId, connHostId)
+                _state.update { it.copy(composerDraft = d.text, pendingImages = d.images, pendingResources = d.resources, queuedPrompts = promptQueueStore.forSession(p.preferredSessionId)) }
+            }
             val cleanupGuard = cleanupTracker.newConnectGuard(extraDetachedClient, detachedClient, previousConnectJob, clearSearchHostId)
             viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 try {
@@ -1146,7 +1152,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private suspend fun fetchConnectArchivedIds(
         trimmedUrl: String, reqToken: String?, connHostId: String, isAutoReconnect: Boolean, epoch: Long, mySelectGen: Long,
     ): Set<String> {
-        val remoteMeta = if (!isAutoReconnect) runCatching { WorkspaceClient.fetchSessionMeta(trimmedUrl, reqToken) }.getOrNull() else null
+        val remoteMeta = if (!isAutoReconnect) runCatching { CancellableHttp.run { WorkspaceClient.fetchSessionMeta(trimmedUrl, reqToken) } }.onFailure { if (it is CancellationException) throw it }.getOrNull() else null
         if (epoch != connectionEpoch.get()) throw CancellationException()
         if (remoteMeta != null) {
             hostManager.applyConnectSessionMeta(connHostId, remoteMeta.first, remoteMeta.second, epoch) {
@@ -1168,11 +1174,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         if (resolveInitializeHandshake(epoch, connHostId, initJson)?.isHardIncompatible() == true) {
             abortConnectForHardIncompatibility(epoch, nextClient, trimmedUrl, isAutoReconnect); return
         }
-        val remoteState = if (!isAutoReconnect) runCatching { WorkspaceClient.fetchClientState(trimmedUrl, reqToken) }.getOrNull() else null
-        val effectiveArchivedIds = fetchConnectArchivedIds(trimmedUrl, reqToken, connHostId, isAutoReconnect, epoch, mySelectGen)
         val currentAgentId = ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl) ?: _state.value.activeAgentId
-        val connectCatalog = runCatching { SessionHostApi.fetchCatalog(trimmedUrl, reqToken, currentAgentId) }
-            .onFailure { if (it is CancellationException) throw it }.getOrNull()
+        val (remoteState, connectCatalog) = fetchConnectRemoteMetadata(trimmedUrl, reqToken, currentAgentId, isAutoReconnect)
+        val effectiveArchivedIds = resolveConnectArchivedIds(connectCatalog, trimmedUrl, reqToken, connHostId, isAutoReconnect, epoch, mySelectGen)
         val sessions = connectCatalog?.sessions ?: runCatching { nextClient.listSessionsParsed() }
             .onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
         checkConnectStillActive(epoch, mySelectGen)
@@ -1183,53 +1187,64 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         )
         checkConnectStillActive(epoch, mySelectGen)
         if (effectiveCwd != _state.value.cwd) {
-            _state.update {
-                if (isSelectionCurrent(mySelectGen, epoch) && it.activeHostId == connHostId) it.copy(cwd = effectiveCwd) else it
-            }
+            _state.update { if (isSelectionCurrent(mySelectGen, epoch) && it.activeHostId == connHostId) it.copy(cwd = effectiveCwd) else it }
         }
-        val activeSession = openOrCreateSessionForConnect(
-            nextClient, targetSession, trimmedUrl, reqToken, connHostId, currentAgentId, effectiveCwd, epoch, mySelectGen,
-        )
+        val activeSession = openOrCreateSessionForConnect(nextClient, targetSession, trimmedUrl, reqToken, connHostId, currentAgentId, effectiveCwd, epoch, mySelectGen)
         checkConnectStillActive(epoch, mySelectGen)
-        val updatedSessions = mergeSessionsPreservingActive(
-            remote = sessions,
-            existing = _state.value.sessions, activeSessionId = activeSession, activeCwd = _state.value.cwd,
-        )
+        val updatedSessions = mergeSessionsPreservingActive(sessions, _state.value.sessions, activeSession, _state.value.cwd)
         checkConnectStillActive(epoch, mySelectGen)
         if (!commitConnectSuccess(epoch, mySelectGen, nextClient, activeSession, updatedSessions)) return
         finalizeConnectedSession(p, trimmedUrl, reqToken, connHostId, currentAgentId, effectiveCwd, activeSession, epoch, isAutoReconnect)
     }
+
+    private suspend fun fetchConnectRemoteMetadata(
+        trimmedUrl: String, reqToken: String?, currentAgentId: String?, isAutoReconnect: Boolean,
+    ): Pair<ClientStateUi?, SessionCatalogUi?> = coroutineScope {
+        val stateDef = async { if (isAutoReconnect) null else CancellableHttp.runCatchingOrNull { WorkspaceClient.fetchClientState(trimmedUrl, reqToken) } }
+        val catDef = async { CancellableHttp.runCatchingOrNull { SessionHostApi.fetchCatalog(trimmedUrl, reqToken, currentAgentId) } }
+        stateDef.await() to catDef.await()
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun resolveConnectArchivedIds(
+        connectCatalog: SessionCatalogUi?, trimmedUrl: String, reqToken: String?,
+        connHostId: String, isAutoReconnect: Boolean, epoch: Long, mySelectGen: Long,
+    ): Set<String> {
+        if (connectCatalog == null) return fetchConnectArchivedIds(trimmedUrl, reqToken, connHostId, isAutoReconnect, epoch, mySelectGen)
+        hostManager.applyConnectSessionMeta(connHostId, connectCatalog.pinnedIds, connectCatalog.archivedIds, epoch) { isSelectionCurrent(mySelectGen, epoch) }
+        return connectCatalog.archivedIds
+    }
+
+    private suspend fun openUsableSessionSnapshot(
+        wsUrl: String, token: String?, sessionId: String, agentId: String?, cwd: String, mcpServers: List<McpServerConfig>,
+    ): SessionSnapshotUi? = CancellableHttp.run {
+        SessionHostApi.openSession(wsUrl, token, sessionId, agentId, cwd, mcpServers)
+    }?.takeIf { it.loadedFromAgent || it.items.isNotEmpty() }
 
     @Suppress("LongParameterList")
     private suspend fun openOrCreateSessionForConnect(
         nextClient: RedstartClient, targetSession: SessionInfo?, trimmedUrl: String, reqToken: String?,
         connHostId: String, currentAgentId: String?, effectiveCwd: String, epoch: Long, mySelectGen: Long,
     ): String {
-        val extraDirs = parsedAdditionalDirs()
-        val mcpServers = parsedMcpServers()
-        if (targetSession == null) {
-            return createFreshConnectSession(nextClient, effectiveCwd, extraDirs, mcpServers, epoch, mySelectGen, null)
-        }
-        val tid = targetSession.id
+        val extraDirs = parsedAdditionalDirs(); val mcpServers = parsedMcpServers()
+        val tid = targetSession?.id ?: return createFreshConnectSession(nextClient, effectiveCwd, extraDirs, mcpServers, epoch, mySelectGen, null)
         beginConnectReplayForSession(tid, epoch, mySelectGen)
-        val openSnap = SessionHostApi.openSession(trimmedUrl, reqToken, tid, currentAgentId, effectiveCwd, mcpServers)
+        val openSnap = openUsableSessionSnapshot(trimmedUrl, reqToken, tid, currentAgentId, effectiveCwd, mcpServers)
         checkConnectStillActive(epoch, mySelectGen, tid)
-        if (openSnap != null && (openSnap.loadedFromAgent || openSnap.items.isNotEmpty())) {
+        if (openSnap != null) {
             val committed = commitSnapshotFromReplay(tid, openSnap, mySelectGen, epoch)
                 ?: run { checkConnectStillActive(epoch, mySelectGen, tid); throw SessionSwitchSupersededException() }
-            searchIndex.indexSession(tid, committed, connHostId)
-            return tid
+            searchIndex.indexSession(tid, committed, connHostId); return tid
         }
         val loadResult = runCatching { nextClient.loadSessionFull(tid, effectiveCwd, extraDirs, mcpServers) }
-        loadResult.exceptionOrNull()?.let { if (it is CancellationException) { discardReplayBuffer(tid); throw it } }
+            .onFailure { if (it is CancellationException) { discardReplayBuffer(tid); throw it } }
         checkConnectStillActive(epoch, mySelectGen, tid)
-        val persistedHistory = WorkspaceClient.fetchSessionHistory(trimmedUrl, reqToken, tid)
+        val persistedHistory = CancellableHttp.run { WorkspaceClient.fetchSessionHistory(trimmedUrl, reqToken, tid) }
         checkConnectStillActive(epoch, mySelectGen, tid)
         if (loadResult.isSuccess || !persistedHistory?.items.isNullOrEmpty()) {
             val reconciled = commitReconciledFromReplay(tid, loadResult.isSuccess, persistedHistory, mySelectGen, epoch)
                 ?: run { checkConnectStillActive(epoch, mySelectGen, tid); throw SessionSwitchSupersededException() }
-            searchIndex.indexSession(tid, reconciled, connHostId)
-            return tid
+            searchIndex.indexSession(tid, reconciled, connHostId); return tid
         }
         discardReplayBuffer(tid)
         return createFreshConnectSession(nextClient, effectiveCwd, extraDirs, mcpServers, epoch, mySelectGen, "Started a fresh session here")
@@ -1537,24 +1552,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         s.activeAgentId?.let { curId ->
             s.sessionId?.let { sid -> hostManager.rememberAgentSession(s.activeHostId, curId, sid) }
         }
-        val restoredDraft = draftFor(desiredSid, s.activeHostId)
-        _state.update {
-            it.clearUsage().copy(
-                activeAgentId = validAgentId,
-                items = emptyList(),
-                planSteps = emptyList(),
-                configOptions = emptyList(),
-                slashCommands = emptyList(),
-                sessionId = null, sessions = emptyList(), sessionCatalogMeta = emptyMap(),
-                composerDraft = restoredDraft.text,
-                pendingImages = restoredDraft.images,
-                pendingResources = restoredDraft.resources,
-                queuedPrompts = promptQueueStore.forSession(desiredSid),
-                authSupportsLogout = false,
-                authMethods = emptyList(),
-                pendingAuthPrompt = null,
-            )
-        }
         connectParams(
             HostConnectParams(
                 url = nextUrl, cwd = effectiveCwd, token = s.token, hostName = s.hostName,
@@ -1644,58 +1641,39 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         myGen: Long,
         myEpoch: Long,
     ) {
-        val snapshot = SessionHostApi.openSession(
-            previousState.url,
-            previousState.token,
-            sessionId,
-            previousState.activeAgentId,
-            targetCwd,
-            parsedMcpServers(),
-        )
+        val snapshot = openUsableSessionSnapshot(previousState.url, previousState.token, sessionId, previousState.activeAgentId, targetCwd, parsedMcpServers())
         if (!isSelectionCurrent(myGen, myEpoch)) return
-        if (snapshot != null && (snapshot.loadedFromAgent || snapshot.items.isNotEmpty())) {
+        if (snapshot != null) {
             val committed = commitSnapshotFromReplay(sessionId, snapshot, myGen, myEpoch) ?: return
             searchIndex.indexSession(sessionId, committed, previousState.activeHostId)
             if (!isSelectionCurrent(myGen, myEpoch)) return
-            persistConnection(previousState.url, previousState.hostName, targetCwd, previousState.token, sessionId, myEpoch, previousState.activeAgentId)
-            gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
-            syncActiveTurns(expectedEpoch = myEpoch); stopTurnServiceIfIdle()
+            finishSessionSelectionUi(previousState, sessionId, snapshot.cwd?.takeIf { it.isNotBlank() } ?: targetCwd, myEpoch)
             return
         }
-        val loadResult = try {
-            Result.success(activeClient.loadSessionFull(sessionId, targetCwd, parsedAdditionalDirs(), parsedMcpServers()))
-        } catch (ce: CancellationException) {
-            discardReplayBuffer(sessionId)
-            throw ce
-        } catch (t: Throwable) {
-            Result.failure(t)
-        }
+        val loadResult = runCatching { activeClient.loadSessionFull(sessionId, targetCwd, parsedAdditionalDirs(), parsedMcpServers()) }
+            .onFailure { if (it is CancellationException) { discardReplayBuffer(sessionId); throw it } }
         if (!isSelectionCurrent(myGen, myEpoch)) return
-        val persistedHistory = previousState.url.takeIf { it.isNotBlank() }?.let {
-            WorkspaceClient.fetchSessionHistory(it, previousState.token, sessionId)
-        }
+        val persistedHistory = previousState.url.takeIf { it.isNotBlank() }?.let { CancellableHttp.run { WorkspaceClient.fetchSessionHistory(it, previousState.token, sessionId) } }
         if (!isSelectionCurrent(myGen, myEpoch)) return
         completeSessionSelection(sessionId, targetCwd, previousState, loadResult, persistedHistory, myGen, myEpoch)
     }
 
+    private fun finishSessionSelectionUi(previousState: RedstartUiState, sessionId: String, cwd: String, myEpoch: Long) {
+        persistConnection(previousState.url, previousState.hostName, cwd, previousState.token, sessionId, myEpoch, previousState.activeAgentId)
+        gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
+        syncActiveTurns(expectedEpoch = myEpoch); stopTurnServiceIfIdle()
+    }
+
     @Suppress("LongParameterList")
     private fun completeSessionSelection(
-        sessionId: String,
-        targetCwd: String,
-        previousState: RedstartUiState,
-        loadResult: Result<String>,
-        persistedHistory: SessionHistoryUi?,
-        myGen: Long,
-        myEpoch: Long,
+        sessionId: String, targetCwd: String, previousState: RedstartUiState,
+        loadResult: Result<String>, persistedHistory: SessionHistoryUi?, myGen: Long, myEpoch: Long,
     ) {
         if (loadResult.isSuccess || !persistedHistory?.items.isNullOrEmpty()) {
-            val reconciled = commitReconciledFromReplay(sessionId, loadResult.isSuccess, persistedHistory, myGen, myEpoch)
-                ?: return
+            val reconciled = commitReconciledFromReplay(sessionId, loadResult.isSuccess, persistedHistory, myGen, myEpoch) ?: return
             searchIndex.indexSession(sessionId, reconciled, previousState.activeHostId)
             if (!isSelectionCurrent(myGen, myEpoch)) return
-            persistConnection(previousState.url, previousState.hostName, targetCwd, previousState.token, sessionId, myEpoch, previousState.activeAgentId)
-            gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch); worktrees.refreshAll(expectedEpoch = myEpoch); refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
-            syncActiveTurns(expectedEpoch = myEpoch); stopTurnServiceIfIdle()
+            finishSessionSelectionUi(previousState, sessionId, targetCwd, myEpoch)
         } else {
             val errMsg = loadResult.exceptionOrNull()?.let(::formatError) ?: "unknown error"
             replayBuffer.rollbackSelection(_state, sessionId, previousState, errMsg) {

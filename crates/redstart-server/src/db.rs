@@ -365,6 +365,32 @@ impl ServerDb {
             .collect())
     }
 
+    /// Fetches a single `session_meta` row by `session_id`, if present.
+    pub async fn get_session_meta(&self, session_id: &str) -> Result<Option<SessionMeta>> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            "SELECT session_id, pinned, archived, title, cwd, updated_at, agent_id
+             FROM session_meta
+             WHERE session_id = ?
+             LIMIT 1",
+        )
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| SessionMeta {
+            session_id: r.get("session_id"),
+            pinned: r.get::<i64, _>("pinned") != 0,
+            archived: r.get::<i64, _>("archived") != 0,
+            title: r.get("title"),
+            cwd: r.get("cwd"),
+            updated_at: r.get("updated_at"),
+            agent_id: r.try_get("agent_id").ok().flatten(),
+        }))
+    }
+
     /// Returns whether `session_id` is marked archived in `session_meta`.
     pub async fn is_session_archived(&self, session_id: &str) -> Result<bool> {
         let trimmed = session_id.trim();
@@ -485,9 +511,12 @@ impl ServerDb {
         };
         let cap = limit.clamp(1, 50);
         let rows = sqlx::query(
-            "SELECT session_id, snippet(session_turns_fts, 2, '', '', '…', 14) AS snip
-             FROM session_turns_fts
-             WHERE body MATCH ?
+            "SELECT f.session_id,
+                    snippet(session_turns_fts, 2, '', '', '…', 14) AS snip,
+                    m.agent_id
+             FROM session_turns_fts f
+             LEFT JOIN session_meta m ON m.session_id = f.session_id
+             WHERE f.body MATCH ?
              ORDER BY bm25(session_turns_fts)
              LIMIT ?",
         )
@@ -505,10 +534,17 @@ impl ServerDb {
             }
             let raw_snip: String = row.get("snip");
             let clean = raw_snip.split_whitespace().collect::<Vec<_>>().join(" ");
+            let agent_id: Option<String> = row
+                .try_get::<Option<String>, _>("agent_id")
+                .ok()
+                .flatten()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             if !clean.is_empty() {
                 hits.push(SearchHit {
                     session_id: sid,
                     snippet: clean,
+                    agent_id,
                 });
             }
             if i64::try_from(hits.len()).unwrap_or(cap) >= cap {
