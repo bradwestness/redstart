@@ -46,6 +46,20 @@ const ICON_PLUG: &str = r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8
 const ICON_LAYERS: &str = r#"<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>"#;
 const ICON_FILTER: &str = r#"<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>"#;
 
+/// Returns the concise repo/directory basename for the compact top bar subtitle, falling back to
+/// the original path for root/home-only values.
+fn compact_topbar_cwd(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return raw.trim();
+    }
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|seg| !seg.is_empty())
+        .unwrap_or(trimmed)
+}
+
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell with fingerprinted static assets.
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -55,7 +69,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
     let manifest_href = format!("{base_prefix}/manifest.webmanifest");
     let apple_icon_href = format!("{base_prefix}/pwa/icon-192.png");
     let schedules_post_url = format!("{base_prefix}/partials/schedules");
-
+    let initial_topbar_cwd = compact_topbar_cwd(default_cwd);
     html! {
         (DOCTYPE)
         html lang="en" data-theme="dark" {
@@ -167,7 +181,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                     span class="rs-title-sep" { "·" }
                                     button type="button" class="rs-topbar-cwd rs-mono" id="rs-topbar-cwd" title=(default_cwd) aria-label="Toggle workspace panel" {
                                         (lucide(ICON_FOLDER, 12))
-                                        span id="rs-topbar-cwd-text" { (default_cwd) }
+                                        span id="rs-topbar-cwd-text" { (initial_topbar_cwd) }
                                     }
                                     span class="rs-title-sep" id="rs-topbar-cwd-sep" { "·" }
                                     span class="rs-muted rs-mono" id="rs-conn-status" { "Connecting…" }
@@ -229,22 +243,26 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             div class="rs-live-progress" id="rs-live-progress" hidden {}
                             div class="rs-slash-popup" id="rs-slash-popup" hidden {}
                             div class="rs-config-popover" id="rs-config-popover" role="listbox" aria-label="Session configuration options" hidden {}
-                            div class="rs-status-strip" id="rs-status-strip" {
-                                span class="rs-activity-pill" id="rs-activity-pill" hidden {}
-                                button type="button" class="rs-plan-chip rs-mono" id="rs-plan-chip" hidden {}
-                                span class="rs-branch-pill rs-mono" id="rs-branch-pill" hidden {}
-                                div class="rs-config-chips" id="rs-config-chips" {}
-                            }
                             div class="rs-queue-tray" id="rs-queue-tray" hidden {}
                             div class="rs-pending-row" id="rs-pending-row" hidden {}
                             form class="rs-composer-row" id="rs-composer-form" {
-                                label class="rs-attach-btn" title="Attach image or file (or drop anywhere)" aria-label="Attach image or file" {
-                                    input type="file" id="rs-image-input" multiple hidden;
-                                    (lucide(ICON_IMAGE_PLUS, 18))
-                                }
                                 textarea id="rs-prompt-input" rows="2" enterkeyhint="send" placeholder="Message, /command, or @file…" {}
-                                button type="button" id="rs-send-btn" class="rs-primary-btn" data-mode="send" title="Send" aria-label="Send" { (lucide(ICON_SEND, 20)) }
-                                button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" title="Stop turn" aria-label="Stop turn" aria-hidden="true" tabindex="-1" disabled { (lucide(ICON_SQUARE, 18)) }
+                                div class="rs-composer-rail" {
+                                    label class="rs-attach-btn" title="Attach image or file (or drop anywhere)" aria-label="Attach image or file" {
+                                        input type="file" id="rs-image-input" multiple hidden;
+                                        (lucide(ICON_IMAGE_PLUS, 17))
+                                    }
+                                    div class="rs-status-strip" id="rs-status-strip" {
+                                        span class="rs-activity-pill" id="rs-activity-pill" hidden {}
+                                        button type="button" class="rs-plan-chip rs-mono" id="rs-plan-chip" hidden {}
+                                        span class="rs-branch-pill rs-mono" id="rs-branch-pill" hidden {}
+                                        div class="rs-config-chips" id="rs-config-chips" {}
+                                    }
+                                    div class="rs-composer-actions" {
+                                        button type="button" id="rs-stop-btn" class="secondary rs-stop-btn" title="Stop turn" aria-label="Stop turn" aria-hidden="true" tabindex="-1" disabled { (lucide(ICON_SQUARE, 15)) }
+                                        button type="button" id="rs-send-btn" class="rs-primary-btn" data-mode="send" title="Send" aria-label="Send" { (lucide(ICON_SEND, 17)) }
+                                    }
+                                }
                             }
                         }
                     }

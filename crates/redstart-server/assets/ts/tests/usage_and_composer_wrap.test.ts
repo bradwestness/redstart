@@ -2,6 +2,7 @@
 import { executeLocalSlashCommand } from '@rs/commands';
 import { handleComposerArrowKey, isCursorOnLastLine } from '@rs/composer_wrap';
 import { $ } from '@rs/dom';
+import { formatTopbarRepoName } from '@rs/inspector';
 import { state } from '@rs/state';
 import {
   bindUsagePopoverControls,
@@ -472,3 +473,12 @@ Deno.test(
     }
   },
 );
+
+Deno.test('formatTopbarRepoName extracts repo basename while preserving home and root', () => {
+  assert.strictEqual(formatTopbarRepoName('/Users/alex/source/repos/beacon-api/'), 'beacon-api');
+  assert.strictEqual(formatTopbarRepoName('/var/home/alex/projects/redstart'), 'redstart');
+  assert.strictEqual(formatTopbarRepoName('C:\\Users\\alex\\work\\my-app\\'), 'my-app');
+  assert.strictEqual(formatTopbarRepoName('/Users/alex'), '~');
+  assert.strictEqual(formatTopbarRepoName('/'), '/');
+  assert.strictEqual(formatTopbarRepoName('  '), '');
+});

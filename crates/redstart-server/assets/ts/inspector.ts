@@ -272,6 +272,15 @@ export function formatDisplayCwd(path: string | null | undefined): string {
     .replace(/^\/Users\/[^/]+(?=\/|$)/, '~');
 }
 
+export function formatTopbarRepoName(path: string | null | undefined): string {
+  const display = formatDisplayCwd(path);
+  if (!display) return '';
+  const trimmed = display.replace(/[\\/]+$/, '');
+  if (!trimmed || trimmed === '~' || trimmed === '/') return display;
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? display;
+}
+
 export function updateTopbarCwd(): void {
   const btn = $('rs-topbar-cwd');
   const txt = $('rs-topbar-cwd-text');
@@ -280,7 +289,7 @@ export function updateTopbarCwd(): void {
   const raw = (state.cwd || '').trim();
   if (wsCwd) Object.assign(wsCwd, { textContent: raw, title: raw });
   if (!btn || !txt) return;
-  const display = formatDisplayCwd(raw);
+  const display = formatTopbarRepoName(raw);
   btn.hidden = !display;
   if (sep) sep.hidden = !display;
   txt.textContent = display;

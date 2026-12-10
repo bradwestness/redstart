@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 internal class TimelineExpansionState(
     private val onUserExpand: () -> Unit = {},
@@ -323,10 +324,11 @@ internal fun ToolGroupCard(
         }
     }
 
+    val tokens = LocalRedstartTokens.current
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
+        color = tokens.chromeSurface.copy(alpha = 0.65f),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(tokens.hairlineWidth, tokens.hairlineColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -368,8 +370,7 @@ internal fun ToolGroupCard(
                 if (group.toolCount > 0) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        color = tokens.tonalFill,
                     ) {
                         Text(
                             text = "${group.toolCount}",
