@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import uniffi.redstart_core.PermissionOption
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import uniffi.redstart_core.PlanStep
 
 internal fun isChecklistToolTitle(title: String): Boolean {
@@ -189,43 +190,30 @@ fun ChatMessageCard(
     onToggleSpeak: (() -> Unit)? = null,
 ) {
     if (item.sender == "You") {
-        // TUI-style user prompt row with flame-orange ❯ prompt chevron
+        val tokens = LocalRedstartTokens.current
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = tokens.tonalFill,
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.Top,
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
+                val (displayText, resolvedAttachments) = UserAttachments.resolveForDisplay(
+                    body = item.body,
+                    attachments = item.attachments,
+                    legacyImageCount = item.imageCount,
                 )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    val (displayText, resolvedAttachments) = UserAttachments.resolveForDisplay(
-                        body = item.body,
-                        attachments = item.attachments,
-                        legacyImageCount = item.imageCount,
+                if (displayText.isNotBlank()) {
+                    Text(
+                        text = displayText,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (displayText.isNotBlank()) {
-                        Text(
-                            text = displayText,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    UserAttachmentChipsRow(chips = UserAttachments.summarizeChips(resolvedAttachments))
                 }
+                UserAttachmentChipsRow(chips = UserAttachments.summarizeChips(resolvedAttachments))
             }
         }
         return

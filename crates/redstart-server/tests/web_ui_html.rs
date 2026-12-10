@@ -1426,6 +1426,40 @@ fn compiled_web_css_bundles_modular_layers_and_normalizes_pico_controls() {
 }
 
 #[test]
+fn rendered_web_ui_emits_compact_topbar_basename_and_unified_composer_rail() {
+    let html = render_web_ui("devbox", "/tmp/projects/beacon-api", "").into_string();
+    let doc = Html::parse_document(&html);
+    let cwd_btn = doc
+        .select(&sel("button#rs-topbar-cwd"))
+        .next()
+        .expect("topbar cwd button");
+    assert_eq!(
+        cwd_btn.value().attr("title"),
+        Some("/tmp/projects/beacon-api")
+    );
+    let cwd_text = doc
+        .select(&sel("#rs-topbar-cwd-text"))
+        .next()
+        .expect("topbar cwd text")
+        .text()
+        .collect::<String>();
+    assert_eq!(cwd_text, "beacon-api");
+
+    for selector in [
+        "footer.rs-composer-dock form#rs-composer-form textarea#rs-prompt-input",
+        "footer.rs-composer-dock form#rs-composer-form .rs-composer-rail label.rs-attach-btn",
+        "footer.rs-composer-dock form#rs-composer-form .rs-composer-rail #rs-status-strip",
+        "footer.rs-composer-dock form#rs-composer-form .rs-composer-rail .rs-composer-actions #rs-send-btn",
+        "footer.rs-composer-dock form#rs-composer-form .rs-composer-rail .rs-composer-actions #rs-stop-btn",
+    ] {
+        assert!(
+            doc.select(&sel(selector)).next().is_some(),
+            "expected Phase 2 floating composer element: {selector}"
+        );
+    }
+}
+
+#[test]
 fn rendered_web_ui_emits_worktree_teleport_and_matrix_dialogs_and_triggers() {
     let html = render_web_ui("bazzite", "/tmp/demo", "").into_string();
     let doc = Html::parse_document(&html);

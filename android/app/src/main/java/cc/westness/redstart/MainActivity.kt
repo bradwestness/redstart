@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -101,6 +102,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import cc.westness.redstart.ui.theme.RedstartTheme
 import cc.westness.redstart.ui.theme.ThemePreference
 import androidx.compose.runtime.Composable
@@ -845,8 +847,11 @@ fun RedstartApp(
                         }
                         val displayCwd = state.cwd
                             .trim()
-                            .replace(Regex("^/(?:var/)?home/[^/]+(?=/|$)"), "~")
-                            .replace(Regex("^/Users/[^/]+(?=/|$)"), "~")
+                            .trimEnd('/', '\\')
+                            .let { trimmed ->
+                                trimmed.substringAfterLast('/').substringAfterLast('\\')
+                                    .ifBlank { trimmed }
+                            }
                         val subtitle = if (state.isConnected) {
                             listOfNotNull(
                                 displayCwd.takeIf { it.isNotBlank() },
@@ -1283,6 +1288,7 @@ fun RedstartApp(
                                         val fresh = !state.isLoadingSession && seenEntryKeys.add(entry.stableKey)
                                         fresh
                                     }
+                                    val tokens = LocalRedstartTokens.current
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1291,7 +1297,9 @@ fun RedstartApp(
                                                 placementSpec = RedstartMotion.itemPlacementSpec(),
                                                 fadeOutSpec = RedstartMotion.itemFadeOutSpec(),
                                             ),
+                                        contentAlignment = Alignment.TopCenter,
                                     ) {
+                                        Box(modifier = Modifier.widthIn(max = tokens.readingMaxWidth).fillMaxWidth()) {
                                         TimelineItemReveal(animateEntrance = isFreshLiveEntry) {
                                             when (entry) {
                                                 is TimelineDisplayEntry.ActivityGroup -> ToolGroupCard(
@@ -1336,6 +1344,7 @@ fun RedstartApp(
                                                     }
                                                 }
                                             }
+                                        }
                                         }
                                     }
                                 }
@@ -1765,11 +1774,16 @@ fun RedstartApp(
                     onRemove = vm::removeQueuedPrompt,
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                val composerTokens = LocalRedstartTokens.current
+                Box(
                     modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = composerTokens.elevatedSurface,
+                    border = BorderStroke(composerTokens.hairlineWidth, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+                    modifier = Modifier.widthIn(max = composerTokens.readingMaxWidth).fillMaxWidth(),
                 ) {
                     Box(modifier = Modifier.fillMaxWidth()) {
                         androidx.compose.animation.AnimatedVisibility(
@@ -2061,6 +2075,7 @@ fun RedstartApp(
                         }
                     }
                     }
+                }
                 }
             }
         }

@@ -418,8 +418,7 @@ export function buildSingleTimelineNode(
       ? `<div class="rs-user-text">${escapeHtml(resolved.text)}</div>`
       : '';
     const attHtml = renderUserAttachmentsHtml(resolved.attachments);
-    div.innerHTML = `<span class="rs-user-chev">${lucideSvg('chevronRight', 15)}</span>` +
-      `<div class="rs-user-content">${textHtml}${attHtml}</div>`;
+    div.innerHTML = `<div class="rs-user-content">${textHtml}${attHtml}</div>`;
     return div;
   }
   if (item.type === 'tool') {

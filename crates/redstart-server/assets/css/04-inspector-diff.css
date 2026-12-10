@@ -486,9 +486,9 @@ dialog.rs-viewer-dialog::backdrop { background: var(--rs-backdrop-bg); backdrop-
 .rs-changes-pill, .rs-review-pill {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--rs-border);
-  border-radius: 0.42rem;
-  background: var(--rs-surface);
+  border: 0;
+  border-radius: var(--rs-radius-sm);
+  background: var(--rs-surface-2);
   overflow: hidden;
   flex-shrink: 0;
   white-space: nowrap;

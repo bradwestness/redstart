@@ -149,7 +149,7 @@ fun MarkdownText(
 ) {
     val smoothedMarkdown = rememberSmoothedStreamingText(text = markdown, isStreaming = isStreaming)
     val blocks = remember(smoothedMarkdown) { parseMarkdownBlocks(smoothedMarkdown) }
-    val codeBg = MaterialTheme.colorScheme.surfaceVariant
+    val codeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
     val primaryColor = MaterialTheme.colorScheme.primary
     val settledBlockCount = remember { blocks.size }
     val caretAlpha = rememberStreamingCaretAlpha(active = isStreaming)
