@@ -18,7 +18,11 @@ detekt {
 
 android {
     namespace = "cc.westness.redstart"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     val rawVersionCode = (findProperty("redstartVersionCode") as String?)
         ?: System.getenv("REDSTART_VERSION_CODE")

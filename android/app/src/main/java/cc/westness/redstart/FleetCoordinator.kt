@@ -472,7 +472,7 @@ internal class FleetCoordinator(
         else { drivingPollGen.incrementAndGet(); drivingPollJob?.cancel(); drivingPollJob = null; announcedDrivingKeys.clear() }
     }
 
-    fun resumeDrivingModeFleetAlertsIfEligible(isStillCurrent: () -> Boolean = { true }) = synchronized(drivingPollLock) {
+    fun resumeDrivingModeFleetAlertsIfEligible(isStillCurrent: () -> Boolean = { true }): Unit = synchronized(drivingPollLock) {
         if (!isStillCurrent() || !state.value.isDrivingMode) return
         val myHostGen = hostGen.get()
         if (drivingPollJob?.isActive == true && drivingPollHostGen == myHostGen) return

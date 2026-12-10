@@ -187,7 +187,7 @@ internal class HostManagerCoordinator(
         pinned: Set<String>,
         archived: Set<String>,
         expectedEpoch: Long? = null,
-    ) = synchronized(registryLock) {
+    ): Unit = synchronized(registryLock) {
         if (hostId.isBlank()) return
         if (expectedEpoch != null && expectedEpoch != currentEpoch()) return
         val cur = state.value
@@ -220,7 +220,7 @@ internal class HostManagerCoordinator(
         true
     }
 
-    fun rememberAgentSession(hostId: String, agentId: String, sessionId: String) = synchronized(registryLock) {
+    fun rememberAgentSession(hostId: String, agentId: String, sessionId: String): Unit = synchronized(registryLock) {
         if (hostId.isBlank() || agentId.isBlank() || sessionId.isBlank()) return
         val cur = state.value
         val nextHosts = HostProfileStore.updateHostById(cur.savedHosts, hostId) { host ->
@@ -265,7 +265,7 @@ internal class HostManagerCoordinator(
         expectedEpoch: Long,
         expectedHostId: String,
         handshake: ServerHandshakeEventInfo,
-    ) = synchronized(registryLock) {
+    ): Unit = synchronized(registryLock) {
         if (expectedEpoch != currentEpoch() || expectedHostId.isBlank()) return
         val cur = state.value
         if (cur.activeHostId != expectedHostId) return
