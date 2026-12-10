@@ -54,4 +54,9 @@ internal object CancellableHttp {
             handle?.dispose()
         }
     }
+
+    suspend fun <T> runCatchingOrNull(block: () -> T): T? =
+        runCatching { run(block) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
 }

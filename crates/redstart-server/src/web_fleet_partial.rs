@@ -344,8 +344,7 @@ fn build_jump_url(host_web_url: &str, session_id: &str, agent_id: Option<&str>) 
     let agent_suffix = agent_id
         .map(str::trim)
         .filter(|a| !a.is_empty())
-        .map(|a| format!("&agent={}", encode_query_component(a)))
-        .unwrap_or_default();
+        .map_or_default(|a| format!("&agent={}", encode_query_component(a)));
     if base.contains('?') {
         format!("{base}&session={encoded}{agent_suffix}")
     } else if base

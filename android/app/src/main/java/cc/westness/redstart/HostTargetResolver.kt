@@ -330,31 +330,48 @@ internal object HostTargetResolver {
         val pendingNew = pendingAction as? PendingPostConnectAction.StartNewSession
         val pendingTargetSid = (pendingAction as? PendingPostConnectAction.SelectSession)?.sessionId
         val explicitTargetSid = preferredSessionId?.takeIf { explicitSessionTarget && it.isNotBlank() }
-        val remotePreferred = resolveRemotePreferredSessionId(
-            sessions, remoteState, currentAgentId, archivedSessionIds,
-        )
-        val unarchivedPreferred = preferredSessionId
-            ?.takeIf { it.isNotBlank() && it !in archivedSessionIds && sessions.any { s -> s.id == it } }
         val emptyCatalogFallbackSid = preferredSessionId
             ?.takeIf { it.isNotBlank() && it !in archivedSessionIds && sessions.isEmpty() }
-        val targetSessionId = when {
-            pendingNew != null -> null
-            !pendingTargetSid.isNullOrBlank() -> pendingTargetSid
-            explicitTargetSid != null -> explicitTargetSid
-            else -> unarchivedPreferred
-                ?: remotePreferred
-                ?: emptyCatalogFallbackSid
-                ?: sessions.firstOrNull { it.id !in archivedSessionIds }?.id
-        }
+        val targetSessionId = selectConnectTargetSessionId(
+            sessions, remoteState, currentAgentId, preferredSessionId, archivedSessionIds,
+            pendingNew != null, pendingTargetSid, explicitTargetSid, emptyCatalogFallbackSid,
+        )
         val fallbackTargetSid = pendingTargetSid ?: explicitTargetSid ?: emptyCatalogFallbackSid
         val targetSession = targetSessionId?.let { tid ->
             sessions.firstOrNull { it.id == tid }
                 ?: fallbackTargetSid?.let { SessionInfo(id = it, title = null, cwd = fallbackCwd) }
         }
-        val effectiveCwd = pendingNew?.cwd?.takeIf { it.isNotBlank() }
-            ?: targetSession?.cwd?.takeIf { it.isNotBlank() }
-            ?: remoteState?.activeCwd?.takeIf { it.isNotBlank() }
-            ?: fallbackCwd
+        val effectiveCwd = resolveEffectiveCwd(pendingNew?.cwd, targetSession?.cwd, remoteState?.activeCwd, fallbackCwd)
         return ConnectTargetSelection(targetSession = targetSession, effectiveCwd = effectiveCwd)
     }
+
+    @Suppress("LongParameterList")
+    private fun selectConnectTargetSessionId(
+        sessions: List<SessionInfo>,
+        remoteState: ClientStateUi?,
+        currentAgentId: String?,
+        preferredSessionId: String?,
+        archivedSessionIds: Set<String>,
+        isPendingNew: Boolean,
+        pendingTargetSid: String?,
+        explicitTargetSid: String?,
+        emptyCatalogFallbackSid: String?,
+    ): String? {
+        if (isPendingNew) return null
+        if (!pendingTargetSid.isNullOrBlank()) return pendingTargetSid
+        if (explicitTargetSid != null) return explicitTargetSid
+        val unarchivedPreferred = preferredSessionId
+            ?.takeIf { it.isNotBlank() && it !in archivedSessionIds && sessions.any { s -> s.id == it } }
+        return unarchivedPreferred
+            ?: resolveRemotePreferredSessionId(sessions, remoteState, currentAgentId, archivedSessionIds)
+            ?: emptyCatalogFallbackSid
+            ?: sessions.firstOrNull { it.id !in archivedSessionIds }?.id
+    }
+
+    private fun resolveEffectiveCwd(
+        pendingCwd: String?,
+        sessionCwd: String?,
+        remoteCwd: String?,
+        fallbackCwd: String,
+    ): String = listOf(pendingCwd, sessionCwd, remoteCwd).firstOrNull { !it.isNullOrBlank() } ?: fallbackCwd
 }
