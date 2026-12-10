@@ -9,6 +9,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import uniffi.redstart_core.SessionInfo
 import java.net.HttpURLConnection
 import java.net.URL
@@ -16,6 +19,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class SessionSwitchRestoreTest {
     @Test
     fun resolveOrCreateTargetHostDoesNotOverwriteExistingLastAgentBeforeConnect() {

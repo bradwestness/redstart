@@ -1,14 +1,18 @@
 package cc.westness.redstart
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Cooperatively cancels blocking [HttpURLConnection] calls inside `Dispatchers.IO` coroutines
- * by calling [HttpURLConnection.disconnect] as soon as the enclosing coroutine [Job] is cancelled.
+ * by calling [HttpURLConnection.disconnect] as soon as the enclosing coroutine is cancelled.
  */
 internal object CancellableHttp {
     private val CANCELLED = Any()
@@ -32,26 +36,28 @@ internal object CancellableHttp {
         activeState.get()?.compareAndSet(conn, null)
     }
 
-    suspend fun <T> run(block: () -> T): T {
-        val job = currentCoroutineContext()[Job]
-        if (job != null && !job.isActive) throw CancellationException()
+    suspend fun <T> run(block: () -> T): T = coroutineScope {
+        coroutineContext.ensureActive()
         val stateRef = AtomicReference<Any?>(null)
-        val handle = job?.invokeOnCompletion { cause ->
-            if (cause != null) {
+        val watcher = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
                 val prev = stateRef.getAndSet(CANCELLED)
                 if (prev is HttpURLConnection) runCatching { prev.disconnect() }
             }
         }
         val prev = activeState.get()
         activeState.set(stateRef)
-        return try {
+        try {
             val result = block()
-            if (stateRef.get() === CANCELLED || (job != null && !job.isActive)) throw CancellationException()
+            if (stateRef.get() === CANCELLED) throw CancellationException()
+            coroutineContext.ensureActive()
             result
         } finally {
             if (prev == null) activeState.remove() else activeState.set(prev)
             stateRef.compareAndSet(stateRef.get().takeIf { it !== CANCELLED }, null)
-            handle?.dispose()
+            watcher.cancel()
         }
     }
 
