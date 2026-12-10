@@ -28,6 +28,7 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class GitChangesPhase2Test {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
     private fun file(
         path: String,

@@ -21,6 +21,7 @@ import org.robolectric.annotation.Config
 class SchedulesBottomSheetRegressionTest {
 
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     @Test

@@ -69,7 +69,7 @@ class ToolGroupTest {
         assertEquals("Thought", thoughtGrp.summary)
         val reply = gBody[1] as TimelineDisplayEntry.Single
         assertEquals("Here is the answer.", (reply.entry.item as TimelineItem.Chat).body)
-        assertEquals("", (reply.entry.item as TimelineItem.Chat).thought)
+        assertEquals("", reply.entry.item.thought)
     }
 
     @Test

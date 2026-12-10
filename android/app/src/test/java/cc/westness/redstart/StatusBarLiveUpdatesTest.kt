@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 @Config(sdk = [34])
 class StatusBarLiveUpdatesTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     private lateinit var context: Context

@@ -56,6 +56,7 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 class DrivingModeRegressionTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     @Test

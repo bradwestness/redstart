@@ -31,6 +31,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class FleetCommandCenterTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     @Test

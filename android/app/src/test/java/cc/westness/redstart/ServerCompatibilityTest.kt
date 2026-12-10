@@ -34,6 +34,7 @@ import uniffi.redstart_core.ServerHandshakeEventInfo
 @RunWith(RobolectricTestRunner::class)
 class ServerCompatibilityTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     private fun sampleHandshake(
