@@ -196,7 +196,7 @@ async fn fleet_lww_sync_merges_global_memories_tombstones_bookmarks_and_prefs() 
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn two_host_fleet_end_to_end_health_inbox_schedules_search_and_sync() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    redstart_server::install_rustls_provider();
     let (addr_a, db_a, handle_a) = spawn_test_host("host-a-id", "workstation", "tok-host-a").await;
     let (addr_b, db_b, handle_b) = spawn_test_host("gpu-rig-host", "gpu-rig", "tok-host-b").await;
     let client = reqwest::Client::new();

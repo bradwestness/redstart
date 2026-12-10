@@ -20,7 +20,7 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 }
 
 fn http_client() -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    redstart_server::install_rustls_provider();
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))

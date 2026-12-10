@@ -116,7 +116,7 @@ pub(crate) async fn migrate_attention_columns(pool: &SqlitePool) -> Result<()> {
 
     for (col_name, ddl) in columns {
         if !existing_cols.iter().any(|c| c == col_name) {
-            sqlx::query(ddl).execute(pool).await?;
+            sqlx::query(sqlx::AssertSqlSafe(*ddl)).execute(pool).await?;
         }
     }
 
@@ -345,7 +345,7 @@ impl ServerDb {
             return Ok(HashMap::new());
         }
 
-        let mut qb: QueryBuilder<'_, Sqlite> = QueryBuilder::new(
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
             "SELECT
                  sm.session_id,
                  sm.title,

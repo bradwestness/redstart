@@ -262,3 +262,10 @@ pub const SERVER_VERSION: &str = match option_env!("REDSTART_VERSION") {
     Some(v) if !v.is_empty() => v,
     _ => env!("CARGO_PKG_VERSION"),
 };
+
+/// Installs the process-wide `ring` TLS crypto provider used by `rustls` / `reqwest`.
+/// Kept on `ring` so cross-platform and Android NDK builds require no CMake/NASM toolchain.
+#[allow(deprecated)]
+pub fn install_rustls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}

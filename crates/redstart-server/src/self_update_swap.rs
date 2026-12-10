@@ -121,7 +121,10 @@ fn extract_from_zip(archive_bytes: &[u8], binary_name: &str) -> Result<Vec<u8>> 
         if entry.is_dir() || entry.is_symlink() {
             continue;
         }
-        if entry_matches_binary(entry.name(), binary_name) {
+        if entry
+            .name()
+            .is_ok_and(|name| entry_matches_binary(&name, binary_name))
+        {
             return read_bounded(&mut entry);
         }
     }

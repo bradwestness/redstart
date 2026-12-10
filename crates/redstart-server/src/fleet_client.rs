@@ -21,7 +21,7 @@ const UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 const MAX_PEER_RESPONSE_BYTES: usize = 512 * 1024;
 
 static PEER_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_rustls_provider();
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(DEFAULT_REQUEST_TIMEOUT)

@@ -58,24 +58,48 @@ const MATH_SYMBOL_CANDIDATES: &[&str] = &[
 
 static FONT_DB: LazyLock<Arc<fontdb::Database>> =
     LazyLock::new(|| Arc::new(build_in_memory_font_db()));
+static FONT_DB_RESOLVER: LazyLock<usvg::FontdbResolver> =
+    LazyLock::new(|| usvg::FontdbResolver::new(|| Arc::clone(&FONT_DB)));
 
-/// Returns the shared, 100%-in-memory `fontdb::Database` for SVG rasterization.
+#[cfg(test)]
 pub(crate) fn shared_font_db() -> Arc<fontdb::Database> {
     Arc::clone(&FONT_DB)
 }
 
-/// Builds a per-render `usvg::FontResolver` with a strict fallback-lookup budget.
-pub(crate) fn bounded_font_resolver() -> usvg::FontResolver<'static> {
-    let lookups = AtomicUsize::new(0);
-    let default_fallback = usvg::FontResolver::default_fallback_selector();
-    usvg::FontResolver {
-        select_font: usvg::FontResolver::default_font_selector(),
-        select_fallback: Box::new(move |c, exclude, db| {
-            if lookups.fetch_add(1, Ordering::Relaxed) >= MAX_FALLBACK_LOOKUPS_PER_RENDER {
-                return None;
-            }
-            default_fallback(c, exclude, db)
-        }),
+/// Per-render `usvg::FontResolver` wrapping the shared in-memory `FontdbResolver`
+/// with a strict fallback-lookup budget.
+pub(crate) struct BoundedFontResolver {
+    inner: &'static usvg::FontdbResolver,
+    lookups: AtomicUsize,
+}
+
+impl usvg::FontResolver for BoundedFontResolver {
+    fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+        self.inner.select_font(font)
+    }
+
+    fn select_fallback(
+        &self,
+        c: char,
+        font: &usvg::Font,
+        used: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        if self.lookups.fetch_add(1, Ordering::Relaxed) >= MAX_FALLBACK_LOOKUPS_PER_RENDER {
+            return None;
+        }
+        self.inner.select_fallback(c, font, used)
+    }
+
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        self.inner.load(key)
+    }
+}
+
+/// Builds a per-render bounded `FontResolver` backed by the shared in-memory font database.
+pub(crate) fn bounded_font_resolver() -> BoundedFontResolver {
+    BoundedFontResolver {
+        inner: &FONT_DB_RESOLVER,
+        lookups: AtomicUsize::new(0),
     }
 }
 

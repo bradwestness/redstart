@@ -37,7 +37,7 @@ const REMOTE_MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REMOTE_MCP_TIMEOUT: Duration = Duration::from_secs(185);
 
 static REMOTE_MCP_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_rustls_provider();
     reqwest::Client::builder()
         .connect_timeout(REMOTE_MCP_CONNECT_TIMEOUT)
         .timeout(REMOTE_MCP_TIMEOUT)

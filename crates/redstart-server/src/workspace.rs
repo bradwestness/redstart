@@ -484,38 +484,42 @@ fn collect_sysinfo_stats(
     use sysinfo::{Disks, MemoryRefreshKind, RefreshKind, System};
 
     let hostname = System::host_name()
+        .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .unwrap_or_else(|| "workstation".to_owned());
 
-    let uptime = System::uptime();
-    let uptime_secs = (uptime > 0).then_some(uptime);
+    let uptime_secs = System::uptime().ok().filter(|&u| u > 0);
 
-    let la = System::load_average();
-    let load_avg = if la.one > 0.0 || la.five > 0.0 || la.fifteen > 0.0 || cfg!(unix) {
-        Some([la.one, la.five, la.fifteen])
-    } else {
-        None
-    };
+    let load_avg = System::load_average().ok().and_then(|la| {
+        (la.one > 0.0 || la.five > 0.0 || la.fifteen > 0.0 || cfg!(unix))
+            .then_some([la.one, la.five, la.fifteen])
+    });
 
     let cpu_cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
 
-    let sys = System::new_with_specifics(
+    let (mem_used_mb, mem_total_mb) = System::new_with_specifics(
         RefreshKind::nothing().with_memory(MemoryRefreshKind::everything()),
-    );
-    let total_mem_bytes = sys.total_memory();
-    let used_mem_bytes = sys.used_memory();
-    let mem_total_mb = (total_mem_bytes > 0).then_some(total_mem_bytes / (1024 * 1024));
-    let mem_used_mb = (total_mem_bytes > 0).then_some(used_mem_bytes / (1024 * 1024));
+    )
+    .ok()
+    .map_or((None, None), |sys| {
+        let total_mem_bytes = sys.total_memory();
+        let used_mem_bytes = sys.used_memory();
+        let total_mb = (total_mem_bytes > 0).then_some(total_mem_bytes / (1024 * 1024));
+        let used_mb = (total_mem_bytes > 0).then_some(used_mem_bytes / (1024 * 1024));
+        (used_mb, total_mb)
+    });
 
     let canonical_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let disks = Disks::new_with_refreshed_list();
-    let best_disk = disks
-        .iter()
-        .filter(|d| canonical_cwd.starts_with(d.mount_point()))
-        .max_by_key(|d| d.mount_point().as_os_str().len())
-        .or_else(|| disks.first());
+    let disks = Disks::new_with_refreshed_list().ok();
+    let best_disk = disks.as_ref().and_then(|disks| {
+        disks
+            .iter()
+            .filter(|d| canonical_cwd.starts_with(d.mount_point()))
+            .max_by_key(|d| d.mount_point().as_os_str().len())
+            .or_else(|| disks.first())
+    });
 
     let (disk_used_gb, disk_total_gb) = best_disk.map_or((None, None), |d| {
         let total = d.total_space();

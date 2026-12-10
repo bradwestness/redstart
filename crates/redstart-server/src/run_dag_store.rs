@@ -121,7 +121,7 @@ pub(super) async fn list_dag_children_for_wave_tx(
         "SELECT {SELECT_CHILD_COLS} FROM run_dag_children
          WHERE parent_run_id = ? AND parent_attempt = ? ORDER BY created_at ASC"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(parent_run_id)
         .bind(parent_attempt)
         .fetch_all(&mut **tx)
@@ -219,7 +219,7 @@ pub async fn park_parent_for_children(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let run_sql = format!("SELECT {SELECT_RUN_COLS} FROM agent_runs WHERE run_id = ?");
-    let Some(row) = sqlx::query(&run_sql)
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(run_sql))
         .bind(&clean_parent)
         .fetch_optional(&mut *tx)
         .await?
@@ -452,7 +452,7 @@ async fn try_join_parent_tx(
         "SELECT {SELECT_RUN_COLS}, dag_join_policy, dag_quorum_count, dag_blackboard_prefix, dag_wave_attempt
          FROM agent_runs WHERE run_id = ?"
     );
-    let Some(row) = sqlx::query(&sql)
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(parent_run_id)
         .fetch_optional(&mut **tx)
         .await?

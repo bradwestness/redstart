@@ -162,7 +162,7 @@ impl WhoIsProvider for FixedWhoIs {
 }
 
 fn test_http_client() -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    redstart_server::install_rustls_provider();
     reqwest::Client::new()
 }
 

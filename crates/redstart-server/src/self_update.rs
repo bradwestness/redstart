@@ -106,7 +106,7 @@ impl Default for UpdateSource {
 
 fn ensure_crypto_provider() {
     CRYPTO_INIT.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::install_rustls_provider();
     });
 }
 

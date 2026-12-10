@@ -4,7 +4,7 @@ pub use crate::mesh_registry::{PeerSource, now_epoch_secs};
 use anyhow::{Result, bail};
 use redstart_protocol::{PairingUri, is_valid_host_id};
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqlitePool};
 
 use crate::fleet_prefs_store::migrate_fleet_sync_tables;
 use crate::fleet_wol::{normalize_mac_address, normalize_wol_broadcast};
@@ -197,13 +197,14 @@ fn row_to_peer(row: &sqlx::sqlite::SqliteRow) -> FleetPeerRecord {
     }
 }
 
+fn select_peer_sql(tail: &str) -> AssertSqlSafe<String> {
+    AssertSqlSafe(format!("SELECT {SELECT_PEER_COLS} FROM fleet_peers {tail}"))
+}
+
 /// Lists all trusted fleet peers ordered by name.
 pub async fn list_fleet_peers(pool: &SqlitePool) -> Result<Vec<FleetPeerRecord>> {
-    let query = format!(
-        "SELECT {SELECT_PEER_COLS} FROM fleet_peers
-         ORDER BY name COLLATE NOCASE ASC, updated_at DESC LIMIT ?"
-    );
-    let rows = sqlx::query(&query)
+    let sql = select_peer_sql("ORDER BY name COLLATE NOCASE ASC, updated_at DESC LIMIT ?");
+    let rows = sqlx::query(sql)
         .bind(MAX_FLEET_PEERS)
         .fetch_all(pool)
         .await?;
@@ -216,12 +217,10 @@ pub async fn find_fleet_peer(pool: &SqlitePool, target: &str) -> Result<Option<F
     if needle.is_empty() {
         return Ok(None);
     }
-    let query = format!(
-        "SELECT {SELECT_PEER_COLS} FROM fleet_peers
-         WHERE id = ? OR host_id = ? OR LOWER(name) = LOWER(?) OR LOWER(tailnet_dns_name) = LOWER(?)
-         LIMIT 1"
+    let sql = select_peer_sql(
+        "WHERE id = ? OR host_id = ? OR LOWER(name) = LOWER(?) OR LOWER(tailnet_dns_name) = LOWER(?) LIMIT 1",
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sql)
         .bind(needle)
         .bind(needle)
         .bind(needle)
@@ -440,21 +439,19 @@ async fn lookup_existing_peer(
         if !is_valid_host_id(id) {
             bail!("invalid peer id");
         }
-        let q = format!("SELECT {SELECT_PEER_COLS} FROM fleet_peers WHERE id = ? LIMIT 1");
-        if let Some(row) = sqlx::query(&q).bind(id).fetch_optional(&mut *tx).await? {
+        let sql = select_peer_sql("WHERE id = ? LIMIT 1");
+        if let Some(row) = sqlx::query(sql).bind(id).fetch_optional(&mut *tx).await? {
             return Ok(Some(row_to_peer(&row)));
         }
     }
     if let Some(hid) = host_id {
-        let q = format!("SELECT {SELECT_PEER_COLS} FROM fleet_peers WHERE host_id = ? LIMIT 1");
-        if let Some(row) = sqlx::query(&q).bind(hid).fetch_optional(&mut *tx).await? {
+        let sql = select_peer_sql("WHERE host_id = ? LIMIT 1");
+        if let Some(row) = sqlx::query(sql).bind(hid).fetch_optional(&mut *tx).await? {
             return Ok(Some(row_to_peer(&row)));
         }
     }
-    let q = format!(
-        "SELECT {SELECT_PEER_COLS} FROM fleet_peers WHERE LOWER(ws_url) = LOWER(?) LIMIT 1"
-    );
-    Ok(sqlx::query(&q)
+    let sql = select_peer_sql("WHERE LOWER(ws_url) = LOWER(?) LIMIT 1");
+    Ok(sqlx::query(sql)
         .bind(ws_url)
         .fetch_optional(&mut *tx)
         .await?

@@ -66,7 +66,7 @@ pub async fn claim_wait_for_wake(
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let wait_sql = format!("SELECT {SELECT_WAIT_COLS} FROM durable_waits WHERE wait_id = ?");
-    let Some(wait_row) = sqlx::query(&wait_sql)
+    let Some(wait_row) = sqlx::query(sqlx::AssertSqlSafe(wait_sql))
         .bind(&clean_wait)
         .fetch_optional(&mut *tx)
         .await?
@@ -79,7 +79,7 @@ pub async fn claim_wait_for_wake(
     }
 
     let run_sql = format!("SELECT {SELECT_RUN_COLS} FROM agent_runs WHERE run_id = ?");
-    let Some(run_row) = sqlx::query(&run_sql)
+    let Some(run_row) = sqlx::query(sqlx::AssertSqlSafe(run_sql))
         .bind(&wait.run_id)
         .fetch_optional(&mut *tx)
         .await?
@@ -159,7 +159,7 @@ pub async fn cancel_wait_and_run(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let wait_sql = format!("SELECT {SELECT_WAIT_COLS} FROM durable_waits WHERE wait_id = ?");
-    let Some(wait_row) = sqlx::query(&wait_sql)
+    let Some(wait_row) = sqlx::query(sqlx::AssertSqlSafe(wait_sql))
         .bind(&clean_wait)
         .fetch_optional(&mut *tx)
         .await?
@@ -203,7 +203,7 @@ pub async fn cancel_wait_and_run(
     .await?;
 
     let run_sql = format!("SELECT {SELECT_RUN_COLS} FROM agent_runs WHERE run_id = ?");
-    let Some(run_row) = sqlx::query(&run_sql)
+    let Some(run_row) = sqlx::query(sqlx::AssertSqlSafe(run_sql))
         .bind(&wait.run_id)
         .fetch_optional(&mut *tx)
         .await?

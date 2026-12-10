@@ -147,6 +147,7 @@ static INIT_CRYPTO: Once = Once::new();
 
 fn ensure_rustls_provider() {
     INIT_CRYPTO.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

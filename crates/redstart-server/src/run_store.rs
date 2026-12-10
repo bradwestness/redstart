@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use sqlx::{Row, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqlitePool};
 
 use crate::db::truncate_utf8_bytes;
 use crate::db_attention::now_epoch_millis;
@@ -222,11 +222,17 @@ pub async fn create_agent_run(pool: &SqlitePool, input: &NewAgentRun) -> Result<
     })
 }
 
+pub(crate) fn select_run_sql(tail: &str) -> AssertSqlSafe<String> {
+    AssertSqlSafe(format!("SELECT {SELECT_RUN_COLS} FROM agent_runs {tail}"))
+}
+
 /// Fetches a single durable run by `run_id`.
 pub async fn get_agent_run(pool: &SqlitePool, run_id: &str) -> Result<Option<AgentRunRecord>> {
     let clean = validate_run_id(run_id)?;
-    let sql = format!("SELECT {SELECT_RUN_COLS} FROM agent_runs WHERE run_id = ?");
-    let row = sqlx::query(&sql).bind(&clean).fetch_optional(pool).await?;
+    let row = sqlx::query(select_run_sql("WHERE run_id = ?"))
+        .bind(&clean)
+        .fetch_optional(pool)
+        .await?;
     row.as_ref().map(row_to_run).transpose()
 }
 
@@ -235,12 +241,10 @@ pub async fn get_active_run_for_session(
     pool: &SqlitePool,
     session_id: &str,
 ) -> Result<Option<AgentRunRecord>> {
-    let sql = format!(
-        "SELECT {SELECT_RUN_COLS} FROM agent_runs
-         WHERE session_id = ? AND status = 'running'
-         ORDER BY updated_at DESC LIMIT 1"
+    let sql = select_run_sql(
+        "WHERE session_id = ? AND status = 'running' ORDER BY updated_at DESC LIMIT 1",
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sql)
         .bind(session_id.trim())
         .fetch_optional(pool)
         .await?;
@@ -257,48 +261,38 @@ pub async fn list_agent_runs(
     let cap = i64::try_from(limit.clamp(1, MAX_LIST_RUNS)).unwrap_or(64);
     let rows = match (status, session_id.map(str::trim).filter(|s| !s.is_empty())) {
         (Some(st), Some(sid)) => {
-            let sql = format!(
-                "SELECT {SELECT_RUN_COLS} FROM agent_runs
-                 WHERE status = ? AND session_id = ?
-                 ORDER BY updated_at DESC LIMIT ?"
-            );
-            sqlx::query(&sql)
-                .bind(st.as_str())
-                .bind(sid)
-                .bind(cap)
-                .fetch_all(pool)
-                .await?
+            sqlx::query(select_run_sql(
+                "WHERE status = ? AND session_id = ? ORDER BY updated_at DESC LIMIT ?",
+            ))
+            .bind(st.as_str())
+            .bind(sid)
+            .bind(cap)
+            .fetch_all(pool)
+            .await?
         }
         (Some(st), None) => {
-            let sql = format!(
-                "SELECT {SELECT_RUN_COLS} FROM agent_runs
-                 WHERE status = ?
-                 ORDER BY updated_at DESC LIMIT ?"
-            );
-            sqlx::query(&sql)
-                .bind(st.as_str())
-                .bind(cap)
-                .fetch_all(pool)
-                .await?
+            sqlx::query(select_run_sql(
+                "WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+            ))
+            .bind(st.as_str())
+            .bind(cap)
+            .fetch_all(pool)
+            .await?
         }
         (None, Some(sid)) => {
-            let sql = format!(
-                "SELECT {SELECT_RUN_COLS} FROM agent_runs
-                 WHERE session_id = ?
-                 ORDER BY updated_at DESC LIMIT ?"
-            );
-            sqlx::query(&sql)
-                .bind(sid)
+            sqlx::query(select_run_sql(
+                "WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?",
+            ))
+            .bind(sid)
+            .bind(cap)
+            .fetch_all(pool)
+            .await?
+        }
+        (None, None) => {
+            sqlx::query(select_run_sql("ORDER BY updated_at DESC LIMIT ?"))
                 .bind(cap)
                 .fetch_all(pool)
                 .await?
-        }
-        (None, None) => {
-            let sql = format!(
-                "SELECT {SELECT_RUN_COLS} FROM agent_runs
-                 ORDER BY updated_at DESC LIMIT ?"
-            );
-            sqlx::query(&sql).bind(cap).fetch_all(pool).await?
         }
     };
     rows.iter().map(row_to_run).collect()

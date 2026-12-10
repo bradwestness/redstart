@@ -25,7 +25,7 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    redstart_server::install_rustls_provider();
     let mut config = ServerConfig::parse();
 
     match config.subcommand {

@@ -28,7 +28,7 @@ pub async fn claim_waiting_dag_parent_early(
         "SELECT {SELECT_RUN_COLS}, dag_blackboard_prefix, dag_wave_attempt
          FROM agent_runs WHERE run_id = ?"
     );
-    let Some(row) = sqlx::query(&sql)
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&clean_parent)
         .fetch_optional(&mut *tx)
         .await?
@@ -70,7 +70,7 @@ pub async fn cancel_waiting_dag_parent(
     let now = now_epoch_millis();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let run_sql = format!("SELECT {SELECT_RUN_COLS} FROM agent_runs WHERE run_id = ?");
-    let Some(row) = sqlx::query(&run_sql)
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(run_sql))
         .bind(&clean_parent)
         .fetch_optional(&mut *tx)
         .await?
@@ -206,7 +206,7 @@ pub async fn list_dag_children(
         "SELECT {SELECT_CHILD_COLS} FROM run_dag_children
          WHERE parent_run_id = ? ORDER BY parent_attempt ASC, created_at ASC"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&clean_parent)
         .fetch_all(pool)
         .await?;
@@ -224,7 +224,7 @@ pub async fn list_dag_children_for_wave(
         "SELECT {SELECT_CHILD_COLS} FROM run_dag_children
          WHERE parent_run_id = ? AND parent_attempt = ? ORDER BY created_at ASC"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&clean_parent)
         .bind(parent_attempt)
         .fetch_all(pool)

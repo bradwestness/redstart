@@ -463,7 +463,10 @@ async fn reclaim_sqlite_space(db: &ServerDb) -> bool {
     let mut reclaimed = false;
     if auto_vacuum == 2 && freelist > 0 {
         let query = format!("PRAGMA incremental_vacuum({INCREMENTAL_VACUUM_PAGES})");
-        if let Err(err) = sqlx::query(&query).execute(&mut *conn).await {
+        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(query))
+            .execute(&mut *conn)
+            .await
+        {
             warn!(error = %err, "SQLite incremental_vacuum failed");
         } else {
             reclaimed = true;

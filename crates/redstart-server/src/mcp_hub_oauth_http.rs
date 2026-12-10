@@ -92,7 +92,7 @@ impl reqwest::dns::Resolve for DnsPolicyResolver {
 }
 
 fn build_policy_http_client(resolver: DnsPolicyResolver) -> Result<reqwest::Client, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_rustls_provider();
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(OAUTH_HTTP_TIMEOUT)
