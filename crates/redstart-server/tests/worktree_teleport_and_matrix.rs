@@ -668,6 +668,6 @@ async fn matrix_command_drains_large_logs_without_sigkill_and_preserves_failure_
             .contains("WARN-TAIL")
     );
     // Sibling worktree container must keep source repo working tree clean.
-    assert!(run_git(&repo, &["status", "--porcelain=v1"]).is_empty());
+    assert_eq!(run_git(&repo, &["status", "--porcelain=v1"]), "");
     srv.abort();
 }
