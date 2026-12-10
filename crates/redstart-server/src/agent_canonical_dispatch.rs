@@ -234,6 +234,21 @@ pub(crate) fn handle_session_update(
         return CanonicalStdoutAction::Forward(line);
     };
     match kind.as_str() {
+        "user_message_chunk" => {
+            if let Some(update) = value.get_mut("params").and_then(|p| p.get_mut("update")) {
+                match crate::user_harness_filter::sanitize_user_message_chunk_update(update) {
+                    crate::user_harness_filter::UserChunkSanitizeOutcome::DropEmpty => {
+                        return CanonicalStdoutAction::Drop;
+                    }
+                    crate::user_harness_filter::UserChunkSanitizeOutcome::Modified => {
+                        if let Ok(rewritten) = serde_json::to_string(value) {
+                            return CanonicalStdoutAction::Forward(rewritten);
+                        }
+                    }
+                    crate::user_harness_filter::UserChunkSanitizeOutcome::Unchanged => {}
+                }
+            }
+        }
         "config_option_update" => {
             if let Some(opts) = value
                 .get_mut("params")

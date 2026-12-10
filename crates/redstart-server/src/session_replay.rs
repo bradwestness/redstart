@@ -125,10 +125,14 @@ impl ReplayAccumulator {
             .unwrap_or("")
         {
             "user_message_chunk" => {
+                let chunks = extract_user_chunk_contents(update);
+                if chunks.is_empty() {
+                    return;
+                }
                 if self.items.back().is_none_or(|i| i.kind != "user") {
                     self.plan.clear();
                 }
-                for chunk in extract_user_chunk_contents(update) {
+                for chunk in chunks {
                     match chunk {
                         UserChunkContent::Text(text) => {
                             if let Some(last) = self.items.back_mut().filter(|i| i.kind == "user") {

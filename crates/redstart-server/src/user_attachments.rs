@@ -303,6 +303,10 @@ pub fn extract_prompt_body_and_attachments(params: &Value) -> (String, Vec<UserA
     (body, attachments)
 }
 
+pub(crate) fn is_attachment_content_block(block: &Value) -> bool {
+    attachment_from_content_block(block).is_some()
+}
+
 /// Extracts text or non-text attachment blocks from an ACP `user_message_chunk` `update` object.
 #[must_use]
 pub fn extract_user_chunk_contents(update: &Value) -> Vec<UserChunkContent> {
@@ -316,23 +320,30 @@ pub fn extract_user_chunk_contents(update: &Value) -> Vec<UserChunkContent> {
     };
     let mut out = Vec::new();
     let mut attachment_count = 0usize;
+    let mut at_leading_edge = true;
     for block in blocks.iter().take(MAX_USER_ATTACHMENTS * 4) {
         if let Some(att) = attachment_from_content_block(block) {
             if attachment_count < MAX_USER_ATTACHMENTS {
                 attachment_count += 1;
                 out.push(UserChunkContent::Attachment(att));
             }
-        } else if let Some(text) = block.get("text").and_then(Value::as_str)
-            && !text.is_empty()
-        {
-            out.push(UserChunkContent::Text(text.to_owned()));
-            for line in text.lines() {
-                if attachment_count >= MAX_USER_ATTACHMENTS {
-                    break;
-                }
-                if let Some(att) = parse_uploaded_file_note(line.trim()) {
-                    attachment_count += 1;
-                    out.push(UserChunkContent::Attachment(att));
+        } else if let Some(raw_text) = block.get("text").and_then(Value::as_str) {
+            let text = if at_leading_edge {
+                crate::user_harness_filter::strip_leading_harness_user_blocks(raw_text)
+            } else {
+                raw_text
+            };
+            if !text.is_empty() {
+                at_leading_edge = false;
+                out.push(UserChunkContent::Text(text.to_owned()));
+                for line in text.lines() {
+                    if attachment_count >= MAX_USER_ATTACHMENTS {
+                        break;
+                    }
+                    if let Some(att) = parse_uploaded_file_note(line.trim()) {
+                        attachment_count += 1;
+                        out.push(UserChunkContent::Attachment(att));
+                    }
                 }
             }
         }
