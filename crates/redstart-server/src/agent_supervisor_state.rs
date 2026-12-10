@@ -2,10 +2,12 @@
 //! host-initiated retry commits, and child-restart state resets.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, watch};
+use tracing::{info, warn};
 
 use crate::agent::OutboundFrame;
 use crate::agent_auto_close::AutoCloseCoordinator;
@@ -36,8 +38,12 @@ fn is_loading_session_update(line: &str, active_turns: &ActiveTurnTracker) -> Op
         .map(str::to_owned)
 }
 
+const AUTO_AUTH_TIMEOUT: Duration = Duration::from_secs(8);
+
 #[derive(Clone)]
 pub(crate) struct SupervisorState {
+    pub(crate) agent_id: Option<String>,
+    pub(crate) auto_auth_done_gen: Arc<AtomicU64>,
     pub(crate) stdin_tx: mpsc::Sender<String>,
     pub(crate) stdout_tx: broadcast::Sender<OutboundFrame>,
     pub(crate) running: Arc<AtomicBool>,
@@ -216,6 +222,10 @@ impl SupervisorState {
         let OutboundAction::Forward(line) = normalize_outbound_frame(line) else {
             return;
         };
+        if crate::agent_auto_auth::is_auto_auth_response(&line) {
+            self.pending_rpcs.try_resolve(&line);
+            return;
+        }
         let is_loading_update = is_loading_session_update(&line, &self.active_turns);
         let (line, sidecar_opt) = match self
             .canonical
@@ -232,6 +242,82 @@ impl SupervisorState {
             }
             CanonicalStdoutAction::Drop => return,
         };
+        let cur_gen = *self.child_gen_tx.borrow();
+        if sidecar_opt.is_none()
+            && is_loading_update.is_none()
+            && self.auto_auth_done_gen.load(Ordering::Acquire) != cur_gen
+            && let Some(methods) = crate::agent_auto_auth::extract_init_auth_methods(&line)
+            && self.auto_auth_done_gen.swap(cur_gen, Ordering::AcqRel) != cur_gen
+        {
+            let st = self.clone();
+            tokio::spawn(async move {
+                st.run_auto_auth_then_deliver(cur_gen, methods, line).await;
+            });
+            return;
+        }
+        self.deliver_stdout_frame(line, sidecar_opt, is_loading_update);
+    }
+
+    async fn run_auto_auth_then_deliver(
+        &self,
+        expected_gen: u64,
+        methods: Vec<String>,
+        init_line: String,
+    ) {
+        let agent_id = self.agent_id.clone();
+        let method_opt = tokio::task::spawn_blocking(move || {
+            crate::agent_auto_auth::select_env_auto_auth_for_methods(&methods, agent_id.as_deref())
+        })
+        .await
+        .ok()
+        .flatten();
+        if *self.child_gen_tx.borrow() != expected_gen {
+            return;
+        }
+        let Some(method_id) = method_opt else {
+            self.deliver_stdout_frame(init_line, None, None);
+            return;
+        };
+        let req_id = format!(
+            "{}{expected_gen}",
+            crate::agent_auto_auth::AUTO_AUTH_RPC_PREFIX
+        );
+        let rx = self.pending_rpcs.register(&req_id);
+        let req_line = json!({
+            "jsonrpc": "2.0", "id": req_id, "method": "authenticate",
+            "params": { "methodId": method_id }
+        })
+        .to_string();
+        self.send_reply_if_gen(expected_gen, req_line).await;
+        let mut gen_rx = self.child_gen_tx.subscribe();
+        let auth_result = tokio::select! {
+            res = tokio::time::timeout(AUTO_AUTH_TIMEOUT, rx) => Some(res),
+            _ = gen_rx.wait_for(|g| *g != expected_gen) => None,
+        };
+        self.pending_rpcs.remove(&req_id);
+        match auth_result {
+            Some(Ok(Ok(v))) if v.get("error").is_none_or(Value::is_null) => {
+                info!(agent_id = ?self.agent_id, method_id, "Auto-authenticated ACP agent from environment");
+            }
+            Some(Ok(Ok(v))) => {
+                warn!(agent_id = ?self.agent_id, method_id, error = ?v.get("error"), "ACP auto-authenticate returned error");
+            }
+            Some(Ok(Err(_))) | None => return,
+            Some(Err(_)) => {
+                warn!(agent_id = ?self.agent_id, method_id, "ACP auto-authenticate timed out; delivering initialize response");
+            }
+        }
+        if *self.child_gen_tx.borrow() == expected_gen {
+            self.deliver_stdout_frame(init_line, None, None);
+        }
+    }
+
+    fn deliver_stdout_frame(
+        &self,
+        line: String,
+        sidecar_opt: Option<String>,
+        is_loading_update: Option<String>,
+    ) {
         self.init_cache.observe_stdout_line(&line);
         self.live_empty.observe_stdout_line(&line);
         let (finished_session_id, loading_session_id) =
@@ -320,6 +406,8 @@ mod tests {
         let (stdout_tx, _stdout_rx) = broadcast::channel(16);
         let (child_gen_tx, _child_gen_rx) = watch::channel(1u64);
         let sup = SupervisorState {
+            agent_id: Some("claude".to_owned()),
+            auto_auth_done_gen: Arc::new(AtomicU64::new(u64::MAX)),
             stdin_tx,
             stdout_tx,
             running: Arc::new(AtomicBool::new(true)),

@@ -20,8 +20,11 @@ const MAX_SHELL_RC_BYTES: u64 = 256 * 1024;
 const CAPTURED_ENV_KEYS: &[&str] = &[
     // Google Cloud / Vertex AI / Gemini
     "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_PROJECT_ID",
     "GOOGLE_CLOUD_LOCATION",
     "GOOGLE_VERTEX_LOCATION",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_API_KEY",
     "GEMINI_API_KEY",
@@ -30,7 +33,6 @@ const CAPTURED_ENV_KEYS: &[&str] = &[
     "CLOUDSDK_CONFIG",
     "CLOUD_ML_REGION",
     "ANTHROPIC_VERTEX_PROJECT_ID",
-    // AWS / Bedrock
     "AWS_PROFILE",
     "AWS_REGION",
     "AWS_DEFAULT_REGION",
@@ -65,6 +67,8 @@ const CAPTURED_ENV_KEYS: &[&str] = &[
 
 /// Env key prefixes captured automatically during `redstart-server setup`.
 const CAPTURED_ENV_PREFIXES: &[&str] = &[
+    "GOOGLE_GENAI_",
+    "GEMINI_",
     "VERTEX_",
     "AZURE_OPENAI_",
     "ANTHROPIC_FOUNDRY_",
@@ -439,5 +443,43 @@ mod tests {
         let huge = "x".repeat(usize::try_from(MAX_AGENT_ENV_FILE_BYTES).unwrap() + 128);
         assert!(sync_agent_env_file_from_iter(dir2.path(), [("OMP_HUGE", huge)]).is_err());
         assert!(!global_agent_env_path(dir2.path()).exists());
+    }
+
+    #[test]
+    fn captures_google_genai_and_gemini_cli_env_vars() {
+        let captured = capture_provider_env_from_iter([
+            ("GOOGLE_GENAI_USE_VERTEXAI", "true"),
+            ("GOOGLE_GENAI_USE_GCA", "false"),
+            ("GOOGLE_GEMINI_BASE_URL", "https://proxy.example"),
+            ("GOOGLE_VERTEX_BASE_URL", "https://vertex.example"),
+            ("GEMINI_MODEL", "gemini-2.5-pro"),
+            ("GEMINI_CLI_USE_COMPUTE_ADC", "true"),
+            ("UNRELATED_VAR", "ignore"),
+        ]);
+        assert_eq!(
+            captured
+                .get("GOOGLE_GENAI_USE_VERTEXAI")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            captured.get("GOOGLE_GEMINI_BASE_URL").map(String::as_str),
+            Some("https://proxy.example")
+        );
+        assert_eq!(
+            captured.get("GOOGLE_VERTEX_BASE_URL").map(String::as_str),
+            Some("https://vertex.example")
+        );
+        assert_eq!(
+            captured.get("GEMINI_MODEL").map(String::as_str),
+            Some("gemini-2.5-pro")
+        );
+        assert_eq!(
+            captured
+                .get("GEMINI_CLI_USE_COMPUTE_ADC")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert!(!captured.contains_key("UNRELATED_VAR"));
     }
 }

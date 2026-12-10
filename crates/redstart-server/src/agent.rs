@@ -108,6 +108,8 @@ impl AgentHandle {
         let auto_close = AutoCloseCoordinator::default();
 
         let sup_state = SupState {
+            agent_id: agent_id.clone(),
+            auto_auth_done_gen: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             stdin_tx: stdin_tx.clone(),
             stdout_tx: stdout_tx.clone(),
             running: Arc::clone(&running),
