@@ -73,13 +73,19 @@ pub fn is_terminal_tool_status(status: Option<&str>) -> bool {
 pub fn persisted_event_to_snapshot_item(ev: &PersistedSessionEvent) -> Option<SnapshotItem> {
     match ev.kind.as_str() {
         "user" => {
-            let mut item = user_item(format!("db-{}", ev.item_key), ev.body.clone());
+            let cleaned_body =
+                crate::user_harness_filter::strip_leading_harness_user_blocks(&ev.body);
             let decoded = decode_user_raw_json(ev.raw_json.as_deref());
-            item.attachments = if decoded.is_empty() {
-                infer_legacy_attachments(&ev.body)
+            let attachments = if decoded.is_empty() {
+                infer_legacy_attachments(cleaned_body)
             } else {
                 decoded
             };
+            if cleaned_body.is_empty() && attachments.is_empty() {
+                return None;
+            }
+            let mut item = user_item(format!("db-{}", ev.item_key), cleaned_body.to_owned());
+            item.attachments = attachments;
             Some(item)
         }
         "agent" => Some(agent_item(

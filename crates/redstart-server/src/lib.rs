@@ -223,6 +223,7 @@ pub mod turn_telemetry_routes;
 pub mod turn_telemetry_store;
 pub mod uploads_retention;
 pub mod user_attachments;
+pub mod user_harness_filter;
 pub mod web;
 pub mod web_assets;
 pub mod web_attention;
