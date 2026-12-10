@@ -1433,6 +1433,10 @@ fn rendered_web_ui_emits_compact_topbar_basename_and_unified_composer_rail() {
         .select(&sel("button#rs-topbar-cwd"))
         .next()
         .expect("topbar cwd button");
+    assert_eq!(
+        cwd_btn.value().attr("title"),
+        Some("/tmp/projects/beacon-api")
+    );
     let cwd_text = doc
         .select(&sel("#rs-topbar-cwd-text"))
         .next()
