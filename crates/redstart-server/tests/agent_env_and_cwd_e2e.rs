@@ -1271,3 +1271,122 @@ async fn delayed_state_from_superseded_session_does_not_close_newly_opened_sessi
 
     registry.shutdown_all();
 }
+
+/// Mock Gemini-like ACP server that advertises `vertex-ai` in `authMethods` and rejects
+/// `session/new` with `-32000` until `authenticate({"methodId": "vertex-ai"})` is called.
+const GEMINI_AUTH_ACP_MOCK: &str = r#"
+import os, sys, json
+
+authed_method = None
+
+def send(obj):
+    print(json.dumps(obj), flush=True)
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": 1,
+                "authMethods": [
+                    {"id": "oauth-personal", "name": "Log in with Google"},
+                    {"id": "gemini-api-key", "name": "Gemini API key"},
+                    {"id": "vertex-ai", "name": "Vertex AI"},
+                ],
+                "agentInfo": {"name": "gemini-cli", "version": "0.72.1"},
+                "agentCapabilities": {"loadSession": True},
+            },
+        })
+    elif method == "authenticate":
+        authed_method = (msg.get("params") or {}).get("methodId")
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+    elif method == "session/new":
+        if authed_method != "vertex-ai":
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32000, "message": "Gemini API key is missing or not configured."},
+            })
+        else:
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "sessionId": "s-gemini-vertex-1",
+                    "_meta": {
+                        "authedMethod": authed_method,
+                        "vertexFlag": os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", ""),
+                    },
+                },
+            })
+"#;
+
+#[tokio::test]
+async fn gemini_agent_auto_authenticates_vertex_ai_from_agent_env_before_session_new() {
+    let _guard = CONFIG_DIR_LOCK.lock().await;
+    let _reset = ConfigDirGuard;
+    let cfg_dir = TestDir::new("gemini-auto-auth-cfg");
+    let work_dir = TestDir::new("gemini-auto-auth-work");
+    let env_file = cfg_dir.path().join("server.env");
+    write_private_file(&env_file, b"").expect("server.env");
+    set_config_dir_from_env_file(Some(&env_file));
+    write_private_file(
+        &per_agent_env_path(cfg_dir.path(), "gemini").expect("gemini env path"),
+        b"GOOGLE_GENAI_USE_VERTEXAI=true\nGOOGLE_CLOUD_PROJECT=demo-proj\nGOOGLE_CLOUD_LOCATION=global\n",
+    )
+    .expect("write agent.gemini.env");
+
+    let agent = AgentHandle::spawn_with_id(
+        Some("gemini".to_owned()),
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            GEMINI_AUTH_ACP_MOCK.to_owned(),
+        ],
+        Some(work_dir.path().to_path_buf()),
+    );
+
+    let init_resp = agent
+        .call_internal_rpc(
+            "init-gem-1",
+            json!({
+                "jsonrpc": "2.0",
+                "id": "init-gem-1",
+                "method": "initialize",
+                "params": {"protocolVersion": 1, "clientCapabilities": {}}
+            })
+            .to_string(),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("initialize reply");
+    assert_eq!(init_resp["result"]["agentInfo"]["name"], "gemini-cli");
+
+    let new_resp = agent
+        .call_internal_rpc(
+            "new-gem-1",
+            json!({
+                "jsonrpc": "2.0",
+                "id": "new-gem-1",
+                "method": "session/new",
+                "params": {"cwd": work_dir.path().to_string_lossy(), "mcpServers": []}
+            })
+            .to_string(),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("session/new reply");
+    assert_eq!(new_resp["result"]["sessionId"], "s-gemini-vertex-1");
+    assert_eq!(new_resp["result"]["_meta"]["authedMethod"], "vertex-ai");
+    assert_eq!(new_resp["result"]["_meta"]["vertexFlag"], "true");
+
+    agent.shutdown();
+}

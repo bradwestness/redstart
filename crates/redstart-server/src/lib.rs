@@ -1,4 +1,5 @@
 pub mod agent;
+pub(crate) mod agent_auto_auth;
 pub(crate) mod agent_auto_close;
 pub mod agent_canonical;
 pub mod agent_canonical_dispatch;

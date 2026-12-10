@@ -180,6 +180,8 @@ fn make_test_supervisor_state() -> (
     let interactive = AgentInteractiveTracker::default();
     let active_turns = ActiveTurnTracker::with_deps(Arc::clone(&indexer_tx), interactive.clone());
     let state = SupervisorState {
+        agent_id: Some("omp".to_owned()),
+        auto_auth_done_gen: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
         stdin_tx,
         stdout_tx,
         running: Arc::new(AtomicBool::new(true)),
