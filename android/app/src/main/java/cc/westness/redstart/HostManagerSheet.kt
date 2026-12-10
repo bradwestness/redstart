@@ -69,6 +69,7 @@ internal fun HostManagerBottomSheet(
     onDismiss: () -> Unit,
     showHeader: Boolean = true,
 ) {
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,

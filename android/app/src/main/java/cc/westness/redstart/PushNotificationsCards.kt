@@ -191,6 +191,7 @@ internal fun AddPushTargetCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            @Suppress("DEPRECATION")
             OutlinedTextField(
                 value = authToken,
                 onValueChange = onAuthTokenChange,

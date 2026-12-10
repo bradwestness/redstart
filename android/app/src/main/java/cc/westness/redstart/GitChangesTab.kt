@@ -144,7 +144,7 @@ internal fun GitChangesTab(
     val activeDialog = actionsUiState.dialogFor(cwdKey)
     val dialogError = actionsUiState.dialogErrorFor(cwdKey)
     var polledStatus by remember(hostKey, tokenKey, cwdKey, gitStatus) { mutableStateOf(gitStatus) }
-    val displayStatus = polledStatus ?: gitStatus
+    val displayStatus = polledStatus
     val currentDisplayStatus by rememberUpdatedState(displayStatus)
     val lifecycleOwner = LocalLifecycleOwner.current
 

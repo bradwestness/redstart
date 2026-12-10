@@ -69,6 +69,7 @@ internal fun NewSessionRepoBottomSheet(
     var selectedAgentId by remember(activeAgentId) { mutableStateOf(activeAgentId) }
     var selectedRepoKey by remember { mutableStateOf<String?>(null) }
     val sheetScope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(confirmValueChange = { !isCreatingWorktree })
     val selectedHost = resolveSelectedLaunchHost(launchTargets, selectedHostId)
     val isSelfTarget = isSelfLaunchHost(selectedHost)
@@ -257,7 +258,7 @@ internal fun DirectoryBrowserCard(
                 entries.isEmpty() -> {
                     Text(
                         text = if (!dirListing?.filter.isNullOrBlank()) {
-                            "No folders matching \"${dirListing?.filter}\""
+                            "No folders matching \"${dirListing.filter}\""
                         } else {
                             "No subdirectories"
                         },

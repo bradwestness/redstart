@@ -112,6 +112,7 @@ fun WorkspaceInspectorBottomSheet(
     onOpenMatrix: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var hostRefreshTick by remember { mutableIntStateOf(0) }

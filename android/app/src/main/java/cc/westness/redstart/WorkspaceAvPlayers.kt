@@ -309,6 +309,7 @@ private fun WorkspaceAudioControlsRow(
                     )
                 }
             }
+            @Suppress("DEPRECATION")
             Slider(
                 value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
                 onValueChange = { frac ->

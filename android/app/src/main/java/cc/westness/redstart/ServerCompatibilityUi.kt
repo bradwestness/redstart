@@ -164,7 +164,7 @@ private fun ServerCompatibilityBanner(
             )
             if (canSelfUpdate) {
                 TextButton(
-                    onClick = { onTriggerSelfUpdate?.invoke() },
+                    onClick = { onTriggerSelfUpdate.invoke() },
                     enabled = !isUpdatingServer,
                 ) {
                     Text(if (isUpdatingServer) "Updating…" else "Update")
@@ -290,7 +290,7 @@ private fun ServerIncompatibilityCard(
             ) {
                 if (canSelfUpdate) {
                     Button(
-                        onClick = { onTriggerSelfUpdate?.invoke() },
+                        onClick = { onTriggerSelfUpdate.invoke() },
                         enabled = !isUpdatingServer,
                     ) {
                         if (isUpdatingServer) {
@@ -364,7 +364,7 @@ private fun ServerUpdateHelpDialog(
         confirmButton = {
             if (canSelfUpdate) {
                 TextButton(
-                    onClick = { onTriggerSelfUpdate?.invoke() },
+                    onClick = { onTriggerSelfUpdate.invoke() },
                     enabled = !isUpdatingServer,
                 ) {
                     Text(if (isUpdatingServer) "Updating…" else "Update server")
