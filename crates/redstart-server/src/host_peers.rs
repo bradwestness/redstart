@@ -99,7 +99,7 @@ static PEER_DISCOVERY_CACHE: LazyLock<RwLock<Option<CachedPeerDiscovery>>> =
     LazyLock::new(|| RwLock::new(None));
 
 static PROBE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_rustls_provider();
     reqwest::Client::builder()
         .timeout(PROBE_TIMEOUT)
         .connect_timeout(PROBE_TIMEOUT)

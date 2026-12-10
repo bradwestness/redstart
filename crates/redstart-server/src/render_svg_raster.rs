@@ -12,7 +12,7 @@ use crate::render_svg_export::{
     ExportBackground, ExportFormat, ExportOptions, MAX_EXPORT_PADDING, MAX_RASTER_DIM,
     MAX_RASTER_OUTPUT_BYTES, MAX_RASTER_PIXELS,
 };
-use crate::render_svg_fonts::{bounded_font_resolver, shared_font_db};
+use crate::render_svg_fonts::bounded_font_resolver;
 use crate::render_svg_guard::{MAX_USVG_DEPTH, validate_svg_for_raster};
 use crate::render_svg_tree_guard::validate_usvg_tree;
 
@@ -182,16 +182,18 @@ fn rasterize_and_encode(svg_xml: &str, opts: ExportOptions) -> Option<Vec<u8>> {
     }
     let usvg_opts = usvg::Options {
         resources_dir: None,
-        fontdb: shared_font_db(),
-        font_resolver: bounded_font_resolver(),
         max_depth: MAX_USVG_DEPTH,
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_str(svg_xml, &usvg_opts).ok()?;
+    let font_resolver = bounded_font_resolver();
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: &font_resolver,
+    };
+    let tree = usvg::Tree::from_str(svg_xml, &usvg_opts, &resolvers).ok()?;
     let size = tree.size();
     let dims = compute_raster_dimensions(size.width(), size.height(), opts.scale, opts.padding)?;
     let transform = Transform::from_row(

@@ -87,7 +87,10 @@ async fn list_waiting_dag_parents(
          WHERE status = 'waiting_children'
          ORDER BY updated_at DESC LIMIT ?"
     );
-    let rows = sqlx::query(&sql).bind(lim).fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(lim)
+        .fetch_all(pool)
+        .await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         let run = row_to_run(row)?;

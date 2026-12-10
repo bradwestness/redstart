@@ -182,7 +182,7 @@ async fn validate_park_capacity_and_run_tx(
     }
 
     let run_sql = format!("SELECT {SELECT_RUN_COLS} FROM agent_runs WHERE run_id = ?");
-    let Some(run_row) = sqlx::query(&run_sql)
+    let Some(run_row) = sqlx::query(sqlx::AssertSqlSafe(run_sql))
         .bind(clean_run_id)
         .fetch_optional(&mut **tx)
         .await?
@@ -306,7 +306,7 @@ pub async fn get_durable_wait(
 ) -> Result<Option<DurableWaitRecord>> {
     let clean_id = validate_wait_id(wait_id)?;
     let sql = format!("SELECT {SELECT_WAIT_COLS} FROM durable_waits WHERE wait_id = ?");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&clean_id)
         .fetch_optional(pool)
         .await?;
@@ -328,7 +328,7 @@ pub async fn list_durable_waits(
                  WHERE status = ? AND kind = ?
                  ORDER BY created_at DESC LIMIT ?"
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(st.as_str())
                 .bind(kd.as_str())
                 .bind(lim)
@@ -341,7 +341,7 @@ pub async fn list_durable_waits(
                  WHERE status = ?
                  ORDER BY created_at DESC LIMIT ?"
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(st.as_str())
                 .bind(lim)
                 .fetch_all(pool)
@@ -353,7 +353,7 @@ pub async fn list_durable_waits(
                  WHERE kind = ?
                  ORDER BY created_at DESC LIMIT ?"
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(kd.as_str())
                 .bind(lim)
                 .fetch_all(pool)
@@ -364,7 +364,10 @@ pub async fn list_durable_waits(
                 "SELECT {SELECT_WAIT_COLS} FROM durable_waits
                  ORDER BY created_at DESC LIMIT ?"
             );
-            sqlx::query(&sql).bind(lim).fetch_all(pool).await?
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(lim)
+                .fetch_all(pool)
+                .await?
         }
     };
     rows.iter().map(row_to_wait).collect()
@@ -382,7 +385,7 @@ pub async fn list_due_waits(
          WHERE status = 'pending' AND wake_at_ms IS NOT NULL AND wake_at_ms <= ?
          ORDER BY wake_at_ms ASC LIMIT ?"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(now_ms)
         .bind(lim)
         .fetch_all(pool)
@@ -403,7 +406,7 @@ pub async fn list_pending_waits_by_topic(
          WHERE status = 'pending' AND kind = 'event' AND topic = ?
          ORDER BY created_at ASC LIMIT ?"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&clean_topic)
         .bind(lim)
         .fetch_all(pool)

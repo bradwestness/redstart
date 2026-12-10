@@ -3,7 +3,7 @@ use sqlx::{Row, SqlitePool};
 
 use crate::db::truncate_utf8_bytes;
 use crate::db_attention::now_epoch_millis;
-use crate::run_store::{SELECT_RUN_COLS, row_to_run};
+use crate::run_store::{row_to_run, select_run_sql};
 use crate::run_types::{
     AgentRunRecord, MAX_STEP_DETAIL_BYTES, MAX_STEP_SUMMARY_BYTES, MAX_STEPS_PER_RUN, RunStatus,
     RunStepRecord, sanitize_run_summary, validate_run_id,
@@ -227,20 +227,15 @@ pub async fn mark_run_interrupted_for_attempt(
     let clean_reason = sanitize_run_summary(reason, MAX_INTERRUPT_REASON_BYTES);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let row = if let Some(attempt) = expected_attempt {
-        let sql = format!(
-            "SELECT {SELECT_RUN_COLS} FROM agent_runs
-             WHERE run_id = ? AND status = 'running' AND attempt_count = ?"
-        );
-        sqlx::query(&sql)
-            .bind(&clean_id)
-            .bind(attempt)
-            .fetch_optional(&mut *tx)
-            .await?
+        sqlx::query(select_run_sql(
+            "WHERE run_id = ? AND status = 'running' AND attempt_count = ?",
+        ))
+        .bind(&clean_id)
+        .bind(attempt)
+        .fetch_optional(&mut *tx)
+        .await?
     } else {
-        let sql = format!(
-            "SELECT {SELECT_RUN_COLS} FROM agent_runs WHERE run_id = ? AND status = 'running'"
-        );
-        sqlx::query(&sql)
+        sqlx::query(select_run_sql("WHERE run_id = ? AND status = 'running'"))
             .bind(&clean_id)
             .fetch_optional(&mut *tx)
             .await?
@@ -326,52 +321,39 @@ async fn mark_runs_interrupted_filtered(
     let clean_reason = sanitize_run_summary(reason, MAX_INTERRUPT_REASON_BYTES);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let rows = if let Some(sid) = session_id_filter.map(str::trim).filter(|s| !s.is_empty()) {
-        let sql = format!(
-            "SELECT {SELECT_RUN_COLS} FROM agent_runs
-             WHERE status = 'running'
-               AND session_id = ?
-               AND source = 'interactive'
-               AND attempt_count = 1
-             ORDER BY updated_at DESC"
+        let sql = select_run_sql(
+            "WHERE status = 'running' AND session_id = ? AND source = 'interactive' AND attempt_count = 1 ORDER BY updated_at DESC",
         );
-        sqlx::query(&sql).bind(sid).fetch_all(&mut *tx).await?
+        sqlx::query(sql).bind(sid).fetch_all(&mut *tx).await?
     } else if let Some(aid) = agent_id_filter.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(max_ms) = created_at_max_ms {
-            let sql = format!(
-                "SELECT {SELECT_RUN_COLS} FROM agent_runs
-                 WHERE status = 'running' AND agent_id = ? AND created_at <= ?
-                 ORDER BY updated_at DESC"
+            let sql = select_run_sql(
+                "WHERE status = 'running' AND agent_id = ? AND created_at <= ? ORDER BY updated_at DESC",
             );
-            sqlx::query(&sql)
+            sqlx::query(sql)
                 .bind(aid.to_ascii_lowercase())
                 .bind(max_ms)
                 .fetch_all(&mut *tx)
                 .await?
         } else {
-            let sql = format!(
-                "SELECT {SELECT_RUN_COLS} FROM agent_runs
-                 WHERE status = 'running' AND agent_id = ?
-                 ORDER BY updated_at DESC"
+            let sql = select_run_sql(
+                "WHERE status = 'running' AND agent_id = ? ORDER BY updated_at DESC",
             );
-            sqlx::query(&sql)
+            sqlx::query(sql)
                 .bind(aid.to_ascii_lowercase())
                 .fetch_all(&mut *tx)
                 .await?
         }
     } else if let Some(max_ms) = created_at_max_ms {
-        let sql = format!(
-            "SELECT {SELECT_RUN_COLS} FROM agent_runs
-             WHERE status = 'running' AND created_at <= ?
-             ORDER BY updated_at DESC"
-        );
-        sqlx::query(&sql).bind(max_ms).fetch_all(&mut *tx).await?
+        let sql =
+            select_run_sql("WHERE status = 'running' AND created_at <= ? ORDER BY updated_at DESC");
+        sqlx::query(sql).bind(max_ms).fetch_all(&mut *tx).await?
     } else {
-        let sql = format!(
-            "SELECT {SELECT_RUN_COLS} FROM agent_runs
-             WHERE status = 'running'
-             ORDER BY updated_at DESC"
-        );
-        sqlx::query(&sql).fetch_all(&mut *tx).await?
+        sqlx::query(select_run_sql(
+            "WHERE status = 'running' ORDER BY updated_at DESC",
+        ))
+        .fetch_all(&mut *tx)
+        .await?
     };
 
     let mut interrupted = Vec::with_capacity(rows.len());
@@ -442,8 +424,7 @@ pub async fn transition_interrupted_run(
     let clean_id = validate_run_id(run_id)?;
     let now = now_epoch_millis();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let sql = format!("SELECT {SELECT_RUN_COLS} FROM agent_runs WHERE run_id = ?");
-    let Some(row) = sqlx::query(&sql)
+    let Some(row) = sqlx::query(select_run_sql("WHERE run_id = ?"))
         .bind(&clean_id)
         .fetch_optional(&mut *tx)
         .await?

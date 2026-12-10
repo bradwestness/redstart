@@ -3,7 +3,7 @@ use std::io::Read as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Result, anyhow};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use qrcode::{Color, EcLevel, QrCode};
@@ -232,7 +232,7 @@ pub fn resolve_pairing_uri_with_port(
 /// with a 2-module quiet zone so it scans reliably in any terminal on Linux, macOS, or Windows.
 pub fn render_terminal_qr(data: &str) -> Result<String> {
     let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::H)
-        .context("failed to encode QR code")?;
+        .map_err(|e| anyhow!("failed to encode QR code: {e:?}"))?;
     let width = code.width();
     let quiet = 2usize;
     let total = width + quiet * 2;
@@ -275,7 +275,7 @@ pub fn render_terminal_qr(data: &str) -> Result<String> {
 /// a crisp white halo outline, covering well under EC-H's 30% error-correction budget).
 pub fn render_branded_svg_qr(data: &str) -> Result<String> {
     let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::H)
-        .context("failed to encode SVG QR code")?;
+        .map_err(|e| anyhow!("failed to encode SVG QR code: {e:?}"))?;
     let modules = code.width();
     let quiet = 4usize;
     let total = modules + quiet * 2;

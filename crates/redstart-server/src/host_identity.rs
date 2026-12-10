@@ -137,6 +137,7 @@ fn format_uuid(b: &[u8; 16]) -> String {
 #[must_use]
 pub fn resolve_os_hostname() -> String {
     sysinfo::System::host_name()
+        .ok()
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .map(|s| s.trim().to_owned())

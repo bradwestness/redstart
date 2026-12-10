@@ -32,7 +32,7 @@ const MAX_MANIFEST_BYTES: usize = 128 * 1024;
 const MAX_HEALTHZ_BYTES: usize = 8 * 1024;
 
 static MESH_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_rustls_provider();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(1500))
         .timeout(MESH_PROBE_TIMEOUT)

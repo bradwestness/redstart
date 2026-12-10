@@ -263,7 +263,7 @@ fn validate_private_http_addrs(host: &str, addrs: Vec<SocketAddr>) -> Result<Vec
 }
 
 fn build_push_client(private_only: bool) -> Result<reqwest::Client, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::install_rustls_provider();
     reqwest::Client::builder()
         .connect_timeout(PUSH_CONNECT_TIMEOUT)
         .timeout(PUSH_REQUEST_TIMEOUT)

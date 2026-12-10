@@ -255,11 +255,12 @@ impl HostMetricsHistory {
 pub async fn sample_live_cpu_pct() -> Option<f64> {
     let sys = tokio::task::spawn_blocking(|| {
         System::new_with_specifics(
-            RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing().with_cpu_usage()),
+            RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing().with_usage()),
         )
+        .ok()
     })
     .await
-    .ok()?;
+    .ok()??;
     tokio::time::sleep(Duration::from_millis(200)).await;
     tokio::task::spawn_blocking(move || {
         let mut sys = sys;
@@ -311,7 +312,7 @@ fn gpu_sample_from_stats(g: &GpuStats) -> GpuMetricSample {
 }
 
 struct SysSamplerState {
-    sys: System,
+    sys: Option<System>,
     cpu_cores: usize,
 }
 
@@ -319,28 +320,31 @@ impl SysSamplerState {
     fn new() -> Self {
         let sys = System::new_with_specifics(
             RefreshKind::nothing()
-                .with_cpu(CpuRefreshKind::nothing().with_cpu_usage())
+                .with_cpu(CpuRefreshKind::nothing().with_usage())
                 .with_memory(MemoryRefreshKind::everything()),
-        );
+        )
+        .ok();
         let cpu_cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         Self { sys, cpu_cores }
     }
 
     fn read_sample(&mut self) -> (Option<f64>, Option<f64>, usize, Option<u64>, Option<u64>) {
-        self.sys.refresh_cpu_usage();
-        self.sys.refresh_memory();
-        let raw_cpu = f64::from(self.sys.global_cpu_usage());
-        let cpu_pct = raw_cpu.is_finite().then(|| raw_cpu.clamp(0.0, 100.0));
-        let la = System::load_average();
-        let load_1m = if la.one > 0.0 || la.five > 0.0 || la.fifteen > 0.0 || cfg!(unix) {
-            Some(la.one)
+        let (cpu_pct, mem_used_mb, mem_total_mb) = if let Some(sys) = self.sys.as_mut() {
+            sys.refresh_cpu_usage();
+            sys.refresh_memory();
+            let raw_cpu = f64::from(sys.global_cpu_usage());
+            let cpu_pct = raw_cpu.is_finite().then(|| raw_cpu.clamp(0.0, 100.0));
+            let total_mem = sys.total_memory();
+            let used_mem = sys.used_memory();
+            let mem_total_mb = (total_mem > 0).then_some(total_mem / (1024 * 1024));
+            let mem_used_mb = (total_mem > 0).then_some(used_mem / (1024 * 1024));
+            (cpu_pct, mem_used_mb, mem_total_mb)
         } else {
-            None
+            (None, None, None)
         };
-        let total_mem = self.sys.total_memory();
-        let used_mem = self.sys.used_memory();
-        let mem_total_mb = (total_mem > 0).then_some(total_mem / (1024 * 1024));
-        let mem_used_mb = (total_mem > 0).then_some(used_mem / (1024 * 1024));
+        let load_1m = System::load_average().ok().and_then(|la| {
+            (la.one > 0.0 || la.five > 0.0 || la.fifteen > 0.0 || cfg!(unix)).then_some(la.one)
+        });
         (cpu_pct, load_1m, self.cpu_cores, mem_used_mb, mem_total_mb)
     }
 }
