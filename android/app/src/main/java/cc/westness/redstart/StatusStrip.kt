@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.SessionInfo
 
@@ -210,15 +212,12 @@ private fun PlanStatusChip(
     planAllDone: Boolean,
     onClick: () -> Unit,
 ) {
+    val tokens = LocalRedstartTokens.current
     val accentColor = if (planAllDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary
     val contentColor = if (planVisible || planAllDone) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        color = if (planVisible) accentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        color = if (planVisible || planAllDone) accentColor.copy(alpha = 0.14f) else tokens.tonalFill,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(
-            1.dp,
-            if (planVisible || planAllDone) accentColor.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
-        ),
         modifier = Modifier.clickable(onClick = onClick),
     ) {
         Row(
@@ -249,10 +248,10 @@ private fun BranchStatusChip(
     label: String,
     onClick: () -> Unit,
 ) {
+    val tokens = LocalRedstartTokens.current
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        color = tokens.tonalFill,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
         modifier = Modifier.clickable(onClick = onClick),
     ) {
         Row(
@@ -271,6 +270,8 @@ private fun BranchStatusChip(
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 136.dp),
             )
         }
     }
@@ -283,10 +284,10 @@ private fun ConfigOptionChip(
 ) {
     val currentLabel = opt.options.firstOrNull { it.value == opt.currentValue }?.name ?: opt.currentValue
     val chipLabel = formatConfigChipLabel(opt.name, currentLabel, opt.category, opt.id)
+    val tokens = LocalRedstartTokens.current
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        color = tokens.tonalFill,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
         modifier = Modifier.clickable(enabled = opt.options.size > 1, onClick = onSelect),
     ) {
         Row(
@@ -305,6 +306,7 @@ private fun ConfigOptionChip(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 156.dp),
             )
             if (opt.options.size > 1) {
                 Icon(
@@ -338,11 +340,11 @@ private fun UsageStatusChip(
         pct >= 75 -> Color(0xFFF59E0B)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val usageBorder = if (pct >= 75) usageTint.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+    val tokens = LocalRedstartTokens.current
+    val chipFill = if (pct >= 75) usageTint.copy(alpha = 0.14f) else tokens.tonalFill
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        color = chipFill,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, usageBorder),
         modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
     ) {
         Row(

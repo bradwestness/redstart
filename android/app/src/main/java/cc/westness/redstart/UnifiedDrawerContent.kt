@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 @Composable
 internal fun UnifiedDrawerHeader(
@@ -186,36 +188,23 @@ internal fun UnifiedSearchAndFilterBar(
             }
         }
 
+        val chipColors = tonalDrawerChipColors(LocalRedstartTokens.current.tonalFill)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilterChip(
-                selected = filters.tab == UnifiedFilterTab.ALL,
-                onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.ALL)) },
-                label = { Text("All") },
-            )
-            FilterChip(
-                selected = filters.tab == UnifiedFilterTab.LIVE,
-                onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.LIVE)) },
-                label = { Text("Live") },
-            )
-            FilterChip(
-                selected = filters.tab == UnifiedFilterTab.PINNED,
-                onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.PINNED)) },
-                label = { Text("Pinned") },
-            )
+            FilterChip(selected = filters.tab == UnifiedFilterTab.ALL, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.ALL)) }, label = { Text("All") }, border = null, colors = chipColors)
+            FilterChip(selected = filters.tab == UnifiedFilterTab.LIVE, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.LIVE)) }, label = { Text("Live") }, border = null, colors = chipColors)
+            FilterChip(selected = filters.tab == UnifiedFilterTab.PINNED, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.PINNED)) }, label = { Text("Pinned") }, border = null, colors = chipColors)
             val adv = filters.advancedCount
             FilterChip(
                 selected = filterOpen || adv > 0,
                 onClick = { filterOpen = !filterOpen },
-                leadingIcon = {
-                    Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
-                },
+                leadingIcon = { Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 label = { Text(if (adv > 0) "Filter ($adv)" else "Filter") },
+                border = null,
+                colors = chipColors,
             )
         }
 
@@ -237,63 +226,36 @@ private fun UnifiedFilterPopoverCard(
     hosts: List<FleetSessionHostUi>,
     agents: List<FleetSessionAgentUi>,
 ) {
+    val tokens = LocalRedstartTokens.current
+    val chipColors = tonalDrawerChipColors(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f))
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = tokens.tonalFill,
+        border = BorderStroke(tokens.hairlineWidth, tokens.hairlineColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (hosts.size > 1) {
                 Text("Host", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FilterChip(
-                        selected = filters.hostId == null,
-                        onClick = { onFiltersChange(filters.copy(hostId = null)) },
-                        label = { Text("All hosts") },
-                    )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = filters.hostId == null, onClick = { onFiltersChange(filters.copy(hostId = null)) }, label = { Text("All hosts") }, border = null, colors = chipColors)
                     hosts.forEach { host ->
-                        FilterChip(
-                            selected = filters.hostId == host.hostId,
-                            onClick = {
-                                val next = if (filters.hostId == host.hostId) null else host.hostId
-                                onFiltersChange(filters.copy(hostId = next))
-                            },
-                            label = { Text(if (host.isSelf) "${host.hostName} (this)" else host.hostName) },
-                        )
+                        val next = if (filters.hostId == host.hostId) null else host.hostId
+                        FilterChip(selected = filters.hostId == host.hostId, onClick = { onFiltersChange(filters.copy(hostId = next)) }, label = { Text(if (host.isSelf) "${host.hostName} (this)" else host.hostName) }, border = null, colors = chipColors)
                     }
                 }
             }
             if (agents.size > 1) {
                 Text("Agent", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FilterChip(
-                        selected = filters.agentId == null,
-                        onClick = { onFiltersChange(filters.copy(agentId = null)) },
-                        label = { Text("All agents") },
-                    )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = filters.agentId == null, onClick = { onFiltersChange(filters.copy(agentId = null)) }, label = { Text("All agents") }, border = null, colors = chipColors)
                     agents.forEach { agent ->
-                        FilterChip(
-                            selected = filters.agentId == agent.id,
-                            onClick = {
-                                val next = if (filters.agentId == agent.id) null else agent.id
-                                onFiltersChange(filters.copy(agentId = next))
-                            },
-                            label = { Text(agent.label) },
-                        )
+                        val next = if (filters.agentId == agent.id) null else agent.id
+                        FilterChip(selected = filters.agentId == agent.id, onClick = { onFiltersChange(filters.copy(agentId = next)) }, label = { Text(agent.label) }, border = null, colors = chipColors)
                     }
                 }
             }
-            HorizontalDivider()
+            HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -497,3 +459,12 @@ private fun UnifiedSessionTitleRow(title: String, isSelected: Boolean, isLive: B
         }
     }
 }
+
+@Composable
+private fun tonalDrawerChipColors(container: Color) = FilterChipDefaults.filterChipColors(
+    containerColor = container,
+    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+    selectedLabelColor = MaterialTheme.colorScheme.primary,
+    selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+)

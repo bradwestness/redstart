@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -21,6 +22,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +42,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 @Composable
 internal fun McpConnectedTab(
@@ -51,7 +56,8 @@ internal fun McpConnectedTab(
     onToggleRemoteEnabled: (String, Boolean) -> Unit,
     onSelectRemoteProvider: (String, String) -> Unit,
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val tokens = LocalRedstartTokens.current
+    LazyColumn {
         items(snapshot.overlaps) { warn ->
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
@@ -77,7 +83,8 @@ internal fun McpConnectedTab(
                 )
             }
         }
-        items(snapshot.servers, key = { "local:${it.id}" }) { srv ->
+        itemsIndexed(snapshot.servers, key = { _, it -> "local:${it.id}" }) { idx, srv ->
+            if (idx > 0) HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
             McpServerCard(
                 srv = srv,
                 busy = busy,
@@ -87,7 +94,10 @@ internal fun McpConnectedTab(
                 onToggleAttach = onToggleAttach,
             )
         }
-        items(snapshot.remoteServers, key = { "remote:${it.id}" }) { remote ->
+        itemsIndexed(snapshot.remoteServers, key = { _, it -> "remote:${it.id}" }) { idx, remote ->
+            if (idx > 0 || snapshot.servers.isNotEmpty()) {
+                HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
+            }
             McpRemoteServerCard(
                 srv = remote,
                 busy = busy,
@@ -108,12 +118,14 @@ private fun McpServerCard(
     onToggleShare: (String, Boolean) -> Unit,
     onToggleAttach: (String, Boolean) -> Unit,
 ) {
-    Surface(
-        tonalElevation = 2.dp,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = LocalRedstartTokens.current.tonalFill,
+        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+        selectedLabelColor = MaterialTheme.colorScheme.primary,
+    )
+    Surface(color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -141,6 +153,8 @@ private fun McpServerCard(
                         enabled = !busy,
                         onClick = { onToggleShare(srv.id, !srv.shareWithFleet) },
                         label = { Text(if (srv.shareWithFleet) "Tailnet shared" else "This host only") },
+                        border = null,
+                        colors = chipColors,
                     )
                 }
                 FilterChip(
@@ -148,6 +162,8 @@ private fun McpServerCard(
                     enabled = !busy,
                     onClick = { onToggleAttach(srv.id, !srv.attachDefault) },
                     label = { Text(if (srv.attachDefault) "Auto-attach" else "Scoped only") },
+                    border = null,
+                    colors = chipColors,
                 )
             }
             if (srv.overridesRemoteHosts.isNotEmpty()) {
@@ -189,14 +205,19 @@ private fun McpRemoteServerCard(
     onSelectProvider: (String, String) -> Unit,
 ) {
     var providerMenuOpen by remember { mutableStateOf(false) }
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = LocalRedstartTokens.current.tonalFill,
+        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+        selectedLabelColor = MaterialTheme.colorScheme.primary,
+    )
     Surface(
-        tonalElevation = 1.dp,
-        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (srv.enabled) 1f else 0.65f),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -225,6 +246,8 @@ private fun McpRemoteServerCard(
                     enabled = !busy,
                     onClick = { onToggleEnabled(srv.id, !srv.enabled) },
                     label = { Text(if (srv.enabled) "Use here" else "Muted") },
+                    border = null,
+                    colors = chipColors,
                 )
             }
             val metaParts = buildList {
@@ -275,6 +298,12 @@ private fun RemoteProviderBadge(
             onClick = onOpenMenu,
             label = { Text("via ${srv.activeHostName}") },
             trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = "Switch provider host") },
+            border = null,
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                selectedLabelColor = MaterialTheme.colorScheme.primary,
+                selectedTrailingIconColor = MaterialTheme.colorScheme.primary,
+            ),
         )
         DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
             srv.providers.forEach { p ->
@@ -313,8 +342,10 @@ internal fun McpCatalogTab(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filtered, key = { it.id }) { item ->
+        val tokens = LocalRedstartTokens.current
+        LazyColumn {
+            itemsIndexed(filtered, key = { _, it -> it.id }) { idx, item ->
+                if (idx > 0) HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
                 McpCatalogRow(
                     item = item,
                     added = item.id in installedIds,
@@ -335,9 +366,9 @@ private fun McpCatalogRow(
     busy: Boolean,
     onAdd: () -> Unit,
 ) {
-    Surface(tonalElevation = 1.dp, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

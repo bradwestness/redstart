@@ -49,6 +49,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -201,42 +203,38 @@ fun WorkspaceInspectorBottomSheet(
                     )
                 }
 
-                // Tab bar: Changes / Files / History / Host
+                // Tab bar: Changes / Files / History / Host (flush Material 3 underline tabs)
                 val changeCount = gitStatus?.files?.size ?: 0
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                val changesLabel = if (changeCount > 0) "Changes ($changeCount)" else "Changes"
+                PrimaryTabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
-                    FilterChip(
+                    Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        label = {
-                            Text(if (changeCount > 0) "Changes ($changeCount)" else "Changes")
-                        },
+                        text = { Text(changesLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
-                    FilterChip(
+                    Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        label = { Text("Files") },
+                        text = { Text("Files", maxLines = 1) },
                     )
-                    FilterChip(
+                    Tab(
                         selected = selectedTab == 2,
                         onClick = {
                             selectedTab = 2
                             if (gitHistory == null) onOpenHistory(gitHistoryPath)
                         },
-                        label = { Text("History") },
+                        text = { Text("History", maxLines = 1) },
                     )
-                    FilterChip(
+                    Tab(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
-                        label = { Text("Host") },
+                        text = { Text("Host", maxLines = 1) },
                     )
                 }
-                HorizontalDivider()
 
                 when (selectedTab) {
                     0 -> GitChangesTab(

@@ -1,6 +1,5 @@
 package cc.westness.redstart
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -194,8 +194,10 @@ internal fun HostManagerContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                savedHosts.forEach { host ->
+            val tokens = LocalRedstartTokens.current
+            Column {
+                savedHosts.forEachIndexed { idx, host ->
+                    if (idx > 0) HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
                     SavedHostCard(
                         host = host,
                         isActive = host.id == activeHostId,
@@ -281,19 +283,17 @@ private fun SavedHostCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val borderColor = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
     val containerColor = if (isActive) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        androidx.compose.ui.graphics.Color.Transparent
     }
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onSelect),
     ) {
         Row(
@@ -351,12 +351,11 @@ private fun DiscoveredTailnetHostCard(
     onAdd: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(10.dp),
+        color = androidx.compose.ui.graphics.Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onAdd),
     ) {
         Row(
@@ -397,25 +396,19 @@ private fun LanDiscoveredHostsSection(
     lanHosts: List<DiscoveredLanHost>,
     onSelect: (DiscoveredLanHost) -> Unit,
 ) {
-    HorizontalDivider()
-    Text(
-        text = "Nearby on LAN",
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        lanHosts.forEach { lan ->
+    val tokens = LocalRedstartTokens.current
+    HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
+    Text("Nearby on LAN", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    Column {
+        lanHosts.forEachIndexed { idx, lan ->
+            if (idx > 0) HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelect(lan) },
+                shape = RoundedCornerShape(10.dp),
+                color = androidx.compose.ui.graphics.Color.Transparent,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onSelect(lan) },
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -444,10 +437,12 @@ private fun TailnetDiscoveredHostsSection(
     onDismiss: () -> Unit,
     onPrefillTailnet: (TailnetDiscoveredHost) -> Unit,
 ) {
-    HorizontalDivider()
+    val tokens = LocalRedstartTokens.current
+    HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
     Text("Discovered on Tailnet", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        peers.forEach { peer ->
+    Column {
+        peers.forEachIndexed { idx, peer ->
+            if (idx > 0) HorizontalDivider(thickness = tokens.hairlineWidth, color = tokens.hairlineColor)
             DiscoveredTailnetHostCard(peer = peer, onAdd = {
                 if (peer.tailscaleAuth) {
                     val input = HostEditInput(

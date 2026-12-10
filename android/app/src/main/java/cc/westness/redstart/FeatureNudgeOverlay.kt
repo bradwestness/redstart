@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -305,6 +307,8 @@ internal fun FeatureNudgeCoachMarkHost(
         val maxCardWidthPx = with(density) { 300.dp.roundToPx() }
         val estCardHeightPx = if (cardHeightPx > 0) cardHeightPx else with(density) { 136.dp.roundToPx() }
 
+        val topInsetPx = WindowInsets.safeDrawing.getTop(density)
+        val bottomInsetPx = WindowInsets.safeDrawing.getBottom(density)
         val primaryColor = MaterialTheme.colorScheme.primary
         val placement = computeNudgePlacement(
             anchorRect = anchorRect,
@@ -314,6 +318,8 @@ internal fun FeatureNudgeCoachMarkHost(
             estCardHeightPx = estCardHeightPx,
             marginPx = marginPx,
             gapPx = gapPx,
+            topInsetPx = topInsetPx,
+            bottomInsetPx = bottomInsetPx,
         )
 
         // Non-blocking subtle spotlight ring around the live anchor bounds.

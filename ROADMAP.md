@@ -4,13 +4,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-
-### UI Overhaul (Native Studio — Streamlined, Borderless & Cross-Platform)
-
-Ordered by dependency so each phase builds cleanly on the last across Web UI and Android without rework:
-
-- **Phase 5 — Mobile Web, Android Parity & Visual Regression Polish** — Mirror Phases 2–4 in Jetpack Compose (replace `1dp` outlined filter/tab boxes with tonal/underline Material 3 controls, prevent phone composer chip clipping, cap tablet reading measure, keep contextual nudges non-overlapping) and refresh `assets/screenshots/` showcase PNGs via `capture-screenshots`.
-
 ### Platform & Capabilities
 - **End-to-end encrypted, agent-blind PTY terminal passthrough** — Add a direct human-only interactive shell (`portable-pty` over a dedicated `/ws/pty` endpoint with token-authenticated ephemeral ECDH + AEAD frame encryption) across both Web UI (vendored `xterm.js`) and Android (pure-Rust VT100 state in `redstart-core` + Compose terminal grid with an extra-key toolbar). Restricted by default to encrypted `wss://` (Tailscale HTTPS) or local loopback (`localhost`/`127.0.0.1`)—matching browser WebCrypto Secure Context rules—with a clear setup prompt if accessed over plaintext LAN. Designed to prevent inadvertent secret leakage: never touches ACP agents, SQLite transcripts, FTS5, replay buffers, or logs; disables shell history (`HISTFILE=/dev/null`) and unsafe OSC 52 clipboard reads; enables Android `FLAG_SECURE` + `IME_FLAG_NO_PERSONALIZED_LEARNING` while open; and keeps the optional `suggest_terminal_command` MCP handoff strictly one-way, control-char-sanitized, and human-confirmed (never auto-executed)—ideal for running `keytool`, `sudo`, `ssh`, `gh auth login`, or editing secrets privately from your phone or browser.
 
