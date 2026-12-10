@@ -126,7 +126,10 @@ function renderHostAndAgentChips(): void {
       }
     }
   }
-
+  const singleHint = $('rs-teleport-single-hint');
+  if (singleHint) {
+    singleHint.hidden = targetHosts.length === 0 || targetHosts.some((h) => !h.is_self);
+  }
   const host = getSelectedHost();
   const agents = host?.agents ?? [];
   if (!selectedAgentId || (agents.length > 0 && !agents.includes(selectedAgentId))) {

@@ -330,7 +330,7 @@ private fun MatrixLegLogsAndAction(
     val canOpenWt = !leg.worktreePath.isNullOrBlank() && !leg.worktreeCleaned &&
         (leg.status == "failed" || leg.status == "passed")
     if (canOpenWt) {
-        TextButton(onClick = { onOpenWorktreeSession(leg) }) {
+        OutlinedButton(onClick = { onOpenWorktreeSession(leg) }) {
             Text("Open session in worktree")
         }
     }

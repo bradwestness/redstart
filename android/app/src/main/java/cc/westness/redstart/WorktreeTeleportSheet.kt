@@ -225,8 +225,14 @@ private fun TeleportHostChipsRow(
             )
         }
     }
+    if (hosts.isNotEmpty() && hosts.all { it.isSelf }) {
+        Text(
+            text = "Only this host is currently online. Teleporting creates an isolated worktree here — add sibling hosts in Hosts to teleport across machines.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
-
 @Composable
 private fun TeleportAgentChipsRow(
     agents: List<String>,

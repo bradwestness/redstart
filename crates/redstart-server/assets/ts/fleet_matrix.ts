@@ -1,6 +1,6 @@
 /** Cross-OS Build/Verify Matrix dialog: multi-host OS/arch selection, live polling, logs & artifacts. */
 import { apiGet, apiPost } from '@rs/api';
-import { $, escapeHtml } from '@rs/dom';
+import { $, escapeHtml, lucideSvg } from '@rs/dom';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { appHooks, state } from '@rs/state';
 import { formatOsArchLabel, type TeleportTargetHost } from '@rs/worktree_teleport';
@@ -148,18 +148,20 @@ function renderHostAndPresetControls(): void {
   const presetsWrap = $('rs-matrix-presets-wrap');
   const presetsEl = $('rs-matrix-presets');
   const presets = targets?.presets ?? [];
+  const currentCmd = ($<HTMLInputElement>('rs-matrix-cmd-input')?.value ?? '').trim();
   if (presetsWrap && presetsEl) {
     presetsWrap.hidden = presets.length === 0;
     presetsEl.innerHTML = '';
     for (const p of presets) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'rs-chip';
+      b.className = 'rs-chip' + (currentCmd === p.command ? ' active' : '');
       b.textContent = p.label;
       b.title = p.command;
       b.onclick = () => {
         const inp = $<HTMLInputElement>('rs-matrix-cmd-input');
         if (inp) inp.value = p.command;
+        renderHostAndPresetControls();
       };
       presetsEl.appendChild(b);
     }
@@ -219,21 +221,22 @@ function renderMatrixRunResults(): void {
         leg.artifacts.map((a) =>
           `<span class="rs-matrix-art${a.verified ? ' is-ok' : ' is-err'}" title="${
             escapeHtml(a.local_path || a.error || a.rel_path)
-          }">${escapeHtml(a.rel_path)} · ${
+          }">${a.verified ? lucideSvg('check', 12) : lucideSvg('x', 12)}<span>${
+            escapeHtml(a.rel_path)
+          } · ${
             a.verified
-              ? `SHA-256 ✓ (${Math.max(1, Math.round(a.bytes / 1024))} KiB)`
+              ? `SHA-256 (${Math.max(1, Math.round(a.bytes / 1024))} KiB)`
               : escapeHtml(a.error || 'failed')
-          }</span>`
+          }</span></span>`
         ).join('')
       }</div>`
       : '';
     const openWtBtn = leg.worktree_path && !leg.worktree_cleaned &&
         (leg.status === 'failed' || leg.status === 'passed')
-      ? `<button type="button" class="rs-mini-btn outline secondary" data-matrix-open-leg="${
+      ? `<button type="button" class="rs-matrix-open-btn" data-matrix-open-leg="${
         escapeHtml(leg.leg_id)
-      }">Open session in worktree</button>`
+      }">${lucideSvg('gitBranch', 13)}<span>Open session in worktree</span></button>`
       : '';
-
     return `<div class="rs-matrix-leg">` +
       `<div class="rs-matrix-leg-top">` +
       `<div><strong>${escapeHtml(leg.host_name)}</strong> ` +
@@ -432,6 +435,7 @@ export function initFleetMatrixUi(): void {
   dlg?.addEventListener('close', () => stopPolling());
   $('rs-matrix-close')?.addEventListener('click', () => dlg?.close());
   $('rs-matrix-cancel')?.addEventListener('click', () => dlg?.close());
+  $('rs-matrix-cmd-input')?.addEventListener('input', () => renderHostAndPresetControls());
   $('rs-matrix-form')?.addEventListener('submit', (ev) => void submitMatrixRun(ev));
   $('rs-matrix-btn')?.addEventListener('click', () => void openMatrixDialog());
 }
