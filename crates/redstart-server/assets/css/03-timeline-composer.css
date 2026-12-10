@@ -541,7 +541,7 @@
   width: 7px; height: 7px; border-radius: 50%; background: var(--rs-accent); flex-shrink: 0;
   animation: rs-pulse 1.2s ease-in-out infinite;
 }
-.rs-status-strip { display: flex; align-items: center; gap: 0.3rem; flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.rs-status-strip { display: flex; align-items: center; gap: 0.3rem; flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 2px; margin: -2px; }
 .rs-status-strip::-webkit-scrollbar { display: none; }
 .rs-activity-pill {
   display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.74rem; padding: 0.16rem 0.52rem;

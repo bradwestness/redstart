@@ -102,6 +102,12 @@ function parseAgentCatalog(
   return { agents, defaultAgent: optStr(raw.default) || null };
 }
 
+function setConnStatus(text: string, isHealthy = false): void {
+  setText('rs-conn-status', text);
+  $('rs-conn-status')?.classList.toggle('is-healthy', isHealthy);
+  $('rs-topbar-cwd-sep')?.classList.toggle('is-healthy', isHealthy);
+}
+
 async function initializeWsHandshake(
   ws: WebSocket,
   updateTitleOnHardIncompat: boolean,
@@ -109,7 +115,7 @@ async function initializeWsHandshake(
   const init = await rpcCall('initialize', hs.buildWebInitializeParams());
   if (state.ws !== ws) return false;
   if (hs.applyServerHandshakeFromInit(init).hardIncompatible) {
-    setText('rs-conn-status', 'Reload required');
+    setConnStatus('Reload required', false);
     if (updateTitleOnHardIncompat) {
       const curTitle = $('rs-session-title');
       if (curTitle && curTitle.textContent === 'Loading…') curTitle.textContent = 'Update required';
@@ -119,7 +125,7 @@ async function initializeWsHandshake(
     return false;
   }
   applyAuthCapabilitiesFromInit(init);
-  setText('rs-conn-status', formatAgentInfoLabel(init));
+  setConnStatus(formatAgentInfoLabel(init), true);
   appHooks.scheduleBackgroundServerUpdateCheck();
   return true;
 }
@@ -138,10 +144,10 @@ export function handleWsClosed(ws: WebSocket): void {
   rejectPendingRpcs('Disconnected');
   setLiveActivity(null);
   if (hs.isHardIncompatibleServer()) {
-    setText('rs-conn-status', 'Reload required');
+    setConnStatus('Reload required', false);
     return setHidden('rs-continue-banner', true);
   }
-  setText('rs-conn-status', 'Paused');
+  setConnStatus('Paused', false);
   setText('rs-continue-msg', 'Redstart is paused or active on another device.');
   setHidden('rs-continue-banner', false);
 }
@@ -225,7 +231,7 @@ export function connectAgent(
   );
   syncTabStatus();
   syncTopbarHostAgent();
-  setText('rs-conn-status', 'Connecting…');
+  setConnStatus('Connecting…', false);
   const ws = new WebSocket(wsUrlForAgent(agentId));
   state.ws = ws;
   ws.onmessage = (ev: MessageEvent) => {
@@ -284,7 +290,7 @@ export function connectAgent(
     } catch (e) {
       if (state.ws !== ws) return;
       if (state.loadSeq === connectLoadSeq) renderTimeline();
-      setText('rs-conn-status', `Error: ${getErrorMessage(e)}`);
+      setConnStatus(`Error: ${getErrorMessage(e)}`, false);
     }
   };
   return Promise.resolve();

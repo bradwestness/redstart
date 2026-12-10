@@ -379,6 +379,7 @@ button.rs-stop-btn.is-visible {
 @media (max-width: 768px) {
   .rs-topbar { padding: 0.55rem 0.65rem; gap: 0.45rem; }
   .rs-topbar-actions { gap: 0.2rem; flex-shrink: 0; }
+  .rs-title-meta { gap: 0.28rem; }
   .rs-timeline { padding: 0.85rem 0.75rem 0.65rem; }
   .rs-composer-dock {
     width: calc(100% - 1rem);
@@ -388,6 +389,18 @@ button.rs-stop-btn.is-visible {
     flex-shrink: 0;
   }
   .rs-composer-row textarea { min-height: 38px; padding: 0.22rem 0.3rem; font-size: 16px; }
+}
+@media (max-width: 540px) {
+  #rs-topbar-cwd-sep.is-healthy,
+  #rs-conn-status.is-healthy {
+    display: none;
+  }
+  .rs-topbar-host-agent {
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 .rs-viewer-article,
 dialog > article {

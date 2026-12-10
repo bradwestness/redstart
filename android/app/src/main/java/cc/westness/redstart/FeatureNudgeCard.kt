@@ -128,17 +128,28 @@ internal fun computeNudgePlacement(
     estCardHeightPx: Int,
     marginPx: Int,
     gapPx: Int,
+    topInsetPx: Int = 0,
+    bottomInsetPx: Int = 0,
 ): NudgePlacement {
     val cardWidthPx = minOf(maxCardWidthPx, (containerWidthPx - marginPx * 2).coerceAtLeast(180))
-    val placeAbove = anchorRect.bottom + gapPx + estCardHeightPx > containerHeightPx - marginPx &&
-        anchorRect.top - gapPx - estCardHeightPx >= marginPx
+    val safeTop = topInsetPx + marginPx
+    val safeBottom = (containerHeightPx - bottomInsetPx - marginPx).coerceAtLeast(safeTop)
+    val spaceBelow = safeBottom - (anchorRect.bottom + gapPx)
+    val spaceAbove = (anchorRect.top - gapPx) - safeTop
+    val fitsBelow = spaceBelow >= estCardHeightPx
+    val fitsAbove = spaceAbove >= estCardHeightPx
+    val placeAbove = when {
+        fitsBelow -> false
+        fitsAbove -> true
+        else -> spaceAbove > spaceBelow
+    }
+    val maxTop = (safeBottom - estCardHeightPx).coerceAtLeast(safeTop)
     val rawTop = if (placeAbove) {
         (anchorRect.top - estCardHeightPx - gapPx).roundToInt()
     } else {
         (anchorRect.bottom + gapPx).roundToInt()
     }
-    val maxTop = (containerHeightPx - estCardHeightPx - marginPx).coerceAtLeast(marginPx)
-    val clampedTop = rawTop.coerceIn(marginPx, maxTop)
+    val clampedTop = rawTop.coerceIn(safeTop, maxTop)
     val anchorCenterX = (anchorRect.left + anchorRect.right) / 2f
     val maxLeft = (containerWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx)
     val clampedLeft = (anchorCenterX - cardWidthPx / 2f).roundToInt().coerceIn(marginPx, maxLeft)

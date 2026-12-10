@@ -1092,6 +1092,9 @@
   box-shadow: 0 0 0 2px rgba(var(--rs-accent-rgb), 0.55), 0 0 0 5px rgba(var(--rs-accent-rgb), 0.14) !important;
   transition: box-shadow 180ms ease;
 }
+.rs-status-strip .rs-nudge-anchor-ring {
+  box-shadow: inset 0 0 0 1.5px rgba(var(--rs-accent-rgb), 0.78), 0 0 0 1px rgba(var(--rs-accent-rgb), 0.28) !important;
+}
 
 /* Zero-relay wake-up push notifications list */
 .rs-push-row {

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 @Composable
 internal fun ChangesReviewPillRow(data: ChangesPillUiData?) {
@@ -47,10 +48,10 @@ internal fun ChangesReviewPillRow(data: ChangesPillUiData?) {
         val fileLabel = "${active.fileCount} file${if (active.fileCount == 1) "" else "s"}"
         val scopeLabel = if (active.scope == ChangesPillScope.TURN) "Turn" else "All"
         val canToggle = data.hasTurn && data.hasUncommitted
+        val tokens = LocalRedstartTokens.current
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+            color = tokens.tonalFill,
             shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(
@@ -107,9 +108,8 @@ internal fun ChangesReviewPillRow(data: ChangesPillUiData?) {
 
     if (data.queuedCommentCount > 0) {
         Surface(
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f),
             shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(

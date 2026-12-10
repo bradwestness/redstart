@@ -1759,22 +1759,32 @@ fun RedstartApp(
                     gitBranchChip != null
                 val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
 
+                val composerTokens = LocalRedstartTokens.current
                 AnimatedVisibility(
                     visible = showPlanCard,
                     enter = RedstartMotion.panelEnter(),
                     exit = RedstartMotion.panelExit(),
                 ) {
-                    PlanTrackerBanner(planSteps)
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.widthIn(max = composerTokens.readingMaxWidth).fillMaxWidth()) {
+                            PlanTrackerBanner(planSteps)
+                        }
+                    }
                 }
 
-                PromptQueueBar(
-                    queued = state.queuedPrompts,
-                    onSendNow = { id -> if (!hardIncompatible) vm.sendQueuedPromptNow(id) },
-                    onEdit = vm::editQueuedPrompt,
-                    onRemove = vm::removeQueuedPrompt,
-                )
+                if (state.queuedPrompts.isNotEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.widthIn(max = composerTokens.readingMaxWidth).fillMaxWidth()) {
+                            PromptQueueBar(
+                                queued = state.queuedPrompts,
+                                onSendNow = { id -> if (!hardIncompatible) vm.sendQueuedPromptNow(id) },
+                                onEdit = vm::editQueuedPrompt,
+                                onRemove = vm::removeQueuedPrompt,
+                            )
+                        }
+                    }
+                }
 
-                val composerTokens = LocalRedstartTokens.current
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center,
@@ -1861,9 +1871,8 @@ fun RedstartApp(
                             ) {
                                 state.pendingResources.forEach { res ->
                                     Surface(
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                        color = composerTokens.tonalFill,
                                         shape = MaterialTheme.shapes.small,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -2080,7 +2089,7 @@ fun RedstartApp(
             }
         }
     }
-    val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || showMcpHubSheet || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
+    val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || showMcpHubSheet || showMatrixSheet || teleportTarget != null || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
     RedstartNudgeOverlayHost(state, nudgeController, nudgeAnchors, hasAnyOverlay, { ver -> vm.showTransientBanner("Updating server to v$ver…"); vm.serverSelfUpdate.triggerUpdate() }) { vm.showTransientBanner("Feature tips turned off") }
     DrivingModeHost(
         state = state,

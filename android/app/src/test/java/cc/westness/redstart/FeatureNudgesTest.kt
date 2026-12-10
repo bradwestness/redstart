@@ -214,6 +214,27 @@ class FeatureNudgesTest {
     }
 
     @Test
+    fun placementPrefersLargerSideAndRespectsSafeInsetsOnTightViewports() {
+        // With IME/bottom inset eating half the viewport, an anchor near the bottom of the
+        // visible area has far more room above than below — must flip above and clear top inset.
+        val midBottomAnchor = Rect(left = 200f, top = 360f, right = 260f, bottom = 408f)
+        val tight = computeNudgePlacement(
+            anchorRect = midBottomAnchor,
+            containerWidthPx = 400,
+            containerHeightPx = 800,
+            maxCardWidthPx = 300,
+            estCardHeightPx = 180,
+            marginPx = 12,
+            gapPx = 10,
+            topInsetPx = 48,
+            bottomInsetPx = 360,
+        )
+        assertTrue(tight.placeAbove)
+        assertTrue(tight.topPx >= 60)
+        assertTrue(tight.topPx + 180 <= midBottomAnchor.top)
+    }
+
+    @Test
     fun coachMarkHostRendersAnchoredTooltipAndHandlesDismissAndDisable() {
         val registry = NudgeAnchorRegistry()
         registry.update(NudgeId.DRIVING_MODE, Rect(260f, 520f, 316f, 576f))
