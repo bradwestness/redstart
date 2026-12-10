@@ -449,11 +449,7 @@ export function renderWorkingTreeDiffHtml(
         const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
         return `<div class="rs-diff-file" data-diff-file="${
           escapeHtml(targetPath)
-        }"><div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left" title="${
-          escapeHtml(tip)
-        }">${renderGitFileIconHtml(statusCode, 14)}${
-          renderLeadingPathHtml(f.path)
-        }${oldNote}</span><span class="rs-file-stats">${countsHtml}</span></div>${tableHtml}</div>`;
+        }">${hdrHtml}${tableHtml}</div>`;
       })
       .join('')
     : '<div class="rs-muted">No uncommitted diff for this file.</div>';

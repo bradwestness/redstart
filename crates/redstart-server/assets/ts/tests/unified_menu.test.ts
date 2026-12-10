@@ -9,6 +9,7 @@ import {
   countActiveAdvancedFilters,
   filterUnifiedSessions,
   formatUnifiedMetaParts,
+  formatUnifiedSessionTitle,
   parseFleetSessionsPayload,
   resetUnifiedMenuForTest,
   type UnifiedMenuFilters,

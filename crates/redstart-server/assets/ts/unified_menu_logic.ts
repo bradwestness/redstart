@@ -194,6 +194,23 @@ export function folderNameFromCwd(cwd: string | null | undefined): string {
   return parts[parts.length - 1] || clean;
 }
 
+const RAW_UUID_TITLE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Returns a clean human-readable session title, replacing raw UUIDs or blanks with folder/fallback. */
+export function formatUnifiedSessionTitle(
+  title: string | null | undefined,
+  cwd: string | null | undefined,
+  sessionId: string,
+): string {
+  const trimmed = (title || '').trim();
+  if (trimmed && !RAW_UUID_TITLE_RE.test(trimmed)) return trimmed;
+  const folder = folderNameFromCwd(cwd);
+  if (folder) return folder;
+  const sid = sessionId.trim();
+  if (sid && !RAW_UUID_TITLE_RE.test(sid)) return sid;
+  return 'Untitled session';
+}
+
 export function formatUnifiedMetaParts(
   item: UnifiedSessionRecord,
   showHost: boolean,

@@ -1103,10 +1103,11 @@
 }
 .rs-filter-popover {
   margin-top: 0.45rem;
-  padding: 0.55rem 0.6rem;
-  border-radius: 0.55rem;
-  border: 1px solid var(--rs-border);
-  background: var(--rs-surface-2);
+  padding: 0.55rem 0.62rem;
+  border-radius: var(--rs-radius-md);
+  border: 0;
+  background: var(--rs-surface);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -1332,11 +1333,10 @@
 .rs-session-host-tag {
   display: inline-flex;
   align-items: center;
-  padding: 0 0.3rem;
-  border-radius: 3px;
-  border: 1px solid var(--rs-border);
-  background: rgba(148, 163, 184, 0.08);
-  font-size: 0.66rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 0.71rem;
   color: var(--rs-muted);
   flex-shrink: 0;
 }

@@ -430,8 +430,7 @@ private fun UnifiedSessionRow(
     } else {
         Color.Transparent
     }
-    val title = item.title?.takeIf { it.isNotBlank() }
-        ?: UnifiedMenuLogic.folderName(item.cwd).ifBlank { item.sessionId }
+    val title = UnifiedMenuLogic.formatDisplayTitle(item.title, item.cwd, item.sessionId)
     val metaLine = UnifiedMenuLogic.formatRowMetaLine(item, showHostTag, showAgentTag)
 
     Surface(

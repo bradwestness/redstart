@@ -183,6 +183,21 @@ internal object UnifiedMenuLogic {
         formatShortAge(item.updatedAt).takeIf { it.isNotBlank() }?.let(::add)
     }.joinToString(" · ")
 
+    private val RawUuidRegex = Regex(
+        "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun formatDisplayTitle(title: String?, cwd: String?, sessionId: String): String {
+        val clean = title?.trim().orEmpty()
+        if (clean.isNotEmpty() && !RawUuidRegex.matches(clean)) return clean
+        val folder = folderName(cwd)
+        if (folder.isNotEmpty()) return folder
+        val sid = sessionId.trim()
+        if (sid.isNotEmpty() && !RawUuidRegex.matches(sid)) return sid
+        return "Untitled session"
+    }
+
     fun formatShortAge(epochSecs: Long, nowMs: Long = System.currentTimeMillis()): String {
         if (epochSecs <= 0L) return ""
         val diff = ((nowMs / 1000L) - epochSecs).coerceAtLeast(0L)

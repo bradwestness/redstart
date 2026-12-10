@@ -15,6 +15,7 @@ import {
   folderNameFromCwd,
   formatShortAge,
   formatUnifiedMetaParts,
+  formatUnifiedSessionTitle,
   isUnifiedSessionLive,
   parseFleetSessionsPayload,
   type UnifiedFilterTab,
@@ -32,6 +33,7 @@ export {
   folderNameFromCwd,
   formatShortAge,
   formatUnifiedMetaParts,
+  formatUnifiedSessionTitle,
   isUnifiedSessionLive,
   parseFleetSessionsPayload,
   type UnifiedFilterTab,
@@ -220,7 +222,7 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
       (!state.activeAgentId || item.agent_id === state.activeAgentId);
     const live = isUnifiedSessionLive(item);
     const title = escapeHtml(
-      (item.title || '').trim() || folderNameFromCwd(item.cwd) || item.session_id,
+      formatUnifiedSessionTitle(item.title, item.cwd, item.session_id),
     );
     const parts = formatUnifiedMetaParts(item, showHost, showAgent);
     const metaBits: string[] = [];
