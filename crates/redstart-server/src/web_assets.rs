@@ -3,7 +3,13 @@ use std::sync::LazyLock;
 
 const PICO_CSS: &str = include_str!("../assets/pico.min.css");
 const HTMX_JS: &str = include_str!("../assets/htmx.min.js");
-const WEB_CSS: &str = include_str!("../assets/web.css");
+const WEB_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/web.css"));
+
+/// Returns the compiled Redstart Web UI stylesheet bundle (concatenated from `assets/css/*.css`).
+#[must_use]
+pub const fn web_css_source() -> &'static str {
+    WEB_CSS
+}
 
 const ENTRY_TS_MODULE: &str = "ui";
 

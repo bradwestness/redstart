@@ -62,7 +62,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content";
-                meta name="theme-color" id="rs-theme-color" content="#1a1e26";
+                meta name="theme-color" id="rs-theme-color" content="#14171d";
                 meta name="mobile-web-app-capable" content="yes";
                 meta name="apple-mobile-web-app-capable" content="yes";
                 meta name="apple-mobile-web-app-status-bar-style" content="black-translucent";

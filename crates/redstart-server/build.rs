@@ -13,13 +13,17 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 
+    let css_dir = manifest_dir.join("assets/css");
+    let out_css_path = out_dir.join("web.css");
     let ts_dir = manifest_dir.join("assets/ts");
     let out_js_dir = out_dir.join("web_js");
     fs::create_dir_all(&out_js_dir).expect("create OUT_DIR/web_js");
 
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={}", css_dir.display());
     println!("cargo:rerun-if-changed={}", ts_dir.display());
 
+    bundle_css_directory(&css_dir, &out_css_path);
     compile_ts_directory(&ts_dir, &out_js_dir);
 }
 
@@ -43,6 +47,27 @@ fn compile_ts_directory(ts_dir: &Path, out_js_dir: &Path) {
         fs::write(&dest, js)
             .unwrap_or_else(|err| panic!("failed to write {}: {err}", dest.display()));
     }
+}
+
+fn bundle_css_directory(css_dir: &Path, out_css_path: &Path) {
+    let css_files = collect_top_level_files(css_dir, "css");
+    assert!(
+        !css_files.is_empty(),
+        "expected at least one .css file in {}",
+        css_dir.display()
+    );
+    let mut combined = String::new();
+    for path in css_files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&source);
+    }
+    fs::write(out_css_path, combined)
+        .unwrap_or_else(|err| panic!("failed to write {}: {err}", out_css_path.display()));
 }
 
 fn transpile_ts_module(path: &Path, source: &str) -> String {

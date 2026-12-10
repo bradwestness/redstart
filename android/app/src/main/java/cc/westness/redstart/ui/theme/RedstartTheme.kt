@@ -10,12 +10,16 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -31,27 +35,56 @@ enum class ThemePreference {
     }
 }
 
-// Mist Slate Studio brand tokens (low-glare desaturated charcoal & soft light canvas)
+// Obsidian / Alabaster Studio design tokens (deep canvas -> quiet chrome -> elevated surface -> tonal fill)
 private val FlameDark = Color(0xFFDD633A)
 private val EmberDark = Color(0xFFF09B7D)
-private val Slate950 = Color(0xFF1A1E26)
-private val Slate900 = Color(0xFF20252F)
-private val Slate800 = Color(0xFF252B36)
-private val Slate700 = Color(0xFF2D3442)
-private val Slate600 = Color(0xFF3A4252)
-private val Slate400 = Color(0xFF848E9F)
-private val Slate100 = Color(0xFFCAD1DE)
-private val Slate50 = Color(0xFFF6F7FA)
+private val Slate950 = Color(0xFF14171D)
+private val Slate900 = Color(0xFF181C23)
+private val Slate850 = Color(0xFF1D222B)
+private val Slate800 = Color(0xFF242A36)
+private val Slate600 = Color(0xFF363E4E)
+private val Slate400 = Color(0xFF858F9F)
+private val Slate100 = Color(0xFFD4DAE6)
+private val Slate50 = Color(0xFFF8F9FB)
 
 private val FlameLight = Color(0xFFCC5229)
 private val EmberLight = Color(0xFFB9441C)
-private val Slate500 = Color(0xFF5B6475)
-private val Slate200 = Color(0xFFE5E9F0)
-private val Slate300 = Color(0xFFD0D6E0)
+private val Slate500 = Color(0xFF5D6676)
+private val Slate200 = Color(0xFFE5E8EF)
+private val Slate300 = Color(0xFFCFD5E0)
+
+@Immutable
+data class RedstartTokens(
+    val chromeSurface: Color,
+    val elevatedSurface: Color,
+    val tonalFill: Color,
+    val hoverWash: Color,
+    val hairlineColor: Color,
+    val hairlineWidth: Dp = 0.75.dp,
+    val readingMaxWidth: Dp = 820.dp,
+)
+
+private val RedstartDarkTokens = RedstartTokens(
+    chromeSurface = Slate900,
+    elevatedSurface = Slate850,
+    tonalFill = Slate800,
+    hoverWash = Color(0x0FFFFFFF),
+    hairlineColor = Color(0x11FFFFFF),
+)
+
+private val RedstartLightTokens = RedstartTokens(
+    chromeSurface = Color(0xFFF2F4F7),
+    elevatedSurface = Color.White,
+    tonalFill = Color(0xFFEBEEF3),
+    hoverWash = Color(0x0B0F172A),
+    hairlineColor = Color(0x130F172A),
+)
+
+val LocalRedstartTokens = staticCompositionLocalOf { RedstartDarkTokens }
 
 private val RedstartDarkColors = darkColorScheme(
     primary = FlameDark,
-    onPrimary = Color(0xFF161920),
+    onPrimary = Color(0xFF14171D),
     primaryContainer = Color(0xFF3A2422),
     onPrimaryContainer = Color(0xFFF09B7D),
     secondary = EmberDark,
@@ -64,10 +97,10 @@ private val RedstartDarkColors = darkColorScheme(
     onSurface = Slate100,
     surfaceVariant = Slate800,
     onSurfaceVariant = Slate400,
-    surfaceContainer = Slate800,
-    surfaceContainerHigh = Slate700,
+    surfaceContainer = Slate850,
+    surfaceContainerHigh = Slate800,
     outline = Slate600,
-    outlineVariant = Color(0xFF2E3544),
+    outlineVariant = Color(0xFF282E3B),
     error = Color(0xFFE88C8C),
     errorContainer = Color(0xFF3D2226),
     onErrorContainer = Color(0xFFF5C2C2),
@@ -83,13 +116,13 @@ private val RedstartLightColors = lightColorScheme(
     secondaryContainer = Color(0xFFFCECE4),
     onSecondaryContainer = Color(0xFF542009),
     background = Slate50,
-    onBackground = Color(0xFF262C36),
+    onBackground = Color(0xFF1F242D),
     surface = Color.White,
-    onSurface = Color(0xFF262C36),
-    surfaceVariant = Color(0xFFEEF1F5),
+    onSurface = Color(0xFF1F242D),
+    surfaceVariant = Color(0xFFEBEEF3),
     onSurfaceVariant = Slate500,
-    surfaceContainer = Color(0xFFEEF1F5),
-    surfaceContainerHigh = Slate200,
+    surfaceContainer = Color(0xFFF2F4F7),
+    surfaceContainerHigh = Color(0xFFEBEEF3),
     outline = Slate300,
     outlineVariant = Slate200,
     error = Color(0xFFC53030),
@@ -98,10 +131,10 @@ private val RedstartLightColors = lightColorScheme(
 )
 
 private val RedstartShapes = Shapes(
-    small = RoundedCornerShape(4.dp),
-    medium = RoundedCornerShape(6.dp),
-    large = RoundedCornerShape(8.dp),
-    extraLarge = RoundedCornerShape(12.dp),
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(10.dp),
+    large = RoundedCornerShape(14.dp),
+    extraLarge = RoundedCornerShape(18.dp),
 )
 
 private val RedstartTypography = Typography(
@@ -282,10 +315,13 @@ fun RedstartTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = redstartColorScheme(darkTheme = darkTheme, agentId = agentId),
-        shapes = RedstartShapes,
-        typography = RedstartTypography,
-        content = content,
-    )
+    val tokens = if (darkTheme) RedstartDarkTokens else RedstartLightTokens
+    CompositionLocalProvider(LocalRedstartTokens provides tokens) {
+        MaterialTheme(
+            colorScheme = redstartColorScheme(darkTheme = darkTheme, agentId = agentId),
+            shapes = RedstartShapes,
+            typography = RedstartTypography,
+            content = content,
+        )
+    }
 }
