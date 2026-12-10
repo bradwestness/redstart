@@ -160,4 +160,32 @@ class UnifiedMenuApiTest {
         assertEquals("s-42", launched.sessionId)
         assertEquals("claude", launched.agentId)
     }
+
+    @Test
+    fun formatDisplayTitleReplacesRawUuidsWithReadableFallbacks() {
+        assertEquals(
+            "Fix rate limiter",
+            UnifiedMenuLogic.formatDisplayTitle(
+                "Fix rate limiter",
+                "/home/alex/beacon-api",
+                "2ffd2edc-75c7-4912-939b-091dae0657da",
+            ),
+        )
+        assertEquals(
+            "beacon-api",
+            UnifiedMenuLogic.formatDisplayTitle(
+                "2ffd2edc-75c7-4912-939b-091dae0657da",
+                "/home/alex/beacon-api",
+                "2ffd2edc-75c7-4912-939b-091dae0657da",
+            ),
+        )
+        assertEquals(
+            "Untitled session",
+            UnifiedMenuLogic.formatDisplayTitle(
+                null,
+                "",
+                "31d141da-1569-4242-942a-e769336e86fb",
+            ),
+        )
+    }
 }

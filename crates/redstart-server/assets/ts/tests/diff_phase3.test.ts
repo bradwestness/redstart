@@ -95,7 +95,7 @@ Deno.test('diff_split & diff_table: layout preference persists and toggles emit 
       const wtHtml = renderWorkingTreeDiffHtml(diff, null, false, 'split', 'src/a.rs');
       assert(wtHtml.includes('rs-diff-split'));
       assert(wtHtml.includes('data-expand-path="src/a.rs"'));
-
+      assert(!wtHtml.includes('rs-diff-file-hdr'));
       const commitHtml = renderCommitDetailHtml(
         {
           hash: 'abcdef123456',

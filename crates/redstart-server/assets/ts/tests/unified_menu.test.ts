@@ -9,6 +9,7 @@ import {
   countActiveAdvancedFilters,
   filterUnifiedSessions,
   formatUnifiedMetaParts,
+  formatUnifiedSessionTitle,
   parseFleetSessionsPayload,
   resetUnifiedMenuForTest,
   type UnifiedMenuFilters,
@@ -224,4 +225,31 @@ Deno.test('smart_launch ranks preferred agent & online host, and deep links pres
   );
   assertEq(readDeepLinkAgentId('?session=sess-9&agent=claude'), 'claude');
   assertEq(readDeepLinkAgentId('?session=sess-9'), '');
+});
+
+Deno.test('formatUnifiedSessionTitle replaces raw UUIDs and empty titles with readable fallbacks', () => {
+  assertEq(
+    formatUnifiedSessionTitle(
+      'Fix rate limiter',
+      '/home/alex/beacon-api',
+      '2ffd2edc-75c7-4912-939b-091dae0657da',
+    ),
+    'Fix rate limiter',
+  );
+  assertEq(
+    formatUnifiedSessionTitle(
+      '2ffd2edc-75c7-4912-939b-091dae0657da',
+      '/home/alex/beacon-api',
+      '2ffd2edc-75c7-4912-939b-091dae0657da',
+    ),
+    'beacon-api',
+  );
+  assertEq(
+    formatUnifiedSessionTitle(null, '', '31d141da-1569-4242-942a-e769336e86fb'),
+    'Untitled session',
+  );
+  assertEq(
+    formatUnifiedSessionTitle('', null, 'custom-session-1'),
+    'custom-session-1',
+  );
 });

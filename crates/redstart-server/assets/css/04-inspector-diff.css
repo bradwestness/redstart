@@ -1,17 +1,33 @@
 /* Workspace inspector (Changes, Files, History, Host), Diff/File Viewer, inline review, and Git actions */
-.rs-inspector-tabs { padding: 0.5rem 0.8rem; border-bottom: 1px solid var(--rs-border); }
-.rs-inspector-body { flex: 1; overflow-y: auto; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.82rem; contain: layout style paint; }
-.rs-git-header { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; font-size: 0.78rem; }
-.rs-git-header-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 0.3rem; flex-shrink: 0; }
-.rs-changes-toolbar { margin-top: 0.15rem; margin-bottom: 0.25rem; }
+.rs-inspector-tabs {
+  display: flex; align-items: center; gap: 1.05rem;
+  padding: 0 0.9rem; border-bottom: 1px solid var(--rs-border);
+  background: transparent; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+}
+.rs-inspector-tabs::-webkit-scrollbar { display: none; }
+.rs-inspector-tabs .rs-chip {
+  margin: 0 0 -1px 0; padding: 0.56rem 0 0.5rem;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; color: var(--rs-muted);
+  font-size: 0.8rem; font-weight: 550; white-space: nowrap; flex-shrink: 0;
+}
+.rs-inspector-tabs .rs-chip:hover { background: transparent; color: var(--rs-text); }
+.rs-inspector-tabs .rs-chip.active {
+  background: transparent; border-color: transparent;
+  border-bottom-color: var(--rs-accent); color: var(--rs-text);
+}
+.rs-inspector-body { flex: 1; overflow-y: auto; padding: 0.7rem 0.8rem; display: flex; flex-direction: column; gap: 0.45rem; font-size: 0.82rem; contain: layout style paint; }
+.rs-git-header { display: flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; font-size: 0.78rem; min-width: 0; }
+.rs-git-header-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 0.25rem; flex-shrink: 0; }
+.rs-changes-toolbar { margin-top: 0.05rem; margin-bottom: 0.2rem; }
 .rs-changes-section { display: flex; flex-direction: column; gap: 1px; margin-bottom: 0.35rem; }
 .rs-changes-sec-hdr {
   display: flex; align-items: center; justify-content: space-between; width: 100%;
-  margin: 0 0 0.15rem 0; padding: 0.2rem 0.4rem; border: 0; border-radius: 0.35rem;
-  background: rgba(148, 163, 184, 0.08); color: var(--rs-muted); cursor: pointer;
-  font-size: 0.7rem; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em;
+  margin: 0 0 0.15rem 0; padding: 0.24rem 0.1rem; border: 0; border-bottom: 1px solid var(--rs-border); border-radius: 0;
+  background: transparent; color: var(--rs-muted); cursor: pointer;
+  font-size: 0.69rem; font-weight: 650; text-transform: uppercase; letter-spacing: 0.05em;
 }
-.rs-changes-sec-hdr:hover { color: inherit; background: rgba(148, 163, 184, 0.14); }
+.rs-changes-sec-hdr:hover { color: var(--rs-text); background: transparent; }
 .rs-changes-sec-hdr > span:first-child { display: inline-flex; align-items: center; gap: 0.28rem; }
 .rs-diff-nav-group,
 .rs-diff-nav-group[role="group"] {
@@ -40,8 +56,8 @@
 .rs-git-delta.mod { color: #fbbf24; }
 .rs-git-summary {
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-  font-size: 0.72rem; padding: 0.25rem 0.45rem; border-radius: 0.38rem;
-  background: rgba(148, 163, 184, 0.08); border: 1px solid var(--rs-border);
+  font-size: 0.72rem; padding: 0.15rem 0.1rem 0.35rem; border-radius: 0;
+  background: transparent; border: 0; border-bottom: 1px solid var(--rs-border);
 }
 .rs-git-summary-stats { display: inline-flex; align-items: center; gap: 0.35rem; flex-shrink: 0; }
 .rs-diffstat-blocks { display: inline-flex; align-items: center; gap: 2px; margin-left: 0.1rem; }
@@ -161,25 +177,41 @@ a.rs-code-link:hover > code, a.rs-code-link:focus-visible > code {
   margin-top: 0.15rem; border-radius: 0.45rem; cursor: pointer;
 }
 .rs-session-more-btn:hover { background: rgba(var(--rs-accent-rgb), 0.1); }
-.rs-stat-card { border: 1px solid var(--rs-border); border-radius: 0.6rem; padding: 0.65rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.rs-stat-card {
+  border: 0; border-bottom: 1px solid var(--rs-border); border-radius: 0;
+  padding: 0.65rem 0.1rem; display: flex; flex-direction: column; gap: 0.38rem;
+  background: transparent;
+}
+.rs-stat-card:first-child { padding-top: 0.2rem; }
+.rs-stat-card:last-child { border-bottom: 0; }
 .rs-host-card-hdr { display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; }
 .rs-host-chart-title { font-size: 0.8rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rs-host-chart-sub { font-size: 0.72rem; color: var(--rs-muted); font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
-.rs-host-meta-line { font-size: 0.76rem; font-variant-numeric: tabular-nums; }
+.rs-host-meta-line { font-size: 0.76rem; font-variant-numeric: tabular-nums; color: var(--rs-muted); }
 .rs-host-live-badge {
   display: inline-flex; align-items: center; gap: 0.3rem; flex-shrink: 0;
   font-size: 0.67rem; color: var(--rs-muted); padding: 0.08rem 0.42rem;
-  border-radius: 999px; border: 1px solid var(--rs-border); background: rgba(52, 211, 153, 0.09);
+  border-radius: var(--rs-radius-pill); border: 0; background: rgba(52, 211, 153, 0.1);
 }
 .rs-host-live-dot { width: 6px; height: 6px; border-radius: 50%; background: #34d399; animation: rs-live-pulse 2.4s ease-in-out infinite; }
 [data-theme="light"] .rs-host-live-dot { background: #059669; }
 @keyframes rs-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.38; } }
-.rs-host-chart-card { gap: 0.4rem; }
-.rs-host-window-bar { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
-.rs-host-window-bar .rs-chip { flex: 1; text-align: center; justify-content: center; padding: 0.22rem 0.45rem; font-family: var(--rs-font-mono); font-size: 0.72rem; }
+.rs-host-chart-card { gap: 0.42rem; }
+.rs-host-window-bar {
+  display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
+  padding: 2px; border-radius: var(--rs-radius-sm); background: var(--rs-surface-2);
+}
+.rs-host-window-bar .rs-chip {
+  flex: 1; text-align: center; justify-content: center;
+  padding: 0.22rem 0.35rem; font-family: var(--rs-font-mono); font-size: 0.71rem;
+  border: 0; border-radius: var(--rs-radius-xs); background: transparent;
+}
+.rs-host-window-bar .rs-chip.active {
+  background: var(--rs-seg-active-bg); color: var(--rs-seg-active-fg);
+}
 .rs-host-chart-svg { width: 100%; }
-.rs-host-chart-svg svg { width: 100%; height: auto; display: block; }
-.rs-host-agents { font-size: 0.72rem; padding: 0 0.2rem; }
+.rs-host-chart-svg svg { width: 100%; height: auto; display: block; border-radius: var(--rs-radius-sm); }
+.rs-host-agents { font-size: 0.72rem; padding: 0 0.1rem; }
 .rs-graph-row { display: flex; align-items: stretch; gap: 0.45rem; cursor: pointer; border-radius: 0.4rem; padding-right: 0.4rem; min-height: 46px; }
 .rs-graph-row:hover { background: rgba(148, 163, 184, 0.09); }
 .rs-rail-wrap { position: relative; flex-shrink: 0; align-self: stretch; }
@@ -197,7 +229,10 @@ dialog.rs-viewer-dialog::backdrop { background: var(--rs-backdrop-bg); backdrop-
 .rs-viewer-article {
   width: min(1060px, 94vw); max-width: 1060px; max-height: 88vh; max-height: 88dvh; margin: 0; padding: 0;
   display: flex; flex-direction: column; overflow: hidden;
-  background: var(--rs-surface); border: 1px solid var(--rs-border); border-radius: 0.85rem;
+  background: var(--rs-surface); border: 1px solid var(--rs-border); border-radius: var(--rs-radius-lg);
+}
+@media (min-width: 769px) {
+  #rs-viewer-dialog .rs-viewer-article { min-height: min(440px, 68vh); }
 }
 .rs-viewer-hdr {
   display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
@@ -754,21 +789,26 @@ dialog.rs-viewer-dialog::backdrop { background: var(--rs-backdrop-bg); backdrop-
 .rs-git-actions-mount {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-  margin: 0.35rem 0 0.45rem;
+  gap: 0.35rem;
+  margin: 0.2rem 0 0.3rem;
 }
 .rs-git-actions-bar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 0.15rem;
   align-items: center;
 }
+.rs-git-actions-bar::-webkit-scrollbar { display: none; }
 .rs-git-actions-bar .rs-mini-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  font-size: 0.74rem;
-  padding: 0.22rem 0.48rem;
+  gap: 0.22rem;
+  font-size: 0.72rem;
+  padding: 0.2rem 0.4rem;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .rs-git-action-banner {
   display: flex;
