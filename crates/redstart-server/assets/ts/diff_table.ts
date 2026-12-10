@@ -447,6 +447,15 @@ export function renderWorkingTreeDiffHtml(
           expandMeta,
         });
         const tip = oldPath ? `${oldPath} → ${f.path}` : f.path;
+        const omitDuplicateHdr = parsedFiles.length === 1 && Boolean(fallbackPath?.trim()) &&
+          !oldNote;
+        const hdrHtml = omitDuplicateHdr
+          ? ''
+          : `<div class="rs-diff-file-hdr"><span class="rs-diff-file-hdr-left" title="${
+            escapeHtml(tip)
+          }">${renderGitFileIconHtml(statusCode, 14)}${
+            renderLeadingPathHtml(f.path)
+          }${oldNote}</span><span class="rs-file-stats">${countsHtml}</span></div>`;
         return `<div class="rs-diff-file" data-diff-file="${
           escapeHtml(targetPath)
         }">${hdrHtml}${tableHtml}</div>`;
