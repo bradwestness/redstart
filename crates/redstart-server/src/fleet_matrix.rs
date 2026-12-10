@@ -219,8 +219,7 @@ pub(crate) async fn collect_matrix_hosts(
             });
             let agents = manifest
                 .as_ref()
-                .map(|m| m.agents.iter().map(|a| a.id.clone()).collect())
-                .unwrap_or_default();
+                .map_or_default(|m| m.agents.iter().map(|a| a.id.clone()).collect());
             let is_sandbox = mesh_match
                 .as_ref()
                 .is_some_and(|m| m.role.eq_ignore_ascii_case("sandbox"))
@@ -327,8 +326,7 @@ async fn matrix_targets_handler(
     };
     let presets = repo
         .as_ref()
-        .map(|r| detect_repo_command_presets(&r.repo_root))
-        .unwrap_or_default();
+        .map_or_default(|r| detect_repo_command_presets(&r.repo_root));
     let hosts = collect_matrix_hosts(&state, &auth, repo.as_ref().map(|r| r.repo_key.as_str()))
         .await
         .into_iter()

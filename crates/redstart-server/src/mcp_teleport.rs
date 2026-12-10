@@ -169,14 +169,13 @@ pub async fn handle_run_matrix_verify(
             artifact_paths: item
                 .get("artifact_paths")
                 .and_then(Value::as_array)
-                .map(|arr| {
+                .map_or_default(|arr| {
                     arr.iter()
                         .filter_map(Value::as_str)
                         .take(MAX_MATRIX_ARTIFACTS_PER_LEG)
                         .map(str::to_owned)
                         .collect()
-                })
-                .unwrap_or_default(),
+                }),
             label: item.get("label").and_then(Value::as_str).map(str::to_owned),
         };
         let has_cmd = spec
