@@ -256,6 +256,7 @@ async fn execute_durable_delegate_prompt(
                 role: None,
                 prompt,
                 title,
+                cwd: None,
                 isolate_worktree,
                 branch,
                 base_ref,

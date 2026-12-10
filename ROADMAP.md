@@ -8,7 +8,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Next
 
-- **Peer-to-Peer Worktree Teleport & Cross-OS Build/Verify Matrix** — Exchange authenticated, ephemeral Git bundles and refs (including uncommitted WIP deltas and `refs/redstart/checkpoints/*` snapshots) directly between Redstart hosts over the tailnet without pushing dirty branches to a remote forge. Powers both one-tap **"Continue on another host"** session handoffs (compact summary + exact working-tree state) and cross-platform agent verification/release builds—such as building a macOS release on a MacBook from a Linux or Windows machine, or fanning out parallel Linux/macOS/Windows test runs—streaming logs and SHA-256-verified artifacts back into the originating chat.
 - **Podman Containerfile, Quadlet & GHCR multi-arch OCI images** — Optional rootless Podman sandbox and prebuilt multi-arch OCI images on GHCR packaging `redstart-server` + agent CLIs so isolated workspace sandboxes can join your tailnet as first-class ephemeral Redstart hosts selectable right from the host switcher.
 
 ## Later

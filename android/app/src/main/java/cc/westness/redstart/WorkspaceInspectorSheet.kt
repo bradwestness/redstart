@@ -37,7 +37,6 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -107,6 +106,8 @@ fun WorkspaceInspectorBottomSheet(
     onPollHostStats: ((isDark: Boolean, window: String) -> HostStatsUi?)? = null,
     reviewActions: InlineDiffReviewActions? = null,
     gitActionsHost: GitActionsHost? = null,
+    onOpenTeleport: (() -> Unit)? = null,
+    onOpenMatrix: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -187,13 +188,9 @@ fun WorkspaceInspectorBottomSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            hostRefreshTick += 1
-                            onRefresh()
-                        },
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh workspace")
+                    WorkspaceInspectorHeaderActions(cwd, onOpenTeleport, onOpenMatrix) {
+                        hostRefreshTick += 1
+                        onRefresh()
                     }
                 }
 

@@ -190,6 +190,7 @@ async fn execute_durable_council(
                 role: member.role,
                 prompt: member_prompt,
                 title: Some(title),
+                cwd: None,
                 isolate_worktree,
                 branch: None,
                 base_ref: None,

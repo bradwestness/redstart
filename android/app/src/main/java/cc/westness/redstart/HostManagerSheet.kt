@@ -90,10 +90,10 @@ internal fun HostManagerBottomSheet(
             onRefreshTailnet = onRefreshTailnet,
             onScanQr = onScanQr,
             onDismiss = onDismiss,
+            showHeader = showHeader,
         )
     }
 }
-
 @Suppress("LongParameterList", "LongMethod")
 @Composable
 internal fun HostManagerContent(
@@ -228,9 +228,12 @@ internal fun HostManagerContent(
             )
         }
 
-        if (lanHosts.isNotEmpty()) {
+        val unsavedLanHosts = remember(lanHosts, savedHosts) {
+            WorktreeTeleportLogic.filterUnsavedLanHosts(lanHosts, savedHosts)
+        }
+        if (unsavedLanHosts.isNotEmpty()) {
             LanDiscoveredHostsSection(
-                lanHosts = lanHosts,
+                lanHosts = unsavedLanHosts,
                 onSelect = { lan ->
                     onDismiss()
                     onSelectLanHost(lan)

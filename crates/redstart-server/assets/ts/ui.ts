@@ -11,6 +11,7 @@ import { bindComposerEvents } from '@rs/composer';
 import * as cfgPop from '@rs/config_popover';
 import { $, escapeHtml, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import { initFleetCommandCenter, pushFleetPrefs, syncFleetPrefsFromHost } from '@rs/fleet';
+import { initFleetMatrixUi } from '@rs/fleet_matrix';
 import { handleFleetOpPhoneAction, syncPendingFleetOps } from '@rs/fleet_ops';
 import { handleMcpHubPhoneAction, initMcpHub } from '@rs/mcp_hub';
 import { startNewSession } from '@rs/history';
@@ -43,6 +44,7 @@ import { bindViewerEvents, downloadWorkspaceFile } from '@rs/viewer';
 import { bindVoicePagehide } from '@rs/voice';
 import { boot } from '@rs/ws';
 import { handleNewSessionFormSubmit, initWorktreesUi, isWorktreeCreateBusy } from '@rs/worktrees';
+import { consumeHandoffDraftFromUrl, initWorktreeTeleportUi } from '@rs/worktree_teleport';
 import { isHardIncompatibleServer } from '@rs/ws_handshake';
 
 export type ThemePref = 'system' | 'light' | 'dark';
@@ -483,6 +485,9 @@ export function initWebUi(): void {
   initChangesPill();
   initUnifiedMenu();
   initWorktreesUi();
+  initWorktreeTeleportUi();
+  initFleetMatrixUi();
+  void consumeHandoffDraftFromUrl(urlParams);
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));
   void syncPendingFleetOps();

@@ -61,6 +61,7 @@ pub(crate) async fn auth_middleware(
 /// Maps an HTTP method + path to the minimum `CapabilitySet` required for authenticated
 /// restricted principals (such as `tag:redstart` or `tag:redstart-sandbox` peers).
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn required_capability_for_route(
     method: &axum::http::Method,
     raw_path: &str,
@@ -107,6 +108,21 @@ pub fn required_capability_for_route(
     }
     if path.starts_with("/api/fleet/ops/") {
         return Some(CapabilitySet::ALL);
+    }
+    let fw = CapabilitySet::FLEET_EXEC.union(CapabilitySet::WORKSPACE);
+    if path.starts_with("/api/fleet/worktree/") {
+        return Some(fw);
+    }
+    if path == "/api/fleet/teleport" {
+        return Some(fw.union(CapabilitySet::SESSIONS));
+    }
+    if path.starts_with("/api/fleet/matrix") {
+        let read_caps = CapabilitySet::FLEET_READ.union(CapabilitySet::WORKSPACE);
+        return Some(if is_read {
+            read_caps
+        } else {
+            fw.union(CapabilitySet::HOST_OPS)
+        });
     }
     if path.starts_with("/api/fleet/search")
         || path.starts_with("/api/fleet/inbox")

@@ -241,6 +241,8 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(web_routes::routes())
         .merge(crate::host_routes::routes())
         .merge(crate::fleet_routes::routes())
+        .merge(crate::fleet_teleport::routes())
+        .merge(crate::fleet_matrix::routes())
         .merge(prompt_queue::routes())
         .merge(crate::session_catalog::routes())
         .merge(crate::session_snapshot::routes())

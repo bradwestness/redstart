@@ -2,6 +2,7 @@
 import { apiGet } from '@rs/api';
 import { $, escapeHtml, getShellEl, lucideSvg } from '@rs/dom';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
+import { openTeleportDialog } from '@rs/worktree_teleport';
 import { appHooks, state } from '@rs/state';
 import * as wt from '@rs/worktrees';
 import {
@@ -235,9 +236,15 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
       ? `<span class="rs-pin-mark" title="Pinned">${lucideSvg('pin', 12)}</span>`
       : '';
     const liveDot = live ? '<span class="rs-live-dot" title="Active"></span>' : '';
+    const teleportBtn = showHost && item.cwd
+      ? `<button type="button" class="rs-mini-icon-btn" data-action="teleport" title="Continue on another host" aria-label="Continue on another host">${
+        lucideSvg('send', 13)
+      }</button>`
+      : '';
     const actions = item.is_self
       ? `<div class="rs-row-actions">` +
         `<button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button>` +
+        teleportBtn +
         `<button type="button" class="rs-mini-icon-btn${
           item.pinned ? ' active' : ''
         }" data-action="pin" title="${item.pinned ? 'Unpin session' : 'Pin session'}" aria-label="${
@@ -320,6 +327,16 @@ export function handleUnifiedRowSelection(row: HTMLElement, ev: MouseEvent | Eve
   if (row.dataset.unified !== '1') return false;
   const sid = (row.dataset.sessionId || '').trim();
   if (!sid) return false;
+  const targetEl = ev.target instanceof Element ? ev.target : null;
+  if (targetEl?.closest('button[data-action="teleport"]')) {
+    ev.stopPropagation();
+    void openTeleportDialog({
+      cwd: row.dataset.cwd || state.cwd,
+      sessionId: sid,
+      sourceAgentId: row.dataset.agentId || state.activeAgentId,
+    });
+    return true;
+  }
   const agentId = (row.dataset.agentId || '').trim() || null;
   const isSelf = row.dataset.isSelf === '1';
   const hostUrl = (row.dataset.hostUrl || '').trim();

@@ -38,8 +38,8 @@ internal class FleetCoordinator(
     private val probeWakeHealth: suspend (String, String?) -> Boolean =
         { url, token -> ServerSelfUpdateApi.probeHealth(url, token) is ServerHealthProbe.Reachable },
     private val wakePollDelayMs: Long = 3_000L,
-    private val onSelectHostAndAgentSession: (hostId: String, sessionId: String, prefillDraft: String?, agentId: String?) -> Unit =
-        { hid, sid, draft, _ -> onSelectHostAndSession(hid, sid, draft) },
+    private val onSelectHostAndAgentSession: (hostId: String, sessionId: String, prefillDraft: String?, agentId: String?, fallbackCwd: String?) -> Unit =
+        { hid, sid, draft, _, _ -> onSelectHostAndSession(hid, sid, draft) },
 ) {
     private val hostGen = AtomicLong(0L)
     private val inboxGen = AtomicLong(0L)
@@ -116,6 +116,7 @@ internal class FleetCoordinator(
         }
     }
 
+    @Suppress("LongParameterList")
     fun jumpToHostSession(
         hostId: String,
         hostWsUrl: String,
@@ -123,17 +124,24 @@ internal class FleetCoordinator(
         isSelf: Boolean,
         sessionId: String,
         agentId: String? = null,
+        prefillDraft: String? = null,
+        fallbackCwd: String? = null,
     ): Boolean {
         dismiss()
         val snap = state.value
         if (isSelf || hostId == snap.activeHostId) {
-            if (!agentId.isNullOrBlank()) onSelectAgentAndSession(agentId, sessionId)
-            else onSelectHostAndSession(snap.activeHostId, sessionId, null)
+            when {
+                !agentId.isNullOrBlank() && prefillDraft == null && fallbackCwd == null ->
+                    onSelectAgentAndSession(agentId, sessionId)
+                !agentId.isNullOrBlank() || fallbackCwd != null ->
+                    onSelectHostAndAgentSession(snap.activeHostId, sessionId, prefillDraft, agentId, fallbackCwd)
+                else -> onSelectHostAndSession(snap.activeHostId, sessionId, prefillDraft)
+            }
             return true
         }
         val saved = FleetMergeHelpers.findSavedHost(snap, hostId, hostWsUrl, hostWebUrl)
         if (saved != null) {
-            onSelectHostAndAgentSession(saved.id, sessionId, null, agentId)
+            onSelectHostAndAgentSession(saved.id, sessionId, prefillDraft, agentId, fallbackCwd)
             return true
         }
         val msg = "Save this host in Hosts to jump directly."
