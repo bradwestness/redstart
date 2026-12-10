@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -72,6 +71,7 @@ fun SessionAudioBottomSheet(
     pttAutoSendEnabled: Boolean,
     enterToSendEnabled: Boolean,
     busySendMode: BusySendMode,
+    autoArchiveDays: Int = 0,
     themePreference: ThemePreference,
     agentSupportsAudio: Boolean,
     authSupportsLogout: Boolean,
@@ -86,6 +86,7 @@ fun SessionAudioBottomSheet(
     onPttAutoSendChange: (Boolean) -> Unit,
     onEnterToSendChange: (Boolean) -> Unit,
     onBusySendModeChange: (BusySendMode) -> Unit,
+    onAutoArchiveDaysChange: (Int) -> Unit = {},
     onThemePreferenceChange: (ThemePreference) -> Unit,
     onOpenAbout: () -> Unit,
     onOpenAuth: () -> Unit,
@@ -148,11 +149,13 @@ fun SessionAudioBottomSheet(
                     PreferencesTab.GENERAL -> PreferencesGeneralTab(
                         enterToSendEnabled = enterToSendEnabled,
                         busySendMode = busySendMode,
+                        autoArchiveDays = autoArchiveDays,
                         themePreference = themePreference,
                         featureTipsEnabled = featureTipsEnabled,
                         pushHost = pushHost,
                         onEnterToSendChange = onEnterToSendChange,
                         onBusySendModeChange = onBusySendModeChange,
+                        onAutoArchiveDaysChange = onAutoArchiveDaysChange,
                         onThemePreferenceChange = onThemePreferenceChange,
                         onFeatureTipsEnabledChange = onFeatureTipsEnabledChange,
                         onResetFeatureTips = onResetFeatureTips,
@@ -217,11 +220,13 @@ fun SessionAudioBottomSheet(
 private fun PreferencesGeneralTab(
     enterToSendEnabled: Boolean,
     busySendMode: BusySendMode,
+    autoArchiveDays: Int,
     themePreference: ThemePreference,
     featureTipsEnabled: Boolean,
     pushHost: PushHostContext?,
     onEnterToSendChange: (Boolean) -> Unit,
     onBusySendModeChange: (BusySendMode) -> Unit,
+    onAutoArchiveDaysChange: (Int) -> Unit,
     onThemePreferenceChange: (ThemePreference) -> Unit,
     onFeatureTipsEnabledChange: (Boolean) -> Unit,
     onResetFeatureTips: () -> Unit,
@@ -236,6 +241,8 @@ private fun PreferencesGeneralTab(
     )
     HorizontalDivider()
     BusySendModeSettingRow(mode = busySendMode, onModeChange = onBusySendModeChange)
+    HorizontalDivider()
+    AutoArchiveDaysSettingRow(days = autoArchiveDays, onDaysChange = onAutoArchiveDaysChange)
     HorizontalDivider()
     PrefToggleRow(
         icon = Icons.AutoMirrored.Filled.KeyboardReturn,
@@ -455,41 +462,5 @@ private fun PrefToggleRow(
             )
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-private fun PrefNavRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }

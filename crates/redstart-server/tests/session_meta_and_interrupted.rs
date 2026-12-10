@@ -549,3 +549,165 @@ fn omp_lock_probe_uses_shared_lock_readonly_and_ignores_symlinks() {
     let _ = fs::set_permissions(&ro_path, rw_perms);
     drop(ro_file);
 }
+
+#[test]
+fn omp_hides_linked_bare_parent_nested_subagents_folds_continuations_and_sorts_live_first() {
+    let dir = TempDir::new().expect("tempdir");
+    let proj_dir = dir.path().join("sessions").join("-repo-cosmos");
+    let nested_dir = proj_dir.join("01a260be-parent");
+    let owners_dir = dir.path().join("session-owners");
+    fs::create_dir_all(&nested_dir).expect("nested dir");
+    fs::create_dir_all(&owners_dir).expect("owners dir");
+
+    // Root live CLI session (locked on disk)
+    fs::write(
+        proj_dir.join("2026-12-10T10-00-00-000Z_s-cosmos-root.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-cosmos-root\",\"cwd\":\"/repo\"}\n",
+    )
+    .expect("write root");
+    // Background child with forkTrigger: "linked" (omp default when parentSession is set)
+    fs::write(
+        proj_dir.join("2026-12-10T10-01-00-000Z_s-linked-child.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-linked-child\",\"parentSession\":\"s-cosmos-root\",\"forkTrigger\":\"linked\"}\n",
+    )
+    .expect("write linked");
+    // Background child with bare parentSession and no forkTrigger / continuationOf
+    fs::write(
+        proj_dir.join("2026-12-10T10-02-00-000Z_s-bare-child.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-bare-child\",\"parentSession\":\"s-cosmos-root\"}\n",
+    )
+    .expect("write bare child");
+    // Nested subdirectory subagent (depth 3, no explicit forkTrigger)
+    fs::write(
+        nested_dir.join("2026-12-10T10-03-00-000Z_s-nested-sub.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-nested-sub\"}\n",
+    )
+    .expect("write nested sub");
+    // Advisor file
+    fs::write(
+        proj_dir.join("__advisor.2026-12-10T10-03-30-000Z_s-advisor.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-advisor\"}\n",
+    )
+    .expect("write advisor");
+    // Continuation chain: s-schema-cont continues s-schema-root -> folds to single head
+    fs::write(
+        proj_dir.join("2026-12-10T09-00-00-000Z_s-schema-root.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-schema-root\"}\n",
+    )
+    .expect("write schema root");
+    fs::write(
+        proj_dir.join("2026-12-10T11-00-00-000Z_s-schema-cont.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-schema-cont\",\"parentSession\":\"s-schema-root\",\"continuationOf\":\"s-schema-root\"}\n",
+    )
+    .expect("write schema cont");
+    // Explicit user fork must remain visible
+    fs::write(
+        proj_dir.join("2026-12-10T10-30-00-000Z_s-user-fork.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-user-fork\",\"parentSession\":\"s-cosmos-root\",\"forkTrigger\":\"fork\"}\n",
+    )
+    .expect("write user fork");
+
+    // Hold exclusive lock on s-cosmos-root (older updated_at than idle s-schema-cont)
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(owners_dir.join("s-cosmos-root.lock"))
+        .expect("lock");
+    lock_file.try_lock().expect("exclusive lock");
+
+    let sids: Vec<String> = vec![
+        "s-cosmos-root",
+        "s-linked-child",
+        "s-bare-child",
+        "s-nested-sub",
+        "s-advisor",
+        "s-schema-root",
+        "s-schema-cont",
+        "s-user-fork",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let snap = collect_omp_disk_snapshot_from(
+        Some(&dir.path().join("sessions")),
+        Some(&owners_dir),
+        &sids,
+    );
+    assert!(snap.live_locked_ids.contains("s-cosmos-root"));
+
+    let raw = vec![
+        json!({"sessionId": "s-cosmos-root", "title": "COSMOS", "updatedAt": 1000}),
+        json!({"sessionId": "s-linked-child", "title": "COSMOS", "updatedAt": 1500}),
+        json!({"sessionId": "s-bare-child", "title": "COSMOS", "updatedAt": 1600}),
+        json!({"sessionId": "s-nested-sub", "title": "COSMOS", "updatedAt": 1700}),
+        json!({"sessionId": "s-advisor", "title": "COSMOS", "updatedAt": 1750}),
+        json!({"sessionId": "s-schema-root", "title": "SCHEMA", "updatedAt": 900}),
+        json!({"sessionId": "s-schema-cont", "title": "SCHEMA", "updatedAt": 2000}),
+        json!({"sessionId": "s-user-fork", "title": "User Fork", "updatedAt": 1200}),
+    ];
+    let merged = merge_and_enrich_session_catalog(&raw, &[], &[], &HashSet::new(), Some(&snap));
+    let ids: Vec<&str> = merged.iter().map(|e| e.session_id.as_str()).collect();
+    // 1) All 4 background/nested/advisor children are hidden.
+    // 2) s-schema-root folds under s-schema-cont (revision_count = 1).
+    // 3) Live s-cosmos-root (live_external, ts 1000) sorts ABOVE newer idle s-schema-cont (ts 2000)!
+    assert_eq!(ids, vec!["s-cosmos-root", "s-schema-cont", "s-user-fork"]);
+    assert_eq!(merged[0].live_state.as_deref(), Some("live_external"));
+    assert_eq!(merged[1].revision_count, Some(1));
+    assert_eq!(merged[2].session_role.as_deref(), Some("fork"));
+    drop(lock_file);
+}
+
+#[cfg(unix)]
+#[test]
+fn omp_disk_scanner_and_lock_probe_skip_fifos_and_symlinks_without_blocking() {
+    let dir = TempDir::new().expect("tempdir");
+    let proj_dir = dir.path().join("sessions").join("-repo-fifo");
+    let owners_dir = dir.path().join("session-owners");
+    fs::create_dir_all(&proj_dir).expect("proj dir");
+    fs::create_dir_all(&owners_dir).expect("owners dir");
+
+    // Symlinked .jsonl pointing outside project dir
+    let outside = dir.path().join("outside.jsonl");
+    fs::write(&outside, "{\"type\":\"session\",\"id\":\"s-sym\"}\n").expect("write outside");
+    std::os::unix::fs::symlink(
+        &outside,
+        proj_dir.join("2026-12-10T10-00-00-000Z_s-sym.jsonl"),
+    )
+    .expect("symlink jsonl");
+
+    // Regular valid session to confirm scanning still succeeds alongside hazardous entries
+    fs::write(
+        proj_dir.join("2026-12-10T10-00-00-000Z_s-ok.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s-ok\"}\n",
+    )
+    .expect("write ok");
+
+    // Named pipes (FIFOs) in both sessions_dir and owners_dir
+    let fifo_jsonl = proj_dir.join("2026-12-10T10-00-00-000Z_s-fifo.jsonl");
+    let fifo_lock = owners_dir.join("s-fifo.lock");
+    let mkfifo_ok = std::process::Command::new("mkfifo")
+        .arg(&fifo_jsonl)
+        .status()
+        .is_ok_and(|s| s.success())
+        && std::process::Command::new("mkfifo")
+            .arg(&fifo_lock)
+            .status()
+            .is_ok_and(|s| s.success());
+    if !mkfifo_ok {
+        return;
+    }
+
+    let sids = vec!["s-sym".to_owned(), "s-fifo".to_owned(), "s-ok".to_owned()];
+    let snap = collect_omp_disk_snapshot_from(
+        Some(&dir.path().join("sessions")),
+        Some(&owners_dir),
+        &sids,
+    );
+    assert!(snap.headers.contains_key("s-ok"));
+    assert!(!snap.headers.contains_key("s-sym"));
+    assert!(!snap.headers.contains_key("s-fifo"));
+    assert!(!snap.live_locked_ids.contains("s-fifo"));
+    assert!(!is_omp_session_lock_held(&owners_dir, "s-fifo"));
+}

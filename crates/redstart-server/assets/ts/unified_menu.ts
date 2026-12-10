@@ -18,9 +18,14 @@ import {
   formatUnifiedSessionTitle,
   isUnifiedSessionLive,
   parseFleetSessionsPayload,
+  partitionUnifiedLiveRecent,
+  readStoredUnifiedTab,
+  sortUnifiedSessions,
   type UnifiedFilterTab,
   type UnifiedMenuFilters,
+  unifiedSessionLiveRank,
   type UnifiedSessionRecord,
+  writeStoredUnifiedTab,
 } from '@rs/unified_menu_logic';
 
 export {
@@ -36,9 +41,14 @@ export {
   formatUnifiedSessionTitle,
   isUnifiedSessionLive,
   parseFleetSessionsPayload,
+  partitionUnifiedLiveRecent,
+  readStoredUnifiedTab,
+  sortUnifiedSessions,
   type UnifiedFilterTab,
   type UnifiedMenuFilters,
+  unifiedSessionLiveRank,
   type UnifiedSessionRecord,
+  writeStoredUnifiedTab,
 };
 
 let unifiedPayload: FleetSessionsPayload | null = null;
@@ -71,6 +81,7 @@ export function getUnifiedFilters(): Readonly<UnifiedMenuFilters> {
 
 export function setUnifiedFilterTab(tab: UnifiedFilterTab): void {
   filters.tab = tab;
+  writeStoredUnifiedTab(tab);
 }
 
 /** Quietly updates `<host> · <agent>` in the active chat topbar. */
@@ -193,7 +204,7 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
   const payload = unifiedPayload;
   if (!payload) return false;
   const query = $<HTMLInputElement>('rs-search-input')?.value ?? '';
-  const merged = overlayLocalLiveState(payload.sessions);
+  const merged = sortUnifiedSessions(overlayLocalLiveState(payload.sessions));
   const matched = filterUnifiedSessions(merged, filters, query);
   const showHost = payload.has_multiple_hosts;
   const showAgent = payload.agents.length > 1 || state.agents.length > 1;
@@ -217,10 +228,10 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     return true;
   }
 
-  list.innerHTML = errorsHtml + matched.map((item) => {
+  const renderRow = (item: UnifiedSessionRecord): string => {
     const isActive = item.is_self && item.session_id === state.sessionId &&
       (!state.activeAgentId || item.agent_id === state.activeAgentId);
-    const live = isUnifiedSessionLive(item);
+    const liveRank = unifiedSessionLiveRank(item);
     const title = escapeHtml(
       formatUnifiedSessionTitle(item.title, item.cwd, item.session_id),
     );
@@ -237,7 +248,13 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     const pinPrefix = item.pinned
       ? `<span class="rs-pin-mark" title="Pinned">${lucideSvg('pin', 12)}</span>`
       : '';
-    const liveDot = live ? '<span class="rs-live-dot" title="Active"></span>' : '';
+    const liveDot = liveRank === 2
+      ? '<span class="rs-live-dot" title="Running"></span>'
+      : liveRank === 1
+      ? `<span class="rs-live-dot is-live-ok" title="${
+        item.live_state === 'live_external' ? 'Live · CLI' : 'Live'
+      }"></span>`
+      : '';
     const teleportBtn = showHost && item.cwd
       ? `<button type="button" class="rs-mini-icon-btn" data-action="teleport" title="Continue on another host" aria-label="Continue on another host">${
         lucideSvg('send', 13)
@@ -273,7 +290,16 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
       }</div>` +
       `<div class="rs-session-wt" hidden></div></div>${actions}</div>`
     );
-  }).join('');
+  };
+
+  const groups = partitionUnifiedLiveRecent(matched, filters.tab);
+  const rowsHtml = groups.showDividers
+    ? `<div class="rs-session-group-hdr" role="presentation">Live</div>` +
+      groups.live.map(renderRow).join('') +
+      `<div class="rs-session-group-hdr" role="presentation">Recent</div>` +
+      groups.recent.map(renderRow).join('')
+    : matched.map(renderRow).join('');
+  list.innerHTML = errorsHtml + rowsHtml;
 
   list.querySelectorAll<HTMLElement>('.rs-session-row[data-is-self="1"]').forEach((row) => {
     const sid = row.dataset.sessionId;
@@ -365,6 +391,11 @@ export function handleUnifiedRowSelection(row: HTMLElement, ev: MouseEvent | Eve
 export function initUnifiedMenu(): void {
   if (menuInitialized || typeof document === 'undefined') return;
   menuInitialized = true;
+  filters.tab = readStoredUnifiedTab();
+  state.filter = filters.tab;
+  $('rs-filter-chips')?.querySelectorAll<HTMLElement>('.rs-chip[data-filter]').forEach((c) => {
+    c.classList.toggle('active', c.dataset.filter === filters.tab);
+  });
   const filterBtn = $('rs-menu-filter-btn');
   const popover = $('rs-menu-filter-popover');
   const archivedCb = $<HTMLInputElement>('rs-filter-archived-cb');

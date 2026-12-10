@@ -259,8 +259,14 @@ pub fn score_launch_location(
 
 pub(crate) fn sort_unified_sessions(items: &mut [UnifiedSessionItem]) {
     items.sort_by(|a, b| {
-        let live_a = a.active_turn.is_some() || a.live_state.as_deref() == Some("live_local");
-        let live_b = b.active_turn.is_some() || b.live_state.as_deref() == Some("live_local");
+        let live_a = crate::session_omp_enrich::live_state_rank(
+            a.active_turn.is_some(),
+            a.live_state.as_deref(),
+        );
+        let live_b = crate::session_omp_enrich::live_state_rank(
+            b.active_turn.is_some(),
+            b.live_state.as_deref(),
+        );
         live_b
             .cmp(&live_a)
             .then_with(|| b.pinned.cmp(&a.pinned))
@@ -271,8 +277,14 @@ pub(crate) fn sort_unified_sessions(items: &mut [UnifiedSessionItem]) {
 
 pub(crate) fn sort_host_entries(items: &mut [HostAgentSessionEntry]) {
     items.sort_by(|a, b| {
-        let live_a = a.active_turn.is_some() || a.live_state.as_deref() == Some("live_local");
-        let live_b = b.active_turn.is_some() || b.live_state.as_deref() == Some("live_local");
+        let live_a = crate::session_omp_enrich::live_state_rank(
+            a.active_turn.is_some(),
+            a.live_state.as_deref(),
+        );
+        let live_b = crate::session_omp_enrich::live_state_rank(
+            b.active_turn.is_some(),
+            b.live_state.as_deref(),
+        );
         live_b
             .cmp(&live_a)
             .then_with(|| b.pinned.cmp(&a.pinned))

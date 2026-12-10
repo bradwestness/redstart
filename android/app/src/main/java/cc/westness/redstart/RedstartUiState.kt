@@ -104,6 +104,8 @@ data class RedstartUiState(
     val pttAutoSendEnabled: Boolean = true,
     val enterToSendEnabled: Boolean = true,
     val busySendMode: BusySendMode = BusySendMode.QUEUE,
+    val autoArchiveDays: Int = 0,
+    val unifiedMenuTab: UnifiedFilterTab = UnifiedFilterTab.ALL,
     val isListening: Boolean = false,
     val isRecordingAudioClip: Boolean = false,
     val isPttLatched: Boolean = false,

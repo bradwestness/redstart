@@ -100,8 +100,8 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     aside class="rs-sidebar" {
                         div class="rs-sidebar-resizer" id="rs-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="220" aria-valuemax="520" aria-valuenow="280" tabindex="0" title="Drag to resize sidebar (double-click to reset)" {}
                         div class="rs-brand" {
-                            div class="rs-brand-identity" {
-                                img src=(favicon_href) alt="Redstart" class="rs-logo";
+                            button type="button" class="rs-brand-trigger rs-brand-identity" id="rs-sidebar-collapse-btn" title="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true" {
+                                img src=(favicon_href) alt="" class="rs-logo";
                                 strong { "Redstart" }
                             }
                             button type="button" class="rs-sm-btn rs-btn-accent rs-new-pill-btn" id="rs-new-session-btn" title="New session" aria-label="New session" {
@@ -174,6 +174,9 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                     main class="rs-main" {
                         header class="rs-topbar" {
                             button type="button" class="rs-icon-btn rs-mobile-only" id="rs-menu-btn" title="Sessions & Agents" aria-label="Open sidebar" { (lucide(ICON_MENU, 18)) }
+                            button type="button" class="rs-icon-btn rs-sidebar-expand-btn" id="rs-sidebar-expand-btn" title="Show sidebar" aria-label="Show sidebar" aria-expanded="false" {
+                                img src=(favicon_href) alt="" class="rs-logo rs-topbar-logo";
+                            }
                             div class="rs-title-block" {
                                 strong id="rs-session-title" { "Redstart" }
                                 div class="rs-title-meta" {

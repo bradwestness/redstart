@@ -19,6 +19,7 @@ pub struct SessionMetaEnrichment {
     pub parent_session_id: Option<String>,
     pub fork_trigger: Option<String>,
     pub branch_of: Option<String>,
+    pub continuation_of: Option<String>,
     pub live_state: Option<String>,
     pub message_count: Option<u64>,
     pub revision_count: Option<u32>,
@@ -46,15 +47,19 @@ pub fn extract_upstream_session_meta(item: &Value) -> SessionMetaEnrichment {
     let fork_trigger = get_str(&["forkTrigger", "fork_trigger"]).map(|s| s.to_ascii_lowercase());
     let raw_role = get_str(&["sessionRole", "session_role"]).map(|s| s.to_ascii_lowercase());
     let origin = get_str(&["origin"]).map(|s| s.to_ascii_lowercase());
-    let session_role = normalize_session_role(
-        raw_role.as_deref(),
-        fork_trigger.as_deref(),
-        origin.as_deref(),
-    );
     let parent_session_id = get_str(&["parentSessionId", "parent_session_id", "parentSession"])
         .and_then(|raw| extract_session_id_from_ref(&raw));
     let branch_of =
         get_str(&["branchOf", "branch_of"]).and_then(|raw| extract_session_id_from_ref(&raw));
+    let continuation_of = get_str(&["continuationOf", "continuation_of"])
+        .and_then(|raw| extract_session_id_from_ref(&raw));
+    let session_role = normalize_session_role(
+        raw_role.as_deref(),
+        fork_trigger.as_deref(),
+        origin.as_deref(),
+        continuation_of.is_some(),
+        false,
+    );
     let live_state = normalize_live_state(
         get_str(&["liveState", "live_state"]).as_deref(),
         meta.and_then(|m| m.get("ownedElsewhere").or_else(|| m.get("owned_elsewhere")))
@@ -75,6 +80,7 @@ pub fn extract_upstream_session_meta(item: &Value) -> SessionMetaEnrichment {
         parent_session_id,
         fork_trigger,
         branch_of,
+        continuation_of,
         live_state,
         message_count,
         revision_count,
@@ -85,6 +91,8 @@ fn normalize_session_role(
     role: Option<&str>,
     fork_trigger: Option<&str>,
     origin: Option<&str>,
+    has_continuation_of: bool,
+    has_parent_session: bool,
 ) -> Option<String> {
     if let Some(r) = role {
         return match r {
@@ -92,15 +100,28 @@ fn normalize_session_role(
             _ => None,
         };
     }
-    if origin == Some("subagent") {
+    if matches!(origin, Some("subagent" | "advisor")) {
         return Some("subagent".to_owned());
     }
-    match fork_trigger? {
-        "task" | "collab" | "btw" | "tan" => Some("subagent".to_owned()),
-        "rewind" | "edit" | "retry" => Some("revision".to_owned()),
-        "fork" => Some("fork".to_owned()),
-        _ => None,
+    if let Some(trigger) = fork_trigger {
+        return match trigger {
+            // `omp` uses `task`, `collab`, `btw`, `tan`, and default `linked` for parent-owned
+            // background/child sessions.
+            "task" | "collab" | "btw" | "tan" | "linked" => Some("subagent".to_owned()),
+            "rewind" | "edit" | "retry" | "transfer" => Some("revision".to_owned()),
+            "fork" => Some("fork".to_owned()),
+            _ => None,
+        };
     }
+    if has_continuation_of {
+        return Some("revision".to_owned());
+    }
+    // `omp` child/background sessions without `continuationOf` or explicit `forkTrigger: "fork"`
+    // still carry `parentSession`; hide them as parent-owned child sessions.
+    if has_parent_session {
+        return Some("subagent".to_owned());
+    }
+    None
 }
 
 fn normalize_live_state(
@@ -145,15 +166,24 @@ pub fn enrich_and_fold_catalog<S1: BuildHasher, S2: BuildHasher>(
             .and_then(|u| u.fork_trigger.clone())
             .or_else(|| disk.and_then(|d| d.fork_trigger.clone()));
         let disk_origin = disk.and_then(|d| d.origin.as_deref());
-        let role = upstream
-            .and_then(|u| u.session_role.clone())
-            .or_else(|| normalize_session_role(None, fork_trigger.as_deref(), disk_origin));
         let parent_id = upstream
             .and_then(|u| u.parent_session_id.clone())
             .or_else(|| disk.and_then(|d| d.parent_session_id.clone()));
         let branch_of = upstream
             .and_then(|u| u.branch_of.clone())
             .or_else(|| disk.and_then(|d| d.branch_of.clone()));
+        let continuation_of = upstream
+            .and_then(|u| u.continuation_of.clone())
+            .or_else(|| disk.and_then(|d| d.continuation_of.clone()));
+        let role = upstream.and_then(|u| u.session_role.clone()).or_else(|| {
+            normalize_session_role(
+                None,
+                fork_trigger.as_deref(),
+                disk_origin,
+                continuation_of.is_some(),
+                parent_id.is_some(),
+            )
+        });
 
         let live_state = if entry.active_turn.is_some() {
             Some("active_turn".to_owned())
@@ -174,7 +204,7 @@ pub fn enrich_and_fold_catalog<S1: BuildHasher, S2: BuildHasher>(
             subagent_ids.insert(sid.clone());
         } else if role.as_deref() == Some("revision") {
             revision_ids.insert(sid.clone());
-            if let Some(target) = branch_of.or_else(|| parent_id.clone())
+            if let Some(target) = branch_of.or(continuation_of).or_else(|| parent_id.clone())
                 && target != sid
             {
                 branch_parent_by_id.insert(sid.clone(), target);
@@ -196,12 +226,34 @@ pub fn enrich_and_fold_catalog<S1: BuildHasher, S2: BuildHasher>(
     fold_revision_families(entries, &branch_parent_by_id, &revision_ids)
 }
 
-fn live_rank(entry: &CatalogSessionEntry) -> u8 {
-    match entry.live_state.as_deref() {
+/// Returns the 3-tier live priority rank for session ordering and revision head selection:
+/// `2` = actively running turn, `1` = live process (`live_local` or `live_external`), `0` = idle.
+#[must_use]
+pub fn live_state_rank(has_active_turn: bool, live_state: Option<&str>) -> u8 {
+    if has_active_turn {
+        return 2;
+    }
+    match live_state {
         Some("active_turn") => 2,
         Some("live_local" | "live_external") => 1,
         _ => 0,
     }
+}
+
+fn live_rank(entry: &CatalogSessionEntry) -> u8 {
+    live_state_rank(entry.active_turn.is_some(), entry.live_state.as_deref())
+}
+
+/// Orders catalog sessions with live sessions first (`active_turn` > `live_local`/`live_external` > idle),
+/// then pinned, then most recently updated, then deterministic `session_id` tie-breaker.
+pub fn sort_catalog_entries(entries: &mut [CatalogSessionEntry]) {
+    entries.sort_by(|a, b| {
+        live_rank(b)
+            .cmp(&live_rank(a))
+            .then_with(|| b.pinned.cmp(&a.pinned))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
 }
 
 fn fold_revision_families(

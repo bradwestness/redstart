@@ -202,6 +202,7 @@ pub mod self_update_routes;
 pub mod self_update_swap;
 pub mod server;
 pub(crate) mod server_state;
+pub mod session_auto_archive;
 pub mod session_catalog;
 pub mod session_create;
 pub(crate) mod session_cwd;

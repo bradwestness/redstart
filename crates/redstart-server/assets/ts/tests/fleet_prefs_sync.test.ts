@@ -10,8 +10,11 @@ import {
 } from './test_env.ts';
 import { initFleetCommandCenter, syncFleetPrefsFromHost } from '@rs/fleet';
 import { areFeatureTipsEnabled, getNudgeState } from '@rs/nudges';
-import { applyBusySendModeFromServer, setBusySendMode } from '@rs/prefs';
+import { applyBusySendModeFromServer, setAutoArchiveDays, setBusySendMode } from '@rs/prefs';
+import { refreshSessions, renderSessions } from '@rs/sessions';
+import { state } from '@rs/state';
 import { prefs } from '@rs/tts';
+import { resetUnifiedMenuForTest } from '@rs/unified_menu';
 import { boot } from '@rs/ws';
 
 function makeMemoryStorage(): {
@@ -164,4 +167,112 @@ Deno.test('Hosts dialog Sync button pulls and applies synced prefs and nudges on
       });
     });
   });
+});
+
+Deno.test('setAutoArchiveDays refreshes local catalog + unified menu without resurrecting or hiding sessions', async () => {
+  resetAllClientState();
+  resetUnifiedMenuForTest();
+  const { storage } = makeMemoryStorage();
+  const listEl = makeMockEl('div', 'rs-session-list');
+  const doc = makeMockDocument({ 'rs-session-list': listEl });
+
+  let serverAutoArchiveDays = '0';
+
+  await withBrowserEnv({ document: doc, localStorage: storage }, async () => {
+    state.activeAgentId = 'omp';
+    state.agents = [{ id: 'omp', label: 'omp' }];
+    state.sessions = [{ sessionId: 's-old-cli', title: 'Old CLI', updated_at: 1_700_000_000 }];
+    state.meta = {
+      's-old-cli': {
+        session_id: 's-old-cli',
+        pinned: false,
+        archived: false,
+        title: 'Old CLI',
+        updated_at: 1_700_000_000,
+      },
+    };
+
+    await withAppHooks({
+      refreshSessions,
+      renderSessions,
+    }, async () => {
+      await withApiClient({
+        post: <T>(path: string, body: unknown) => {
+          if (path === '/api/fleet/prefs') {
+            const p = (body as { prefs?: Record<string, string> })?.prefs;
+            if (p?.auto_archive_days !== undefined) serverAutoArchiveDays = p.auto_archive_days;
+          }
+          return Promise.resolve({ ok: true } as T);
+        },
+        get: <T>(path: string) => {
+          const archived = serverAutoArchiveDays !== '0';
+          if (path.startsWith('/api/sessions')) {
+            return Promise.resolve({
+              agent_id: 'omp',
+              sessions: [
+                {
+                  session_id: 's-old-cli',
+                  title: 'Old CLI',
+                  cwd: '/repo',
+                  updated_at: 1_700_000_000,
+                  pinned: false,
+                  archived,
+                },
+              ],
+              active_turns: [],
+            } as T);
+          }
+          if (path.startsWith('/api/fleet/sessions')) {
+            return Promise.resolve({
+              self_host_id: 'h-self',
+              self_host_name: 'mac',
+              host_count: 1,
+              reachable_hosts: 1,
+              has_multiple_hosts: false,
+              hosts: [{ host_id: 'h-self', host_name: 'mac', is_self: true, reachable: true }],
+              agents: [{ id: 'omp', label: 'omp' }],
+              sessions: archived ? [] : [
+                {
+                  host_id: 'h-self',
+                  host_name: 'mac',
+                  host_web_url: '',
+                  host_ws_url: '',
+                  is_self: true,
+                  agent_id: 'omp',
+                  agent_label: 'omp',
+                  session_id: 's-old-cli',
+                  title: 'Old CLI',
+                  cwd: '/repo',
+                  updated_at: 1_700_000_000,
+                  pinned: false,
+                  archived: false,
+                },
+              ],
+              errors: [],
+            } as T);
+          }
+          return Promise.resolve({} as T);
+        },
+      }, async () => {
+        // 1) Enabling auto-archive (0 -> 7) must refresh state.meta and hide the old CLI session
+        //    instead of resurrecting it from stale state.sessions.
+        setAutoArchiveDays('7');
+        await flushAsync();
+        await flushAsync();
+        assertStrictEqual(state.meta['s-old-cli']?.archived, true);
+        assertStrictEqual(listEl.innerHTML.includes('No sessions yet.'), true);
+        assertStrictEqual(listEl.innerHTML.includes('s-old-cli'), false);
+
+        // 2) Disabling auto-archive (7 -> 0) must refresh state.meta and restore the session
+        //    instead of keeping it hidden under stale meta.archived === true.
+        setAutoArchiveDays('0');
+        await flushAsync();
+        await flushAsync();
+        assertStrictEqual(state.meta['s-old-cli']?.archived, false);
+        assertStrictEqual(listEl.innerHTML.includes('s-old-cli'), true);
+      });
+    });
+  });
+  resetUnifiedMenuForTest();
+  resetAllClientState();
 });

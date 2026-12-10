@@ -1334,6 +1334,40 @@ fn rendered_web_ui_emits_accessible_sidebar_and_inspector_resizers() {
         assert_eq!(el.value().attr("aria-valuenow"), Some(now));
         assert_eq!(el.value().attr("tabindex"), Some("0"));
     }
+
+    let collapse = doc
+        .select(&sel(".rs-sidebar #rs-sidebar-collapse-btn"))
+        .next()
+        .expect("missing desktop sidebar collapse trigger on brand logo");
+    assert_eq!(collapse.value().attr("aria-expanded"), Some("true"));
+    let expand = doc
+        .select(&sel(".rs-topbar #rs-sidebar-expand-btn"))
+        .next()
+        .expect("missing desktop sidebar expand logo button in topbar");
+    assert_eq!(expand.value().attr("aria-expanded"), Some("false"));
+}
+
+#[test]
+fn compiled_web_css_keeps_tool_group_centered_and_supports_collapsible_sidebar() {
+    let css = web_assets::web_css_source();
+    let tg_start = css
+        .find("\n.rs-tool-group {")
+        .expect("missing .rs-tool-group rule");
+    let tg_end = css[tg_start..]
+        .find('}')
+        .map(|i| tg_start + i)
+        .expect("unclosed .rs-tool-group rule");
+    let tg_rule = &css[tg_start..=tg_end];
+    assert!(
+        tg_rule.contains("margin-block: 0;"),
+        ".rs-tool-group must use margin-block: 0 so .rs-timeline > * auto horizontal margins center it: {tg_rule}"
+    );
+    assert!(
+        !tg_rule.contains("margin: 0;"),
+        ".rs-tool-group must not reset horizontal margins with `margin: 0;`: {tg_rule}"
+    );
+    assert!(css.contains(".rs-shell.hide-sidebar"));
+    assert!(css.contains(".rs-shell.hide-sidebar .rs-sidebar-expand-btn"));
 }
 
 #[test]

@@ -188,4 +188,77 @@ class UnifiedMenuApiTest {
             ),
         )
     }
+
+    @Test
+    fun liveFirstSortingIncludesLiveExternalPartitionsDividersAndParsesStickyPrefs() {
+        fun mk(
+            id: String,
+            updatedAt: Long,
+            pinned: Boolean = false,
+            liveState: String? = null,
+            activeTurn: String? = null,
+        ) = UnifiedSessionUi(
+            hostId = "h1",
+            hostName = "mac",
+            hostWebUrl = "https://mac.ts.net",
+            hostWsUrl = "wss://mac.ts.net/acp",
+            isSelf = false,
+            agentId = "omp",
+            agentLabel = "Oh My Pi",
+            sessionId = id,
+            title = id,
+            cwd = "/repo",
+            updatedAt = updatedAt,
+            pinned = pinned,
+            archived = false,
+            activeTurnLabel = activeTurn,
+            liveState = liveState,
+        )
+
+        val idleNewer = mk("idle-new", updatedAt = 5000)
+        val pinnedIdle = mk("pinned-idle", updatedAt = 1000, pinned = true)
+        val liveExternal = mk("live-ext", updatedAt = 2000, liveState = "live_external")
+        val liveLocal = mk("live-loc", updatedAt = 3000, liveState = "live_local")
+        val activeTurn = mk("active", updatedAt = 500, activeTurn = "Running")
+
+        assertTrue(liveExternal.isLive)
+        assertEquals(1, liveExternal.liveRank)
+        assertEquals(2, activeTurn.liveRank)
+
+        val sorted = UnifiedMenuLogic.filterSessions(
+            listOf(idleNewer, pinnedIdle, liveExternal, liveLocal, activeTurn),
+            UnifiedFilterState(tab = UnifiedFilterTab.ALL),
+            "",
+        )
+        assertEquals(
+            listOf("active", "live-loc", "live-ext", "pinned-idle", "idle-new"),
+            sorted.map { it.sessionId },
+        )
+
+        val liveOnly = UnifiedMenuLogic.filterSessions(
+            sorted,
+            UnifiedFilterState(tab = UnifiedFilterTab.LIVE),
+            "",
+        )
+        assertEquals(listOf("active", "live-loc", "live-ext"), liveOnly.map { it.sessionId })
+
+        val partAll = UnifiedMenuLogic.partitionLiveAndRecent(sorted, UnifiedFilterTab.ALL)
+        assertTrue(partAll.showDividers)
+        assertEquals(3, partAll.live.size)
+        assertEquals(2, partAll.recent.size)
+
+        val partLive = UnifiedMenuLogic.partitionLiveAndRecent(liveOnly, UnifiedFilterTab.LIVE)
+        assertFalse(partLive.showDividers)
+
+        assertEquals(UnifiedFilterTab.LIVE, UnifiedFilterTab.fromStored("live"))
+        assertEquals(UnifiedFilterTab.PINNED, UnifiedFilterTab.fromStored("pinned"))
+        assertEquals(UnifiedFilterTab.ALL, UnifiedFilterTab.fromStored("recent"))
+        assertEquals(UnifiedFilterTab.ALL, UnifiedFilterTab.fromStored(null))
+
+        assertEquals(0, normalizeAutoArchiveDays("0"))
+        assertEquals(7, normalizeAutoArchiveDays("7"))
+        assertEquals(14, normalizeAutoArchiveDays("14"))
+        assertEquals(30, normalizeAutoArchiveDays("30"))
+        assertEquals(0, normalizeAutoArchiveDays("99"))
+    }
 }

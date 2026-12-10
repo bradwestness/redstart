@@ -11,9 +11,15 @@ import {
   filterUnifiedSessions,
   formatUnifiedMetaParts,
   formatUnifiedSessionTitle,
+  isUnifiedSessionLive,
   parseFleetSessionsPayload,
+  partitionUnifiedLiveRecent,
+  readStoredUnifiedTab,
   resetUnifiedMenuForTest,
+  sortUnifiedSessions,
   type UnifiedMenuFilters,
+  type UnifiedSessionRecord,
+  writeStoredUnifiedTab,
 } from '@rs/unified_menu';
 
 function assertEq<T>(actual: T, expected: T, msg = ''): void {
@@ -267,4 +273,68 @@ Deno.test('dedupeRecentDirectories normalizes trailing slashes and macOS /privat
   assertEq(result.length, 2);
   assertEq(result[0], '/private/tmp/demo/projects/beacon-api/');
   assertEq(result[1], '/Users/alex/src/redstart');
+});
+
+Deno.test('unified_menu sorts live_external and active turns first, partitions Live/Recent, and persists sticky tab', () => {
+  const mk = (
+    id: string,
+    updatedAt: number,
+    opts?: { pinned?: boolean; liveState?: string | null; active?: boolean },
+  ): UnifiedSessionRecord => ({
+    host_id: 'h1',
+    host_name: 'mac',
+    host_web_url: 'https://mac.ts.net',
+    host_ws_url: 'wss://mac.ts.net/acp',
+    is_self: false,
+    agent_id: 'omp',
+    agent_label: 'Oh My Pi',
+    session_id: id,
+    title: id,
+    cwd: '/repo',
+    updated_at: updatedAt,
+    pinned: Boolean(opts?.pinned),
+    archived: false,
+    active_turn: opts?.active ? { agent_id: 'omp', session_id: id, label: 'Running' } : null,
+    live_state: opts?.liveState ?? null,
+  });
+
+  const idleNewer = mk('idle-new', 5000);
+  const pinnedIdle = mk('pinned-idle', 1000, { pinned: true });
+  const liveExt = mk('live-ext', 2000, { liveState: 'live_external' });
+  const liveLoc = mk('live-loc', 3000, { liveState: 'live_local' });
+  const active = mk('active', 500, { active: true });
+
+  assertEq(isUnifiedSessionLive(liveExt), true, 'live_external counts as live');
+  const sorted = sortUnifiedSessions([idleNewer, pinnedIdle, liveExt, liveLoc, active]);
+  assertEq(
+    sorted.map((s) => s.session_id).join(','),
+    'active,live-loc,live-ext,pinned-idle,idle-new',
+  );
+
+  const partAll = partitionUnifiedLiveRecent(sorted, 'recent');
+  assertEq(partAll.showDividers, true);
+  assertEq(partAll.live.length, 3);
+  assertEq(partAll.recent.length, 2);
+
+  const partLive = partitionUnifiedLiveRecent(partAll.live, 'live');
+  assertEq(partLive.showDividers, false);
+
+  const store = new Map<string, string>();
+  const orig = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    },
+  });
+  try {
+    assertEq(readStoredUnifiedTab(), 'recent');
+    writeStoredUnifiedTab('live');
+    assertEq(readStoredUnifiedTab(), 'live');
+    writeStoredUnifiedTab('pinned');
+    assertEq(readStoredUnifiedTab(), 'pinned');
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: orig });
+  }
 });

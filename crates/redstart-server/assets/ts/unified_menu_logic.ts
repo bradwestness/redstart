@@ -147,8 +147,70 @@ export function parseFleetSessionsPayload(raw: unknown): FleetSessionsPayload | 
   };
 }
 
+export const UNIFIED_TAB_STORAGE_KEY = 'rs_unified_menu_tab';
+
+export function normalizeUnifiedFilterTab(raw: unknown): UnifiedFilterTab {
+  return raw === 'live' || raw === 'pinned' ? raw : 'recent';
+}
+
+export function readStoredUnifiedTab(): UnifiedFilterTab {
+  try {
+    return normalizeUnifiedFilterTab(globalThis.localStorage?.getItem(UNIFIED_TAB_STORAGE_KEY));
+  } catch {
+    return 'recent';
+  }
+}
+
+export function writeStoredUnifiedTab(tab: UnifiedFilterTab): void {
+  try {
+    globalThis.localStorage?.setItem(UNIFIED_TAB_STORAGE_KEY, normalizeUnifiedFilterTab(tab));
+  } catch {
+    // Ignore storage quota or private-browsing failures.
+  }
+}
+
+/** 3-tier live priority rank: 2 = active turn, 1 = live local/external process, 0 = idle. */
+export function unifiedSessionLiveRank(item: UnifiedSessionRecord): number {
+  if (item.active_turn || item.live_state === 'active_turn') return 2;
+  if (item.live_state === 'live_local' || item.live_state === 'live_external') return 1;
+  return 0;
+}
+
 export function isUnifiedSessionLive(item: UnifiedSessionRecord): boolean {
-  return Boolean(item.active_turn) || item.live_state === 'live_local';
+  return unifiedSessionLiveRank(item) > 0;
+}
+
+/** Orders sessions live-first (active turn > live process > idle), then pinned, then recency. */
+export function sortUnifiedSessions(
+  items: readonly UnifiedSessionRecord[],
+): UnifiedSessionRecord[] {
+  return [...items].sort((a, b) => {
+    const rankDiff = unifiedSessionLiveRank(b) - unifiedSessionLiveRank(a);
+    if (rankDiff !== 0) return rankDiff;
+    const pinDiff = Number(b.pinned) - Number(a.pinned);
+    if (pinDiff !== 0) return pinDiff;
+    const tsDiff = (b.updated_at || 0) - (a.updated_at || 0);
+    if (tsDiff !== 0) return tsDiff;
+    return a.session_id.localeCompare(b.session_id);
+  });
+}
+
+/** Splits sorted sessions into Live and Recent groups for subtle section dividers in `All`. */
+export function partitionUnifiedLiveRecent(
+  items: readonly UnifiedSessionRecord[],
+  tab: UnifiedFilterTab,
+): { showDividers: boolean; live: UnifiedSessionRecord[]; recent: UnifiedSessionRecord[] } {
+  const live: UnifiedSessionRecord[] = [];
+  const recent: UnifiedSessionRecord[] = [];
+  for (const item of items) {
+    if (isUnifiedSessionLive(item)) live.push(item);
+    else recent.push(item);
+  }
+  return {
+    showDividers: tab === 'recent' && live.length > 0 && recent.length > 0,
+    live,
+    recent,
+  };
 }
 
 export function filterUnifiedSessions(

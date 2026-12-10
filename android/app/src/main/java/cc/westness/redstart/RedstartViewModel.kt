@@ -338,6 +338,19 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setAutoArchiveDays(days: Int) {
+        val norm = normalizeAutoArchiveDays(days.toString())
+        prefs.edit().putString("auto_archive_days", norm.toString()).apply()
+        _state.update { it.copy(autoArchiveDays = norm) }
+        FleetMergeHelpers.pushSyncedPrefAsync(viewModelScope, _state, "auto_archive_days", norm.toString())
+            ?.invokeOnCompletion { refreshSessions() }
+    }
+
+    fun setUnifiedMenuTab(tab: UnifiedFilterTab) {
+        prefs.edit().putString("unified_menu_tab", tab.wireValue).apply()
+        _state.update { it.copy(unifiedMenuTab = tab) }
+    }
+
     private fun applyRemoteBusySendMode(
         raw: String?,
         expectedEpoch: Long? = null,

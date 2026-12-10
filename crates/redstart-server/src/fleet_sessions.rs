@@ -86,12 +86,22 @@ pub(crate) async fn collect_host_all_sessions(
         .map(|a| (a.id.clone(), a.label.clone()))
         .collect();
 
-    let meta_list: Vec<SessionMeta> = match state.db().await {
-        Some(db) => db.list_meta().await.unwrap_or_else(|err| {
-            warn!(error = %err, "Failed loading session_meta for unified catalog");
-            Vec::new()
-        }),
-        None => Vec::new(),
+    let (meta_list, auto_archive_days): (Vec<SessionMeta>, u32) = match state.db().await {
+        Some(db) => {
+            let meta = db.list_meta().await.unwrap_or_else(|err| {
+                warn!(error = %err, "Failed loading session_meta for unified catalog");
+                Vec::new()
+            });
+            let days = crate::session_auto_archive::load_auto_archive_days(db).await;
+            (meta, days)
+        }
+        None => (Vec::new(), 0),
+    };
+    let now_secs = crate::db::now_epoch_secs();
+    let auto_cutoff = if auto_archive_days > 0 {
+        Some(now_secs.saturating_sub(i64::from(auto_archive_days) * 86_400))
+    } else {
+        None
     };
     let all_active_turns = state.app.registry.active_turns();
     let running_handles = state.app.registry.running_handles_with_labels();
@@ -136,12 +146,17 @@ pub(crate) async fn collect_host_all_sessions(
                     } else {
                         None
                     };
-                    let merged = merge_and_enrich_session_catalog(
+                    let mut merged = merge_and_enrich_session_catalog(
                         &raw,
                         &meta_list,
                         &turns,
                         &loaded,
                         omp_disk.as_ref(),
+                    );
+                    crate::session_auto_archive::apply_auto_archive_cutoff(
+                        &mut merged,
+                        auto_archive_days,
+                        now_secs,
                     );
                     (agent_id, agent_label, raw_ids, merged)
                 }
@@ -166,7 +181,25 @@ pub(crate) async fn collect_host_all_sessions(
     }
 
     for meta in &meta_list {
-        if (!include_archived && meta.archived) || seen_session_ids.contains(&meta.session_id) {
+        if seen_session_ids.contains(&meta.session_id) {
+            continue;
+        }
+        let active_turn = all_active_turns
+            .iter()
+            .find(|t| t.session_id == meta.session_id)
+            .cloned();
+        let effective_archived = meta.archived
+            || auto_cutoff.is_some_and(|cutoff| {
+                crate::session_auto_archive::is_entry_auto_archivable(
+                    meta.pinned,
+                    meta.archived,
+                    active_turn.is_some(),
+                    None,
+                    meta.updated_at,
+                    cutoff,
+                )
+            });
+        if !include_archived && effective_archived {
             continue;
         }
         let agent_id = meta
@@ -183,10 +216,7 @@ pub(crate) async fn collect_host_all_sessions(
         if !seen_keys.insert((agent_id.clone(), meta.session_id.clone())) {
             continue;
         }
-        let active_turn = all_active_turns
-            .iter()
-            .find(|t| t.session_id == meta.session_id && t.agent_id == agent_id)
-            .cloned();
+        let agent_turn = active_turn.filter(|t| t.agent_id == agent_id);
         entries.push(HostAgentSessionEntry {
             agent_id,
             agent_label,
@@ -195,8 +225,8 @@ pub(crate) async fn collect_host_all_sessions(
             cwd: meta.cwd.clone(),
             updated_at: meta.updated_at,
             pinned: meta.pinned,
-            archived: meta.archived,
-            active_turn,
+            archived: effective_archived,
+            active_turn: agent_turn,
             live_state: None,
             message_count: None,
             revision_count: None,

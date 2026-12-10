@@ -1,10 +1,10 @@
 /** Composer action button mode sync, preferences dialog, and voice/notification controls. */
-import { apiGet } from '@rs/api';
 import { $, getShellEl, lucideSvg } from '@rs/dom';
 import {
   hasSyncedBusySendModeFromFleet,
   markBusySendModeSyncedFromFleet,
   pushFleetPrefs,
+  refreshHostAuthStatus,
 } from '@rs/fleet';
 import {
   hideActiveNudge,
@@ -26,6 +26,7 @@ import {
   getSpeechRecognitionCtor,
   hasMediaRecorder,
   hasSpeechSynthesis,
+  normalizeAutoArchiveDays,
   populateTtsVoices,
   prefs,
   ttsStop,
@@ -162,11 +163,15 @@ export function applyPrefsUI(): void {
       : 'Spoken Replies (Off — click to enable)';
   }
   syncComposerActionButton();
-  $('rs-pref-busy-mode')?.querySelectorAll<HTMLElement>('[data-busy-mode]').forEach((b) => {
-    const active = b.dataset.busyMode === prefs.busySendMode;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
+  const syncSeg = (id: string, attr: string, cur: string): void => {
+    $(id)?.querySelectorAll<HTMLElement>(`[data-${attr}]`).forEach((b) => {
+      const active = b.getAttribute(`data-${attr}`) === cur;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  };
+  syncSeg('rs-pref-busy-mode', 'busy-mode', prefs.busySendMode);
+  syncSeg('rs-pref-auto-archive', 'auto-archive', prefs.autoArchiveDays);
   syncNotificationPrefsUI();
   syncTipsPrefControl();
   setChecked('rs-pref-enter-send', prefs.enterToSend);
@@ -217,6 +222,14 @@ export function setBusySendMode(mode: unknown): void {
   void pushFleetPrefs({ busy_send_mode: next });
 }
 
+export function setAutoArchiveDays(days: unknown): void {
+  const next = normalizeAutoArchiveDays(days);
+  prefs.autoArchiveDays = next;
+  writePref('rs_pref_auto_archive_days', next);
+  applyPrefsUI();
+  void pushFleetPrefs({ auto_archive_days: next }).then(() => appHooks.refreshSessions());
+}
+
 export function setVoiceRepliesEnabled(next: unknown): void {
   const ttsSupported = hasSpeechSynthesis();
   prefs.voiceReplies = Boolean(next) && ttsSupported;
@@ -247,55 +260,6 @@ export function selectPrefsTab(tab: PrefsTabId): void {
   });
 }
 
-let hostAuthSeq = 0;
-
-async function refreshHostAuthStatus(): Promise<void> {
-  const statusEl = $('rs-pref-host-auth-status');
-  const metaEl = $('rs-pref-host-auth-meta');
-  if (!statusEl) return;
-  const seq = ++hostAuthSeq;
-  try {
-    const data = await apiGet<{
-      tailscale_auth_mode?: string;
-      tailscale_auth_active?: boolean;
-      role?: string;
-      tailscale_tags?: string[];
-      caller?: { auth_kind?: string; login?: string; node_name?: string };
-    }>('/api/host/manifest');
-    if (seq !== hostAuthSeq) return;
-    const caller = data?.caller;
-    const kind = caller?.auth_kind || 'unknown';
-    const who = caller?.login || caller?.node_name || '';
-    const kindLabel = kind === 'tailscale_owner'
-      ? `Signed in via Tailscale${who ? ` (${who})` : ''}`
-      : kind === 'tailscale_peer'
-      ? `Tailscale Mesh Peer${who ? ` (${who})` : ''}`
-      : kind === 'session_cookie'
-      ? 'Signed in via browser session cookie'
-      : kind === 'bearer_token'
-      ? 'Authenticated via bearer token'
-      : kind === 'query_token'
-      ? 'Authenticated via query token'
-      : kind === 'no_auth_configured'
-      ? 'Open loopback access (no token configured)'
-      : 'Authentication status unavailable';
-    statusEl.textContent = kindLabel;
-    if (metaEl) {
-      const parts: string[] = [
-        `Mode: ${data.tailscale_auth_mode || 'auto'}`,
-        data.tailscale_auth_active ? 'Tailscale active' : 'Tailscale inactive',
-      ];
-      if (data.role) parts.push(`Role: ${data.role}`);
-      if (data.tailscale_tags?.length) parts.push(`Tags: ${data.tailscale_tags.join(', ')}`);
-      metaEl.textContent = parts.join(' · ');
-      metaEl.hidden = false;
-    }
-  } catch {
-    if (seq !== hostAuthSeq) return;
-    statusEl.textContent = 'Unable to load host authentication status.';
-    if (metaEl) metaEl.hidden = true;
-  }
-}
 export function openPrefsDialog(initialTab: PrefsTabId = 'general'): void {
   getShellEl()?.classList.remove('show-mobile-sidebar');
   selectPrefsTab(initialTab);
@@ -436,6 +400,9 @@ export function bindPrefsEvents(): void {
   $('rs-pref-busy-mode')?.querySelectorAll<HTMLElement>('[data-busy-mode]').forEach((btn) => {
     btn.onclick = () => setBusySendMode(btn.dataset.busyMode);
   });
+  $('rs-pref-auto-archive')?.querySelectorAll<HTMLElement>('[data-auto-archive]').forEach((btn) => {
+    btn.onclick = () => setAutoArchiveDays(btn.dataset.autoArchive);
+  });
   const setNotifEnabled = async (enabled: boolean, alwaysRequest: boolean) => {
     prefs.browserNotifications = enabled;
     writePref('rs_pref_browser_notifications', enabled ? '1' : '0');
@@ -474,16 +441,13 @@ export function bindPrefsEvents(): void {
   if (ttsRateEl) {
     ttsRateEl.oninput = () => {
       const val = parseFloat(ttsRateEl.value);
-      if (Number.isFinite(val)) {
-        prefs.ttsRate = val;
-        writePref('rs_pref_tts_rate', String(val));
-        const lbl = $('rs-pref-tts-rate-val');
-        if (lbl) lbl.textContent = `${val.toFixed(2)}×`;
-      }
+      if (!Number.isFinite(val)) return;
+      prefs.ttsRate = val;
+      writePref('rs_pref_tts_rate', String(val));
+      const lbl = $('rs-pref-tts-rate-val');
+      if (lbl) lbl.textContent = `${val.toFixed(2)}×`;
     };
-    ttsRateEl.onchange = () => {
-      void pushFleetPrefs({ tts_rate: String(prefs.ttsRate) });
-    };
+    ttsRateEl.onchange = () => void pushFleetPrefs({ tts_rate: String(prefs.ttsRate) });
   }
   bindClick('rs-pref-tts-stop', ttsStop);
   const cbTips = $<HTMLInputElement>('rs-pref-tips-enabled');

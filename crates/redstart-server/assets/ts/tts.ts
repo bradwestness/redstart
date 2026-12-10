@@ -78,10 +78,16 @@ export function writePref(key: string, val: string | number | boolean): void {
   } catch { /* localStorage unavailable */ }
 }
 
+export function normalizeAutoArchiveDays(raw: unknown): '0' | '7' | '14' | '30' {
+  const s = String(raw ?? '').trim();
+  return s === '7' || s === '14' || s === '30' ? s : '0';
+}
+
 function createInitialPrefs(): VoicePrefs {
   const rate = parseFloat(readStrPref('rs_pref_tts_rate') || '1.0');
   return {
     busySendMode: readStrPref('rs_pref_busy_send_mode') === 'interrupt' ? 'interrupt' : 'queue',
+    autoArchiveDays: normalizeAutoArchiveDays(readStrPref('rs_pref_auto_archive_days')),
     enterToSend: readBoolPref('rs_pref_enter_to_send', true),
     browserNotifications: readBoolPref('rs_pref_browser_notifications', true),
     pttAutoSend: readBoolPref('rs_pref_ptt_auto_send', true),

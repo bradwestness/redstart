@@ -170,6 +170,7 @@ async fn run_db_sweep_step(db_ref: &ServerDb, registry: &AgentRegistry, policy: 
         .saturating_sub(i64::try_from(policy.session_retention_days).unwrap_or(90) * 86_400_000);
     let _ = crate::run_waits_store::prune_terminal_waits(db_ref.pool(), wait_cutoff_ms, 200).await;
     let _ = crate::mcp_hub_ledger::prune_mcp_tool_ledger(db_ref.pool(), wait_cutoff_ms, 500).await;
+    let _ = crate::session_auto_archive::run_auto_archive_pass(db_ref, registry).await;
 }
 
 async fn run_scheduled_sweep(
@@ -242,7 +243,7 @@ pub async fn run_db_maintenance_with_live_check(
     Ok(report)
 }
 
-async fn collect_protected_sessions(
+pub(crate) async fn collect_protected_sessions(
     db: &ServerDb,
     active_session_ids: &HashSet<String>,
 ) -> Result<HashSet<String>> {
