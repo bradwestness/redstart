@@ -43,12 +43,15 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "already initialized"}})
             continue
         initialized = True
+        # Capabilities mirror live `session/list` + `initialize` probes (Dec 2026): OpenCode 1.19 and
+        # Goose 1.62 now load + list; Gemini CLI 0.73 loads but does not implement `session/list`.
         caps = {
-            "loadSession": dialect not in ("opencode", "goose"),
+            "loadSession": True,
             "sessionCapabilities": {
-                "list": {} if dialect not in ("opencode", "goose") else None,
-                "fork": {} if dialect in ("claude", "omp") else None,
-                "resume": {} if dialect in ("claude", "omp") else None,
+                "list": None if dialect == "gemini" else {},
+                "fork": {} if dialect in ("agy", "claude", "codex", "opencode", "omp") else None,
+                "resume": {} if dialect in ("agy", "qwen", "claude", "codex", "opencode", "omp") else None,
+                "delete": {} if dialect in ("claude", "codex", "goose") else None,
             },
             "mcpCapabilities": {"http": True, "sse": True} if dialect == "omp" else None,
             "promptCapabilities": {"image": True, "audio": dialect == "agy", "embeddedContext": True},
@@ -60,6 +63,8 @@ for line in sys.stdin:
         }
         if dialect == "omp":
             result["_meta"] = {"steering": {"supported": True}}
+        elif dialect == "codex":
+            result["_meta"] = {"steering": {"supported": True}, "sessionRead": {}}
         resp = {
             "jsonrpc": "2.0",
             "id": req_id,
@@ -68,12 +73,21 @@ for line in sys.stdin:
         if dialect == "qwen":
             resp["error"] = None
         send(resp)
+        if dialect == "codex":
+            # codex-acp 2.13 dual-emits legacy-prefixed and current auth status notifications.
+            for m in ("_auth/status_update", "auth/status_update"):
+                send({"jsonrpc": "2.0", "method": m, "params": {"status": "authenticated"}})
 
     elif method == "session/list":
+        if dialect == "gemini":
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "\"Method not found\": session/list"}})
+            continue
         if dialect == "codex":
             sessions = [{"sessionId": None, "id": "codex-s1", "title": "Codex Session", "cwd": "/tmp"}]
         else:
             sessions = [{"sessionId": f"{dialect}-s1", "title": f"{dialect} Session", "cwd": "/tmp"}]
+        if dialect == "goose":
+            sessions[0]["_meta"] = {"sessionType": "user", "messageCount": 2}
         send({"jsonrpc": "2.0", "id": req_id, "result": {"sessions": sessions}})
 
     elif method == "session/load":
@@ -369,7 +383,18 @@ async fn run_dialect_conformance(dialect: &str) {
     let init = client.initialize().await.expect("initialize");
     assert!(init.contains(&format!("Mock-{dialect}")));
 
-    if !matches!(dialect, "opencode" | "goose") {
+    if dialect == "gemini" {
+        // Gemini CLI 0.73 has no `session/list`; listing must fail or return empty, never hang.
+        let listed = client.list_sessions_parsed().await;
+        let degraded = match &listed {
+            Ok(v) => v.is_empty(),
+            Err(_) => true,
+        };
+        assert!(
+            degraded,
+            "gemini session/list must degrade gracefully: {listed:?}"
+        );
+    } else {
         let sessions = client.list_sessions_parsed().await.expect("list_sessions");
         assert_eq!(sessions.len(), 1, "dialect {dialect} session list");
         assert_eq!(sessions[0].id, format!("{dialect}-s1"));

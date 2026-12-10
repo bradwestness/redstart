@@ -57,6 +57,7 @@ oxc_transformer = "0.162"
 http-body-util = "0.1"
 madsim = { version = "0.2.34", default-features = false, features = ["macros"] }
 scraper = "0.29"
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 

@@ -16,6 +16,7 @@ use crate::auth::RequestAuth;
 use crate::db_types::{PersistedSessionEvent, SessionMeta};
 use crate::registry::AgentActiveTurn;
 use crate::server::RouterState;
+use crate::session_list_paging::ListPagingLimits;
 use crate::session_omp_enrich::{
     OmpDiskSnapshot, SessionMetaEnrichment, collect_omp_disk_snapshot, enrich_and_fold_catalog,
     extract_upstream_session_meta, is_omp_agent_id,
@@ -113,9 +114,12 @@ pub(crate) async fn ensure_agent_initialized(agent: &AgentHandle, id_prefix: &st
     }
 }
 
+/// Lists an agent's raw `session/list` records (fanout-merged or `nextCursor`-paginated within
+/// `limits`, whose total budget starts with the first `session/list` request).
 pub(crate) async fn fetch_agent_session_list(
     state: &RouterState,
     agent: &AgentHandle,
+    limits: ListPagingLimits,
 ) -> Vec<Value> {
     if !ensure_agent_initialized(agent, "rs-cat").await {
         return Vec::new();
@@ -143,17 +147,14 @@ pub(crate) async fn fetch_agent_session_list(
             .unwrap_or_default();
     }
 
-    agent
+    let started = tokio::time::Instant::now();
+    let Ok(first) = agent
         .call_internal_rpc(&req_id, list_req, CATALOG_RPC_TIMEOUT)
         .await
-        .ok()
-        .and_then(|v| {
-            v.get("result")
-                .and_then(|r| r.get("sessions"))
-                .and_then(Value::as_array)
-                .cloned()
-        })
-        .unwrap_or_default()
+    else {
+        return Vec::new();
+    };
+    crate::session_list_paging::fetch_remaining_pages(agent, first, started, limits).await
 }
 
 fn parse_epoch_secs(val: Option<&Value>) -> Option<i64> {
@@ -303,7 +304,8 @@ async fn session_catalog_handler(
         (default_id, state.app.registry.default_agent())
     };
 
-    let raw_sessions = fetch_agent_session_list(&state, &agent_handle).await;
+    let raw_sessions =
+        fetch_agent_session_list(&state, &agent_handle, ListPagingLimits::CATALOG).await;
     let meta_list = if let Some(db) = state.db().await {
         match db.list_meta().await {
             Ok(list) => list,
