@@ -9,6 +9,7 @@ import {
   countActiveAdvancedFilters,
   filterUnifiedSessions,
   type FleetSessionAgentSummary,
+  type FleetSessionHostError,
   type FleetSessionHostSummary,
   type FleetSessionsPayload,
   folderNameFromCwd,
@@ -25,6 +26,7 @@ export {
   countActiveAdvancedFilters,
   filterUnifiedSessions,
   type FleetSessionAgentSummary,
+  type FleetSessionHostError,
   type FleetSessionHostSummary,
   type FleetSessionsPayload,
   folderNameFromCwd,
@@ -194,14 +196,26 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
   const showHost = payload.has_multiple_hosts;
   const showAgent = payload.agents.length > 1 || state.agents.length > 1;
 
+  const errorsHtml = payload.errors.length
+    ? `<div class="rs-unified-errors" role="status">${
+      payload.errors.map((e) => {
+        const host = e.host_name || e.host_id;
+        const full = `${host}: ${e.error}`;
+        return `<div class="rs-unified-error-row" title="${escapeHtml(full)}">${
+          lucideSvg('alertTriangle', 13)
+        }<span><strong>${escapeHtml(host)}</strong> · ${escapeHtml(e.error)}</span></div>`;
+      }).join('')
+    }</div>`
+    : '';
+
   if (!matched.length) {
-    list.innerHTML = `<div class="rs-muted" style="padding:0.5rem 0.4rem;">${
+    list.innerHTML = `${errorsHtml}<div class="rs-muted" style="padding:0.5rem 0.4rem;">${
       query.trim() ? 'No matching sessions.' : 'No sessions yet.'
     }</div>`;
     return true;
   }
 
-  list.innerHTML = matched.map((item) => {
+  list.innerHTML = errorsHtml + matched.map((item) => {
     const isActive = item.is_self && item.session_id === state.sessionId &&
       (!state.activeAgentId || item.agent_id === state.activeAgentId);
     const live = isUnifiedSessionLive(item);

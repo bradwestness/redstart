@@ -86,10 +86,16 @@ Deno.test('unified_menu parses fleet sessions, filters tabs/host/agent/archived,
         archived: true,
       },
     ],
+    errors: [
+      { host_id: 'h-offline', host_name: 'mac-mini', error: 'peer returned HTTP 401 Unauthorized' },
+    ],
   });
   if (!parsed) throw new Error('expected parsed payload');
   assertEq(parsed.has_multiple_hosts, true);
   assertEq(parsed.sessions.length, 3);
+  assertEq(parsed.errors.length, 1);
+  assertEq(parsed.errors[0]?.host_name, 'mac-mini');
+  assertEq(parsed.errors[0]?.error, 'peer returned HTTP 401 Unauthorized');
 
   const base: UnifiedMenuFilters = {
     tab: 'recent',

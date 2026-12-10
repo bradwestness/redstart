@@ -44,6 +44,12 @@ internal data class FleetSessionAgentUi(
     val label: String,
 )
 
+internal data class FleetSessionHostErrorUi(
+    val hostId: String,
+    val hostName: String,
+    val error: String,
+)
+
 internal data class FleetSessionsSnapshotUi(
     val selfHostId: String,
     val selfHostName: String,
@@ -51,6 +57,7 @@ internal data class FleetSessionsSnapshotUi(
     val hosts: List<FleetSessionHostUi>,
     val agents: List<FleetSessionAgentUi>,
     val sessions: List<UnifiedSessionUi>,
+    val errors: List<FleetSessionHostErrorUi> = emptyList(),
 )
 
 internal data class LaunchAgentUi(
@@ -263,6 +270,16 @@ internal object UnifiedMenuApi {
                 liveState = s.optString("live_state", "").ifBlank { null },
             )
         }
+        val errors = parseArray(obj.optJSONArray("errors")) { e ->
+            val hostId = e.optString("host_id", "").trim()
+            val hostName = e.optString("host_name", hostId).trim().ifBlank { hostId }
+            val error = e.optString("error", "").trim()
+            if (hostName.isEmpty() || error.isEmpty()) null else FleetSessionHostErrorUi(
+                hostId = hostId,
+                hostName = hostName,
+                error = error,
+            )
+        }
         return FleetSessionsSnapshotUi(
             selfHostId = obj.optString("self_host_id", ""),
             selfHostName = obj.optString("self_host_name", ""),
@@ -270,6 +287,7 @@ internal object UnifiedMenuApi {
             hosts = hosts,
             agents = agents,
             sessions = sessions,
+            errors = errors,
         )
     }
 

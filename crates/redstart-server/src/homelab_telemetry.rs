@@ -53,13 +53,12 @@ pub struct TailnetPeersSnapshot {
     pub peers: Vec<TailnetPeerEntry>,
 }
 
-async fn run_cli_stdout(program: &str, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new(program);
+async fn run_cli_stdout(mut cmd: Command, label: &str, args: &[&str]) -> Result<String, String> {
     cmd.args(args);
     let (stdout, _truncated) =
         run_command_stdout_bounded(cmd, MAX_TAILSCALE_STATUS_BYTES, CLI_TIMEOUT)
             .await
-            .map_err(|detail| format!("{program} failed: {detail}"))?;
+            .map_err(|detail| format!("{label} failed: {detail}"))?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
@@ -210,7 +209,12 @@ pub async fn collect_tailnet_peers(
     online_only: bool,
     filter: Option<&str>,
 ) -> Result<TailnetPeersSnapshot, String> {
-    let stdout = run_cli_stdout(crate::pairing::tailscale_bin(), &["status", "--json"]).await?;
+    let stdout = run_cli_stdout(
+        crate::pairing::tailscale_async_command(),
+        "tailscale",
+        &["status", "--json"],
+    )
+    .await?;
     parse_tailscale_status_json(&stdout, online_only, filter)
 }
 

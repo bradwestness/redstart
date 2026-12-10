@@ -12,11 +12,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, RwLock, watch};
-use tracing::debug;
+use tracing::{debug, warn};
 
-use crate::pairing::tailscale_bin;
+use crate::pairing::{cli_stdout_snippet, tailscale_async_command};
 use crate::workspace_cmd::run_command_stdout_bounded;
 
 /// Tailscale ACL grant capability key recognized by `redstart-server`.
@@ -344,11 +343,15 @@ impl CliWhoIsProvider {
     }
 
     async fn fetch_self_info_live(&self) -> TailscaleSelfInfo {
-        let mut cmd = Command::new(tailscale_bin());
+        let mut cmd = tailscale_async_command();
         cmd.args(["status", "--self", "--peers=false", "--json"]);
         match run_command_stdout_bounded(cmd, MAX_WHOIS_BYTES, WHOIS_TIMEOUT).await {
             Ok((stdout, _)) => {
-                parse_self_status_json(&String::from_utf8_lossy(&stdout)).unwrap_or_default()
+                let text = String::from_utf8_lossy(&stdout);
+                parse_self_status_json(&text).unwrap_or_else(|| {
+                    warn!(snippet = %cli_stdout_snippet(&text), "tailscale self status returned unparseable output");
+                    TailscaleSelfInfo::default()
+                })
             }
             Err(err) => {
                 debug!(error = %err, "tailscale self status unavailable");
@@ -359,10 +362,16 @@ impl CliWhoIsProvider {
 
     async fn fetch_whois_live(&self, ip: IpAddr) -> Option<TailscaleWhoIs> {
         let ip_str = ip.to_string();
-        let mut cmd = Command::new(tailscale_bin());
+        let mut cmd = tailscale_async_command();
         cmd.args(["whois", "--json", &ip_str]);
         match run_command_stdout_bounded(cmd, MAX_WHOIS_BYTES, WHOIS_TIMEOUT).await {
-            Ok((stdout, _)) => parse_whois_json(&String::from_utf8_lossy(&stdout)),
+            Ok((stdout, _)) => {
+                let text = String::from_utf8_lossy(&stdout);
+                parse_whois_json(&text).or_else(|| {
+                    warn!(ip = %ip, snippet = %cli_stdout_snippet(&text), "tailscale whois returned unparseable output");
+                    None
+                })
+            }
             Err(err) => {
                 debug!(ip = %ip, error = %err, "tailscale whois lookup failed");
                 None
