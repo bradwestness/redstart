@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -325,6 +326,7 @@ private fun UnifiedFilterPopoverCard(
 @Suppress("LongParameterList")
 internal fun UnifiedSessionList(
     sessions: List<UnifiedSessionUi>,
+    hostErrors: List<FleetSessionHostErrorUi> = emptyList(),
     activeSessionId: String?,
     activeAgentId: String?,
     showHostTag: Boolean,
@@ -341,49 +343,69 @@ internal fun UnifiedSessionList(
     val showRemoteHits = searchQuery.trim().length >= 2 &&
         (fleetState.searchLoading || fleetState.searchHits.any { !it.isSelf })
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    LazyColumn(modifier = modifier.fillMaxSize()) {
+        if (hostErrors.isNotEmpty()) {
+            item(key = "host_errors") { UnifiedHostErrorsBanner(hostErrors) }
+        }
         if (sessions.isEmpty() && !showRemoteHits) {
-            Text(
-                text = if (searchQuery.isNotBlank()) "No matching sessions." else "No sessions yet.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+            item(key = "empty_sessions") {
+                Text(
+                    text = if (searchQuery.isNotBlank()) "No matching sessions." else "No sessions yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(
-                    items = sessions,
-                    key = { "${it.hostId}:${it.agentId}:${it.sessionId}" },
-                ) { item ->
-                    val selected = item.isSelf &&
-                        item.sessionId == activeSessionId &&
-                        (activeAgentId.isNullOrBlank() || item.agentId == activeAgentId)
-                    val sessionWt = remember(worktrees, item.cwd, item.isSelf) {
-                        if (item.isSelf) WorktreeLogic.findWorktreeForCwd(worktrees, item.cwd) else null
-                    }
-                    UnifiedSessionRow(
-                        item = item,
-                        isSelected = selected,
-                        showHostTag = showHostTag,
-                        showAgentTag = showAgentTag,
-                        worktree = sessionWt,
-                        onClick = { onSelect(item) },
-                        onOpenActions = if (item.isSelf) {
-                            { onOpenLocalActions(item) }
-                        } else {
-                            null
-                        },
-                        onCleanupWorktree = sessionWt?.let { wt -> { onCleanupWorktree(wt, item.sessionId) } },
-                    )
+            items(
+                items = sessions,
+                key = { "${it.hostId}:${it.agentId}:${it.sessionId}" },
+            ) { item ->
+                val selected = item.isSelf &&
+                    item.sessionId == activeSessionId &&
+                    (activeAgentId.isNullOrBlank() || item.agentId == activeAgentId)
+                val sessionWt = remember(worktrees, item.cwd, item.isSelf) {
+                    if (item.isSelf) WorktreeLogic.findWorktreeForCwd(worktrees, item.cwd) else null
                 }
-                if (showRemoteHits) {
-                    item(key = "remote_search_hits") {
-                        DrawerRemoteSearchSection(
-                            query = searchQuery,
-                            fleet = fleetState,
-                            onJumpHit = onJumpRemoteHit,
-                        )
-                    }
+                UnifiedSessionRow(
+                    item = item,
+                    isSelected = selected,
+                    showHostTag = showHostTag,
+                    showAgentTag = showAgentTag,
+                    worktree = sessionWt,
+                    onClick = { onSelect(item) },
+                    onOpenActions = if (item.isSelf) { { onOpenLocalActions(item) } } else { null },
+                    onCleanupWorktree = sessionWt?.let { wt -> { onCleanupWorktree(wt, item.sessionId) } },
+                )
+            }
+            if (showRemoteHits) {
+                item(key = "remote_search_hits") {
+                    DrawerRemoteSearchSection(query = searchQuery, fleet = fleetState, onJumpHit = onJumpRemoteHit)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnifiedHostErrorsBanner(errors: List<FleetSessionHostErrorUi>) {
+    val fg = MaterialTheme.colorScheme.onErrorContainer
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(3.dp)) {
+            errors.forEach { err ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Default.Warning, null, Modifier.size(14.dp).padding(top = 2.dp), tint = fg)
+                    Text(
+                        text = "${err.hostName} · ${err.error}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fg,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

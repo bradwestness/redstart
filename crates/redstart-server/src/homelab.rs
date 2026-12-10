@@ -306,10 +306,19 @@ pub(crate) async fn run_cmd_timeout(
 ) -> Result<String, String> {
     let mut cmd = Command::new(bin);
     cmd.args(args);
+    run_command_timeout(cmd, bin, timeout, max_bytes).await
+}
+
+pub(crate) async fn run_command_timeout(
+    cmd: Command,
+    label: &str,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<String, String> {
     let (stdout_bytes, stderr_bytes, _truncated) =
         run_command_output_bounded(cmd, max_bytes, max_bytes, timeout)
             .await
-            .map_err(|err| format!("`{bin}`: {err}"))?;
+            .map_err(|err| format!("`{label}`: {err}"))?;
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     if stdout.trim().is_empty() && !stderr_bytes.is_empty() {
         Ok(String::from_utf8_lossy(&stderr_bytes).into_owned())

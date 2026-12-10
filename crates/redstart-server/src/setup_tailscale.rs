@@ -1,11 +1,10 @@
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::Result;
 use clap::ValueEnum;
 
 use crate::env_file::read_env_value_from;
-use crate::pairing::{detect_tailscale_host, tailscale_bin};
+use crate::pairing::{detect_tailscale_host, tailscale_command};
 use crate::setup::{SetupArgs, prompt_menu_choice, prompt_yes_no};
 
 /// Tailscale Serve exposure mode selectable via `--tailscale-mode`.
@@ -67,7 +66,6 @@ fn print_tailscale_failure_hints(stderr: &str) {
 }
 
 fn maybe_cleanup_previous_route(
-    ts: &str,
     previous: &PreviousTailscaleRoute,
     next: &PreviousTailscaleRoute,
     non_interactive: bool,
@@ -96,7 +94,7 @@ fn maybe_cleanup_previous_route(
         PreviousTailscaleRoute::None => return Ok(()),
     };
     if prompt_yes_no(&format!("   Remove {label}?"), true, non_interactive)? {
-        let ok = Command::new(ts)
+        let ok = tailscale_command()
             .args(&args)
             .output()
             .is_ok_and(|o| o.status.success());
@@ -110,15 +108,14 @@ fn maybe_cleanup_previous_route(
 }
 
 fn run_tailscale_serve(
-    ts: &str,
     serve_args: &[&str],
     previous_route: &PreviousTailscaleRoute,
     next_route: &PreviousTailscaleRoute,
     non_interactive: bool,
 ) -> Result<bool> {
-    match Command::new(ts).args(serve_args).output() {
+    match tailscale_command().args(serve_args).output() {
         Ok(o) if o.status.success() => {
-            maybe_cleanup_previous_route(ts, previous_route, next_route, non_interactive)?;
+            maybe_cleanup_previous_route(previous_route, next_route, non_interactive)?;
             println!("   Configured `tailscale {}`.\n", serve_args.join(" "));
             Ok(true)
         }
@@ -154,7 +151,6 @@ pub(crate) fn configure_tailscale(
     if args.no_tailscale || args.tailscale_mode == Some(TailscaleMode::None) {
         if previous_route != PreviousTailscaleRoute::None {
             maybe_cleanup_previous_route(
-                tailscale_bin(),
                 &previous_route,
                 &PreviousTailscaleRoute::None,
                 args.non_interactive,
@@ -194,13 +190,11 @@ pub(crate) fn configure_tailscale(
     };
 
     let target = format!("http://127.0.0.1:{port}");
-    let ts = tailscale_bin();
 
     match choice.as_str() {
         "1" => {
             let flag = format!("--https={default_https_port}");
             if run_tailscale_serve(
-                ts,
                 &["serve", "--bg", &flag, &target],
                 &previous_route,
                 &PreviousTailscaleRoute::Port(default_https_port),
@@ -216,7 +210,6 @@ pub(crate) fn configure_tailscale(
         }
         "2" => {
             if run_tailscale_serve(
-                ts,
                 &["serve", "--bg", "--set-path", "/acp", &target],
                 &previous_route,
                 &PreviousTailscaleRoute::Subpath,
@@ -229,7 +222,6 @@ pub(crate) fn configure_tailscale(
         }
         _ => {
             maybe_cleanup_previous_route(
-                ts,
                 &previous_route,
                 &PreviousTailscaleRoute::None,
                 args.non_interactive,

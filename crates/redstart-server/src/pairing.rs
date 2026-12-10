@@ -106,7 +106,7 @@ fn run_command_stdout_bounded(
 /// timing out after 3 seconds so a hung `tailscaled` never stalls server startup.
 #[must_use]
 pub fn detect_tailscale_host() -> Option<TailscaleHost> {
-    let mut cmd = Command::new(tailscale_bin());
+    let mut cmd = tailscale_command();
     cmd.args(["status", "--self", "--peers=false", "--json"]);
     let stdout =
         run_command_stdout_bounded(cmd, Duration::from_secs(3), MAX_TAILSCALE_STATUS_BYTES)?;
@@ -404,5 +404,24 @@ mod tests {
         let start = Instant::now();
         assert!(run_command_stdout_bounded(hang_cmd, Duration::from_millis(150), 1024).is_none());
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn tailscale_commands_force_cli_mode_env() {
+        let sync_cmd = tailscale_command();
+        assert!(
+            sync_cmd
+                .get_envs()
+                .any(|(k, v)| k == "TAILSCALE_BE_CLI" && v == Some(std::ffi::OsStr::new("1"))),
+            "sync tailscale_command must set TAILSCALE_BE_CLI=1 for macOS launchd"
+        );
+        let async_cmd = tailscale_async_command();
+        assert!(
+            async_cmd
+                .as_std()
+                .get_envs()
+                .any(|(k, v)| k == "TAILSCALE_BE_CLI" && v == Some(std::ffi::OsStr::new("1"))),
+            "async tailscale_async_command must set TAILSCALE_BE_CLI=1 for macOS launchd"
+        );
     }
 }

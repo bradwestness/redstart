@@ -710,6 +710,7 @@ fun RedstartApp(
                 )
                 UnifiedSessionList(
                     sessions = unifiedSessionsFiltered,
+                    hostErrors = unifiedSnapshot?.errors.orEmpty(),
                     activeSessionId = state.sessionId,
                     activeAgentId = state.activeAgentId,
                     showHostTag = unifiedSnapshot?.hasMultipleHosts == true,

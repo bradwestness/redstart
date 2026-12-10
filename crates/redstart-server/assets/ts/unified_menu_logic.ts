@@ -36,6 +36,12 @@ export interface FleetSessionAgentSummary {
   label: string;
 }
 
+export interface FleetSessionHostError {
+  host_id: string;
+  host_name: string;
+  error: string;
+}
+
 export interface FleetSessionsPayload {
   self_host_id: string;
   self_host_name: string;
@@ -45,6 +51,7 @@ export interface FleetSessionsPayload {
   hosts: FleetSessionHostSummary[];
   agents: FleetSessionAgentSummary[];
   sessions: UnifiedSessionRecord[];
+  errors: FleetSessionHostError[];
 }
 
 export interface UnifiedMenuFilters {
@@ -120,6 +127,13 @@ export function parseFleetSessionsPayload(raw: unknown): FleetSessionsPayload | 
   const sessions = raw.sessions.map(parseSessionItem).filter(
     (s): s is UnifiedSessionRecord => s !== null,
   );
+  const errors: FleetSessionHostError[] = Array.isArray(raw.errors)
+    ? raw.errors.filter(isRecord).map((e) => ({
+      host_id: typeof e.host_id === 'string' ? e.host_id : '',
+      host_name: typeof e.host_name === 'string' ? e.host_name : '',
+      error: typeof e.error === 'string' ? e.error : '',
+    })).filter((e) => Boolean(e.host_name || e.host_id) && Boolean(e.error))
+    : [];
   return {
     self_host_id: typeof raw.self_host_id === 'string' ? raw.self_host_id : '',
     self_host_name: typeof raw.self_host_name === 'string' ? raw.self_host_name : '',
@@ -129,6 +143,7 @@ export function parseFleetSessionsPayload(raw: unknown): FleetSessionsPayload | 
     hosts,
     agents,
     sessions,
+    errors,
   };
 }
 
