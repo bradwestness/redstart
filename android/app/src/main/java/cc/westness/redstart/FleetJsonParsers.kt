@@ -148,6 +148,7 @@ internal object FleetJsonParsers {
                     hostWsUrl = o.optString("host_ws_url"),
                     isSelf = o.optBoolean("is_self", false),
                     sessionId = o.optString("session_id"),
+                    agentId = optNonNullString(o, "agent_id"),
                     sessionTitle = optNonNullString(o, "session_title"),
                     cwd = optNonNullString(o, "cwd"),
                     snippet = o.optString("snippet"),

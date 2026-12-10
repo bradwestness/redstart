@@ -78,6 +78,8 @@ pub struct FleetSearchHit {
     pub host_ws_url: String,
     pub is_self: bool,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -360,6 +362,7 @@ pub(crate) async fn collect_fleet_search(
                 host_ws_url: identity.public_url.clone(),
                 is_self: true,
                 session_id: h.session_id,
+                agent_id: h.agent_id.or_else(|| meta.and_then(|m| m.agent_id.clone())),
                 session_title: meta.and_then(|m| m.title.clone()),
                 cwd: meta.and_then(|m| m.cwd.clone()),
                 snippet: h.snippet,
@@ -397,6 +400,7 @@ pub(crate) async fn collect_fleet_search(
                         host_ws_url: peer.ws_url.clone(),
                         is_self: false,
                         session_id: h.session_id,
+                        agent_id: h.agent_id,
                         session_title: None,
                         cwd: None,
                         snippet: h.snippet,

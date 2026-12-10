@@ -339,15 +339,24 @@ export function persistClientState(patch: Partial<SavedClientState>): void {
       /* sessionStorage unavailable */
     }
   }
+  const nextByAgent = {
+    ...(state.savedState.last_sessions_by_agent || {}),
+    ...(patch.active_agent_id && patch.active_session_id
+      ? { [patch.active_agent_id]: patch.active_session_id }
+      : {}),
+  };
+  const agentChangedWithoutSession = Boolean(
+    patch.active_agent_id &&
+      patch.active_agent_id !== state.savedState.active_agent_id &&
+      patch.active_session_id === undefined,
+  );
   state.savedState = {
     ...state.savedState,
     ...patch,
-    last_sessions_by_agent: {
-      ...(state.savedState.last_sessions_by_agent || {}),
-      ...(patch.active_agent_id && patch.active_session_id
-        ? { [patch.active_agent_id]: patch.active_session_id }
-        : {}),
-    },
+    ...(agentChangedWithoutSession
+      ? { active_session_id: nextByAgent[patch.active_agent_id!] ?? null }
+      : {}),
+    last_sessions_by_agent: nextByAgent,
   };
   appHooks.apiPost('/api/state', patch).catch(() => {});
 }

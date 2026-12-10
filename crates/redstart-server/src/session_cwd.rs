@@ -85,6 +85,33 @@ impl SessionCwdCache {
     }
 }
 
+/// Returns the stored `session_meta.cwd` when it exists on disk and does not belong to another agent.
+#[must_use]
+pub(crate) fn valid_stored_session_cwd(
+    meta: Option<&crate::db::SessionMeta>,
+    agent_id: &str,
+) -> Option<String> {
+    meta.filter(|m| {
+        m.agent_id
+            .as_deref()
+            .is_none_or(|o| o.is_empty() || o.eq_ignore_ascii_case(agent_id))
+    })
+    .and_then(|m| m.cwd.as_deref())
+    .map(str::trim)
+    .filter(|c| !c.is_empty() && Path::new(c).is_dir())
+    .map(str::to_owned)
+}
+
+/// Returns true when SQLite explicitly attributes a session to a different agent than `agent_id`.
+#[must_use]
+pub(crate) fn meta_owned_by_other_agent(
+    meta: Option<&crate::db::SessionMeta>,
+    agent_id: &str,
+) -> bool {
+    meta.and_then(|m| m.agent_id.as_deref())
+        .is_some_and(|o| !o.is_empty() && !o.eq_ignore_ascii_case(agent_id))
+}
+
 /// Merges recent tracked session CWDs and known workspace CWDs (most recent first, deduplicated).
 #[must_use]
 pub(crate) fn collect_known_session_cwds(
@@ -436,5 +463,29 @@ mod tests {
         let padded_out = rewrite_session_rpc_cwd(padded_req, &cache, default_dir.path().to_str());
         let padded_val: Value = serde_json::from_str(&padded_out).expect("json");
         assert_eq!(padded_val["params"]["cwd"], expected);
+    }
+
+    #[test]
+    fn stored_meta_cwd_and_agent_ownership_guards() {
+        let dir = TestDir::new("meta-cwd");
+        let d = dir.path().to_string_lossy().to_string();
+        let mut m = crate::db::SessionMeta {
+            session_id: "s-1".into(),
+            pinned: false,
+            archived: false,
+            title: None,
+            cwd: Some(d.clone()),
+            updated_at: 100,
+            agent_id: Some("omp".into()),
+        };
+        assert_eq!(valid_stored_session_cwd(Some(&m), "OMP"), Some(d.clone()));
+        assert_eq!(valid_stored_session_cwd(Some(&m), "claude"), None);
+        assert!(
+            meta_owned_by_other_agent(Some(&m), "claude")
+                && !meta_owned_by_other_agent(Some(&m), "omp")
+        );
+        m.agent_id = None;
+        assert_eq!(valid_stored_session_cwd(Some(&m), "claude"), Some(d));
+        assert!(!meta_owned_by_other_agent(Some(&m), "claude"));
     }
 }

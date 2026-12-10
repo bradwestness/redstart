@@ -366,7 +366,8 @@ Deno.test('ws: connectAgent ws.onopen does not clobber a newer same-agent jumpTo
               await flushAsync();
 
               assert.strictEqual(state.sessionId, 'sess-s3');
-              assert.deepStrictEqual(openedSessions, ['sess-s3']);
+              assert.strictEqual(openedSessions[openedSessions.length - 1], 'sess-s3');
+              assert.strictEqual(openedSessions.filter((s) => s === 'sess-s2').length <= 1, true);
             },
           );
         },

@@ -2,6 +2,7 @@ package cc.westness.redstart
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -763,33 +764,25 @@ object WorkspaceClient {
 
     private fun getJsonArray(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONArray? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            if (CancellableHttp.isCancelled()) throw CancellationException()
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
             var authRejected = false
             val parsed = runCatching {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 3500
-                    readTimeout = 4500
-                    instanceFollowRedirects = false
+                    requestMethod = "GET"; connectTimeout = 3500; readTimeout = 4500; instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
-                    if (!token.isNullOrBlank()) {
-                        setRequestProperty("Authorization", "Bearer $token")
-                    }
+                    if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
                 }
+                CancellableHttp.track(conn)
                 try {
                     val code = conn.responseCode
-                    if (code == 401 || code == 403) {
-                        authRejected = true
-                        return@runCatching null
-                    }
+                    if (code == 401 || code == 403) { authRejected = true; return@runCatching null }
                     if (code !in 200..299) return@runCatching null
-                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }
-                        ?: return@runCatching null
+                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) } ?: return@runCatching null
                     JSONArray(String(raw, Charsets.UTF_8))
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
+                } finally { CancellableHttp.clear(conn); conn.disconnect() }
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (CancellableHttp.isCancelled()) throw CancellationException()
             if (parsed != null) return parsed
             if (authRejected) return null
         }
@@ -804,35 +797,25 @@ object WorkspaceClient {
         readTimeoutMs: Int = 4500,
     ): JSONObject? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            if (CancellableHttp.isCancelled()) throw CancellationException()
             var authRejected = false
             val parsed = runCatching {
                 val conn = (URL(base).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 3500
-                    readTimeout = readTimeoutMs
-                    instanceFollowRedirects = false
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "application/json")
-                    if (!token.isNullOrBlank()) {
-                        setRequestProperty("Authorization", "Bearer $token")
-                    }
+                    requestMethod = "POST"; doOutput = true; connectTimeout = 3500; readTimeout = readTimeoutMs; instanceFollowRedirects = false
+                    setRequestProperty("Content-Type", "application/json"); setRequestProperty("Accept", "application/json")
+                    if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
                 }
+                CancellableHttp.track(conn)
                 try {
                     conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                     val code = conn.responseCode
-                    if (code == 401 || code == 403) {
-                        authRejected = true
-                        return@runCatching null
-                    }
+                    if (code == 401 || code == 403) { authRejected = true; return@runCatching null }
                     if (code !in 200..299) return@runCatching null
-                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }
-                        ?: return@runCatching null
+                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) } ?: return@runCatching null
                     JSONObject(String(raw, Charsets.UTF_8))
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
+                } finally { CancellableHttp.clear(conn); conn.disconnect() }
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (CancellableHttp.isCancelled()) throw CancellationException()
             if (parsed != null) return parsed
             if (authRejected) return null
         }
@@ -873,33 +856,25 @@ object WorkspaceClient {
         readTimeoutMs: Int = 4500,
     ): JSONObject? {
         for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
+            if (CancellableHttp.isCancelled()) throw CancellationException()
             val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
             var authRejected = false
             val parsed = runCatching {
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 3500
-                    readTimeout = readTimeoutMs
-                    instanceFollowRedirects = false
+                    requestMethod = "GET"; connectTimeout = 3500; readTimeout = readTimeoutMs; instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
-                    if (!token.isNullOrBlank()) {
-                        setRequestProperty("Authorization", "Bearer $token")
-                    }
+                    if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
                 }
+                CancellableHttp.track(conn)
                 try {
                     val code = conn.responseCode
-                    if (code == 401 || code == 403) {
-                        authRejected = true
-                        return@runCatching null
-                    }
+                    if (code == 401 || code == 403) { authRejected = true; return@runCatching null }
                     if (code !in 200..299) return@runCatching null
-                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }
-                        ?: return@runCatching null
+                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) } ?: return@runCatching null
                     JSONObject(String(raw, Charsets.UTF_8))
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
+                } finally { CancellableHttp.clear(conn); conn.disconnect() }
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (CancellableHttp.isCancelled()) throw CancellationException()
             if (parsed != null) return parsed
             if (authRejected) return null
         }

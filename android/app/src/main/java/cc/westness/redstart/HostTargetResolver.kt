@@ -144,7 +144,7 @@ internal object HostTargetResolver {
                 baseUrl = canonicalBase,
                 defaultCwd = fallbackCwd?.trim()?.takeIf { it.isNotBlank() } ?: existing.defaultCwd,
                 token = resolvedToken,
-                lastAgentId = inferredAgent ?: existing.lastAgentId,
+                lastAgentId = existing.lastAgentId,
             )
         }
         val newId = preferredHostId?.trim()?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
@@ -335,15 +335,18 @@ internal object HostTargetResolver {
         )
         val unarchivedPreferred = preferredSessionId
             ?.takeIf { it.isNotBlank() && it !in archivedSessionIds && sessions.any { s -> s.id == it } }
+        val emptyCatalogFallbackSid = preferredSessionId
+            ?.takeIf { it.isNotBlank() && it !in archivedSessionIds && sessions.isEmpty() }
         val targetSessionId = when {
             pendingNew != null -> null
             !pendingTargetSid.isNullOrBlank() -> pendingTargetSid
             explicitTargetSid != null -> explicitTargetSid
-            else -> remotePreferred
-                ?: unarchivedPreferred
+            else -> unarchivedPreferred
+                ?: remotePreferred
+                ?: emptyCatalogFallbackSid
                 ?: sessions.firstOrNull { it.id !in archivedSessionIds }?.id
         }
-        val fallbackTargetSid = pendingTargetSid ?: explicitTargetSid
+        val fallbackTargetSid = pendingTargetSid ?: explicitTargetSid ?: emptyCatalogFallbackSid
         val targetSession = targetSessionId?.let { tid ->
             sessions.firstOrNull { it.id == tid }
                 ?: fallbackTargetSid?.let { SessionInfo(id = it, title = null, cwd = fallbackCwd) }

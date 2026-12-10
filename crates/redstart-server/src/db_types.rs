@@ -18,6 +18,8 @@ pub struct SessionMeta {
 pub struct SearchHit {
     pub session_id: String,
     pub snippet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 /// Structured timeline item persisted in `SQLite` so Web and mobile clients can hydrate and

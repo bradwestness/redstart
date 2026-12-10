@@ -829,6 +829,7 @@ fn sample_fleet_search_hit(
     host_name: &str,
     host_web_url: &str,
     session_id: &str,
+    agent_id: Option<&str>,
 ) -> FleetSearchHit {
     FleetSearchHit {
         host_id: host_id.to_owned(),
@@ -837,6 +838,7 @@ fn sample_fleet_search_hit(
         host_ws_url: "wss://box.tail123.ts.net/acp".to_owned(),
         is_self: false,
         session_id: session_id.to_owned(),
+        agent_id: agent_id.map(str::to_owned),
         session_title: Some(session_id.to_owned()),
         cwd: None,
         snippet: "match".to_owned(),
@@ -886,8 +888,8 @@ fn fleet_jump_urls_preserve_subpath_and_root_endpoints() {
     assert_eq!(
         inbox_urls,
         vec![
-            "https://box.tail123.ts.net:8444/?session=s-root",
-            "https://box.tail123.ts.net/acp/ui?session=s-sub",
+            "https://box.tail123.ts.net:8444/?session=s-root&agent=claude",
+            "https://box.tail123.ts.net/acp/ui?session=s-sub&agent=claude",
         ]
     );
 
@@ -900,12 +902,14 @@ fn fleet_jump_urls_preserve_subpath_and_root_endpoints() {
                     "Bare Box",
                     "https://box.tail123.ts.net:8444",
                     "s-bare",
+                    Some("omp"),
                 ),
                 sample_fleet_search_hit(
                     "h-sub2",
                     "Subpath Trailing",
                     "https://box.tail123.ts.net/acp/ui/",
                     "s-sub2",
+                    None,
                 ),
             ],
             searched_hosts: 2,
@@ -919,13 +923,18 @@ fn fleet_jump_urls_preserve_subpath_and_root_endpoints() {
         .select(&sel("button[data-fleet-jump='1']"))
         .filter_map(|b| b.value().attr("data-fleet-url"))
         .collect();
+    let search_agents: Vec<&str> = search_doc
+        .select(&sel("button[data-fleet-jump='1']"))
+        .filter_map(|b| b.value().attr("data-fleet-agent"))
+        .collect();
     assert_eq!(
         search_urls,
         vec![
-            "https://box.tail123.ts.net:8444/?session=s-bare",
+            "https://box.tail123.ts.net:8444/?session=s-bare&agent=omp",
             "https://box.tail123.ts.net/acp/ui?session=s-sub2",
         ]
     );
+    assert_eq!(search_agents, vec!["omp", ""]);
 }
 
 #[test]
