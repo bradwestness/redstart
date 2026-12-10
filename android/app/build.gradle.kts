@@ -136,7 +136,9 @@ android {
         }
     }
 
-    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/ossLicenses/assets"))
+    sourceSets["main"].assets.directories.add(
+        layout.buildDirectory.dir("generated/ossLicenses/assets").get().asFile.absolutePath,
+    )
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
@@ -146,7 +148,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
     }
 }
 
-val generateOssLicenses by tasks.registering {
+val generateOssLicenses = tasks.register("generateOssLicenses") {
     val outDir = layout.buildDirectory.dir("generated/ossLicenses/assets")
     val cargoLockFile = rootProject.file("../Cargo.lock")
     val repoRoot = rootProject.file("..")
