@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
 ### Added
 - **Peer-to-Peer Worktree Teleport & Cross-OS Build/Verify Matrix (`redstart-protocol`, `redstart-server`, Web UI & Android, 2-round adversarial review hardened + regression suites):**
   - Advertised `"worktree_teleport"` and `"cross_os_matrix"` in `SERVER_CAPABILITIES` ([handshake.rs](crates/redstart-protocol/src/handshake.rs)) with zero breaking `redstart-core` UniFFI changes.
@@ -649,7 +651,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/bradwestness/redstart/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/bradwestness/redstart/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/bradwestness/redstart/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/bradwestness/redstart/compare/v0.1.0...v0.2.0
