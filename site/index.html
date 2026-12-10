@@ -75,6 +75,7 @@
         <span>Redstart</span>
       </a>
       <nav class="nav">
+        <a href="#highlights">Features</a>
         <a href="api/">Rust Docs</a>
         <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
         <a href="#android-beta">Android Beta</a>
@@ -96,9 +97,9 @@
         <h1>Talk to your coding agents from anywhere on your tailnet</h1>
         <p class="epigraph">Push-to-talk, streaming TUI, and zero third-party relays.</p>
         <p class="subtitle">
-          A Tailscale-native host server and Web UI in <strong>Rust</strong> paired with a native <strong>Android</strong>
+          A Tailscale-native host server and installable Web PWA in <strong>Rust</strong> paired with a native <strong>Android</strong>
           Jetpack Compose client powered by <strong>Mozilla UniFFI</strong>. Connect directly to any
-          <strong>Agent Client Protocol (ACP)</strong> coding agent over private <code>wss://</code>.
+          <strong>Agent Client Protocol (ACP)</strong> coding agent across your tailnet fleet over private <code>wss://</code>.
         </p>
 
         <div class="install-card" role="region" aria-label="Quick install commands">
@@ -136,8 +137,8 @@
           <div>
             <h2>See Redstart in Action</h2>
             <p class="section-lead">
-              Full feature parity between the built-in Rust Web UI and the native Android Jetpack Compose app—with grouped
-              tool runs, syntax-highlighted code &amp; diffs, multi-branch Git graphs, host telemetry, and host-queued follow-ups.
+              Full feature parity between the Obsidian &amp; Alabaster Studio Web PWA and the native Android Jetpack Compose app—with
+              a floating composer dock, unified multi-host menu, Mermaid diagrams, multi-branch Git graphs, Worktree Teleport, and Cross-OS Matrix runs.
             </p>
           </div>
           <div class="carousel-controls" aria-label="Carousel controls">
@@ -164,8 +165,8 @@
             <div id="carousel-track" class="coverflow-track">
               <article class="carousel-slide"
                        data-index="0"
-                       data-title="Web UI · 3-Pane Workspace"
-                       data-desc="Resizable unified multi-host sidebar, grouped tool runs, syntax-highlighted code &amp; Mermaid diagrams, turn telemetry, and live Git actions."
+                       data-title="Web UI · 3-Pane Studio Workspace"
+                       data-desc="Resizable unified multi-host sidebar, centered chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Teleport, and Matrix."
                        aria-label="1 of 9: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
@@ -176,7 +177,7 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-workspace.png"
-                       alt="Redstart Web UI showing a 3-pane dark workspace with the unified multi-host sidebar, syntax-highlighted Rust code, Mermaid diagram, turn telemetry, and live Git actions" />
+                       alt="Redstart Web UI showing the Obsidian Studio 3-pane workspace with unified multi-host sidebar, floating composer dock, Mermaid diagram, turn telemetry, and Workspace Inspector with Quick Git Actions, Teleport, and Matrix" />
                 </figure>
               </article>
 
@@ -371,8 +372,8 @@
 
           <div class="coverflow-caption-bar" aria-live="polite">
             <div class="coverflow-caption-text">
-              <strong id="coverflow-title">Web UI · 3-Pane Workspace</strong>
-              <span id="coverflow-desc">Resizable unified multi-host sidebar, grouped tool runs, syntax-highlighted code &amp; Mermaid diagrams, turn telemetry, and live Git actions.</span>
+              <strong id="coverflow-title">Web UI · 3-Pane Studio Workspace</strong>
+              <span id="coverflow-desc">Resizable unified multi-host sidebar, centered chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Teleport, and Matrix.</span>
             </div>
             <span class="coverflow-hint">Drag, scrub, or click side previews &middot; Click center to zoom</span>
           </div>
@@ -380,7 +381,105 @@
       </div>
     </section>
 
-    <section id="driving-mode" class="section">
+    <section id="highlights" class="section">
+      <div class="container">
+        <div class="highlights-head">
+          <span class="spotlight-badge">New in v0.5 &middot; Tailnet Fleet &amp; Studio Polish</span>
+          <h2>Built for Multi-Host Fleets &amp; Homelabs</h2>
+          <p class="section-lead">
+            Go beyond a single machine—teleport uncommitted worktrees across workstations, verify builds across OSes,
+            share OAuth MCP servers automatically, and steer durable long-running agents from anywhere on your tailnet.
+          </p>
+        </div>
+        <div class="highlights-grid">
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></svg>
+              </span>
+              <span class="highlight-tag">Peer-to-Peer</span>
+            </div>
+            <h3>Worktree Teleport</h3>
+            <p>
+              Beam unpushed commits, exact uncommitted WIP, and checkpoints straight to any sibling host over your tailnet
+              with zero Git remote push required—opening right into an isolated linked worktree with your composer draft preserved.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>
+              </span>
+              <span class="highlight-tag">Linux &middot; macOS &middot; Windows</span>
+            </div>
+            <h3>Cross-OS Build &amp; Verify Matrix</h3>
+            <p>
+              Fan out parallel builds, tests, or agentic checks across your tailnet hosts in one tap (or via MCP
+              <code>run_matrix_verify</code>), stream live logs, pull back SHA-256-verified artifacts, and jump straight into any failed worktree.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+              </span>
+              <span class="highlight-tag">Zero-Token Mesh</span>
+            </div>
+            <h3>Tailscale Identity &amp; Auto-Discovery</h3>
+            <p>
+              Same-tailnet browsers and sibling hosts authenticate automatically via local <code>tailscale whois</code>
+              and Tailscale ACL capability grants—with zero-config peer discovery and <code>tag:redstart-sandbox</code> isolation built in.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+              </span>
+              <span class="highlight-tag">Configure Once</span>
+            </div>
+            <h3>Tailnet-Wide Auto-Shared MCP Hub</h3>
+            <p>
+              Connect OAuth-backed MCP servers once on any machine and toggle <strong>Tailnet shared</strong>: every
+              other workstation and ACP agent on your tailnet uses them privately through single-hop, token-blind forwarding.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+              </span>
+              <span class="highlight-tag">Web PWA &amp; Android</span>
+            </div>
+            <h3>Studio UI &amp; Unified Multi-Host Menu</h3>
+            <p>
+              Refreshed Obsidian &amp; Alabaster Studio surfaces, floating composer dock, flush underline tabs, unified
+              all-hosts recents with <code>All / Live / Pinned</code> filters, smart <code>+ New</code> launcher, and quick remote-agnostic Git actions.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>
+              </span>
+              <span class="highlight-tag">Durable &amp; Observable</span>
+            </div>
+            <h3>Durable Runs, Push &amp; Turn Telemetry</h3>
+            <p>
+              Crash-resilient SQLite run ledgers with long-horizon waits (<code>sleep_run</code>, <code>wait_for_human</code>,
+              <code>wait_for_event</code>) and parallel <code>ask_council</code> DAGs, ntfy / UnifiedPush / Web Push wake-ups, smooth streaming reveal, and clickable <code>tok/s</code> telemetry.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="driving-mode" class="section section-alt">
       <div class="container">
         <div class="driving-showcase">
           <div class="driving-copy">
@@ -420,7 +519,7 @@
       </div>
     </section>
 
-    <section id="android-beta" class="section section-alt">
+    <section id="android-beta" class="section">
       <div class="container">
         <div class="beta-card">
           <div class="beta-head">
@@ -487,7 +586,7 @@
       </div>
     </section>
 
-    <section class="section">
+    <section class="section section-alt">
       <div class="container">
         <h2>Core Pillars</h2>
         <div class="grid">
@@ -543,7 +642,7 @@
       </div>
     </section>
 
-    <section id="setup" class="section section-alt">
+    <section id="setup" class="section">
       <div class="container">
         <div class="setup-head">
           <span class="spotlight-badge">Zero Relays &middot; Zero Accounts</span>
@@ -658,27 +757,28 @@ redstart-server pair</code></pre>
       </div>
     </section>
 
-    <section class="section">
+    <section class="section section-alt">
       <div class="container">
         <h2>Architecture</h2>
         <p class="section-lead">
           Clean separation between the wire protocol, supervised host daemon, shared Rust client core, and
           native Android Compose UI.
         </p>
-        <pre class="code-block"><code>Android Jetpack Compose UI (PTT + Streaming TTS + Mobile TUI)
-        │  Mozilla UniFFI (16 KB aligned .so)
+        <pre class="code-block"><code>Android Jetpack Compose UI &amp; Installable Web PWA (PTT + TTS + Studio UI)
+        │  Mozilla UniFFI (16 KB aligned .so) / HTTPS + WebSocket
         ▼
 redstart-core (Rust async rustls WebSocket + ACP client)
-        │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp  (Tailscale Serve TLS)
+        │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp  (Tailscale Serve TLS + Whois Auth)
         ▼
-redstart-server (Axum + Tokio supervisor, Web UI, SQLite FTS5, MCP, init cache)
+redstart-server (Axum + Tokio supervisor, SQLite FTS5, Durable DAGs,
+                 Tailnet Mesh, Shared MCP Hub, Worktree Teleport &amp; Matrix)
         │  JSON-RPC 2.0 over stdio
         ▼
-Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode…)</code></pre>
+Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode, omp, goose…)</code></pre>
       </div>
     </section>
 
-    <section class="section section-alt">
+    <section class="section">
       <div class="container">
         <h2>Why &ldquo;Redstart&rdquo;?</h2>
         <div class="etymology-card">
