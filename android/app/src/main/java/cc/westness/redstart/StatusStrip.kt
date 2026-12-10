@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -996,6 +997,7 @@ internal fun ConnectionSettingsContent(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+@Suppress("LongParameterList")
 fun SessionActionsBottomSheet(
     session: SessionInfo,
     isPinned: Boolean,
@@ -1007,6 +1009,7 @@ fun SessionActionsBottomSheet(
     onFork: () -> Unit,
     onClose: () -> Unit,
     onDismiss: () -> Unit,
+    onTeleport: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SessionActionsContent(
@@ -1031,11 +1034,18 @@ fun SessionActionsBottomSheet(
                 onClose()
                 onDismiss()
             },
+            onTeleport = onTeleport?.let { fn ->
+                {
+                    fn()
+                    onDismiss()
+                }
+            },
         )
     }
 }
 
 @Composable
+@Suppress("LongParameterList", "LongMethod")
 internal fun SessionActionsContent(
     session: SessionInfo,
     isPinned: Boolean,
@@ -1046,6 +1056,7 @@ internal fun SessionActionsContent(
     onToggleArchive: () -> Unit,
     onFork: () -> Unit,
     onClose: () -> Unit,
+    onTeleport: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -1157,6 +1168,26 @@ internal fun SessionActionsContent(
                     )
                     Text(
                         text = "Branch conversation into a new session",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (onTeleport != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onTeleport)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Continue on another host", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Teleport branch & uncommitted WIP to a sibling host",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

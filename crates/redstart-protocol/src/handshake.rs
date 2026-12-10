@@ -39,6 +39,8 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "tailnet_shared_mcp",
     "unified_recents",
     "smart_launch",
+    "worktree_teleport",
+    "matrix_verify",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

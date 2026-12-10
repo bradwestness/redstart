@@ -47,7 +47,7 @@ A **redstart** is a small songbird known for its bright flame-orange tail. Its n
 ## Workspace Layout
 
 - `crates/redstart-protocol` — Shared ACP JSON-RPC 2.0 request builders, response parsers, and `$/ping` framing.
-- `crates/redstart-server` — Persistent ACP host server (`redstart-server`) with built-in MASH + Pico CSS Web UI, SQLite + FTS5 session/message store, workspace/host inspector, built-in MCP server, zero-token Tailscale identity, auto-discovered host mesh (`/api/host/manifest`), tailnet-shared MCP Hub, unified cross-host Recents & Smart `+ New` launcher, auto-restart, `Sec-WebSocket-Protocol` negotiation, `$/ping` handling, `/healthz`, and optional bearer token auth.
+- `crates/redstart-server` — Persistent ACP host server (`redstart-server`) with built-in MASH + Pico CSS Web UI, SQLite + FTS5 session/message store, workspace/host inspector, built-in MCP server, zero-token Tailscale identity, auto-discovered host mesh (`/api/host/manifest`), tailnet-shared MCP Hub, unified cross-host Recents & Smart `+ New` launcher, peer-to-peer Worktree Teleport & Cross-OS Build/Verify Matrix, auto-restart, `Sec-WebSocket-Protocol` negotiation, `$/ping` handling, `/healthz`, and optional bearer token auth.
 - `crates/redstart-core` — Rust WebSocket + ACP client core (`RedstartClient`) exported to Kotlin via Mozilla **UniFFI** (`cdylib` + `uniffi-bindgen`).
 - `android/` — Thin Kotlin + Jetpack Compose Material 3 Android app consuming `uniffi.redstart_core`.
 - `deploy/` — `systemd --user` service template for running `redstart-server` persistently behind `tailscale serve`.

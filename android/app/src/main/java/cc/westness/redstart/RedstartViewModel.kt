@@ -757,7 +757,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun selectHostAndSession(hostId: String?, sessionId: String, prefillDraft: String? = null, agentId: String? = null) {
+    fun selectHostAndSession(hostId: String?, sessionId: String, prefillDraft: String? = null, agentId: String? = null, fallbackCwd: String? = null) {
         val rawAgent = agentId?.trim().orEmpty()
         val cleanAgent = if (rawAgent.isEmpty()) null else ServerUrlResolver.sanitizeAgentId(rawAgent) ?: return
         when (val route = HostTargetResolver.resolveHostSessionRoute(_state.value.savedHosts, _state.value.activeHostId, hostId)) {
@@ -767,16 +767,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 if (!prefillDraft.isNullOrBlank()) draftStore.mergeText(targetHost.id, sessionId, prefillDraft)
                 RedstartNotifications.clearSessionNotification(getApplication(), sessionId, targetHost.id)
                 val targetUrl = cleanAgent?.let { ServerUrlResolver.wsUrlForHostAndAgent(targetHost.url, it) } ?: targetHost.url
-                connectParams(HostConnectParams(url = targetUrl, cwd = targetHost.defaultCwd, token = targetHost.token, hostName = targetHost.name, preferredSessionId = sessionId, targetHostId = targetHost.id, serverHostId = targetHost.serverHostId, explicitSessionTarget = true)); return
+                val targetCwd = fallbackCwd?.takeIf { it.isNotBlank() } ?: targetHost.defaultCwd
+                connectParams(HostConnectParams(url = targetUrl, cwd = targetCwd, token = targetHost.token, hostName = targetHost.name, preferredSessionId = sessionId, targetHostId = targetHost.id, serverHostId = targetHost.serverHostId, explicitSessionTarget = true)); return
             }
             HostTargetResolver.HostSessionRoute.ActiveHost -> Unit
         }
         if (cleanAgent != null && !cleanAgent.equals(_state.value.activeAgentId, ignoreCase = true)) {
             if (!prefillDraft.isNullOrBlank()) draftStore.stageFallback(_state, _state.value.activeHostId, sessionId, prefillDraft)
             RedstartNotifications.clearSessionNotification(getApplication(), sessionId, _state.value.activeHostId.ifBlank { null })
-            selectAgentAndSession(cleanAgent, sessionId); return
+            selectAgentAndSession(cleanAgent, sessionId, cwd = fallbackCwd); return
         }
-        selectSessionById(sessionId, prefillDraft)
+        selectSessionById(sessionId, prefillDraft, fallbackCwd = fallbackCwd)
     }
 
     fun selectSessionById(sessionId: String, prefillDraft: String? = null, fallbackCwd: String? = null) {

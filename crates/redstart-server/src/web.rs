@@ -43,6 +43,7 @@ const ICON_VOLUME_X: &str = r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.41
 pub(crate) const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
 const ICON_SERVER: &str = r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>"#;
 const ICON_PLUG: &str = r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#;
+const ICON_LAYERS: &str = r#"<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>"#;
 const ICON_FILTER: &str = r#"<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>"#;
 
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell with fingerprinted static assets.
@@ -256,7 +257,11 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 strong { "Workspace" }
                                 div class="rs-muted rs-mono" id="rs-ws-cwd" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" { (default_cwd) }
                             }
-                            button type="button" class="rs-icon-btn" id="rs-ws-refresh-btn" title="Refresh workspace" aria-label="Refresh workspace" { (lucide(ICON_REFRESH, 15)) }
+                            div style="display:flex;align-items:center;gap:0.25rem;flex-shrink:0;" {
+                                button type="button" class="rs-icon-btn" id="rs-teleport-btn" title="Continue on another host (Worktree Teleport)" aria-label="Continue on another host" { (lucide(ICON_SEND, 15)) }
+                                button type="button" class="rs-icon-btn" id="rs-matrix-btn" title="Verify across hosts (Cross-OS Matrix)" aria-label="Verify across hosts" { (lucide(ICON_LAYERS, 15)) }
+                                button type="button" class="rs-icon-btn" id="rs-ws-refresh-btn" title="Refresh workspace" aria-label="Refresh workspace" { (lucide(ICON_REFRESH, 15)) }
+                            }
                         }
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {
                             button type="button" class="rs-chip active" data-tab="changes" { "Changes" }
@@ -429,6 +434,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
         (render_schedules_dialog(schedules_post_url))
         (crate::web_hosts_partial::render_hosts_dialog(base_prefix))
         (crate::web_fleet_partial::render_fleet_dialog(base_prefix))
+        (crate::web_teleport_dialogs::render_teleport_and_matrix_dialogs())
         dialog id="rs-viewer-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article" {
                 header class="rs-viewer-hdr" {

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
@@ -241,10 +240,6 @@ internal fun HostAndFleetSheets(
             state = state,
             vm = vm,
             onScanQr = onScanQr,
-            onOpenMcpHub = {
-                vm.closeHostManager()
-                onShowMcpHubChange(true)
-            },
         )
     }
 
@@ -285,7 +280,6 @@ private fun UnifiedHostsBottomSheet(
     state: RedstartUiState,
     vm: RedstartViewModel,
     onScanQr: () -> Unit,
-    onOpenMcpHub: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -312,9 +306,6 @@ private fun UnifiedHostsBottomSheet(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (state.isConnected) {
-                        IconButton(onClick = onOpenMcpHub) {
-                            Icon(Icons.Default.Extension, contentDescription = "MCP Connections")
-                        }
                         IconButton(onClick = vm.fleet::syncFleetState, enabled = !fleet.syncing) {
                             Icon(Icons.Default.Sync, contentDescription = "Sync hosts")
                         }

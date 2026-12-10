@@ -39,6 +39,7 @@ pub struct DagChildLaunchSpec {
     pub role: Option<String>,
     pub prompt: String,
     pub title: Option<String>,
+    pub cwd: Option<String>,
     pub isolate_worktree: bool,
     pub branch: Option<String>,
     pub base_ref: Option<String>,
@@ -219,10 +220,14 @@ async fn prepare_dag_children(
             continue;
         }
 
+        let effective_cwd = spec
+            .cwd
+            .clone()
+            .unwrap_or_else(|| req.cwd.to_string_lossy().into_owned());
         let start_req = StartDurableRunRequest {
             prompt: spec.prompt.clone(),
             agent_id: Some(spec.agent_id.clone()),
-            cwd: Some(req.cwd.to_string_lossy().into_owned()),
+            cwd: Some(effective_cwd),
             title: spec.title.clone(),
             recovery_policy: Some(parent_run.recovery_policy.as_str().to_owned()),
             isolate_worktree: spec.isolate_worktree,
@@ -299,13 +304,18 @@ fn spawn_remote_dag_child(
     next_hop: u8,
 ) {
     tokio::spawn(async move {
-        let delegate_args = json!({
+        let mut delegate_args = json!({
             "agent_id": spec.agent_id,
             "prompt": spec.prompt,
             "title": spec.title,
             "wait": true,
             "timeout_secs": REMOTE_CHILD_TIMEOUT.as_secs()
         });
+        if let Some(cwd) = &spec.cwd
+            && let Some(obj) = delegate_args.as_object_mut()
+        {
+            obj.insert("cwd".to_owned(), json!(cwd));
+        }
         match peer_call_mcp_tool(
             &peer,
             "delegate_prompt",

@@ -79,6 +79,8 @@ pub fn mcp_request_needs_db(payload: &Value) -> bool {
                 | "wait_for_human"
                 | "sleep_run"
                 | "wait_for_event"
+                | "teleport_worktree"
+                | "run_matrix_verify"
         )
     )
 }
@@ -111,6 +113,7 @@ pub fn attach_host_param_to_tools(tools: &mut [Value]) {
 pub fn fleet_tool_definitions() -> Vec<Value> {
     let mut defs = fleet_core_tool_definitions();
     defs.extend(fleet_team_and_ops_tool_definitions());
+    defs.extend(crate::fleet_matrix_types::teleport_and_matrix_tool_definitions());
     defs
 }
 
@@ -464,6 +467,12 @@ pub async fn try_call_fleet_tool(
         "ask_council" => Some(crate::mcp_team::handle_ask_council(args, cwd, ctx).await),
         "request_phone_input" => Some(crate::mcp_ops::handle_request_phone_input(args, ctx).await),
         "homelab_op" => Some(crate::mcp_homelab_op::handle_homelab_op(args, ctx).await),
+        "teleport_worktree" => {
+            Some(crate::mcp_teleport::handle_teleport_worktree(args, cwd, ctx).await)
+        }
+        "run_matrix_verify" => {
+            Some(crate::mcp_teleport::handle_run_matrix_verify(args, cwd, ctx).await)
+        }
         _ => None,
     }
 }

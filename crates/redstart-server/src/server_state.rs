@@ -40,6 +40,8 @@ pub(crate) struct RouterState {
     pub(crate) tailscale_auth: crate::auth::TailscaleAuthConfig,
     pub(crate) mesh: crate::mesh_registry::MeshRegistry,
     pub(crate) manifest_repos: crate::host_manifest::ManifestRepoCache,
+    pub(crate) handoff_drafts: crate::fleet_teleport_client::HandoffDraftStore,
+    pub(crate) matrix_runs: crate::fleet_matrix::MatrixRunStore,
     pub(crate) _mesh_refresh: std::sync::Arc<crate::mesh_registry::MeshRefreshHandle>,
 }
 
@@ -165,6 +167,8 @@ pub(crate) fn init_router_state_with_auth(
         tailscale_auth,
         mesh,
         manifest_repos: crate::host_manifest::ManifestRepoCache::default(),
+        handoff_drafts: crate::fleet_teleport_client::HandoffDraftStore::default(),
+        matrix_runs: crate::fleet_matrix::MatrixRunStore::default(),
         _mesh_refresh: Arc::new(mesh_refresh),
     }
 }

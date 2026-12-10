@@ -391,6 +391,10 @@ pub fn required_capability_for_mcp_payload(payload: &Value) -> CapabilitySet {
         }
         "homelab_op" | "expose_preview" | "homelab_services" | "gpu_processes"
         | "watch_threshold" => CapabilitySet::HOST_OPS,
+        "run_matrix_verify" => CapabilitySet::FLEET_EXEC
+            .union(CapabilitySet::WORKSPACE)
+            .union(CapabilitySet::HOST_OPS),
+        "teleport_worktree" => CapabilitySet::FLEET_EXEC.union(CapabilitySet::WORKSPACE),
         "git_diff" | "git_summary" | "transfer_workspace_file" | "send_file_to_phone" => {
             CapabilitySet::WORKSPACE
         }

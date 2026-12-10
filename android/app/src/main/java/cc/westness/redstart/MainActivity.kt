@@ -477,6 +477,8 @@ fun RedstartApp(
     var showUsageSheet by remember { mutableStateOf(false) }
     var showAttentionSheet by remember { mutableStateOf(false) }
     var showMcpHubSheet by remember { mutableStateOf(false) }
+    var teleportTarget by remember { mutableStateOf<TeleportRequestTarget?>(null) }
+    var showMatrixSheet by remember { mutableStateOf(false) }
     var unifiedFilters by remember { mutableStateOf(UnifiedFilterState()) }
     var unifiedSnapshot by remember { mutableStateOf<FleetSessionsSnapshotUi?>(null) }
     var unifiedRefreshTick by remember { mutableStateOf(0) }
@@ -496,6 +498,8 @@ fun RedstartApp(
             showAuthSheet = false
             showUsageSheet = false
             showAttentionSheet = false
+            teleportTarget = null
+            showMatrixSheet = false
             showMcpHubSheet = false
             vm.fleet.dismiss()
             if (drawerState.isOpen) drawerState.close()
@@ -505,6 +509,8 @@ fun RedstartApp(
         worktreeCleanupTarget = null
         showNewSessionRepoSheet = false
         showMcpHubSheet = false
+        teleportTarget = null
+        showMatrixSheet = false
         unifiedSnapshot = null
         unifiedFilters = UnifiedFilterState()
     }
@@ -1461,6 +1467,8 @@ fun RedstartApp(
                         onPollHostStats = { isDark, window -> WorkspaceClient.fetchHostStats(state.url.trim(), state.token, state.cwd, isDark, window) },
                         reviewActions = vm.inlineReview.toActions(state) { vm.closeFilePreview(); showWorkspaceSheet = false },
                         gitActionsHost = if (state.url.isNotBlank() && state.cwd.isNotBlank()) GitActionsHost(state.url.trim(), state.token, state.cwd, vm::refreshWorkspace, coordinator = vm.gitActions) else null,
+                        onOpenTeleport = if (state.isConnected && state.cwd.isNotBlank()) { { showWorkspaceSheet = false; teleportTarget = TeleportRequestTarget(state.cwd, state.sessionId, state.activeAgentId) } } else null,
+                        onOpenMatrix = if (state.isConnected && state.cwd.isNotBlank()) { { showWorkspaceSheet = false; showMatrixSheet = true } } else null,
                         onDismiss = { showWorkspaceSheet = false },
                     )
                 }
@@ -1593,7 +1601,52 @@ fun RedstartApp(
                     onCloseDrawer = { scope.launch { drawerState.close() } },
                     sessionActionsItem = sessionActionsItem,
                     onSessionMetaMutated = { unifiedRefreshTick += 1 },
+                    onRequestTeleport = { target -> teleportTarget = target },
                 )
+                teleportTarget?.let { target ->
+                    WorktreeTeleportBottomSheet(
+                        wsUrl = state.url,
+                        token = state.token,
+                        target = target,
+                        activeAgentId = state.activeAgentId,
+                        onTeleportSuccess = { res ->
+                            teleportTarget = null
+                            val sid = res.sessionId
+                            if (!sid.isNullOrBlank()) {
+                                val ok = vm.fleet.jumpToHostSession(
+                                    hostId = res.hostId,
+                                    hostWsUrl = "",
+                                    hostWebUrl = res.hostWebUrl,
+                                    isSelf = res.isSelf,
+                                    sessionId = sid,
+                                    agentId = res.agentId,
+                                    prefillDraft = res.handoffPrompt,
+                                    fallbackCwd = res.worktreePath,
+                                )
+                                if (ok) {
+                                    vm.showBannerNotice("Teleported to ${res.hostName} (${res.branch})")
+                                } else {
+                                    vm.openHostManager()
+                                }
+                            } else {
+                                vm.showBannerNotice("Teleported worktree to ${res.hostName}: ${res.worktreePath}")
+                            }
+                        },
+                        onDismiss = { teleportTarget = null },
+                    )
+                }
+                if (showMatrixSheet && state.isConnected && state.cwd.isNotBlank()) {
+                    FleetMatrixBottomSheet(
+                        wsUrl = state.url,
+                        token = state.token,
+                        cwd = state.cwd,
+                        onOpenWorktreeSession = { leg ->
+                            showMatrixSheet = false
+                            scope.launch { openMatrixWorktreeSession(state, vm, leg) }
+                        },
+                        onDismiss = { showMatrixSheet = false },
+                    )
+                }
                 }
 
                 ComposerAutocompletePopup(

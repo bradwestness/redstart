@@ -1331,3 +1331,36 @@ fn rendered_web_ui_emits_accessible_sidebar_and_inspector_resizers() {
         assert_eq!(el.value().attr("tabindex"), Some("0"));
     }
 }
+
+#[test]
+fn rendered_web_ui_emits_worktree_teleport_and_matrix_dialogs_and_triggers() {
+    let html = render_web_ui("bazzite", "/tmp/demo", "").into_string();
+    let doc = Html::parse_document(&html);
+    for selector in [
+        "#rs-teleport-btn",
+        "#rs-matrix-btn",
+        "dialog#rs-teleport-dialog",
+        "form#rs-teleport-form",
+        "#rs-teleport-hosts",
+        "#rs-teleport-wip-cb",
+        "#rs-teleport-ckpt-cb",
+        "dialog#rs-matrix-dialog",
+        "form#rs-matrix-form",
+        "#rs-matrix-hosts",
+        "#rs-matrix-cmd-input",
+        "#rs-matrix-artifacts-input",
+        "#rs-matrix-results",
+    ] {
+        assert!(
+            doc.select(&sel(selector)).next().is_some(),
+            "expected Stage 5 element {selector}"
+        );
+    }
+    let import_map = doc
+        .select(&sel("script[type=\"importmap\"]"))
+        .next()
+        .expect("importmap")
+        .inner_html();
+    assert!(import_map.contains("\"@rs/worktree_teleport\""));
+    assert!(import_map.contains("\"@rs/fleet_matrix\""));
+}
