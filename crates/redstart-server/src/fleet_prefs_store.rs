@@ -32,6 +32,7 @@ pub const SYNCABLE_PREF_KEYS: &[&str] = &[
     "tip_diagram_export",
     "tip_git_actions",
     "dismissed_update_version",
+    "auto_archive_days",
 ];
 
 /// A single timestamped LWW preference entry synced across hosts and clients.
@@ -121,6 +122,7 @@ pub fn is_valid_synced_pref_value(key: &str, value: &str) -> bool {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')))
         }
+        "auto_archive_days" => matches!(value, "0" | "7" | "14" | "30"),
         k if k.starts_with("tip_") => matches!(value, "active" | "dismissed" | "used"),
         _ => false,
     }

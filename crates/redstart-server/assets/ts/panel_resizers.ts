@@ -15,6 +15,7 @@ export const SIDEBAR_DEFAULT_W = 280;
 export const SIDEBAR_MIN_W = 220;
 export const SIDEBAR_MAX_W = 520;
 export const SIDEBAR_STORAGE_KEY = 'rs_sidebar_width';
+export const SIDEBAR_HIDDEN_STORAGE_KEY = 'rs_sidebar_hidden';
 
 export const INSPECTOR_DEFAULT_W = 340;
 export const INSPECTOR_MIN_W = 260;
@@ -25,6 +26,12 @@ export const MOBILE_BREAKPOINT_PX = 768;
 export const TABLET_BREAKPOINT_PX = 1024;
 export const MIN_MAIN_DESKTOP_PX = 420;
 export const MIN_MAIN_TABLET_PX = 360;
+
+export function isMobileViewport(): boolean {
+  return typeof globalThis.innerWidth === 'number' &&
+    globalThis.innerWidth > 0 &&
+    globalThis.innerWidth <= MOBILE_BREAKPOINT_PX;
+}
 
 export function isTabletOrMobileViewport(): boolean {
   return typeof globalThis.innerWidth === 'number' &&
@@ -92,10 +99,12 @@ export function computePanelWidths(
   preferredSidebar: number,
   preferredInspector: number,
   activeDrag: ResizerSide | null = null,
+  sidebarHidden = false,
 ): PanelWidthResult {
   const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? Math.round(viewportWidth) : 1280;
   const isDesktop = vw > TABLET_BREAKPOINT_PX;
   const inspectorDocked = isDesktop && !inspectorHidden;
+  const sidebarDocked = !sidebarHidden;
 
   const sideRatioCap = Math.floor(vw * (isDesktop ? 0.42 : 0.45));
   const sideBaseMax = Math.max(
@@ -106,12 +115,13 @@ export function computePanelWidths(
       vw - (isDesktop ? MIN_MAIN_DESKTOP_PX : MIN_MAIN_TABLET_PX),
     ),
   );
+  const inspReserveSide = sidebarDocked ? SIDEBAR_MIN_W : 0;
   const inspBaseMax = Math.max(
     INSPECTOR_MIN_W,
-    Math.min(INSPECTOR_MAX_W, Math.floor(vw * 0.5), vw - SIDEBAR_MIN_W - MIN_MAIN_DESKTOP_PX),
+    Math.min(INSPECTOR_MAX_W, Math.floor(vw * 0.5), vw - inspReserveSide - MIN_MAIN_DESKTOP_PX),
   );
 
-  if (!inspectorDocked) {
+  if (!inspectorDocked || !sidebarDocked) {
     const sidebar = clampInt(preferredSidebar, SIDEBAR_MIN_W, sideBaseMax);
     const inspector = clampInt(preferredInspector, INSPECTOR_MIN_W, inspBaseMax);
     return {
@@ -164,8 +174,14 @@ export interface PanelResizersController {
 export function initPanelResizers(shell: HTMLElement): PanelResizersController {
   const sidebarEl = $('rs-sidebar-resizer');
   const inspectorEl = $('rs-inspector-resizer');
-  if (!sidebarEl && !inspectorEl) {
+  const collapseBtn = $('rs-sidebar-collapse-btn');
+  const expandBtn = $('rs-sidebar-expand-btn');
+  if (!sidebarEl && !inspectorEl && !collapseBtn && !expandBtn) {
     return { sync: () => {}, dispose: () => {} };
+  }
+
+  if (storage(SIDEBAR_HIDDEN_STORAGE_KEY) === '1') {
+    shell.classList.add('hide-sidebar');
   }
 
   let preferredSidebar = parseSavedWidth(
@@ -191,6 +207,7 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
   let dragHasRect = false;
   let dragViewportWidth = 1280;
   let dragInspectorHidden = false;
+  let dragSidebarHidden = false;
   let pendingDragClientX: number | null = null;
   let dragRafId: number | null = null;
 
@@ -201,6 +218,12 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
     el.setAttribute('aria-valuenow', String(now));
   };
 
+  const syncSidebarAria = (): void => {
+    const expanded = String(!shell.classList.contains('hide-sidebar'));
+    collapseBtn?.setAttribute('aria-expanded', expanded);
+    expandBtn?.setAttribute('aria-expanded', expanded);
+  };
+
   const applyAll = (
     overrideSide: ResizerSide | null = null,
     overridePx = 0,
@@ -208,9 +231,11 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
     updateAria = true,
     cachedVw?: number,
     cachedHidden?: boolean,
+    cachedSidebarHidden?: boolean,
   ): PanelWidthResult => {
     const vw = cachedVw ?? (globalThis.innerWidth || 1280);
     const inspectorHidden = cachedHidden ?? shell.classList.contains('hide-inspector');
+    const sidebarHidden = cachedSidebarHidden ?? shell.classList.contains('hide-sidebar');
     const reqSidebar = overrideSide === 'sidebar'
       ? overridePx
       : overrideSide === 'inspector'
@@ -221,7 +246,14 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
       : overrideSide === 'sidebar'
       ? (appliedInspector > 0 ? appliedInspector : preferredInspector)
       : preferredInspector;
-    const res = computePanelWidths(vw, inspectorHidden, reqSidebar, reqInspector, overrideSide);
+    const res = computePanelWidths(
+      vw,
+      inspectorHidden,
+      reqSidebar,
+      reqInspector,
+      overrideSide,
+      sidebarHidden,
+    );
     if (res.sidebar !== appliedSidebar) {
       appliedSidebar = res.sidebar;
       shell.style.setProperty?.('--rs-sidebar-width', `${res.sidebar}px`);
@@ -248,7 +280,10 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
 
   const isSideActiveForViewport = (side: ResizerSide): boolean => {
     const vw = globalThis.innerWidth || 1280;
-    return side === 'sidebar' ? vw > MOBILE_BREAKPOINT_PX : vw > TABLET_BREAKPOINT_PX;
+    if (side === 'sidebar') {
+      return vw > MOBILE_BREAKPOINT_PX && !shell.classList.contains('hide-sidebar');
+    }
+    return vw > TABLET_BREAKPOINT_PX && !shell.classList.contains('hide-inspector');
   };
 
   const rawWidthFromCachedRect = (side: ResizerSide, clientX: number): number => {
@@ -278,6 +313,7 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
       false,
       dragViewportWidth,
       dragInspectorHidden,
+      dragSidebarHidden,
     );
     dragLastWidth = side === 'sidebar' ? res.sidebar : res.inspector;
   };
@@ -321,6 +357,7 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
       dragPointerId = ev.pointerId;
       dragViewportWidth = globalThis.innerWidth || 1280;
       dragInspectorHidden = shell.classList.contains('hide-inspector');
+      dragSidebarHidden = shell.classList.contains('hide-sidebar');
       const rect = shell.getBoundingClientRect?.();
       dragHasRect = Boolean(rect && rect.width > 0);
       dragShellLeft = rect?.left ?? 0;
@@ -335,6 +372,7 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
         true,
         dragViewportWidth,
         dragInspectorHidden,
+        dragSidebarHidden,
       );
       dragLastWidth = side === 'sidebar' ? res.sidebar : res.inspector;
     };
@@ -401,8 +439,31 @@ export function initPanelResizers(shell: HTMLElement): PanelResizersController {
     });
   };
 
+  const setSidebarHidden = (hidden: boolean, moveFocus: boolean): void => {
+    if (isMobileViewport()) {
+      shell.classList.remove('show-mobile-sidebar');
+      return;
+    }
+    if (hidden && activeSide === 'sidebar') endDrag(false);
+    shell.classList.toggle('hide-sidebar', hidden);
+    storage(SIDEBAR_HIDDEN_STORAGE_KEY, hidden ? '1' : '0');
+    syncSidebarAria();
+    applyAll(null, 0, false);
+    if (moveFocus) (hidden ? expandBtn : collapseBtn)?.focus?.();
+  };
+  const onCollapseClick = (): void =>
+    setSidebarHidden(true, document?.activeElement === collapseBtn);
+  const onExpandClick = (): void => setSidebarHidden(false, document?.activeElement === expandBtn);
+  collapseBtn?.addEventListener('click', onCollapseClick);
+  expandBtn?.addEventListener('click', onExpandClick);
+  cleanups.push(() => {
+    collapseBtn?.removeEventListener('click', onCollapseClick);
+    expandBtn?.removeEventListener('click', onExpandClick);
+  });
+
   bindHandle('sidebar', sidebarEl);
   bindHandle('inspector', inspectorEl);
+  syncSidebarAria();
   applyAll(null, 0, false);
 
   const onWindowResize = (): void => {

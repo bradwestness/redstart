@@ -276,7 +276,9 @@ pub fn merge_and_enrich_session_catalog<S: std::hash::BuildHasher>(
     });
 
     let base: Vec<CatalogSessionEntry> = indexed.into_iter().map(|(_, entry)| entry).collect();
-    enrich_and_fold_catalog(base, &raw_meta_by_id, loaded_sessions, omp_disk)
+    let mut enriched = enrich_and_fold_catalog(base, &raw_meta_by_id, loaded_sessions, omp_disk);
+    crate::session_omp_enrich::sort_catalog_entries(&mut enriched);
+    enriched
 }
 
 async fn session_catalog_handler(
@@ -342,13 +344,21 @@ async fn session_catalog_handler(
     } else {
         None
     };
-    let sessions = merge_and_enrich_session_catalog(
+    let mut sessions = merge_and_enrich_session_catalog(
         &raw_sessions,
         &meta_list,
         &agent_active_turns,
         &loaded_sessions,
         omp_disk.as_ref(),
     );
+    if let Some(db) = state.db().await {
+        let auto_days = crate::session_auto_archive::load_auto_archive_days(db).await;
+        crate::session_auto_archive::apply_auto_archive_cutoff(
+            &mut sessions,
+            auto_days,
+            crate::db::now_epoch_secs(),
+        );
+    }
 
     Json(SessionCatalogResponse {
         agent_id,
@@ -430,7 +440,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merges_meta_active_turns_and_sorts_pinned_then_recent() {
+    fn merges_meta_active_turns_and_sorts_live_then_pinned_then_recent() {
         let raw = vec![
             json!({"sessionId": "s1", "title": "Older", "cwd": "/a", "updatedAt": "2026-01-01T00:00:00Z"}),
             json!({"sessionId": "s2", "title": "Newer", "cwd": "/b", "updatedAt": "2026-06-01T00:00:00Z"}),
@@ -465,14 +475,14 @@ mod tests {
 
         let merged = merge_session_catalog(&raw, &meta, &turns);
         assert_eq!(merged.len(), 3);
-        assert_eq!(merged[0].session_id, "s3");
-        assert!(merged[0].pinned);
-        assert_eq!(merged[0].title.as_deref(), Some("Custom Pinned"));
-        assert_eq!(merged[1].session_id, "s2");
+        assert_eq!(merged[0].session_id, "s2");
         assert_eq!(
-            merged[1].active_turn.as_ref().map(|t| t.label.as_str()),
+            merged[0].active_turn.as_ref().map(|t| t.label.as_str()),
             Some("Thinking…")
         );
+        assert_eq!(merged[1].session_id, "s3");
+        assert!(merged[1].pinned);
+        assert_eq!(merged[1].title.as_deref(), Some("Custom Pinned"));
         assert_eq!(merged[2].session_id, "s1");
         assert!(merged[2].archived);
     }

@@ -55,6 +55,18 @@ pub fn render_prefs_dialog() -> Markup {
                                 button type="button" class="rs-pref-seg-btn" data-busy-mode="interrupt" aria-pressed="false" { "Interrupt" }
                             }
                         }
+                        div class="rs-pref-row rs-pref-row-stack" title="Synced across Web, Android, and peer hosts" {
+                            div class="rs-pref-copy" {
+                                strong { "Auto-Archive Idle Sessions" }
+                                span class="rs-muted" { "Automatically archive unpinned, disconnected sessions older than the chosen threshold." }
+                            }
+                            div class="rs-pref-seg" id="rs-pref-auto-archive" role="radiogroup" aria-label="Auto-archive idle sessions" {
+                                button type="button" class="rs-pref-seg-btn active" data-auto-archive="0" aria-pressed="true" { "Off" }
+                                button type="button" class="rs-pref-seg-btn" data-auto-archive="7" aria-pressed="false" { "7d" }
+                                button type="button" class="rs-pref-seg-btn" data-auto-archive="14" aria-pressed="false" { "14d" }
+                                button type="button" class="rs-pref-seg-btn" data-auto-archive="30" aria-pressed="false" { "30d" }
+                            }
+                        }
                         label class="rs-pref-row" {
                             div class="rs-pref-copy" {
                                 strong { "Send on Enter" }

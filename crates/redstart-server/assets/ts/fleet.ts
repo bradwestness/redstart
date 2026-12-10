@@ -9,7 +9,7 @@ import {
   setNudgePrefPusher,
 } from '@rs/nudges';
 import { appHooks } from '@rs/state';
-import { prefs, writePref } from '@rs/tts';
+import { normalizeAutoArchiveDays, prefs, writePref } from '@rs/tts';
 
 export type HostsDialogTab = 'switch' | 'health';
 export { isSafeHostJumpUrl as isSafeFleetJumpUrl };
@@ -282,6 +282,13 @@ export async function syncFleetPrefsFromHost(
       prefs.busySendMode = map.busy_send_mode;
       writePref('rs_pref_busy_send_mode', prefs.busySendMode);
     }
+    if (
+      map.auto_archive_days === '0' || map.auto_archive_days === '7' ||
+      map.auto_archive_days === '14' || map.auto_archive_days === '30'
+    ) {
+      prefs.autoArchiveDays = normalizeAutoArchiveDays(map.auto_archive_days);
+      writePref('rs_pref_auto_archive_days', prefs.autoArchiveDays);
+    }
     if (map.enter_to_send === 'true' || map.enter_to_send === 'false') {
       prefs.enterToSend = map.enter_to_send === 'true';
       writePref('rs_pref_enter_to_send', prefs.enterToSend ? '1' : '0');
@@ -332,6 +339,54 @@ export async function pushFleetPrefs(patch: Record<string, string>): Promise<voi
     await apiPost('/api/fleet/prefs', { prefs: patch });
   } catch {
     // Best-effort sync; local storage already updated.
+  }
+}
+
+let hostAuthSeq = 0;
+
+const AUTH_KIND_LABELS: Record<string, string> = {
+  session_cookie: 'Signed in via browser session cookie',
+  bearer_token: 'Authenticated via bearer token',
+  query_token: 'Authenticated via query token',
+  no_auth_configured: 'Open loopback access (no token configured)',
+};
+
+/** Refreshes the Preferences -> Auth host identity summary from `/api/host/manifest`. */
+export async function refreshHostAuthStatus(): Promise<void> {
+  const statusEl = $('rs-pref-host-auth-status');
+  const metaEl = $('rs-pref-host-auth-meta');
+  if (!statusEl) return;
+  const seq = ++hostAuthSeq;
+  try {
+    const data = await apiGet<{
+      tailscale_auth_mode?: string;
+      tailscale_auth_active?: boolean;
+      role?: string;
+      tailscale_tags?: string[];
+      caller?: { auth_kind?: string; login?: string; node_name?: string };
+    }>('/api/host/manifest');
+    if (seq !== hostAuthSeq) return;
+    const kind = data?.caller?.auth_kind || 'unknown';
+    const who = data?.caller?.login || data?.caller?.node_name || '';
+    statusEl.textContent = kind === 'tailscale_owner'
+      ? `Signed in via Tailscale${who ? ` (${who})` : ''}`
+      : kind === 'tailscale_peer'
+      ? `Tailscale Mesh Peer${who ? ` (${who})` : ''}`
+      : (AUTH_KIND_LABELS[kind] ?? 'Authentication status unavailable');
+    if (metaEl) {
+      const parts = [
+        `Mode: ${data.tailscale_auth_mode || 'auto'}`,
+        data.tailscale_auth_active ? 'Tailscale active' : 'Tailscale inactive',
+        ...(data.role ? [`Role: ${data.role}`] : []),
+        ...(data.tailscale_tags?.length ? [`Tags: ${data.tailscale_tags.join(', ')}`] : []),
+      ];
+      metaEl.textContent = parts.join(' · ');
+      metaEl.hidden = false;
+    }
+  } catch {
+    if (seq !== hostAuthSeq) return;
+    statusEl.textContent = 'Unable to load host authentication status.';
+    if (metaEl) metaEl.hidden = true;
   }
 }
 

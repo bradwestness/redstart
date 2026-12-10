@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -288,6 +289,7 @@ private fun UnifiedFilterPopoverCard(
 @Suppress("LongParameterList")
 internal fun UnifiedSessionList(
     sessions: List<UnifiedSessionUi>,
+    activeTab: UnifiedFilterTab = UnifiedFilterTab.ALL,
     hostErrors: List<FleetSessionHostErrorUi> = emptyList(),
     activeSessionId: String?,
     activeAgentId: String?,
@@ -319,26 +321,14 @@ internal fun UnifiedSessionList(
                 )
             }
         } else {
-            items(
-                items = sessions,
-                key = { "${it.hostId}:${it.agentId}:${it.sessionId}" },
-            ) { item ->
-                val selected = item.isSelf &&
-                    item.sessionId == activeSessionId &&
-                    (activeAgentId.isNullOrBlank() || item.agentId == activeAgentId)
-                val sessionWt = remember(worktrees, item.cwd, item.isSelf) {
-                    if (item.isSelf) WorktreeLogic.findWorktreeForCwd(worktrees, item.cwd) else null
-                }
-                UnifiedSessionRow(
-                    item = item,
-                    isSelected = selected,
-                    showHostTag = showHostTag,
-                    showAgentTag = showAgentTag,
-                    worktree = sessionWt,
-                    onClick = { onSelect(item) },
-                    onOpenActions = if (item.isSelf) { { onOpenLocalActions(item) } } else { null },
-                    onCleanupWorktree = sessionWt?.let { wt -> { onCleanupWorktree(wt, item.sessionId) } },
-                )
+            val groups = UnifiedMenuLogic.partitionLiveAndRecent(sessions, activeTab)
+            if (groups.showDividers) {
+                item(key = "hdr_live") { UnifiedSessionGroupHeader("Live", showTopDivider = false) }
+                unifiedSessionItems(groups.live, activeSessionId, activeAgentId, showHostTag, showAgentTag, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
+                item(key = "hdr_recent") { UnifiedSessionGroupHeader("Recent", showTopDivider = true) }
+                unifiedSessionItems(groups.recent, activeSessionId, activeAgentId, showHostTag, showAgentTag, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
+            } else {
+                unifiedSessionItems(sessions, activeSessionId, activeAgentId, showHostTag, showAgentTag, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
             }
             if (showRemoteHits) {
                 item(key = "remote_search_hits") {
@@ -346,6 +336,41 @@ internal fun UnifiedSessionList(
                 }
             }
         }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun LazyListScope.unifiedSessionItems(
+    list: List<UnifiedSessionUi>,
+    activeSessionId: String?,
+    activeAgentId: String?,
+    showHostTag: Boolean,
+    showAgentTag: Boolean,
+    worktrees: List<WorktreeInfoUi>,
+    onSelect: (UnifiedSessionUi) -> Unit,
+    onOpenLocalActions: (UnifiedSessionUi) -> Unit,
+    onCleanupWorktree: (WorktreeInfoUi, String) -> Unit,
+) {
+    items(
+        items = list,
+        key = { "${it.hostId}:${it.agentId}:${it.sessionId}" },
+    ) { item ->
+        val selected = item.isSelf &&
+            item.sessionId == activeSessionId &&
+            (activeAgentId.isNullOrBlank() || item.agentId == activeAgentId)
+        val sessionWt = remember(worktrees, item.cwd, item.isSelf) {
+            if (item.isSelf) WorktreeLogic.findWorktreeForCwd(worktrees, item.cwd) else null
+        }
+        UnifiedSessionRow(
+            item = item,
+            isSelected = selected,
+            showHostTag = showHostTag,
+            showAgentTag = showAgentTag,
+            worktree = sessionWt,
+            onClick = { onSelect(item) },
+            onOpenActions = if (item.isSelf) { { onOpenLocalActions(item) } } else { null },
+            onCleanupWorktree = sessionWt?.let { wt -> { onCleanupWorktree(wt, item.sessionId) } },
+        )
     }
 }
 
@@ -412,7 +437,7 @@ private fun UnifiedSessionRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                UnifiedSessionTitleRow(title, isSelected, item.isLive, item.pinned)
+                UnifiedSessionTitleRow(title, isSelected, item.liveRank, item.pinned)
                 if (metaLine.isNotEmpty()) {
                     Text(
                         text = metaLine,
@@ -441,10 +466,11 @@ private fun UnifiedSessionRow(
 }
 
 @Composable
-private fun UnifiedSessionTitleRow(title: String, isSelected: Boolean, isLive: Boolean, isPinned: Boolean) {
+private fun UnifiedSessionTitleRow(title: String, isSelected: Boolean, liveRank: Int, isPinned: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (isLive) {
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(7.dp)) {}
+        if (liveRank > 0) {
+            val dotColor = if (liveRank >= 2) MaterialTheme.colorScheme.primary else Color(0xFF22C55E)
+            Surface(shape = CircleShape, color = dotColor, modifier = Modifier.size(7.dp)) {}
         }
         Text(
             text = title,

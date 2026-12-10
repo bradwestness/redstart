@@ -401,6 +401,7 @@ export interface VoicePrefs {
   ttsRate: number;
   browserNotifications: boolean;
   busySendMode: 'queue' | 'interrupt';
+  autoArchiveDays: '0' | '7' | '14' | '30';
 }
 
 export interface GitStatusSummary {

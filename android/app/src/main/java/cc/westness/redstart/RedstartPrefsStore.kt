@@ -29,6 +29,8 @@ internal object RedstartPrefsStore {
         val savedEnterToSend = prefs.getBoolean("enter_to_send", true)
         val globalBusyMode = BusySendMode.fromWire(prefs.getString("busy_send_mode", null))
         val effectiveBusyMode = active?.busySendMode?.let(BusySendMode::fromWire) ?: globalBusyMode
+        val savedAutoArchiveDays = normalizeAutoArchiveDays(prefs.getString("auto_archive_days", null))
+        val savedUnifiedMenuTab = UnifiedFilterTab.fromStored(prefs.getString("unified_menu_tab", null))
         onMediaButtonEnabled(savedMediaButton)
         val savedVoiceName = prefs.getString("tts_voice_name", null)
         val savedSpeechRate = prefs.getFloat("tts_speech_rate", 1.05f)
@@ -62,6 +64,8 @@ internal object RedstartPrefsStore {
             pttAutoSendEnabled = savedPttAutoSend,
             enterToSendEnabled = savedEnterToSend,
             busySendMode = effectiveBusyMode,
+            autoArchiveDays = savedAutoArchiveDays,
+            unifiedMenuTab = savedUnifiedMenuTab,
             selectedVoiceName = savedVoiceName,
             speechRate = savedSpeechRate,
             speechPitch = savedSpeechPitch,

@@ -481,7 +481,7 @@ fun RedstartApp(
     var showMcpHubSheet by remember { mutableStateOf(false) }
     var teleportTarget by remember { mutableStateOf<TeleportRequestTarget?>(null) }
     var showMatrixSheet by remember { mutableStateOf(false) }
-    var unifiedFilters by remember { mutableStateOf(UnifiedFilterState()) }
+    var unifiedFilters by remember { mutableStateOf(UnifiedFilterState(tab = state.unifiedMenuTab)) }
     var unifiedSnapshot by remember { mutableStateOf<FleetSessionsSnapshotUi?>(null) }
     var unifiedRefreshTick by remember { mutableStateOf(0) }
     LaunchedEffect(state.isDrivingMode) {
@@ -515,7 +515,7 @@ fun RedstartApp(
         teleportTarget = null
         showMatrixSheet = false
         unifiedSnapshot = null
-        unifiedFilters = UnifiedFilterState()
+        unifiedFilters = UnifiedFilterState(tab = state.unifiedMenuTab)
     }
     LaunchedEffect(
         drawerState.isOpen,
@@ -713,12 +713,16 @@ fun RedstartApp(
                         }
                     },
                     filters = unifiedFilters,
-                    onFiltersChange = { unifiedFilters = it },
+                    onFiltersChange = { next ->
+                        if (next.tab != unifiedFilters.tab) vm.setUnifiedMenuTab(next.tab)
+                        unifiedFilters = next
+                    },
                     hosts = unifiedSnapshot?.hosts.orEmpty(),
                     agents = drawerAgents,
                 )
                 UnifiedSessionList(
                     sessions = unifiedSessionsFiltered,
+                    activeTab = unifiedFilters.tab,
                     hostErrors = unifiedSnapshot?.errors.orEmpty(),
                     activeSessionId = state.sessionId,
                     activeAgentId = state.activeAgentId,
@@ -1496,6 +1500,7 @@ fun RedstartApp(
                         pttAutoSendEnabled = state.pttAutoSendEnabled,
                         enterToSendEnabled = state.enterToSendEnabled,
                         busySendMode = state.busySendMode,
+                        autoArchiveDays = state.autoArchiveDays,
                         themePreference = state.themePreference,
                         agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
                         authSupportsLogout = state.authSupportsLogout,
@@ -1510,6 +1515,10 @@ fun RedstartApp(
                         onPttAutoSendChange = vm::setPttAutoSendEnabled,
                         onEnterToSendChange = vm::setEnterToSendEnabled,
                         onBusySendModeChange = vm::setBusySendMode,
+                        onAutoArchiveDaysChange = { days ->
+                            vm.setAutoArchiveDays(days)
+                            unifiedRefreshTick += 1
+                        },
                         onThemePreferenceChange = vm::setThemePreference,
                         onOpenAbout = { showAboutSheet = true },
                         onOpenAuth = { showAuthSheet = true },

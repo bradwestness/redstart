@@ -10,6 +10,7 @@ import {
   MIN_MAIN_DESKTOP_PX,
   parseSavedWidth,
   SIDEBAR_DEFAULT_W,
+  SIDEBAR_HIDDEN_STORAGE_KEY,
   SIDEBAR_MAX_W,
   SIDEBAR_MIN_W,
   SIDEBAR_STORAGE_KEY,
@@ -427,6 +428,59 @@ Deno.test('panel_resizers: coalesces pointermove via rAF and avoids forced reflo
     assertEquals(rafQueue.size, 0);
     assertEquals(cssProps.get('--rs-sidebar-width'), '390px');
     assertEquals(rectReads, 1);
+    ctrl.dispose();
+  });
+});
+
+Deno.test('panel_resizers: logo toggles collapsible desktop sidebar, persists state, and expands inspector budget', async () => {
+  const expanded = computePanelWidths(1200, false, 300, 600, null, true);
+  assertEquals(expanded.inspector, 600);
+  assertEquals(expanded.inspectorMax, 600);
+
+  const doc = makeMockDocument();
+  const shell = makeMockEl('div');
+  shell.className = 'rs-shell';
+  attachCssPropSupport(shell);
+  const sidebarHandle = makeMockEl('div', 'rs-sidebar-resizer');
+  const inspectorHandle = makeMockEl('div', 'rs-inspector-resizer');
+  const collapseBtn = makeMockEl('button', 'rs-sidebar-collapse-btn');
+  const expandBtn = makeMockEl('button', 'rs-sidebar-expand-btn');
+  doc.body.append(shell, sidebarHandle, inspectorHandle, collapseBtn, expandBtn);
+
+  await withBrowserEnv({ document: doc, innerWidth: 1200 }, () => {
+    const ctrl = initPanelResizers(shell as unknown as HTMLElement);
+    assertEquals(shell.classList.contains('hide-sidebar'), false);
+    assertEquals(collapseBtn.getAttribute('aria-expanded'), 'true');
+    assertEquals(expandBtn.getAttribute('aria-expanded'), 'true');
+
+    collapseBtn.dispatchEvent({ type: 'click' });
+    assertEquals(shell.classList.contains('hide-sidebar'), true);
+    assertEquals(globalThis.localStorage.getItem(SIDEBAR_HIDDEN_STORAGE_KEY), '1');
+    assertEquals(collapseBtn.getAttribute('aria-expanded'), 'false');
+    assertEquals(expandBtn.getAttribute('aria-expanded'), 'false');
+    assertEquals(inspectorHandle.getAttribute('aria-valuemax'), '600');
+
+    // Re-init restores persisted collapsed state.
+    ctrl.dispose();
+    shell.classList.remove('hide-sidebar');
+    const restored = initPanelResizers(shell as unknown as HTMLElement);
+    assertEquals(shell.classList.contains('hide-sidebar'), true);
+
+    expandBtn.dispatchEvent({ type: 'click' });
+    assertEquals(shell.classList.contains('hide-sidebar'), false);
+    assertEquals(globalThis.localStorage.getItem(SIDEBAR_HIDDEN_STORAGE_KEY), '0');
+    assertEquals(collapseBtn.getAttribute('aria-expanded'), 'true');
+    restored.dispose();
+  });
+
+  // On mobile viewports, clicking the logo closes the slide-over drawer without hiding desktop sidebar.
+  await withBrowserEnv({ document: doc, innerWidth: 640 }, () => {
+    shell.classList.remove('hide-sidebar');
+    shell.classList.add('show-mobile-sidebar');
+    const ctrl = initPanelResizers(shell as unknown as HTMLElement);
+    collapseBtn.dispatchEvent({ type: 'click' });
+    assertEquals(shell.classList.contains('show-mobile-sidebar'), false);
+    assertEquals(shell.classList.contains('hide-sidebar'), false);
     ctrl.dispose();
   });
 });

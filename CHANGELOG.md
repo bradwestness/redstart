@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Live-First Session Ordering, `Live` / `Recent` Section Dividers, Sticky Tab & Optional Age-Based Auto-Archive (`redstart-server`, Web UI & Android):**
+  - Ranked live sessions strictly to the top across single-host and unified cross-host session catalogs (**Active turn** → **Live local & `live_external` CLI processes** → **Pinned** → **Recency**) and included `live_external` sessions in the **Live** filter tab across server, Web UI, and Android ([session_omp_enrich.rs](crates/redstart-server/src/session_omp_enrich.rs), [fleet_sessions_types.rs](crates/redstart-server/src/fleet_sessions_types.rs), [session_catalog.rs](crates/redstart-server/src/session_catalog.rs), [unified_menu_logic.ts](crates/redstart-server/assets/ts/unified_menu_logic.ts), [unified_menu.ts](crates/redstart-server/assets/ts/unified_menu.ts), [UnifiedMenuModels.kt](android/app/src/main/java/cc/westness/redstart/UnifiedMenuModels.kt), [UnifiedDrawerContent.kt](android/app/src/main/java/cc/westness/redstart/UnifiedDrawerContent.kt)).
+  - Added subtle `LIVE` / `RECENT` hairline section headers in the **All** view when both live and disconnected sessions are present, and persisted the active `All / Live / Pinned` tab across reloads on Web UI (`rs_unified_menu_tab`) and Android (`unified_menu_tab`).
+  - Added optional synced **Auto-Archive Idle Sessions** preference (`Off` / `7d` / `14d` / `30d`, `auto_archive_days` in `fleet_sync_prefs`) that archives idle, unpinned, disconnected sessions older than the chosen threshold while never touching live, pinned, scheduled, or active-run sessions ([session_auto_archive.rs](crates/redstart-server/src/session_auto_archive.rs), [fleet_prefs_store.rs](crates/redstart-server/src/fleet_prefs_store.rs), [fleet_routes.rs](crates/redstart-server/src/fleet_routes.rs), [db_maintenance.rs](crates/redstart-server/src/db_maintenance.rs), [web_prefs.rs](crates/redstart-server/src/web_prefs.rs), [prefs.ts](crates/redstart-server/assets/ts/prefs.ts), [AutoArchivePrefRow.kt](android/app/src/main/java/cc/westness/redstart/AutoArchivePrefRow.kt), [PreferencesSheet.kt](android/app/src/main/java/cc/westness/redstart/PreferencesSheet.kt)).
+- **Collapsible Desktop Left Sidebar (Web UI):**
+  - Made the Redstart brand logo in the left sidebar (`#rs-sidebar-collapse-btn`) collapse the desktop sidebar smoothly (persisted in `rs_sidebar_hidden`), revealing a matching Redstart logo trigger (`#rs-sidebar-expand-btn`) at the top-left of the conversation topbar to expand it back while keeping mobile slide-over drawer behavior intact ([web.rs](crates/redstart-server/src/web.rs), [02-shell-sidebar.css](crates/redstart-server/assets/css/02-shell-sidebar.css), [panel_resizers.ts](crates/redstart-server/assets/ts/panel_resizers.ts)).
+
+### Fixed
+- **Hide `omp` Linked/Background Subagent Sessions & Fold `continuationOf` / `transfer` Chains (`redstart-server`):**
+  - Extended `omp` disk scanning and enrichment in [session_omp_disk.rs](crates/redstart-server/src/session_omp_disk.rs) and [session_omp_enrich.rs](crates/redstart-server/src/session_omp_enrich.rs) to parse `continuationOf`, descend into nested per-session subagent subdirectories (`sessions/<project>/<subdir>/*.jsonl`) and `__advisor.*.jsonl` files, hide `forkTrigger: "linked"` and bare `parentSession` background child sessions, and fold `continuationOf` / `forkTrigger: "transfer"` chains onto their single primary head.
+- **Wide-Screen Tool Group Alignment (Web UI):**
+  - Replaced `margin: 0` with `margin-block: 0` on `.rs-tool-group` in [03-timeline-composer.css](crates/redstart-server/assets/css/03-timeline-composer.css) so tool/file activity containers stay centered flush with the `--rs-content-max` timeline column on wide screens.
+
 ## [0.5.0] - 2026-12-10
 
 ### Added

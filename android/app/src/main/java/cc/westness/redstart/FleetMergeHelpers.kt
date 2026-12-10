@@ -362,6 +362,11 @@ internal object FleetMergeHelpers {
                 syncedBusyMode = mode
                 updated = updated.copy(busySendMode = mode)
             }
+            prefs["auto_archive_days"]?.takeIf { it.trim() in setOf("0", "7", "14", "30") }?.let { raw ->
+                val days = normalizeAutoArchiveDays(raw)
+                edit.putString("auto_archive_days", days.toString())
+                updated = updated.copy(autoArchiveDays = days)
+            }
             val (voiceUpdated, voiceChanged) = applySyncedVoicePrefs(prefs, updated, edit)
             if (voiceChanged) ttsChanged = true
             voiceUpdated

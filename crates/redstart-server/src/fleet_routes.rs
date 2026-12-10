@@ -443,6 +443,9 @@ async fn upsert_prefs_handler(
             {
                 let _ = db.update_client_state(None, None, None, Some(mode)).await;
             }
+            if req.prefs.keys().any(|k| k.trim() == "auto_archive_days") {
+                crate::session_auto_archive::on_auto_archive_pref_updated(db, &state).await;
+            }
             let map: BTreeMap<String, String> = entries
                 .iter()
                 .map(|p| (p.key.clone(), p.value.clone()))
