@@ -27,6 +27,7 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class ServerUpdateNudgeTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     private fun evalCtx(

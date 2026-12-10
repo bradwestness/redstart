@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicLong
 class WorktreeSessionsTest {
 
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     private fun sampleWorktree(

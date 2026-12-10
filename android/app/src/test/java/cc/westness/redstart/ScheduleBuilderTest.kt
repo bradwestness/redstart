@@ -91,7 +91,7 @@ class ScheduleBuilderTest {
         assertEquals("Paused Audit", wizard.nameInput)
         assertEquals("Check repo health\nand report issues", wizard.promptInput)
         assertFalse("Save payload must preserve enabled=false for paused task", capturedReq!!.enabled)
-        assertEquals("sched-paused", capturedReq!!.id)
+        assertEquals("sched-paused", capturedReq.id)
 
         // Duplicate clicks while save is in flight are ignored.
         assertFalse(wizard.submitSave("/srv/default") { _, _ -> })
@@ -111,7 +111,7 @@ class ScheduleBuilderTest {
             capturedReq = req
             secondCallback = onResult
         })
-        assertFalse(capturedReq!!.enabled)
+        assertFalse(capturedReq.enabled)
         secondCallback!!.invoke(true)
         assertFalse(wizard.isSaving)
         assertFalse(wizard.showWizard)

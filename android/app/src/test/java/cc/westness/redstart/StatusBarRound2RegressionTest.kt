@@ -52,6 +52,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class StatusBarRound2RegressionTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     private lateinit var context: Context

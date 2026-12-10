@@ -31,6 +31,7 @@ import org.robolectric.annotation.Config
 @Config(qualifiers = "w400dp-h800dp")
 class FeatureNudgesTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     private fun baseEvalContext(

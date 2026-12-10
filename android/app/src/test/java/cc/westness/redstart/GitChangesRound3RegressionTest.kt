@@ -21,6 +21,7 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class GitChangesRound3RegressionTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     @Test

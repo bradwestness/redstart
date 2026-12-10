@@ -250,7 +250,7 @@ class GitActionsCoordinator internal constructor(
             PollWindow(
                 hostGen = hostGen,
                 pollGen = pollGen,
-                ifNoneMatch = if (matchesCached) cached?.etag else null,
+                ifNoneMatch = if (matchesCached) cached.etag else null,
             )
         }
     }

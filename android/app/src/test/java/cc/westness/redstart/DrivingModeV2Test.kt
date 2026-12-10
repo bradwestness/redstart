@@ -41,6 +41,7 @@ import uniffi.redstart_core.UserQuestionOptionInfo
 @RunWith(RobolectricTestRunner::class)
 class DrivingModeV2Test {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     private class FakeEarconSink : DrivingEarconSink {

@@ -281,6 +281,7 @@ private fun UnifiedHostsBottomSheet(
     vm: RedstartViewModel,
     onScanQr: () -> Unit,
 ) {
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
     val fleet = state.fleet

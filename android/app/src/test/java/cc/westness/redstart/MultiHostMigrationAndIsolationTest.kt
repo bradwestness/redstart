@@ -31,6 +31,7 @@ import org.robolectric.annotation.Config
 class MultiHostMigrationAndIsolationTest {
 
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     @Test

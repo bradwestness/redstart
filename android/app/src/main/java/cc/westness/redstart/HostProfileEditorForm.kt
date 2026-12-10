@@ -145,10 +145,10 @@ private fun buildHostEditInput(
         defaultCwd = cwd,
         additionalDirs = additionalDirs,
         mcpServersRaw = mcpServers,
-        serverHostId = if (sameExistingTarget) existing?.serverHostId else null,
+        serverHostId = if (sameExistingTarget) existing.serverHostId else null,
         tailnetDnsName = when {
-            sameExistingTarget -> existing?.tailnetDnsName
-            samePrefillTarget -> prefillTailnet?.dnsName
+            sameExistingTarget -> existing.tailnetDnsName
+            samePrefillTarget -> prefillTailnet.dnsName
             else -> null
         },
     )
@@ -161,6 +161,7 @@ private fun hostEditErrorMessage(trimmedUrl: String): String =
         "A saved host with this URL already exists"
     }
 
+@Suppress("DEPRECATION")
 @Composable
 private fun HostTokenField(
     token: String,

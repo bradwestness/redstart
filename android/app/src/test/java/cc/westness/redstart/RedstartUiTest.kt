@@ -27,6 +27,7 @@ import uniffi.redstart_core.SlashCommandInfo
 @RunWith(RobolectricTestRunner::class)
 class RedstartUiTest {
     @get:Rule
+    @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
     @Test

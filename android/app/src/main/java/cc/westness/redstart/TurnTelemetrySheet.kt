@@ -56,6 +56,7 @@ internal fun TurnTelemetrySheet(
     stats: TurnStats,
     onDismiss: () -> Unit,
 ) {
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val rec = stats.telemetry ?: TurnTelemetryUi(
         durationMs = stats.durationMs ?: 0L,

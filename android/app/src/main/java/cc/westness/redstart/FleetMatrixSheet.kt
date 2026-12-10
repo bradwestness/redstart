@@ -55,6 +55,7 @@ internal fun FleetMatrixBottomSheet(
     onOpenWorktreeSession: (MatrixLegResultUi) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }

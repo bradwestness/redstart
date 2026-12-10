@@ -67,6 +67,7 @@ internal fun McpHubBottomSheet(
         nudgeAnchors?.registerOverlay(overlayToken)
         onDispose { nudgeAnchors?.unregisterOverlay(overlayToken) }
     }
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val controller = remember(wsUrl, token, scope) {
         McpHubSheetController(wsUrl = wsUrl, token = token, scope = scope, onNotice = onNotice) { authUrl ->

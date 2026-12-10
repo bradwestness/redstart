@@ -143,7 +143,7 @@ class PushNotificationsRound3RegressionTest {
                 UnifiedPushManager.setHasEnabledPushForHost(
                     context = app,
                     hostId = hostId,
-                    enabled = reloadRes.value!!.hasEnabledEndpoints,
+                    enabled = reloadRes.value.hasEnabledEndpoints,
                     expectedGeneration = reloadGen,
                 ),
             )

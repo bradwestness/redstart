@@ -586,6 +586,7 @@ fun VoiceSettingsBottomSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                @Suppress("DEPRECATION")
                 Slider(
                     value = speechRate,
                     onValueChange = onSpeechRateChange,
@@ -604,6 +605,7 @@ fun VoiceSettingsBottomSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                @Suppress("DEPRECATION")
                 Slider(
                     value = speechPitch,
                     onValueChange = onSpeechPitchChange,

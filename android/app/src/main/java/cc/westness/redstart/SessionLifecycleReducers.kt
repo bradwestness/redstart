@@ -120,7 +120,7 @@ internal object SessionLifecycleReducers {
         val activeTurn = current.activeTurns[sessionId]
         val keepGenerating = syncedWithServer && activeTurn != null
         val nextActivity = when {
-            keepGenerating -> activeTurn?.label?.ifBlank { "Working…" }
+            keepGenerating -> activeTurn.label.ifBlank { "Working…" }
             current.activityLabel == "Steering…" -> null
             else -> current.activityLabel
         }

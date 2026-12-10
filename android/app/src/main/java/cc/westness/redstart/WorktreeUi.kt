@@ -440,8 +440,8 @@ internal fun SessionDrawerSheetsHost(
 ) {
     sessionActionsTarget?.let { target ->
         val isOther = sessionActionsItem != null && sessionActionsItem.agentId.isNotBlank() && sessionActionsItem.agentId != state.activeAgentId
-        val isPinned = if (isOther) sessionActionsItem?.pinned == true else target.id in state.pinnedSessionIds
-        val isArchived = if (isOther) sessionActionsItem?.archived == true else target.id in state.archivedSessionIds
+        val isPinned = if (isOther) sessionActionsItem.pinned else target.id in state.pinnedSessionIds
+        val isArchived = if (isOther) sessionActionsItem.archived else target.id in state.archivedSessionIds
         SessionActionsBottomSheet(
             session = target,
             isPinned = isPinned,

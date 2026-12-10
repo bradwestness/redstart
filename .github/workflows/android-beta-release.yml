@@ -244,13 +244,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-robolectric-
 
-      - name: Install cargo-ndk and Android SDK 36
+      - name: Install cargo-ndk and Android SDK 37.2
         run: |
           set -euo pipefail
           cargo install cargo-ndk --locked
           SDKMANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager | head -n 1)"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-37.2" "build-tools;37.0.0"
 
       - name: Run Rust protocol and client core tests
         run: cargo test -p redstart-protocol -p redstart-core

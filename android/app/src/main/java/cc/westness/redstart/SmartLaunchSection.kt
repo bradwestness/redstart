@@ -326,7 +326,7 @@ internal suspend fun createWorktreeForSelectedAgent(
     val switchingAgent = !targetAgentId.isNullOrBlank() && targetAgentId != state.activeAgentId
     val customStarter: (suspend (String) -> Result<Unit>)? = if (switchingAgent) {
         { wtPath ->
-            executeSmartLaunchFromSheet(state, vm, null, targetAgentId, wtPath, onCloseDrawer).map { Unit }
+            executeSmartLaunchFromSheet(state, vm, null, targetAgentId, wtPath, onCloseDrawer).map { }
         }
     } else {
         null

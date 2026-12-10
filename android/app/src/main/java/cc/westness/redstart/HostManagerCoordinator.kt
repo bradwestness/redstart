@@ -187,7 +187,7 @@ internal class HostManagerCoordinator(
         pinned: Set<String>,
         archived: Set<String>,
         expectedEpoch: Long? = null,
-    ) = synchronized(registryLock) {
+    ): Unit = synchronized(registryLock) {
         if (hostId.isBlank()) return
         if (expectedEpoch != null && expectedEpoch != currentEpoch()) return
         val cur = state.value
@@ -220,7 +220,7 @@ internal class HostManagerCoordinator(
         true
     }
 
-    fun rememberAgentSession(hostId: String, agentId: String, sessionId: String) = synchronized(registryLock) {
+    fun rememberAgentSession(hostId: String, agentId: String, sessionId: String): Unit = synchronized(registryLock) {
         if (hostId.isBlank() || agentId.isBlank() || sessionId.isBlank()) return
         val cur = state.value
         val nextHosts = HostProfileStore.updateHostById(cur.savedHosts, hostId) { host ->
@@ -265,7 +265,7 @@ internal class HostManagerCoordinator(
         expectedEpoch: Long,
         expectedHostId: String,
         handshake: ServerHandshakeEventInfo,
-    ) = synchronized(registryLock) {
+    ): Unit = synchronized(registryLock) {
         if (expectedEpoch != currentEpoch() || expectedHostId.isBlank()) return
         val cur = state.value
         if (cur.activeHostId != expectedHostId) return
@@ -289,9 +289,9 @@ internal class HostManagerCoordinator(
         val canReuse = existing != null && !urlChangedTarget &&
             ServerUrlResolver.canReuseTokenFor(existing.baseUrl, canonicalBase)
         val resolvedId = existing?.id ?: UUID.randomUUID().toString()
-        val resolvedToken = input.token.trim().ifBlank { if (canReuse) existing!!.token else "" }
+        val resolvedToken = input.token.trim().ifBlank { if (canReuse) existing.token else "" }
         val rawServerId = if (urlChangedTarget) null else {
-            input.serverHostId?.takeIf { it.isNotBlank() } ?: if (canReuse) existing?.serverHostId else null
+            input.serverHostId?.takeIf { it.isNotBlank() } ?: if (canReuse) existing.serverHostId else null
         }
         val acceptedServerId = HostProfileStore.acceptNonCollidingServerHostId(
             hosts = hosts,
@@ -300,7 +300,7 @@ internal class HostManagerCoordinator(
             candidate = rawServerId,
         )
         val resolvedDns = if (urlChangedTarget) null else {
-            input.tailnetDnsName?.takeIf { it.isNotBlank() } ?: if (canReuse) existing?.tailnetDnsName else null
+            input.tailnetDnsName?.takeIf { it.isNotBlank() } ?: if (canReuse) existing.tailnetDnsName else null
         }
         val baseProfile = if (existing != null && !urlChangedTarget) {
             existing
@@ -371,7 +371,7 @@ internal class HostManagerCoordinator(
         }
         val saved = buildEditedProfile(cur.savedHosts, existing, input, canonicalBase, urlChangedTarget)
         if (urlChangedTarget && clearSearchAsync) {
-            scope.launch(Dispatchers.IO) { searchIndex.clearHost(existing!!.id) }
+            scope.launch(Dispatchers.IO) { searchIndex.clearHost(existing.id) }
         }
         val nextHosts = HostProfileStore.upsertHost(cur.savedHosts, saved)
         val rawNextActive = cur.activeHostId.ifBlank { saved.id }
