@@ -2,7 +2,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tracing::info;
 
@@ -213,7 +212,7 @@ async fn handle_send_file_to_phone(
             .try_acquire()
             .map_err(|_| "too many concurrent Taildrop transfers; retry shortly".to_owned())?;
         let dest = format!("{target}:");
-        let mut cmd = Command::new("tailscale");
+        let mut cmd = crate::pairing::tailscale_async_command();
         cmd.arg("file")
             .arg("cp")
             .arg("--")

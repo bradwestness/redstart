@@ -72,6 +72,9 @@ class UnifiedMenuApiTest {
                   "pinned": false,
                   "archived": true
                 }
+              ],
+              "errors": [
+                {"host_id": "h-offline", "host_name": "mac-mini", "error": "peer returned HTTP 401 Unauthorized"}
               ]
             }
             """.trimIndent(),
@@ -80,6 +83,9 @@ class UnifiedMenuApiTest {
         assertTrue(snap.hasMultipleHosts)
         assertEquals(2, snap.hosts.size)
         assertEquals(3, snap.sessions.size)
+        assertEquals(1, snap.errors.size)
+        assertEquals("mac-mini", snap.errors[0].hostName)
+        assertEquals("peer returned HTTP 401 Unauthorized", snap.errors[0].error)
 
         val defaultVisible = UnifiedMenuLogic.filterSessions(snap.sessions, UnifiedFilterState(), "")
         assertEquals(listOf("s-live", "s-pin"), defaultVisible.map { it.sessionId })

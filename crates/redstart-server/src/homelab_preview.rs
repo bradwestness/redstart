@@ -10,7 +10,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::AbortHandle;
 use tracing::{info, warn};
 
-use crate::homelab::run_cmd_timeout;
+use crate::homelab::run_command_timeout;
 
 pub(crate) const PREVIEW_PORT_MIN: u16 = 8445;
 pub(crate) const PREVIEW_PORT_MAX: u16 = 8999;
@@ -437,11 +437,20 @@ pub async fn cleanup_all_tailscale_previews() {
         .await;
 }
 
+async fn run_tailscale_timeout(
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let mut cmd = crate::pairing::tailscale_async_command();
+    cmd.args(args);
+    run_command_timeout(cmd, "tailscale", timeout, max_bytes).await
+}
+
 async fn run_tailscale_serve_bg(https_port: u16, local_port: u16) -> Result<(), String> {
     let https_arg = format!("--https={https_port}");
     let target_url = format!("http://127.0.0.1:{local_port}");
-    run_cmd_timeout(
-        crate::pairing::tailscale_bin(),
+    run_tailscale_timeout(
         &["serve", "--bg", &https_arg, &target_url],
         TAILSCALE_SERVE_TIMEOUT,
         TAILSCALE_SERVE_MAX_BYTES,
@@ -452,8 +461,7 @@ async fn run_tailscale_serve_bg(https_port: u16, local_port: u16) -> Result<(), 
 
 async fn run_tailscale_serve_off(https_port: u16) -> Result<(), String> {
     let flag = format!("--https={https_port}");
-    run_cmd_timeout(
-        crate::pairing::tailscale_bin(),
+    run_tailscale_timeout(
         &["serve", &flag, "off"],
         TAILSCALE_SERVE_TIMEOUT,
         TAILSCALE_SERVE_MAX_BYTES,
@@ -463,8 +471,7 @@ async fn run_tailscale_serve_off(https_port: u16) -> Result<(), String> {
 }
 
 async fn detect_tailscale_dns_name() -> Result<String, String> {
-    let stdout = run_cmd_timeout(
-        crate::pairing::tailscale_bin(),
+    let stdout = run_tailscale_timeout(
         &["status", "--self", "--json"],
         TAILSCALE_STATUS_TIMEOUT,
         TAILSCALE_STATUS_MAX_BYTES,
