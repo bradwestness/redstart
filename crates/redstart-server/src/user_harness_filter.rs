@@ -257,7 +257,7 @@ mod tests {
             }),
         );
         assert_eq!(acc.plan.len(), 1);
-        assert!(acc.into_items().is_empty());
+        assert_eq!(acc.into_items().len(), 0);
 
         let chunks = extract_user_chunk_contents(&json!({
             "content": [
