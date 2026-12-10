@@ -9,7 +9,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 Ordered by dependency so each phase builds cleanly on the last across Web UI and Android without rework:
 
-- **Phase 4 — Native-Grade Modals & Flows** — Standardize all 7 dialogs onto one hairline/tonal modal grammar with progressive disclosure: lead `+ New Session` with Project + Agent + Start (collapsing manual directory browsing/worktree options and deduping recent directories), fix the split tab bar in `Hosts` and collapse `Add Bookmark` behind `+ Add host`, flatten the 11 stacked `MCP Hub` catalog cards into edge-to-edge hairline rows, drop redundant inline status badges in `Preferences` and reconcile `Browser Notifications` into one control, and unify `Schedules`, `Teleport`, and `Matrix` controls.
 - **Phase 5 — Mobile Web, Android Parity & Visual Regression Polish** — Mirror Phases 2–4 in Jetpack Compose (replace `1dp` outlined filter/tab boxes with tonal/underline Material 3 controls, prevent phone composer chip clipping, cap tablet reading measure, keep contextual nudges non-overlapping) and refresh `assets/screenshots/` showcase PNGs via `capture-screenshots`.
 
 ### Platform & Capabilities

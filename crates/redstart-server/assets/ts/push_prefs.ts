@@ -48,12 +48,23 @@ function formatKindLabel(kind: string): string {
   return 'ntfy';
 }
 
+function syncPushSectionVisibility(): void {
+  const section = $('rs-pref-push-section');
+  if (!section) return;
+  const form = $<HTMLFormElement>('rs-pref-push-form');
+  const statusEl = $('rs-pref-push-status');
+  const hasFormOpen = Boolean(form && !form.hidden);
+  const hasStatus = Boolean(statusEl && !statusEl.hidden && statusEl.textContent?.trim());
+  section.hidden = pushEndpoints.length === 0 && !hasFormOpen && !hasStatus;
+}
+
 function setStatusMessage(msg: string, isError = false): void {
   const el = $('rs-pref-push-status');
   if (!el) return;
   el.textContent = msg;
   el.hidden = !msg;
   el.classList.toggle('rs-err-text', isError);
+  syncPushSectionVisibility();
 }
 
 function updatePushBadge(endpoints: PushEndpointItem[]): void {
@@ -98,13 +109,10 @@ function renderPushList(): void {
   listEl.innerHTML = '';
   updatePushBadge(pushEndpoints);
   if (pushEndpoints.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'rs-muted';
-    empty.textContent =
-      'No wake-up push targets configured on this host yet. Add an ntfy topic, webhook, or register UnifiedPush from the Android app.';
-    listEl.appendChild(empty);
+    syncPushSectionVisibility();
     return;
   }
+  syncPushSectionVisibility();
 
   for (const ep of pushEndpoints) {
     const row = document.createElement('div');
@@ -351,6 +359,7 @@ export function initPushPrefs(): void {
     toggleBtn.addEventListener('click', () => {
       const form = $<HTMLFormElement>('rs-pref-push-form');
       if (form) form.hidden = !form.hidden;
+      syncPushSectionVisibility();
     });
   }
   const cancelBtn = $('rs-push-cancel');
@@ -358,6 +367,7 @@ export function initPushPrefs(): void {
     cancelBtn.addEventListener('click', () => {
       resetPushForm();
       setStatusMessage('');
+      syncPushSectionVisibility();
     });
   }
   const form = $<HTMLFormElement>('rs-pref-push-form');

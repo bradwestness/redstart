@@ -74,6 +74,8 @@ let selectedHostId: string | null = null;
 let selectedAgentId: string | null = null;
 let selectedRepoKey: string | null = null;
 let launchBusy = false;
+let customDirUserToggled = false;
+const boundCustomDirEls = new WeakSet<HTMLElement>();
 
 export function resetSmartLaunchForTest(): void {
   cachedTargets = null;
@@ -82,6 +84,7 @@ export function resetSmartLaunchForTest(): void {
   selectedAgentId = null;
   selectedRepoKey = null;
   launchBusy = false;
+  customDirUserToggled = false;
 }
 
 export function parseLaunchTargetsPayload(raw: unknown): LaunchTargetsPayload | null {
@@ -205,7 +208,6 @@ function renderSmartLauncherControls(): void {
     reposEl.innerHTML = '';
     for (const repo of repos.slice(0, 10)) {
       const b = document.createElement('button');
-      b.type = 'button';
       b.className = 'rs-chip' + (selectedRepoKey === repo.key ? ' active' : '');
       const hostHint = targets?.has_multiple_hosts && repo.locations.length > 0
         ? ` · ${repo.locations.map((l) => l.host_name).slice(0, 2).join(', ')}`
@@ -302,10 +304,28 @@ function renderSmartLauncherControls(): void {
   syncDialogForSelectedHost();
 }
 
+function bindCustomDirToggle(): HTMLDetailsElement | null {
+  const el = $<HTMLDetailsElement>('rs-new-session-custom-dir');
+  if (!el) return null;
+  if (!boundCustomDirEls.has(el)) {
+    boundCustomDirEls.add(el);
+    const summary = el.querySelector('summary');
+    summary?.addEventListener('click', () => {
+      customDirUserToggled = true;
+    });
+  }
+  return el;
+}
+
 export function prepareSmartLaunchOnOpen(): void {
   selectedRepoKey = null;
   selectedAgentId = state.activeAgentId;
   selectedHostId = cachedTargets?.self_host_id ?? null;
+  customDirUserToggled = false;
+  const customDirDetails = bindCustomDirToggle();
+  if (customDirDetails) {
+    customDirDetails.open = !cachedTargets || cachedTargets.repos.length === 0;
+  }
   renderSmartLauncherControls();
   const seq = ++fetchSeq;
   void apiGet<unknown>('/api/fleet/launch-targets')
@@ -315,9 +335,17 @@ export function prepareSmartLaunchOnOpen(): void {
       if (!parsed) return;
       cachedTargets = parsed;
       if (!selectedHostId) selectedHostId = parsed.self_host_id;
+      if (customDirDetails && !customDirUserToggled) {
+        customDirDetails.open = parsed.repos.length === 0;
+      }
       renderSmartLauncherControls();
     })
-    .catch(() => {/* fallback cleanly to local directory picker */});
+    .catch(() => {
+      if (seq !== fetchSeq) return;
+      if (customDirDetails && !customDirUserToggled && !cachedTargets) {
+        customDirDetails.open = true;
+      }
+    });
 }
 
 /** Handles Smart Launch submission when targeting a different agent or sibling host. */

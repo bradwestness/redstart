@@ -285,18 +285,23 @@
   margin-bottom: 0.25rem;
 }
 .rs-hosts-section-label {
-  font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
-  color: var(--rs-muted); margin-top: 0.55rem; margin-bottom: 0.25rem;
+  font-size: 0.7rem; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--rs-muted); margin-top: 0.75rem; margin-bottom: 0.25rem;
 }
-.rs-hosts-group { display: flex; flex-direction: column; gap: 0.4rem; }
+.rs-hosts-group { display: flex; flex-direction: column; gap: 0; }
 .rs-host-card {
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-  padding: 0.55rem 0.7rem; border-radius: 0.6rem;
-  border: 1px solid var(--rs-border); background: var(--rs-surface-2);
+  padding: 0.62rem 0.25rem; border-radius: 0;
+  border: 0; border-bottom: 1px solid var(--rs-border); background: transparent;
+  transition: background-color var(--rs-dur-fast) ease;
 }
+.rs-host-card:hover { background: var(--rs-hover-wash); }
+.rs-host-card:last-child { border-bottom: 0; }
 .rs-host-card-active {
-  border-color: rgba(var(--rs-accent-rgb), 0.5);
-  background: rgba(var(--rs-accent-rgb), 0.1);
+  border-radius: var(--rs-radius-sm);
+  border: 0;
+  padding: 0.62rem 0.65rem;
+  background: var(--rs-accent-tint);
 }
 .rs-host-card-main, .rs-host-card-link {
   display: flex; flex-direction: column; gap: 0.12rem; min-width: 0; flex: 1;
@@ -316,25 +321,86 @@
 .rs-host-dot.online { background: #22c55e; }
 .rs-host-pill {
   display: inline-flex; align-items: center; gap: 0.2rem;
-  padding: 0.08rem 0.42rem; border-radius: 999px; font-size: 0.68rem; font-weight: 600;
-  color: var(--rs-accent); background: rgba(var(--rs-accent-rgb), 0.14);
+  padding: 0.06rem 0.4rem; border-radius: var(--rs-radius-pill); font-size: 0.67rem; font-weight: 600;
+  color: var(--rs-accent-soft); background: var(--rs-accent-tint);
 }
 .rs-host-newtab {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; border-radius: 0.48rem; padding: 0; text-decoration: none;
-  border: 1px solid var(--rs-border); color: var(--rs-muted);
+  width: 28px; height: 28px; border-radius: var(--rs-radius-sm); padding: 0; text-decoration: none;
+  border: 0; color: var(--rs-muted); background: transparent;
 }
-.rs-host-newtab:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
+.rs-host-newtab:hover { background: var(--rs-hover-wash); color: var(--rs-text); }
 .rs-host-empty { font-size: 0.8rem; padding: 0.35rem 0.1rem; }
 .rs-host-error {
-  padding: 0.45rem 0.65rem; border-radius: 0.5rem; font-size: 0.8rem;
+  padding: 0.45rem 0.65rem; border-radius: var(--rs-radius-sm); font-size: 0.8rem;
   background: rgba(220, 38, 38, 0.14); border: 1px solid rgba(220, 38, 38, 0.4); color: #fca5a5;
 }
 .rs-host-add-form {
-  display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.45rem;
+  display: flex; flex-direction: column; gap: 0.45rem; margin-top: 0.5rem;
 }
 .rs-host-add-form input { margin: 0; font-size: 0.84rem; padding: 0.42rem 0.6rem; }
-.rs-host-add-form button { margin: 0; font-size: 0.82rem; padding: 0.42rem 0.75rem; }
+.rs-host-add-form button { margin: 0; align-self: flex-end; font-size: 0.8rem; padding: 0.35rem 0.85rem; width: auto; }
+
+/* Progressive disclosure sections inside modals (New Session custom path, Hosts add bookmark) */
+.rs-disclosure-section {
+  margin: 0.45rem 0 0;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--rs-border);
+}
+.rs-disclosure-section > summary {
+  display: flex; align-items: center; gap: 0.35rem;
+  padding: 0.55rem 0.1rem 0.25rem;
+  font-size: 0.78rem; font-weight: 550; color: var(--rs-muted);
+  cursor: pointer; list-style: none; user-select: none;
+}
+.rs-disclosure-section > summary:hover { color: var(--rs-text); }
+.rs-disclosure-body {
+  display: flex; flex-direction: column; gap: 0.6rem;
+  padding-top: 0.35rem;
+}
+
+/* Unified flush underline tabs for MCP Hub & edge-to-edge hairline rows */
+#rs-mcp-hub-tabs {
+  display: flex; align-items: center; gap: 1.15rem; flex-wrap: nowrap;
+  border-bottom: 1px solid var(--rs-border);
+  padding: 0;
+  margin: 0;
+  overflow-x: auto;
+}
+#rs-mcp-hub-tabs .rs-chip {
+  margin: 0 0 -1px 0; padding: 0.5rem 0 0.48rem;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; color: var(--rs-muted);
+  font-size: 0.82rem; font-weight: 550; white-space: nowrap; flex-shrink: 0;
+}
+#rs-mcp-hub-tabs .rs-chip:hover { background: transparent; color: var(--rs-text); }
+#rs-mcp-hub-tabs .rs-chip.active {
+  background: transparent; border-bottom-color: var(--rs-accent); color: var(--rs-text);
+}
+.rs-mcp-row {
+  padding: 0.68rem 0.2rem;
+  border: 0;
+  border-bottom: 1px solid var(--rs-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  transition: background-color var(--rs-dur-fast) ease;
+}
+.rs-mcp-row:last-child { border-bottom: 0; }
+.rs-mcp-row:hover { background: var(--rs-hover-wash); }
+.rs-mcp-catalog-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.rs-mcp-cat-tag {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--rs-muted);
+  margin-left: 0.35rem;
+}
 
 
 /* ── Multi-Host Fleet Command Center ─────────────────────────────────────────── */
@@ -358,31 +424,39 @@
 }
 .rs-fleet-tabs {
   display: flex;
-  gap: 0.3rem;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 1.15rem;
   border-bottom: 1px solid var(--rs-border);
-  padding-bottom: 0.45rem;
-  flex-wrap: wrap;
+  padding: 0;
+  margin: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
 }
 .rs-fleet-tab {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.35rem 0.7rem;
+  gap: 0.38rem;
+  padding: 0.52rem 0 0.48rem;
+  margin: 0 0 -1px 0;
   font-size: 0.82rem;
-  font-weight: 500;
-  border-radius: 0.5rem;
-  border: 1px solid transparent;
+  font-weight: 550;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--rs-muted);
   cursor: pointer;
-  margin: 0;
   width: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: none;
 }
-.rs-fleet-tab:hover { color: var(--rs-text); background: rgba(148, 163, 184, 0.1); }
+.rs-fleet-tab:hover { color: var(--rs-text); background: transparent; }
 .rs-fleet-tab.active {
-  color: var(--rs-accent);
-  background: rgba(var(--rs-accent-rgb), 0.14);
-  border-color: rgba(var(--rs-accent-rgb), 0.3);
+  color: var(--rs-text);
+  background: transparent;
+  border-bottom-color: var(--rs-accent);
 }
 #rs-fleet-body {
   overflow-y: auto;
@@ -725,10 +799,11 @@
   flex-shrink: 0;
 }
 .rs-pref-sync-badge {
-  border-radius: 3px;
-  border-color: transparent;
-  color: var(--rs-accent-soft);
-  background: rgba(var(--rs-accent-rgb), 0.16);
+  border-radius: var(--rs-radius-xs);
+  border: 0;
+  color: var(--rs-muted);
+  background: var(--rs-surface-2);
+  font-weight: 500;
 }
 .rs-pref-seg {
   display: inline-flex;
@@ -1136,29 +1211,27 @@
   flex-shrink: 0;
   accent-color: var(--rs-accent);
 }
-#rs-new-session-dialog .rs-chips .rs-chip {
-  border: 1px solid var(--rs-border);
-  background: var(--rs-surface-2);
-}
-#rs-new-session-dialog .rs-chips .rs-chip.active {
-  border-color: rgba(var(--rs-accent-rgb), 0.45);
-  background: rgba(var(--rs-accent-rgb), 0.18);
-  color: var(--rs-accent-soft);
-}
-#rs-new-session-dialog footer button {
-  width: auto;
-}
+#rs-new-session-dialog .rs-chips .rs-chip,
 #rs-teleport-dialog .rs-chips .rs-chip,
 #rs-matrix-dialog .rs-chips .rs-chip {
-  border: 1px solid var(--rs-border);
+  border: 1px solid transparent;
   background: var(--rs-surface-2);
+  border-radius: var(--rs-radius-sm);
 }
+#rs-new-session-dialog .rs-chips .rs-chip:hover,
+#rs-teleport-dialog .rs-chips .rs-chip:hover,
+#rs-matrix-dialog .rs-chips .rs-chip:hover {
+  background: var(--rs-hover-wash);
+  color: var(--rs-text);
+}
+#rs-new-session-dialog .rs-chips .rs-chip.active,
 #rs-teleport-dialog .rs-chips .rs-chip.active,
 #rs-matrix-dialog .rs-chips .rs-chip.active {
-  border-color: rgba(var(--rs-accent-rgb), 0.45);
-  background: rgba(var(--rs-accent-rgb), 0.18);
+  border-color: rgba(var(--rs-accent-rgb), 0.35);
+  background: var(--rs-accent-tint);
   color: var(--rs-accent-soft);
 }
+#rs-new-session-dialog footer button,
 #rs-teleport-dialog footer button,
 #rs-matrix-dialog footer button {
   width: auto;
