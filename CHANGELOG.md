@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Web UI Timeline & Composer Alignment (`redstart-server`):** Added `scrollbar-gutter: stable both-edges` (with thin themed scrollbars) to `.rs-timeline` and unified horizontal gutters via `--rs-content-gutter` across `.rs-timeline`, `.rs-plan-bar`, and `.rs-composer-dock` at desktop and mobile breakpoints so the chat history no longer shifts left relative to the composer dock when a vertical scrollbar is present.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

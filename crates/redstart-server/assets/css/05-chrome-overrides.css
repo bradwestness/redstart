@@ -377,12 +377,13 @@ button.rs-stop-btn.is-visible {
   flex: 0 0 34px;
 }
 @media (max-width: 768px) {
+  :root { --rs-content-gutter: 0.75rem; }
   .rs-topbar { padding: 0.55rem 0.65rem; gap: 0.45rem; }
   .rs-topbar-actions { gap: 0.2rem; flex-shrink: 0; }
   .rs-title-meta { gap: 0.28rem; }
-  .rs-timeline { padding: 0.85rem 0.75rem 0.65rem; }
+  .rs-timeline { padding: 0.85rem var(--rs-content-gutter) 0.65rem; }
   .rs-composer-dock {
-    width: calc(100% - 1rem);
+    width: min(calc(100% - var(--rs-content-gutter) * 2 - var(--rs-timeline-gutter, 0px)), var(--rs-content-max));
     margin: 0 auto calc(0.55rem + env(safe-area-inset-bottom, 0px));
     padding: 0.48rem 0.55rem 0.45rem;
     border-radius: 14px;

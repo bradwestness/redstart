@@ -389,6 +389,15 @@ export function setLiveActivity(label: string | null): void {
 export function bindTimelineScrollTracking(onUpdateJumpLatest: () => void): void {
   const tl = $('rs-timeline');
   if (!tl) return;
+  const syncTimelineGutter = (): void => {
+    const gutter = Math.max(0, (tl.offsetWidth || 0) - (tl.clientWidth || 0));
+    const main = tl.closest?.('.rs-main') as HTMLElement | null;
+    main?.style?.setProperty?.('--rs-timeline-gutter', `${gutter}px`);
+  };
+  syncTimelineGutter();
+  if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener('resize', syncTimelineGutter, { passive: true });
+  }
   let lastTop = tl.scrollTop;
   const markUserScrollUp = (): void => {
     state.autoScrollingUntil = 0;
