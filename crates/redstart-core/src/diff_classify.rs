@@ -230,23 +230,21 @@ pub fn is_unified_diff(language: &str, code: &str) -> bool {
     if !lang.is_empty() {
         return false;
     }
-    let mut has_hunk = false;
-    let mut has_headers = false;
-    let mut prev_minus_header = false;
-    for line in code.lines().take(48) {
-        if is_diff_file_boundary(line) || is_diff_hunk_header_with_space(line) {
-            has_hunk = true;
+    let mut has_minus = false;
+    let mut has_plus = false;
+    for raw_line in code.lines().take(20) {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if is_diff_hunk_header_with_space(line) {
+            return true;
         }
         if line.starts_with("--- ") {
-            prev_minus_header = true;
-        } else if prev_minus_header && line.starts_with("+++ ") {
-            has_headers = true;
-            prev_minus_header = false;
-        } else {
-            prev_minus_header = false;
+            has_minus = true;
+        }
+        if line.starts_with("+++ ") {
+            has_plus = true;
         }
     }
-    has_hunk || has_headers
+    has_minus && has_plus
 }
 
 /// Counts added and removed lines in a unified diff block.

@@ -150,6 +150,14 @@ fn diff_classifier_handles_boundaries_in_hunk_headers_and_summaries() {
         parse_diff_file_boundary_path("diff --cc Cargo.toml"),
         "Cargo.toml"
     );
+    let late_hunk = format!(
+        "{}\n@@ -1 +1 @@\n-a\n+b",
+        (1..=25)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(!is_unified_diff("", &late_hunk));
     let diff = "--- a/agent.rs\n+++ b/agent.rs\n@@ -1,2 +1,3 @@\n--- \n+++ \n+extra\n";
     assert!(is_unified_diff("", diff));
     assert_eq!(
