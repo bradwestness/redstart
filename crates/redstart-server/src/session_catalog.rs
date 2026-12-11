@@ -355,6 +355,8 @@ async fn session_catalog_handler(
         &loaded_sessions,
         omp_disk.as_ref(),
     );
+    crate::session_claude_disk::filter_claude_sessions_if_applicable(&agent_id, &mut sessions)
+        .await;
     if let Some(db) = state.db().await {
         let auto_days = crate::session_auto_archive::load_auto_archive_days(db).await;
         crate::session_auto_archive::apply_auto_archive_cutoff(
