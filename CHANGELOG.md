@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-11
+
 ### Fixed
 - **Web UI Timeline & Composer Alignment (`redstart-server`):** Added `scrollbar-gutter: stable both-edges` (with thin themed scrollbars) to `.rs-timeline` and unified horizontal gutters via `--rs-content-gutter` across `.rs-timeline`, `.rs-plan-bar`, and `.rs-composer-dock` at desktop and mobile breakpoints so the chat history no longer shifts left relative to the composer dock when a vertical scrollbar is present.
 
@@ -716,7 +718,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/bradwestness/redstart/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/bradwestness/redstart/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/bradwestness/redstart/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/bradwestness/redstart/compare/v0.5.0...v0.5.1
