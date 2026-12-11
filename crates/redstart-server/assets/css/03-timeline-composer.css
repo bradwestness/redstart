@@ -1,6 +1,6 @@
 /* Chat timeline, messages, tools, markdown/code/mermaid, telemetry, and composer dock */
 .rs-timeline-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.rs-timeline { flex: 1; overflow-y: auto; padding: 1.25rem 1.5rem 1rem; display: flex; flex-direction: column; gap: 1.05rem; transition: opacity 110ms ease; contain: layout style paint; }
+.rs-timeline { flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--rs-border-strong) transparent; padding: 1.25rem var(--rs-content-gutter) 1rem; display: flex; flex-direction: column; gap: 1.05rem; transition: opacity 110ms ease; contain: layout style paint; }
 .rs-timeline > * { flex-shrink: 0; width: 100%; max-width: var(--rs-content-max); margin-left: auto; margin-right: auto; }
 .rs-timeline > .rs-user-msg,
 .rs-timeline > .rs-agent-msg,
@@ -119,7 +119,7 @@
 }
 .rs-jump-latest-btn:hover { background: rgba(var(--rs-accent-rgb), 0.16); }
 .rs-plan-bar {
-  width: min(calc(100% - 2.5rem), var(--rs-content-max));
+  width: min(calc(100% - var(--rs-content-gutter) * 2 - var(--rs-timeline-gutter, 0px)), var(--rs-content-max));
   margin: 0 auto 0.45rem; padding: 0.5rem 0.85rem; border-radius: var(--rs-radius-md);
   border: 1px solid var(--rs-border); background: var(--rs-surface);
   font-size: 0.82rem; flex-shrink: 0;
@@ -520,7 +520,7 @@
 .rs-telem-tok-cell > strong { color: var(--rs-text); font-weight: 600; }
 .rs-composer-dock {
   position: relative; overflow: visible;
-  width: min(calc(100% - 2.5rem), var(--rs-content-max));
+  width: min(calc(100% - var(--rs-content-gutter) * 2 - var(--rs-timeline-gutter, 0px)), var(--rs-content-max));
   margin: 0 auto 0.9rem;
   padding: 0.55rem 0.65rem 0.5rem;
   border-radius: 16px;
