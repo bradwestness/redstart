@@ -1,6 +1,7 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.util.Properties
+import java.io.File
 
 plugins {
     id("com.android.application")
@@ -142,7 +143,7 @@ android {
                 val targetDir = rootProject.file("../target")
                 val jnaPaths = listOf("release", "debug")
                     .map { targetDir.resolve(it).absolutePath }
-                    .joinToString(java.io.File.pathSeparator)
+                    .joinToString(File.pathSeparator)
                 test.systemProperty("jna.library.path", jnaPaths)
             }
         }

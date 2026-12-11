@@ -48,70 +48,64 @@ pub(crate) fn opt_bool(val: &Value, key: &str, default: bool) -> bool {
 pub(crate) fn parse_string_list(val: &Value, key: &str) -> Vec<String> {
     val.get(key)
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub(crate) fn parse_i32_list(val: &Value, key: &str) -> Vec<i32> {
     val.get(key)
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .map(|v| v.as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(0))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn parse_span_row(row: &Value) -> Vec<CoreSemanticSpan> {
-    row.as_array()
-        .map(|spans| {
-            spans
-                .iter()
-                .take(MAX_PARSED_SPANS_PER_LINE)
-                .filter_map(|t| {
-                    let arr = t.as_array()?;
-                    if arr.len() < 3 {
-                        return None;
-                    }
-                    let start = i32::try_from(arr[0].as_i64()?).ok()?;
-                    let length = i32::try_from(arr[1].as_i64()?).ok()?;
-                    let kind = i32::try_from(arr[2].as_i64()?).ok()?;
-                    (start >= 0 && length > 0 && kind > 0).then_some(CoreSemanticSpan {
-                        start,
-                        length,
-                        kind,
-                    })
+    row.as_array().map_or_default(|spans| {
+        spans
+            .iter()
+            .take(MAX_PARSED_SPANS_PER_LINE)
+            .filter_map(|t| {
+                let arr = t.as_array()?;
+                if arr.len() < 3 {
+                    return None;
+                }
+                let start = i32::try_from(arr[0].as_i64()?).ok()?;
+                let length = i32::try_from(arr[1].as_i64()?).ok()?;
+                let kind = i32::try_from(arr[2].as_i64()?).ok()?;
+                (start >= 0 && length > 0 && kind > 0).then_some(CoreSemanticSpan {
+                    start,
+                    length,
+                    kind,
                 })
-                .collect()
-        })
-        .unwrap_or_default()
+            })
+            .collect()
+    })
 }
 
 fn parse_intraline_row(row: &Value) -> Vec<CoreIntralineRange> {
-    row.as_array()
-        .map(|ranges| {
-            ranges
-                .iter()
-                .take(MAX_PARSED_SPANS_PER_LINE)
-                .filter_map(|t| {
-                    let tuple = t.as_array()?;
-                    if tuple.len() < 2 {
-                        return None;
-                    }
-                    let start = i32::try_from(tuple[0].as_i64()?).ok()?;
-                    let length = i32::try_from(tuple[1].as_i64()?).ok()?;
-                    (start >= 0 && length > 0).then_some(CoreIntralineRange { start, length })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    row.as_array().map_or_default(|ranges| {
+        ranges
+            .iter()
+            .take(MAX_PARSED_SPANS_PER_LINE)
+            .filter_map(|t| {
+                let tuple = t.as_array()?;
+                if tuple.len() < 2 {
+                    return None;
+                }
+                let start = i32::try_from(tuple[0].as_i64()?).ok()?;
+                let length = i32::try_from(tuple[1].as_i64()?).ok()?;
+                (start >= 0 && length > 0).then_some(CoreIntralineRange { start, length })
+            })
+            .collect()
+    })
 }
 
 /// Parses a Redstart semantic highlight JSON object (`lines`, `intraline`, `folds`, `language`).
@@ -126,17 +120,16 @@ pub(crate) fn parse_semantic_highlight_value(obj: &Value) -> Option<CoreSemantic
         .get("intraline")
         .and_then(Value::as_array)
         .filter(|a| !a.is_empty())
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .take(MAX_PARSED_LINES)
                 .map(parse_intraline_row)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let folds = obj
         .get("folds")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .take(MAX_PARSED_FOLDS)
                 .filter_map(|t| {
@@ -154,8 +147,7 @@ pub(crate) fn parse_semantic_highlight_value(obj: &Value) -> Option<CoreSemantic
                     (start >= 0 && end > start).then_some(CoreFoldRange { start, end, kind })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Some(CoreSemanticHighlight {
         language: opt_str_or(obj, "language", ""),
         lines,
@@ -192,7 +184,7 @@ pub(crate) fn parse_semantic_rail_row(obj: &Value) -> Option<CoreSemanticRailRow
     let tracks = obj
         .get("tracks")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(|t| {
                     let kind = match t.get("kind").and_then(Value::as_str)? {
@@ -212,8 +204,7 @@ pub(crate) fn parse_semantic_rail_row(obj: &Value) -> Option<CoreSemanticRailRow
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Some(CoreSemanticRailRow {
         lanes: opt_i32(obj, "lanes", 1).max(1),
         node,
@@ -224,7 +215,7 @@ pub(crate) fn parse_semantic_rail_row(obj: &Value) -> Option<CoreSemanticRailRow
 pub(crate) fn parse_edges(val: &Value, key: &str) -> Vec<CoreGraphEdge> {
     val.get(key)
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter(|e| e.is_object())
                 .map(|e| CoreGraphEdge {
@@ -234,7 +225,6 @@ pub(crate) fn parse_edges(val: &Value, key: &str) -> Vec<CoreGraphEdge> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub(crate) fn parse_scheduled_task(val: &Value) -> Option<CoreScheduledTask> {

@@ -35,7 +35,7 @@ pub fn core_fetch_git_status(
     let files = obj
         .get("files")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(|o| {
                     let path = opt_non_blank(o, "path")?;
@@ -52,8 +52,7 @@ pub fn core_fetch_git_status(
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Some(CoreGitStatus {
         is_repo: opt_bool(&obj, "is_repo", false),
         branch: opt_non_blank(&obj, "branch"),
@@ -89,7 +88,7 @@ pub fn core_fetch_git_history(
     let commits = obj
         .get("commits")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter(|c| c.is_object())
                 .map(|o| CoreGitGraphCommit {
@@ -108,8 +107,7 @@ pub fn core_fetch_git_history(
                     rail: o.get("rail").and_then(parse_semantic_rail_row),
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Some(CoreGitHistory {
         is_repo: opt_bool(&obj, "is_repo", false),
         path: opt_non_blank(&obj, "path"),
@@ -148,7 +146,7 @@ pub fn core_fetch_commit_diff(
     let files = obj
         .get("files")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(|f| {
                     let fpath = opt_non_blank(f, "path")?;
@@ -162,8 +160,7 @@ pub fn core_fetch_commit_diff(
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let detail = if obj.get("subject").is_some() || obj.get("author").is_some() {
         Some(CoreCommitDetail {
             short_hash: opt_non_blank(&obj, "short_hash").unwrap_or_else(|| short_fallback.clone()),
@@ -221,7 +218,7 @@ pub fn core_fetch_directories(
     let entries = obj
         .get("entries")
         .and_then(Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(|o| {
                     let name = opt_non_blank(o, "name")?;
@@ -233,8 +230,7 @@ pub fn core_fetch_directories(
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Some(CoreDirectoryList {
         current_dir: opt_str_or(&obj, "current_dir", cwd),
         parent_dir: opt_non_blank(&obj, "parent_dir"),

@@ -160,7 +160,7 @@ pub fn core_fetch_client_state(ws_url: &str, token: Option<String>) -> Option<Co
     let last_sessions_by_agent = obj
         .get("last_sessions_by_agent")
         .and_then(Value::as_object)
-        .map(|map| {
+        .map_or_default(|map| {
             map.iter()
                 .filter_map(|(k, v)| {
                     let val = v.as_str().filter(|s| !s.trim().is_empty())?;
@@ -174,8 +174,7 @@ pub fn core_fetch_client_state(ws_url: &str, token: Option<String>) -> Option<Co
                     }
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Some(CoreClientState {
         active_agent_id: opt_non_blank(&obj, "active_agent_id"),
         active_session_id: opt_non_blank(&obj, "active_session_id"),
