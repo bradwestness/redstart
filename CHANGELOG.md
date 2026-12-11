@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-10
+
 ### Added
 - **Live-First Session Ordering, `Live` / `Recent` Section Dividers, Sticky Tab & Optional Age-Based Auto-Archive (`redstart-server`, Web UI & Android):**
   - Ranked live sessions strictly to the top across single-host and unified cross-host session catalogs (**Active turn** → **Live local & `live_external` CLI processes** → **Pinned** → **Recency**) and included `live_external` sessions in the **Live** filter tab across server, Web UI, and Android ([session_omp_enrich.rs](crates/redstart-server/src/session_omp_enrich.rs), [fleet_sessions_types.rs](crates/redstart-server/src/fleet_sessions_types.rs), [session_catalog.rs](crates/redstart-server/src/session_catalog.rs), [unified_menu_logic.ts](crates/redstart-server/assets/ts/unified_menu_logic.ts), [unified_menu.ts](crates/redstart-server/assets/ts/unified_menu.ts), [UnifiedMenuModels.kt](android/app/src/main/java/cc/westness/redstart/UnifiedMenuModels.kt), [UnifiedDrawerContent.kt](android/app/src/main/java/cc/westness/redstart/UnifiedDrawerContent.kt)).
@@ -670,7 +672,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/bradwestness/redstart/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/bradwestness/redstart/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/bradwestness/redstart/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/bradwestness/redstart/compare/v0.2.0...v0.3.0
