@@ -276,7 +276,7 @@ internal fun RedstartStatusBanners(
         ErrorBannerCard(
             message = msg,
             targetSessionId = targetSid,
-            onJumpToSession = { sid -> vm.selectAgentAndSession(state.bannerAgentId, sid) },
+            onJumpSession = { sid -> vm.selectAgentAndSession(state.bannerAgentId, sid) },
             onDismiss = vm::dismissBanner,
         )
     }

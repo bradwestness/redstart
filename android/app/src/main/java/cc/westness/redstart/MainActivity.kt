@@ -356,13 +356,13 @@ fun RedstartApp(
             RedstartNudgeOverlayHost(
                 state = state,
                 controller = nudgeController,
-                anchors = nudgeAnchors,
-                hasAnyOverlay = modals.hasAnyOverlay(drawerState.isOpen),
-                onUpdateServer = { ver ->
+                anchorRegistry = nudgeAnchors,
+                hasActiveOverlay = modals.hasAnyOverlay(drawerState.isOpen),
+                onTriggerServerUpdate = { ver ->
                     vm.showTransientBanner("Updating server to v$ver…")
                     vm.serverSelfUpdate.triggerUpdate()
                 },
-                onDismissTips = { vm.showTransientBanner("Feature tips turned off") },
+                onTipsDisabledNotice = { vm.showTransientBanner("Feature tips turned off") },
             )
             DrivingModeHost(
                 state = state,

@@ -19,7 +19,7 @@ internal fun RedstartModalSheetsHost(
     birdRes: Int,
     captureActions: DeviceCaptureActions,
     nudgeController: FeatureNudgeController,
-    nudgePrefs: FeatureNudgePrefs,
+    nudgePrefs: NudgePrefsSnapshot,
     scope: CoroutineScope,
     onScanQr: () -> Unit,
     onCloseDrawer: () -> Unit,
@@ -252,7 +252,7 @@ private fun PreferencesAndAuxSheetsHost(
     birdRes: Int,
     captureActions: DeviceCaptureActions,
     nudgeController: FeatureNudgeController,
-    nudgePrefs: FeatureNudgePrefs,
+    nudgePrefs: NudgePrefsSnapshot,
 ) {
     if (modals.showSessionAudioSheet) {
         SessionAudioBottomSheet(
@@ -436,7 +436,7 @@ private fun SessionLifecycleSheetsHost(
     }
 }
 
-private fun handleTeleportSuccess(vm: RedstartViewModel, res: WorktreeTeleportResultUi) {
+private fun handleTeleportSuccess(vm: RedstartViewModel, res: TeleportResultUi) {
     val sid = res.sessionId
     if (sid.isNullOrBlank()) {
         vm.showBannerNotice("Teleported worktree to ${res.hostName}: ${res.worktreePath}")

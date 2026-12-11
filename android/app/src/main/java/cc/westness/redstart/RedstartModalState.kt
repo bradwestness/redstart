@@ -29,7 +29,7 @@ import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.SessionInfo
 
 @Stable
-internal class RedstartModalState(initialTab: UnifiedMenuTab) {
+internal class RedstartModalState(initialTab: UnifiedFilterTab) {
     var showAttachSheet by mutableStateOf(false)
     var showNewSessionRepoSheet by mutableStateOf(false)
     var newSessionWorktreeMode by mutableStateOf(false)
@@ -81,7 +81,7 @@ internal class RedstartModalState(initialTab: UnifiedMenuTab) {
         showMcpHubSheet = false
     }
 
-    fun resetForHostSwitch(tab: UnifiedMenuTab) {
+    fun resetForHostSwitch(tab: UnifiedFilterTab) {
         worktreeCleanupTarget = null
         showNewSessionRepoSheet = false
         showMcpHubSheet = false

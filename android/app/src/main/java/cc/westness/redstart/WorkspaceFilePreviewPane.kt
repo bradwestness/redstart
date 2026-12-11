@@ -222,7 +222,7 @@ private fun FilePreviewContentHost(
                 AllChangesHeaderCard(
                     allChanges = allChanges,
                     viewedCount = viewedCount,
-                    totalFileCount = totalCount,
+                    totalCount = totalCount,
                     onSelectMode = { mode -> onOpenAllChanges?.invoke(mode) },
                 )
             },
