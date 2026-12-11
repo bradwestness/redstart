@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Added
 - **Cross-Host Remote-Agent Sessions & Mid-Session Handoff (`redstart-server`, Web UI & Android):**
   - Added single outbound multiplexed Tailscale WebSocket tunnels (`GET /api/fleet/remote-tunnel`) and loopback-only reverse workspace MCP servers (`POST /mcp/remote-ws/{mcp_token}`) so Host A owns the local repository, SQLite transcript, and Workspace Inspector while running an ACP agent hosted on a trusted sibling peer (Host B) in an isolated scratch directory with zero repo sync ([remote_tunnel_proto.rs](crates/redstart-server/src/remote_tunnel_proto.rs), [remote_tunnel_host_core.rs](crates/redstart-server/src/remote_tunnel_host_core.rs), [remote_tunnel_client_core.rs](crates/redstart-server/src/remote_tunnel_client_core.rs), [remote_tunnel_host.rs](crates/redstart-server/src/remote_tunnel_host.rs), [remote_tunnel_host_mcp.rs](crates/redstart-server/src/remote_tunnel_host_mcp.rs), [remote_tunnel_client.rs](crates/redstart-server/src/remote_tunnel_client.rs), [remote_agent_catalog.rs](crates/redstart-server/src/remote_agent_catalog.rs), [remote_ws_exec.rs](crates/redstart-server/src/remote_ws_exec.rs), [remote_ws_search.rs](crates/redstart-server/src/remote_ws_search.rs)).
@@ -711,7 +713,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/bradwestness/redstart/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/bradwestness/redstart/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/bradwestness/redstart/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/bradwestness/redstart/compare/v0.4.0...v0.5.0
