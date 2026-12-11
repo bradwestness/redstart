@@ -108,7 +108,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     @Volatile
     private var pendingPromptAfterConnect: QueuedPrompt? = null
     internal val serverSelfUpdate = ServerSelfUpdateCoordinator(viewModelScope, { _state.value }, { fn -> _state.update(fn) }) { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) }
-    internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, { hid, sid, draft -> selectHostAndSession(hid, sid, draft) }, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs, { v, r -> voice.configureTts(v, r, _state.value.speechPitch) }) { mode -> hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) } } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) }, onSelectHostAndAgentSession = ::selectHostAndSession)
+    internal val fleet: FleetCoordinator = FleetCoordinator(viewModelScope, _state, searchIndex, { hid, sid, draft -> selectHostAndSession(hid, sid, draft) }, ::selectHostProfile, ::selectAgentAndSession, { map -> FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs, { v, r -> voice.configureTts(v, r, _state.value.speechPitch) }) { mode -> hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) } } }, { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) }, onSelectHostAndAgentSession = ::selectHostAndSession, onReconnectAfterSelfUpdate = { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) })
     internal val inlineReview: InlineDiffReviewCoordinator = InlineDiffReviewCoordinator(_state, ::sendPrompt)
     internal val worktrees: WorktreeCoordinator = WorktreeCoordinator(viewModelScope, _state, ::startNewSessionInCwdForWorktree, ::refreshWorkspace, connectionEpoch::get)
     internal val gitActions: GitActionsCoordinator = GitActionsCoordinator.fromState(viewModelScope, _state, connectionEpoch::get, onRefresh = { epoch -> workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch) })
@@ -890,7 +890,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     fun openHostManager(editHostId: String? = null) {
         lanDiscovery.start()
-        if (_state.value.isConnected) hostManager.refreshTailnetHosts(forceRefresh = false)
+        if (_state.value.isConnected) {
+            hostManager.refreshTailnetHosts(forceRefresh = false)
+            fleet.refreshHealth(checkUpdates = false)
+        }
         _state.update { it.copy(showHostManager = true, editingHostId = editHostId) }
     }
 

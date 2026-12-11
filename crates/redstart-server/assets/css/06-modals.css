@@ -175,12 +175,14 @@
   gap: 0.6rem;
   overflow: hidden;
 }
-#rs-hosts-body {
+#rs-hosts-body,
+#rs-hosts-list {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
-  min-height: 200px;
+  min-height: 180px;
+  flex: 1 1 auto;
 }
 .rs-scope-bar {
   display: inline-flex;
@@ -367,7 +369,11 @@
   padding: 0;
   margin: 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  flex-shrink: 0;
 }
+#rs-mcp-hub-tabs::-webkit-scrollbar { display: none; }
 #rs-mcp-hub-tabs .rs-chip {
   margin: 0 0 -1px 0; padding: 0.5rem 0 0.48rem;
   border: 0; border-bottom: 2px solid transparent; border-radius: 0;
@@ -432,7 +438,11 @@
   margin: 0;
   flex-wrap: nowrap;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  flex-shrink: 0;
 }
+.rs-fleet-tabs::-webkit-scrollbar { display: none; }
 .rs-fleet-tab {
   display: inline-flex;
   align-items: center;

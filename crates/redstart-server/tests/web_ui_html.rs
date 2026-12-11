@@ -70,32 +70,34 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
         assert_eq!(el.value().attr("hx-sync"), Some("this:replace"));
     }
 
-    // 3. Compat banner & server self-update apply button start hidden.
+    // 3. Compat banner and About -> Hosts updates handoff render without duplicate update controls.
     assert!(doc.select(&sel("#rs-compat-banner")).next().is_some());
-    assert!(doc.select(&sel("#rs-server-update-box")).next().is_some());
-    let apply_btn = doc
-        .select(&sel("#rs-server-update-apply-btn"))
-        .next()
-        .expect("#rs-server-update-apply-btn");
+    assert!(doc.select(&sel("#rs-server-update-box")).next().is_none());
     assert!(
-        apply_btn.value().attr("hidden").is_some(),
-        "apply button must start hidden until update check confirms installable release"
+        doc.select(&sel("#rs-about-open-hosts-btn"))
+            .next()
+            .is_some()
     );
 
-    // 3b. Unified Hosts dialog & multi-host scope bars in Notifications and Tasks.
+    // 3b. Unified tabless Hosts dialog & multi-host scope bars in Notifications and Tasks.
     assert!(doc.select(&sel("#rs-host-switcher-btn")).next().is_some());
     assert!(doc.select(&sel("#rs-hosts-dialog")).next().is_some());
+    assert!(
+        doc.select(&sel("#rs-hosts-dialog nav.rs-fleet-tabs"))
+            .next()
+            .is_none()
+    );
     assert!(doc.select(&sel("#rs-fleet-btn")).next().is_none());
     assert!(doc.select(&sel("#rs-fleet-dialog")).next().is_none());
     assert!(doc.select(&sel("#rs-attention-scope-bar")).next().is_some());
     assert!(doc.select(&sel("#rs-sched-scope-bar")).next().is_some());
-    let switch_tab = doc
-        .select(&sel(r#"[data-hosts-tab="switch"]"#))
+    let hosts_list = doc
+        .select(&sel("#rs-hosts-list"))
         .next()
-        .expect("switch hosts tab");
+        .expect("unified hosts list container");
     assert_eq!(
-        switch_tab.value().attr("hx-get"),
-        Some("/acp/partials/hosts")
+        hosts_list.value().attr("data-hosts-url"),
+        Some("/acp/partials/fleet/health")
     );
     // 4. <script type="importmap"> is in <head>, valid JSON, and precedes <script type="module">.
     let importmap = doc
@@ -708,16 +710,12 @@ fn fleet_dialog_and_search_sync_htmx_requests_on_body_replace() {
     let html = render_web_ui("devbox", "/tmp", "/acp").into_string();
     let doc = Html::parse_document(&html);
 
-    let tabs = doc
-        .select(&sel("#rs-hosts-dialog nav.rs-fleet-tabs"))
-        .next()
-        .expect("unified hosts tabs nav");
-    assert_eq!(
-        tabs.value().attr("hx-sync"),
-        Some("#rs-hosts-list:replace"),
-        "hosts tabs must use hx-sync=#rs-hosts-list:replace to cancel stale tab fetches"
+    assert!(
+        doc.select(&sel("#rs-hosts-dialog nav.rs-fleet-tabs"))
+            .next()
+            .is_none(),
+        "unified hosts dialog should not render redundant Switch/Health tabs"
     );
-
     let body = doc
         .select(&sel("#rs-hosts-list"))
         .next()
@@ -726,6 +724,11 @@ fn fleet_dialog_and_search_sync_htmx_requests_on_body_replace() {
         body.value().attr("hx-sync"),
         Some("#rs-hosts-list:replace"),
         "hosts body must enforce hx-sync=#rs-hosts-list:replace for in-body HTMX actions"
+    );
+    assert_eq!(
+        body.value().attr("data-hosts-url"),
+        Some("/acp/partials/fleet/health"),
+        "unified hosts body must load /partials/fleet/health directly"
     );
 
     let search_html = render_fleet_search_partial(

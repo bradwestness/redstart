@@ -1,4 +1,4 @@
-/** Unified Hosts dialog (Switch + Health & Trusted), Wake-on-LAN auto-connect polling, and synced prefs. */
+/** Unified tabless Hosts dialog, Wake-on-LAN & update polling, and synced prefs. */
 import { apiGet, apiPost } from '@rs/api';
 import { $, escapeHtml } from '@rs/dom';
 import { initMultiHostScopes, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
@@ -8,10 +8,10 @@ import {
   markNudgeUsed,
   setNudgePrefPusher,
 } from '@rs/nudges';
+import { stopPeerUpdatePoll, triggerFleetHostUpdate } from '@rs/fleet_update';
 import { appHooks } from '@rs/state';
 import { normalizeAutoArchiveDays, prefs, writePref } from '@rs/tts';
 
-export type HostsDialogTab = 'switch' | 'health';
 export { isSafeHostJumpUrl as isSafeFleetJumpUrl };
 
 interface FleetHealthHostJson {
@@ -33,13 +33,11 @@ interface FleetPrefsJson {
 const WOL_POLL_INTERVAL_MS = 3000;
 const WOL_MAX_WAIT_MS = 60_000;
 
-let activeHostsTab: HostsDialogTab = 'switch';
 let wakePollTimer: ReturnType<typeof setTimeout> | null = null;
 let wakePollGen = 0;
 let busySendModeSyncedFromFleet = false;
 let fleetThemeApplicator: ((theme: string) => void) | undefined;
 let prefsSyncGen = 0;
-const boundSyncBtns = new WeakSet<HTMLElement>();
 
 export function hasSyncedBusySendModeFromFleet(): boolean {
   return busySendModeSyncedFromFleet;
@@ -51,7 +49,7 @@ export function markBusySendModeSyncedFromFleet(): void {
 
 export function resetFleetForTest(): void {
   stopWakePoll();
-  activeHostsTab = 'switch';
+  stopPeerUpdatePoll();
   busySendModeSyncedFromFleet = false;
   fleetThemeApplicator = undefined;
   prefsSyncGen += 1;
@@ -163,29 +161,19 @@ function getHtmx(): HtmxLike | null {
   return null;
 }
 
-function loadHostsTab(tab: HostsDialogTab, forceRefresh = false): void {
-  activeHostsTab = tab;
-  const dlg = $<HTMLDialogElement>('rs-hosts-dialog');
-  if (!dlg) return;
-  dlg.querySelectorAll<HTMLButtonElement>('[data-hosts-tab]').forEach((btn) => {
-    const isActive = btn.dataset.hostsTab === tab;
-    btn.classList.toggle('active', isActive);
-    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
-  });
-  const btn = dlg.querySelector<HTMLButtonElement>(`[data-hosts-tab="${tab}"]`);
-  let url = btn?.getAttribute('hx-get') || '';
-  if (forceRefresh && tab === 'switch' && url && !url.includes('refresh=')) {
-    url += (url.includes('?') ? '&' : '?') + 'refresh=1';
-  }
+function loadHostsView(checkUpdates = false): void {
   const body = $('rs-hosts-list');
   const htmx = getHtmx();
-  if (url && body && htmx) {
-    htmx.ajax('GET', url, {
-      source: btn ?? undefined,
-      target: '#rs-hosts-list',
-      swap: 'innerHTML',
-    });
-  }
+  const baseUrl = body?.dataset.hostsUrl || '';
+  if (!baseUrl || !body || !htmx) return;
+  const url = checkUpdates && !baseUrl.includes('check_updates=')
+    ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}check_updates=1`
+    : baseUrl;
+  htmx.ajax('GET', url, {
+    source: $('rs-hosts-refresh-btn') ?? body,
+    target: '#rs-hosts-list',
+    swap: 'innerHTML',
+  });
 }
 
 async function handleWakeClick(btn: HTMLButtonElement): Promise<void> {
@@ -230,7 +218,7 @@ function pollForAwakeHost(targetName: string, targetWeb: string): void {
       );
       if (match) {
         stopWakePoll();
-        if (activeHostsTab === 'health') loadHostsTab('health');
+        loadHostsView(false);
         const safeHref = isSafeHostJumpUrl(match.web_url) ? match.web_url : '';
         const openLink = safeHref
           ? ` <a href="${escapeHtml(safeHref)}" class="rs-mini-btn">Connect now</a>`
@@ -410,7 +398,7 @@ export function readDeepLinkAgentId(search: string = globalThis.location?.search
   }
 }
 
-/** Wires up unified multi-host UI: Hosts dialog tabs, WoL, scope toggles, cross-host search & jumps. */
+/** Wires up unified tabless Hosts dialog, WoL/update polling, scope toggles, cross-host search & jumps. */
 export function initFleetCommandCenter(applyTheme?: (theme: string) => void): void {
   if (applyTheme) fleetThemeApplicator = applyTheme;
   setNudgePrefPusher(pushFleetPrefs);
@@ -425,14 +413,16 @@ export function initFleetCommandCenter(applyTheme?: (theme: string) => void): vo
     hideActiveNudge();
     markNudgeUsed('host_switcher');
     setFeedbackHtml('');
-    loadHostsTab(activeHostsTab);
+    loadHostsView(false);
   });
   $('rs-hosts-close')?.addEventListener('click', () => {
     stopWakePoll();
+    stopPeerUpdatePoll();
     bodyGuard.cancelAll();
   });
   dlg.addEventListener('close', () => {
     stopWakePoll();
+    stopPeerUpdatePoll();
     bodyGuard.cancelAll();
   });
   dlg.addEventListener('htmx:beforeRequest', (ev: Event) => {
@@ -443,32 +433,22 @@ export function initFleetCommandCenter(applyTheme?: (theme: string) => void): vo
     const detail = (ev as CustomEvent<FleetHtmxEventDetail>).detail;
     if (detail) bodyGuard.onBeforeSwap(detail, dlg.open);
   });
+  const handledSyncEvents = new WeakSet<Event>();
+  const onSyncAfterRequest = (ev: Event): void => {
+    if (handledSyncEvents.has(ev)) return;
+    handledSyncEvents.add(ev);
+    const detail = (ev as CustomEvent<FleetHtmxEventDetail>).detail;
+    if (detail?.successful) void syncFleetPrefsFromHost(fleetThemeApplicator);
+  };
+  $('rs-hosts-sync-btn')?.addEventListener('htmx:afterRequest', onSyncAfterRequest);
   dlg.addEventListener('htmx:afterRequest', (ev: Event) => {
     const detail = (ev as CustomEvent<FleetHtmxEventDetail>).detail;
     if (detail) bodyGuard.onAfterRequest(detail);
+    const srcEl = ev.target instanceof Element ? ev.target : null;
+    if (srcEl?.id === 'rs-hosts-sync-btn') onSyncAfterRequest(ev);
   });
 
-  $('rs-hosts-refresh-btn')?.addEventListener('click', () => loadHostsTab(activeHostsTab, true));
-  const syncBtn = $('rs-hosts-sync-btn');
-  if (syncBtn && !boundSyncBtns.has(syncBtn)) {
-    boundSyncBtns.add(syncBtn);
-    syncBtn.addEventListener('htmx:afterRequest', (ev: Event) => {
-      const detail = (ev as CustomEvent<FleetHtmxEventDetail>).detail;
-      if (detail?.successful) void syncFleetPrefsFromHost(fleetThemeApplicator);
-    });
-  }
-
-  dlg.querySelectorAll<HTMLButtonElement>('[data-hosts-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const tab = (btn.dataset.hostsTab === 'health' ? 'health' : 'switch') as HostsDialogTab;
-      activeHostsTab = tab;
-      dlg.querySelectorAll<HTMLButtonElement>('[data-hosts-tab]').forEach((b) => {
-        const isActive = b === btn;
-        b.classList.toggle('active', isActive);
-        b.setAttribute('aria-selected', isActive ? 'true' : 'false');
-      });
-    });
-  });
+  $('rs-hosts-refresh-btn')?.addEventListener('click', () => loadHostsView(false));
 
   dlg.addEventListener('click', (ev: MouseEvent) => {
     const target = ev.target instanceof Element ? ev.target : null;
@@ -476,6 +456,40 @@ export function initFleetCommandCenter(applyTheme?: (theme: string) => void): vo
     if (wakeBtn) {
       ev.preventDefault();
       void handleWakeClick(wakeBtn);
+      return;
+    }
+    const updateBtn = target?.closest<HTMLButtonElement>('[data-fleet-update="1"]');
+    if (updateBtn) {
+      ev.preventDefault();
+      updateBtn.disabled = true;
+      const peerVersions: Record<string, { fromVersion: string; targetVersion: string }> = {};
+      dlg.querySelectorAll<HTMLButtonElement>('[data-fleet-update="1"][data-host-id]').forEach(
+        (b) => {
+          const id = (b.dataset.hostId || '').trim();
+          if (id) {
+            peerVersions[id] = {
+              fromVersion: (b.dataset.fromVersion || '').trim(),
+              targetVersion: (b.dataset.targetVersion || '').trim(),
+            };
+          }
+        },
+      );
+      void triggerFleetHostUpdate({
+        hostId: (updateBtn.dataset.hostId || '').trim(),
+        hostName: (updateBtn.dataset.hostName || '').trim(),
+        isSelfSingle: updateBtn.dataset.isSelf === '1',
+        includeSelf: updateBtn.dataset.isSelf === '1' || updateBtn.dataset.includeSelf === '1',
+        fromVersion: (updateBtn.dataset.fromVersion || '').trim(),
+        targetVersion: (updateBtn.dataset.targetVersion || '').trim(),
+        peerVersions,
+        onStatus: setFeedbackText,
+        onRefreshHosts: (checkUpdates = false) => loadHostsView(checkUpdates),
+        onSettled: () => {
+          updateBtn.disabled = false;
+        },
+      }).catch(() => {
+        updateBtn.disabled = false;
+      });
     }
   });
 }

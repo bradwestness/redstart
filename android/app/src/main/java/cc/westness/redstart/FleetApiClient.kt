@@ -1,8 +1,8 @@
 package cc.westness.redstart
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +45,19 @@ internal data class FleetWakeApiResult(
     val ok: Boolean,
     val detail: String,
     val relayedVia: String?,
+)
+
+internal data class FleetUpdateHostOutcome(
+    val hostId: String,
+    val hostName: String,
+    val ok: Boolean,
+    val status: String,
+    val detail: String,
+)
+
+internal data class FleetUpdateApiResult(
+    val summary: String,
+    val results: List<FleetUpdateHostOutcome>,
 )
 
 /**
@@ -237,24 +250,33 @@ internal object FleetApiClient {
         token: String?,
         hostId: String? = null,
         includeSelf: Boolean = false,
-    ): Result<String> {
+    ): Result<FleetUpdateApiResult> {
         val body = JSONObject().apply {
             if (!hostId.isNullOrBlank()) put("host_id", hostId)
             put("include_self", includeSelf)
         }
         return postJson(wsUrl, token, "/api/fleet/update", body, UPDATE_READ_TIMEOUT_MS).map { json ->
             val arr = json.optJSONArray("results") ?: JSONArray()
-            if (arr.length() == 0) {
+            val outcomes = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        FleetUpdateHostOutcome(
+                            hostId = o.optString("host_id"),
+                            hostName = o.optString("host_name"),
+                            ok = o.optBoolean("ok", true),
+                            status = o.optString("status"),
+                            detail = o.optString("detail"),
+                        ),
+                    )
+                }
+            }
+            val summary = if (outcomes.isEmpty()) {
                 "No updates triggered."
             } else {
-                buildString {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        if (isNotEmpty()) append(" · ")
-                        append("${o.optString("host_name")}: ${o.optString("status")}")
-                    }
-                }.ifBlank { "Update dispatched." }
+                outcomes.joinToString(" · ") { "${it.hostName}: ${it.status}" }.ifBlank { "Update dispatched." }
             }
+            FleetUpdateApiResult(summary = summary, results = outcomes)
         }
     }
 
@@ -337,6 +359,7 @@ internal object FleetApiClient {
         readTimeoutMs: Int = READ_TIMEOUT_MS,
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         var lastErr = "Request failed"
+        var lastIoErr: IOException? = null
         val payload = body.toString().toByteArray(Charsets.UTF_8)
         for (urlStr in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
             val conn = (URL(urlStr).openConnection() as? HttpURLConnection) ?: continue
@@ -354,17 +377,22 @@ internal object FleetApiClient {
                 if (code in 200..299) {
                     return@withContext Result.success(if (txt.isBlank()) JSONObject() else JSONObject(txt))
                 }
+                lastIoErr = null
                 lastErr = extractHttpError(txt, code)
                 if (isTerminalClientError(code)) {
                     return@withContext Result.failure(IllegalStateException(lastErr))
                 }
+            } catch (err: IOException) {
+                lastIoErr = err
+                lastErr = err.message ?: "Network error"
             } catch (err: Exception) {
+                lastIoErr = null
                 lastErr = err.message ?: "Network error"
             } finally {
                 conn.disconnect()
             }
         }
-        Result.failure(IllegalStateException(lastErr))
+        Result.failure(lastIoErr ?: IllegalStateException(lastErr))
     }
 
     private suspend fun deleteRequest(wsUrl: String, token: String?, endpoint: String): Boolean =

@@ -20,7 +20,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -47,6 +49,7 @@ import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+@Suppress("LongParameterList", "LongMethod")
 internal fun FleetHealthTabContent(
     fleet: FleetUiState,
     tailnetDiscovered: List<TailnetDiscoveredHost>,
@@ -57,20 +60,38 @@ internal fun FleetHealthTabContent(
     onSavePeer: (String, String, String?, String?, String?) -> Unit,
     onDeletePeer: (String) -> Unit,
     onToggleMutePeer: (FleetPeerUi, Boolean) -> Unit = { _, _ -> },
+    onSyncSettings: (() -> Unit)? = null,
+    savedHosts: List<SavedHostProfile> = emptyList(),
+    activeHostId: String = "",
+    onSelectSavedHost: (SavedHostProfile) -> Unit = {},
+    onSwitchToHealthHost: ((FleetHostHealthUi) -> Unit)? = null,
+    onEditSavedHost: (String) -> Unit = {},
+    onScanQr: (() -> Unit)? = null,
 ) {
     var showAddPeer by remember { mutableStateOf(false) }
-    var peerName by remember { mutableStateOf("") }
-    var peerUrl by remember { mutableStateOf("") }
-    var peerToken by remember { mutableStateOf("") }
-    var peerMac by remember { mutableStateOf("") }
-    var peerBroadcast by remember { mutableStateOf("") }
+    val extraSavedHosts = remember(savedHosts, fleet.healthHosts) {
+        val healthUrls = fleet.healthHosts
+            .flatMap { listOf(it.wsUrl, it.webUrl) }
+            .filter { it.isNotBlank() }
+            .map(FleetMergeHelpers::canonicalHostKey)
+            .toSet()
+        val healthIds = fleet.healthHosts.map { it.hostId }.toSet()
+        savedHosts.filter { s ->
+            s.id !in healthIds &&
+                (s.serverHostId.isNullOrBlank() || s.serverHostId !in healthIds) &&
+                FleetMergeHelpers.canonicalHostKey(s.baseUrl) !in healthUrls
+        }
+    }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (onSyncSettings != null) {
+                    OutlinedButton(onClick = onSyncSettings, enabled = !fleet.syncing) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" Sync settings")
+                    }
+                }
                 OutlinedButton(onClick = onCheckUpdates) {
                     Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                     Text(" Check updates")
@@ -78,78 +99,22 @@ internal fun FleetHealthTabContent(
                 if (fleet.outdatedHostCount > 0) {
                     Button(onClick = onRollingUpdateAll) {
                         Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" Rolling update (${fleet.outdatedHostCount})")
+                        Text(" Update all (${fleet.outdatedHostCount})")
                     }
-                }
-                FilledTonalButton(onClick = { showAddPeer = !showAddPeer }) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(if (showAddPeer) " Hide host form" else " Add trusted host")
                 }
             }
         }
 
         if (showAddPeer) {
             item {
-                FleetCardSurface {
-                    Text("Add Trusted Host", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    val unsavedTailnet = tailnetDiscovered.filter { d ->
-                        fleet.trustedPeers.none { p -> p.webUrl.equals(d.webUrl, ignoreCase = true) }
-                    }
-                    if (unsavedTailnet.isNotEmpty()) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            unsavedTailnet.forEach { d ->
-                                OutlinedButton(onClick = { onSavePeer(d.hostName, d.webUrl, null, null, null) }) {
-                                    Text("+ ${d.hostName}")
-                                }
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = peerName,
-                        onValueChange = { peerName = it },
-                        label = { Text("Name (e.g. gpu-rig)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = peerUrl,
-                        onValueChange = { peerUrl = it },
-                        label = { Text("URL or redstart:// pairing URI") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = peerToken,
-                        onValueChange = { peerToken = it },
-                        label = { Text("Bearer token (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = peerMac,
-                        onValueChange = { peerMac = it },
-                        label = { Text("Wake-on-LAN MAC (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = peerBroadcast,
-                        onValueChange = { peerBroadcast = it },
-                        label = { Text("WoL broadcast IP (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = {
-                            onSavePeer(peerName, peerUrl, peerToken, peerMac, peerBroadcast)
-                            peerName = ""; peerUrl = ""; peerToken = ""; peerMac = ""; peerBroadcast = ""
-                            showAddPeer = false
-                        },
-                        enabled = peerUrl.isNotBlank(),
-                    ) {
-                        Text("Save trusted host")
-                    }
-                }
+                AddTrustedPeerCard(
+                    trustedPeers = fleet.trustedPeers,
+                    tailnetDiscovered = tailnetDiscovered,
+                    onSavePeer = { name, url, token, mac, bcast ->
+                        onSavePeer(name, url, token, mac, bcast)
+                        showAddPeer = false
+                    },
+                )
             }
         }
 
@@ -160,15 +125,23 @@ internal fun FleetHealthTabContent(
                 peerMeta = peerMeta,
                 waking = host.hostId in fleet.wakingHostIds,
                 updating = host.hostId in fleet.updatingHostIds,
+                onSwitch = if (!host.isSelf) onSwitchToHealthHost?.let { cb -> { cb(host) } } else null,
                 onUpdate = { onUpdateHost(host) },
                 onWake = { onWakeHost(host) },
-                onDeletePeer = peerMeta
-                    ?.takeIf { !it.isTailscaleMesh }
-                    ?.let { p -> { onDeletePeer(p.id) } },
-                onMutePeer = peerMeta
-                    ?.takeIf { it.isTailscaleMesh && it.enabled }
-                    ?.let { p -> { onToggleMutePeer(p, true) } },
+                onDeletePeer = peerMeta?.takeIf { !it.isTailscaleMesh }?.let { p -> { onDeletePeer(p.id) } },
+                onMutePeer = peerMeta?.takeIf { it.isTailscaleMesh && it.enabled }?.let { p -> { onToggleMutePeer(p, true) } },
             )
+        }
+        if (extraSavedHosts.isNotEmpty()) {
+            item { Text("Saved Bookmarks", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            items(extraSavedHosts, key = { "saved:${it.id}" }) { saved ->
+                SavedBookmarkHostRow(
+                    saved = saved,
+                    isActive = saved.id == activeHostId,
+                    onSwitch = { onSelectSavedHost(saved) },
+                    onEdit = { onEditSavedHost(saved.id) },
+                )
+            }
         }
         val mutedPeers = fleet.trustedPeers.filter { !it.enabled }
         if (mutedPeers.isNotEmpty()) {
@@ -203,6 +176,74 @@ internal fun FleetHealthTabContent(
                 }
             }
         }
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onScanQr != null) {
+                    FilledTonalButton(onClick = onScanQr, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" Scan QR")
+                    }
+                }
+                OutlinedButton(onClick = { showAddPeer = !showAddPeer }, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(if (showAddPeer) " Hide form" else " Add host")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddTrustedPeerCard(
+    trustedPeers: List<FleetPeerUi>,
+    tailnetDiscovered: List<TailnetDiscoveredHost>,
+    onSavePeer: (String, String, String?, String?, String?) -> Unit,
+) {
+    var peerName by remember { mutableStateOf("") }
+    var peerUrl by remember { mutableStateOf("") }
+    var peerToken by remember { mutableStateOf("") }
+    var peerMac by remember { mutableStateOf("") }
+    var peerBroadcast by remember { mutableStateOf("") }
+    FleetCardSurface {
+        Text("Add Trusted Host", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        val unsavedTailnet = tailnetDiscovered.filter { d ->
+            trustedPeers.none { p -> p.webUrl.equals(d.webUrl, ignoreCase = true) }
+        }
+        if (unsavedTailnet.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                unsavedTailnet.forEach { d ->
+                    OutlinedButton(onClick = { onSavePeer(d.hostName, d.webUrl, null, null, null) }) { Text("+ ${d.hostName}") }
+                }
+            }
+        }
+        OutlinedTextField(value = peerName, onValueChange = { peerName = it }, label = { Text("Name (e.g. gpu-rig)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = peerUrl, onValueChange = { peerUrl = it }, label = { Text("URL or redstart:// pairing URI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = peerToken, onValueChange = { peerToken = it }, label = { Text("Bearer token (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = peerMac, onValueChange = { peerMac = it }, label = { Text("Wake-on-LAN MAC (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = peerBroadcast, onValueChange = { peerBroadcast = it }, label = { Text("WoL broadcast IP (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(onClick = { onSavePeer(peerName, peerUrl, peerToken, peerMac, peerBroadcast) }, enabled = peerUrl.isNotBlank()) { Text("Save trusted host") }
+    }
+}
+
+@Composable
+private fun SavedBookmarkHostRow(
+    saved: SavedHostProfile,
+    isActive: Boolean,
+    onSwitch: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    FleetCardSurface {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(saved.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Text(saved.baseUrl, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!isActive) OutlinedButton(onClick = onSwitch) { Text("Switch") }
+                OutlinedButton(onClick = onEdit) { Text("Edit") }
+            }
+        }
     }
 }
 
@@ -220,11 +261,13 @@ internal fun formatFleetHostMetricsLine(host: FleetHostHealthUi): String = build
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+@Suppress("LongParameterList")
 private fun FleetHealthHostCard(
     host: FleetHostHealthUi,
     peerMeta: FleetPeerUi?,
     waking: Boolean,
     updating: Boolean,
+    onSwitch: (() -> Unit)?,
     onUpdate: () -> Unit,
     onWake: () -> Unit,
     onDeletePeer: (() -> Unit)?,
@@ -248,7 +291,7 @@ private fun FleetHealthHostCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    FleetHostBadge(if (host.online) "Online" else "Offline")
+                    FleetHostBadge(if (host.isSelf) "Active" else if (host.online) "Online" else "Offline")
                     if (peerMeta?.isTailscaleMesh == true) FleetHostBadge("Mesh")
                     if (peerMeta?.role == "sandbox") FleetHostBadge("Sandbox")
                     host.serverVersion?.let { v ->
@@ -284,7 +327,7 @@ private fun FleetHealthHostCard(
                 host.installedAgents.forEach { agent -> FleetHostBadge(agent) }
             }
         }
-        FleetHealthHostActions(host = host, waking = waking, updating = updating, onUpdate = onUpdate, onWake = onWake)
+        FleetHealthHostActions(host = host, waking = waking, updating = updating, onSwitch = onSwitch, onUpdate = onUpdate, onWake = onWake)
     }
 }
 
@@ -293,10 +336,17 @@ private fun FleetHealthHostActions(
     host: FleetHostHealthUi,
     waking: Boolean,
     updating: Boolean,
+    onSwitch: (() -> Unit)?,
     onUpdate: () -> Unit,
     onWake: () -> Unit,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (onSwitch != null && host.online) {
+            OutlinedButton(onClick = onSwitch) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                Text(" Switch")
+            }
+        }
         if (host.online && host.updateAvailable) {
             Button(onClick = onUpdate, enabled = !updating) {
                 Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -319,44 +369,24 @@ internal fun FleetSchedulesTabContent(
     onToggleSchedule: (FleetScheduleItemUi, Boolean) -> Unit,
 ) {
     if (fleet.schedules.isEmpty()) {
-        Text(
-            text = "No scheduled tasks across your hosts.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 24.dp),
-        )
+        Text("No scheduled tasks across your hosts.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp))
         return
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(fleet.schedules, key = { it.compositeKey }) { entry ->
             FleetCardSurface {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FleetHostBadge(entry.hostAgentBadge)
                         FleetHostBadge(entry.task.cronExpr)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = entry.task.enabled,
-                            onCheckedChange = { onToggleSchedule(entry, it) },
-                        )
-                        IconButton(onClick = { onRunSchedule(entry) }) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Run now")
-                        }
+                        Switch(checked = entry.task.enabled, onCheckedChange = { onToggleSchedule(entry, it) })
+                        IconButton(onClick = { onRunSchedule(entry) }) { Icon(Icons.Default.PlayArrow, contentDescription = "Run now") }
                     }
                 }
                 Text(entry.task.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = entry.task.prompt,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(entry.task.prompt, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }

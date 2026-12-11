@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -28,20 +27,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -283,8 +276,8 @@ private fun UnifiedHostsBottomSheet(
 ) {
     @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableIntStateOf(0) }
     val fleet = state.fleet
+    val showProfileManager = !state.isConnected || state.editingHostId != null
 
     ModalBottomSheet(onDismissRequest = vm::closeHostManager, sheetState = sheetState) {
         Column(
@@ -307,13 +300,10 @@ private fun UnifiedHostsBottomSheet(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (state.isConnected) {
-                        IconButton(onClick = vm.fleet::syncFleetState, enabled = !fleet.syncing) {
-                            Icon(Icons.Default.Sync, contentDescription = "Sync hosts")
-                        }
                         IconButton(
                             onClick = {
-                                if (selectedTab == 0) vm.refreshTailnetHosts(forceRefresh = true)
-                                else vm.fleet.refreshHealth(checkUpdates = false)
+                                vm.refreshTailnetHosts(forceRefresh = true)
+                                vm.fleet.refreshHealth(checkUpdates = false)
                             },
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh hosts")
@@ -323,25 +313,7 @@ private fun UnifiedHostsBottomSheet(
                 }
             }
 
-            if (state.isConnected) {
-                PrimaryTabRow(selectedTabIndex = selectedTab) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text("Saved & Tailnet", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = {
-                            selectedTab = 1
-                            vm.fleet.selectTab(FleetTab.HEALTH)
-                        },
-                        text = { Text("Health & Trusted", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
-
-            if ((selectedTab == 1 && fleet.loading) || fleet.syncing) {
+            if ((state.isConnected && fleet.loading) || fleet.syncing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             if (fleet.feedback != null) {
@@ -351,7 +323,7 @@ private fun UnifiedHostsBottomSheet(
             Spacer(Modifier.height(8.dp))
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (selectedTab == 0 || !state.isConnected) {
+                if (showProfileManager) {
                     HostManagerContent(
                         activeHostId = state.activeHostId,
                         isConnected = state.isConnected,
@@ -381,6 +353,40 @@ private fun UnifiedHostsBottomSheet(
                         onSavePeer = vm.fleet::saveTrustedPeer,
                         onDeletePeer = vm.fleet::deleteTrustedPeer,
                         onToggleMutePeer = vm.fleet::setPeerMuted,
+                        onSyncSettings = vm.fleet::syncFleetState,
+                        savedHosts = state.savedHosts,
+                        activeHostId = state.activeHostId,
+                        onSelectSavedHost = { profile ->
+                            vm.closeHostManager()
+                            if (profile.id != state.activeHostId) vm.selectHostProfile(profile)
+                        },
+                        onSwitchToHealthHost = { host ->
+                            val match = FleetMergeHelpers.findSavedHost(state, host.hostId, host.wsUrl, host.webUrl)
+                            if (match != null) {
+                                vm.closeHostManager()
+                                if (match.id != state.activeHostId) vm.selectHostProfile(match)
+                            } else {
+                                val normalizedUrl = FleetMergeHelpers.toWsUrl(host.wsUrl.ifBlank { host.webUrl })
+                                vm.saveHostProfile(
+                                    HostEditInput(
+                                        existingHostId = null,
+                                        name = host.hostName,
+                                        url = normalizedUrl,
+                                        token = "",
+                                        defaultCwd = "",
+                                        additionalDirs = "",
+                                        mcpServersRaw = "",
+                                        serverHostId = host.hostId,
+                                    ),
+                                    connectAfter = true,
+                                )
+                            }
+                        },
+                        onEditSavedHost = vm::startEditingHost,
+                        onScanQr = {
+                            vm.closeHostManager()
+                            onScanQr()
+                        },
                     )
                 }
             }

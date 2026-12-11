@@ -185,7 +185,7 @@ pub fn render_prefs_dialog() -> Markup {
                         div class="rs-pref-row" {
                             div class="rs-pref-copy" {
                                 strong { "About Redstart" }
-                                span class="rs-muted" { "Version " (crate::SERVER_VERSION) " · Server updates & links." }
+                                span class="rs-muted" { "Version " (crate::SERVER_VERSION) " · Etymology & links." }
                             }
                             div class="rs-pref-inline-ctrl" {
                                 button type="button" class="rs-sm-btn" id="rs-about-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" {

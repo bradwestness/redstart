@@ -1090,4 +1090,118 @@ class FleetCommandCenterTest {
         )
         composeRule.onNodeWithText("Alpha Session").assertIsDisplayed()
     }
+
+    @Test
+    fun fleetCoordinatorPollsSelfAndPeerUpdatesUntilRestartCompletes() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val selfHost = FleetHostHealthUi(
+                peerId = "self",
+                hostId = "h-self",
+                hostName = "bazzite",
+                webUrl = "https://bazzite.ts.net:8444",
+                wsUrl = "wss://bazzite.ts.net:8444/ws",
+                isSelf = true,
+                online = true,
+                serverVersion = "0.5.2",
+                latestVersion = "0.5.3",
+                updateAvailable = true,
+            )
+            val peerHost = FleetHostHealthUi(
+                peerId = "p-mac",
+                hostId = "h-mac",
+                hostName = "mac",
+                webUrl = "https://mac.ts.net:8444",
+                wsUrl = "wss://mac.ts.net:8444/ws",
+                isSelf = false,
+                online = true,
+                serverVersion = "0.5.2",
+                latestVersion = "0.5.3",
+                updateAvailable = true,
+            )
+            val state = MutableStateFlow(
+                RedstartUiState(
+                    url = "wss://bazzite.ts.net:8444/ws",
+                    isConnected = true,
+                    fleet = FleetUiState(healthHosts = listOf(selfHost, peerHost)),
+                ),
+            )
+            var selfProbeCalls = 0
+            var selfReconnected = 0
+            var peerPollCalls = 0
+            val poller = FleetUpdatePoller(
+                selfInitialDelayMs = 0L,
+                selfPollDelayMs = 1L,
+                selfMaxAttempts = 6,
+                peerPollDelayMs = 1L,
+                peerMaxAttempts = 6,
+            )
+            val idx = SessionSearchIndex(ApplicationProvider.getApplicationContext<Context>())
+            try {
+            val coord = FleetCoordinator(
+                scope = scope,
+                state = state,
+                searchIndex = idx,
+                onSelectHostAndSession = { _, _, _ -> },
+                onSelectAgentAndSession = { _, _ -> },
+                onApplySyncedPrefs = {},
+                onSpeakDrivingAlert = {},
+                fetchHealthData = { _, _ ->
+                    peerPollCalls += 1
+                    val nextPeer = when (peerPollCalls) {
+                        1 -> peerHost.copy(online = false)
+                        else -> peerHost.copy(online = true, serverVersion = "0.5.3", updateAvailable = false)
+                    }
+                    listOf(selfHost, nextPeer) to emptyList()
+                },
+                triggerUpdate = { _, hid, inc ->
+                    val target = if (inc) selfHost else peerHost
+                    Result.success(
+                        FleetUpdateApiResult(
+                            summary = "${target.hostName}: updating",
+                            results = listOf(
+                                FleetUpdateHostOutcome(
+                                    hostId = hid ?: target.hostId,
+                                    hostName = target.hostName,
+                                    ok = true,
+                                    status = "updating",
+                                    detail = "restarting",
+                                ),
+                            ),
+                        ),
+                    )
+                },
+                probeSelfHealth = { _, _ ->
+                    selfProbeCalls += 1
+                    if (selfProbeCalls == 1) ServerHealthProbe.Unreachable
+                    else ServerHealthProbe.Reachable("0.5.3")
+                },
+                onReconnectAfterSelfUpdate = { selfReconnected += 1 },
+                updatePoller = poller,
+            )
+
+            coord.triggerHostUpdate(peerHost)
+            val peerDeadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < peerDeadline &&
+                (peerHost.hostId in state.value.fleet.updatingHostIds || state.value.fleet.feedback?.contains("back online") != true)
+            ) {
+                kotlinx.coroutines.delay(10L)
+            }
+            assertTrue("expected peer update poll to complete", state.value.fleet.feedback?.contains("back online") == true)
+            assertTrue("expected peer updatingHostIds cleared", peerHost.hostId !in state.value.fleet.updatingHostIds)
+
+            coord.triggerHostUpdate(selfHost)
+            val selfDeadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < selfDeadline && selfReconnected == 0) {
+                kotlinx.coroutines.delay(10L)
+            }
+            assertEquals(1, selfReconnected)
+            assertTrue("expected self updatingHostIds cleared", selfHost.hostId !in state.value.fleet.updatingHostIds)
+            } finally {
+                idx.close()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
 }

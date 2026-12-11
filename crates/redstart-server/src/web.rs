@@ -26,7 +26,6 @@ pub(crate) fn lucide(path: &str, size: u8) -> Markup {
 const ICON_PLUS: &str = r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#;
 const ICON_MENU: &str = r#"<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>"#;
 pub(crate) const ICON_QR: &str = r#"<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#;
-const ICON_DOWNLOAD: &str = r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>"#;
 const ICON_PANEL_RIGHT_CLOSE: &str = r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/>"#;
 pub(crate) const ICON_REFRESH: &str = r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#;
 const ICON_IMAGE_PLUS: &str = r#"<path d="M16 5h6"/><path d="M19 2v6"/><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/><circle cx="9" cy="9" r="2"/>"#;
@@ -401,20 +400,15 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                         "Tailscale-native ACP host server, Web UI, and Android client."
                     }
                 }
-                div class="rs-about-etymology" id="rs-server-update-box" hidden {
-                    div class="rs-section-label" style="margin-bottom:0.25rem;color:var(--rs-accent);" { "Host Server Updates" }
-                    div id="rs-server-update-status" class="rs-muted" style="font-size:0.82rem;margin-bottom:0.5rem;" {
-                        "In-place updates are enabled on this host."
+                div class="rs-about-etymology" style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;" {
+                    div {
+                        div class="rs-section-label" style="margin-bottom:0.15rem;color:var(--rs-accent);" { "Host Server Updates" }
+                        div class="rs-muted" style="font-size:0.8rem;" {
+                            "Check versions and run host or rolling updates from Hosts."
+                        }
                     }
-                    div style="display:flex;gap:0.45rem;flex-wrap:wrap;" {
-                        button type="button" class="outline secondary rs-sm-btn" id="rs-server-update-check-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" {
-                            (lucide(ICON_REFRESH, 14))
-                            span { "Check for update" }
-                        }
-                        button type="button" class="rs-sm-btn" id="rs-server-update-apply-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" hidden {
-                            (lucide(ICON_DOWNLOAD, 14))
-                            span { "Update server" }
-                        }
+                    button type="button" class="outline secondary rs-sm-btn" id="rs-about-open-hosts-btn" {
+                        "Open Hosts"
                     }
                 }
                 div class="rs-about-etymology" {

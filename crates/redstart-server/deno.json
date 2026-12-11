@@ -96,6 +96,7 @@
     "@rs/worktree_teleport": "./assets/ts/worktree_teleport.ts",
     "@rs/fleet_matrix": "./assets/ts/fleet_matrix.ts",
     "@rs/fleet_ops": "./assets/ts/fleet_ops.ts",
+    "@rs/fleet_update": "./assets/ts/fleet_update.ts",
     "@rs/composer": "./assets/ts/composer.ts",
     "@rs/ui": "./assets/ts/ui.ts"
   },

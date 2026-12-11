@@ -32,6 +32,7 @@ import { renderSessions, setSessionFilter } from '@rs/sessions';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import { refreshAllSvgCardsForTheme } from '@rs/svg_cards';
 import { bindTabStatusEvents } from '@rs/tab_status';
+import { bindTimelineScrollTracking } from '@rs/timeline';
 import { bindTtsVoiceList, ttsSpeakChunk, ttsStop } from '@rs/tts';
 import {
   getSelectedLaunchAgentId,
@@ -292,12 +293,15 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
   });
   onClicks(['rs-about-close', 'rs-about-done'], () => aboutDlg?.close());
   const hostsDlg = $<HTMLDialogElement>('rs-hosts-dialog');
-  onClick('rs-host-switcher-btn', () => {
+  const openHosts = (): void => {
+    if (aboutDlg?.open) aboutDlg.close();
     if (hostsDlg && !hostsDlg.open) {
       hostsDlg.showModal();
       document.body.dispatchEvent(new CustomEvent('rs:hosts-open'));
     }
-  });
+  };
+  onClick('rs-host-switcher-btn', openHosts);
+  onClick('rs-about-open-hosts-btn', openHosts);
   onClick('rs-hosts-close', () => hostsDlg?.close());
   for (const d of [aboutDlg, hostsDlg]) {
     d?.addEventListener('click', (ev: MouseEvent) => ev.target === d && d.close());
@@ -392,14 +396,7 @@ export function bindShellControls(shell: HTMLElement): () => void {
     };
   }
   const tl = $('rs-timeline');
-  tl?.addEventListener('scroll', () => {
-    if (Date.now() < state.autoScrollingUntil) return;
-    const near = tl.scrollHeight - tl.scrollTop - tl.clientHeight <= 48;
-    if (near === state.isPinnedToBottom) return;
-    state.isPinnedToBottom = near;
-    if (near) state.unseenUpdates = 0;
-    plan.updateJumpLatestBtn();
-  }, { passive: true });
+  bindTimelineScrollTracking(plan.updateJumpLatestBtn);
   onClick('rs-jump-latest-btn', () => {
     Object.assign(state, {
       isPinnedToBottom: true,

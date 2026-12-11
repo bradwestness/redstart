@@ -3,7 +3,7 @@ import { apiGet, rejectPendingRpcs, rpcCall, wsUrlForAgent } from '@rs/api';
 import { renderConfigOptions } from '@rs/config_popover';
 import { $, getErrorMessage, getShellEl, isRecord } from '@rs/dom';
 import { readDeepLinkAgentId, readDeepLinkSessionId } from '@rs/fleet';
-import { renderTimelineLoadingShimmer, selectSession, startNewSession } from '@rs/history';
+import { selectSession, startNewSession } from '@rs/history';
 import { renderSlashPopup } from '@rs/mentions';
 import { applyAuthCapabilitiesFromInit, renderPrefsAuthSection } from '@rs/phase3';
 import * as plan from '@rs/plan';
@@ -18,7 +18,7 @@ import {
   state,
 } from '@rs/state';
 import { clearLocalAgentTabStatus, getSessionDisplayTitle, syncTabStatus } from '@rs/tab_status';
-import { renderTimeline, setLiveActivity } from '@rs/timeline';
+import { renderTimeline, renderTimelineLoadingShimmer, setLiveActivity } from '@rs/timeline';
 import type { AgentDescriptor, SavedClientState, SessionRecord } from '@rs/types';
 import { renderUsagePill, resetAgentQuotaState } from '@rs/usage';
 import { refreshUnifiedSessions, syncTopbarHostAgent } from '@rs/unified_menu';

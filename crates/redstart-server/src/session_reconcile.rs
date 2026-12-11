@@ -143,11 +143,6 @@ const MIN_AGENT_PREFIX_MATCH_BYTES: usize = 16;
 const ANCHOR_CONTEXT_WINDOW: usize = 16;
 const REMAINDER_LOOKAHEAD_WINDOW: usize = 16;
 
-#[cfg(test)]
-fn strip_user_attachments(body: &str) -> &str {
-    strip_attachment_trailers(body)
-}
-
 fn items_exact_or_user_match(base: &SnapshotItem, extra: &SnapshotItem) -> bool {
     if base.kind != extra.kind {
         return false;
@@ -330,6 +325,16 @@ fn merge_tail_items(base: &[SnapshotItem], extra: &[SnapshotItem]) -> Vec<Snapsh
     enrich_replayed_user_attachments(&mut out, extra);
 
     let Some((b_idx, e_idx)) = find_best_anchor(&out, extra) else {
+        let has_overlap = out
+            .iter()
+            .any(|o| extra.iter().any(|e| items_exact_or_user_match(o, e)));
+        let out_u = out.iter().filter(|i| i.kind == "user").count();
+        let extra_u = extra.iter().filter(|i| i.kind == "user").count();
+        if !has_overlap && extra_u > out_u && extra.len() > out.len() {
+            let mut combined = extra.to_vec();
+            combined.extend(out);
+            return combined;
+        }
         return out;
     };
 
@@ -444,15 +449,12 @@ fn ensure_unique_ids(mut items: Vec<SnapshotItem>) -> Vec<SnapshotItem> {
 }
 
 fn push_capped(dst: &mut String, delta: &str, max_bytes: usize) {
-    if delta.is_empty() || dst.len() >= max_bytes {
-        return;
+    if !delta.is_empty() && dst.len() < max_bytes {
+        dst.push_str(truncate_utf8_bytes(delta, max_bytes - dst.len()));
     }
-    let remaining = max_bytes - dst.len();
-    dst.push_str(truncate_utf8_bytes(delta, remaining));
 }
 
-/// Reconciles ACP `session/load` replayed items with Redstart's persisted SQLite transcript
-/// once on the host so Web and Android render identical histories.
+/// Reconciles ACP `session/load` replayed items with Redstart's persisted SQLite transcript.
 #[must_use]
 pub fn reconcile_timeline_items(
     replayed: &[SnapshotItem],
@@ -460,10 +462,10 @@ pub fn reconcile_timeline_items(
     has_active_turn: bool,
 ) -> Vec<SnapshotItem> {
     let mut persisted: Vec<SnapshotItem> = Vec::with_capacity(persisted_events.len());
-    for ev in persisted_events {
-        let Some(item) = persisted_event_to_snapshot_item(ev) else {
-            continue;
-        };
+    for item in persisted_events
+        .iter()
+        .filter_map(persisted_event_to_snapshot_item)
+    {
         if item.kind == "agent"
             && let Some(prev) = persisted.last_mut().filter(|p| p.kind == "agent")
         {
@@ -479,7 +481,6 @@ pub fn reconcile_timeline_items(
     } else {
         merge_tail_items(replayed, &persisted)
     };
-
     if !has_active_turn {
         for item in &mut merged {
             if item.kind == "tool" && !is_terminal_tool_status(item.status.as_deref()) {

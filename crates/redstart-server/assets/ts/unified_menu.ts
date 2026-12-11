@@ -51,8 +51,13 @@ export {
   writeStoredUnifiedTab,
 };
 
+type UnifiedFetchStatus = 'idle' | 'loading' | 'ready' | 'unsupported';
+
 let unifiedPayload: FleetSessionsPayload | null = null;
 let unifiedFetchGen = 0;
+let unifiedFetchStatus: UnifiedFetchStatus = 'idle';
+let unifiedInFlightPromise: Promise<void> | null = null;
+let unifiedInFlightArchived: boolean | null = null;
 let menuInitialized = false;
 const filters: UnifiedMenuFilters = {
   tab: 'recent',
@@ -63,7 +68,10 @@ const filters: UnifiedMenuFilters = {
 
 export function resetUnifiedMenuForTest(): void {
   unifiedPayload = null;
-  unifiedFetchGen = 0;
+  unifiedFetchGen += 1;
+  unifiedFetchStatus = 'idle';
+  unifiedInFlightPromise = null;
+  unifiedInFlightArchived = null;
   menuInitialized = false;
   filters.tab = 'recent';
   filters.hostId = null;
@@ -182,27 +190,71 @@ export function syncFilterUi(): void {
   renderFilterPopoverControls();
 }
 
-export async function refreshUnifiedSessions(): Promise<void> {
-  const gen = ++unifiedFetchGen;
-  const archived = filters.includeArchived ? 'true' : 'false';
-  try {
-    const raw = await apiGet<unknown>(`/api/fleet/sessions?limit=60&include_archived=${archived}`);
-    if (gen !== unifiedFetchGen) return;
-    const parsed = parseFleetSessionsPayload(raw);
-    if (!parsed) return;
-    unifiedPayload = parsed;
-    syncFilterUi();
-    syncTopbarHostAgent();
-    appHooks.renderSessions();
-  } catch {
-    // Older server without /api/fleet/sessions: sessions.ts falls back cleanly to local state.sessions.
+export function refreshUnifiedSessions(opts?: { force?: boolean }): Promise<void> {
+  const includeArchived = Boolean(filters.includeArchived);
+  if (
+    unifiedInFlightPromise &&
+    !opts?.force &&
+    unifiedInFlightArchived === includeArchived
+  ) {
+    return unifiedInFlightPromise;
   }
+  const gen = ++unifiedFetchGen;
+  const archived = includeArchived ? 'true' : 'false';
+  if (!unifiedPayload && unifiedFetchStatus === 'idle') unifiedFetchStatus = 'loading';
+  unifiedInFlightArchived = includeArchived;
+  const promise = (async (): Promise<void> => {
+    try {
+      const raw = await apiGet<unknown>(
+        `/api/fleet/sessions?limit=60&include_archived=${archived}`,
+      );
+      if (gen !== unifiedFetchGen) return;
+      const parsed = parseFleetSessionsPayload(raw);
+      if (!parsed) {
+        if (!unifiedPayload) {
+          unifiedFetchStatus = 'unsupported';
+          appHooks.renderSessions();
+        }
+        return;
+      }
+      unifiedPayload = parsed;
+      unifiedFetchStatus = 'ready';
+      syncFilterUi();
+      syncTopbarHostAgent();
+      appHooks.renderSessions();
+    } catch {
+      if (gen !== unifiedFetchGen) return;
+      // Older server without /api/fleet/sessions: sessions.ts falls back cleanly to local state.sessions.
+      if (!unifiedPayload) {
+        unifiedFetchStatus = 'unsupported';
+        appHooks.renderSessions();
+      }
+    } finally {
+      if (gen === unifiedFetchGen) {
+        unifiedInFlightPromise = null;
+        unifiedInFlightArchived = null;
+      }
+    }
+  })();
+  unifiedInFlightPromise = promise;
+  return promise;
 }
 
 /** Renders the unified cross-host + cross-agent session list into `list`. Returns true if rendered. */
 export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
   const payload = unifiedPayload;
-  if (!payload) return false;
+  if (!payload) {
+    // While the initial cross-host fetch is in flight, hold the loading placeholder instead of
+    // flashing the legacy single-host/single-agent list before swapping it out a second later.
+    if (unifiedFetchStatus === 'loading') {
+      if (!list.querySelector('.rs-session-row') && !list.textContent?.trim()) {
+        list.innerHTML =
+          '<div class="rs-muted" style="padding:0.5rem 0.4rem;">Loading sessions…</div>';
+      }
+      return true;
+    }
+    return false;
+  }
   const query = $<HTMLInputElement>('rs-search-input')?.value ?? '';
   const merged = sortUnifiedSessions(overlayLocalLiveState(payload.sessions));
   const matched = filterUnifiedSessions(merged, filters, query);

@@ -29,6 +29,7 @@ use crate::session_reconcile::{
 use crate::session_replay::{AgentLoadOutcome, ReplayAccumulator, collect_session_load_replay};
 
 const OPEN_LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+const SNAPSHOT_EVENT_LIMIT: i64 = 2000;
 const MAX_CWD_BYTES: usize = 4096;
 const MAX_MCP_SERVERS: usize = 64;
 
@@ -292,7 +293,7 @@ async fn build_snapshot_response(
     state.indexer.flush().await;
 
     let (mut all_events, mut persisted_plan_raw) = db
-        .read_session_snapshot(&session_id, 500)
+        .read_session_snapshot(&session_id, SNAPSHOT_EVENT_LIMIT)
         .await
         .map_err(|e| e.to_string())?;
     let mut active_turn = find_active_turn(&agent_id, agent, &session_id);
@@ -310,7 +311,10 @@ async fn build_snapshot_response(
         });
     if active_turn.is_none() && (active_before.is_some() || has_non_terminal) {
         state.indexer.flush().await;
-        if let Ok((fresh_events, fresh_plan)) = db.read_session_snapshot(&session_id, 500).await {
+        if let Ok((fresh_events, fresh_plan)) = db
+            .read_session_snapshot(&session_id, SNAPSHOT_EVENT_LIMIT)
+            .await
+        {
             all_events = fresh_events;
             persisted_plan_raw = fresh_plan;
             active_turn = find_active_turn(&agent_id, agent, &session_id);

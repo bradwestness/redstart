@@ -159,16 +159,46 @@ fn merge_tail_deduplicates_trailing_agent_when_tool_lists_diverge() {
 #[test]
 fn strip_user_attachments_slices_zero_alloc_for_trailing_attachments() {
     assert_eq!(
-        strip_user_attachments("Hello world\n[Attached file:///a.png]\n[Attached file:///b.png]\n"),
+        strip_attachment_trailers(
+            "Hello world\n[Attached file:///a.png]\n[Attached file:///b.png]\n"
+        ),
         "Hello world"
     );
     assert_eq!(
-        strip_user_attachments("Line 1\r\nLine 2\r\n[Attached file:///a.png]\r\n"),
+        strip_attachment_trailers("Line 1\r\nLine 2\r\n[Attached file:///a.png]\r\n"),
         "Line 1\r\nLine 2"
     );
-    assert_eq!(strip_user_attachments("[Attached file:///only.png]"), "");
+    assert_eq!(strip_attachment_trailers("[Attached file:///only.png]"), "");
     assert_eq!(
-        strip_user_attachments("Keep [Attached mid] inline\n[Attached file:///end.png]"),
+        strip_attachment_trailers("Keep [Attached mid] inline\n[Attached file:///end.png]"),
         "Keep [Attached mid] inline"
+    );
+}
+
+#[test]
+fn preserves_richer_persisted_history_when_replayed_tail_is_disjoint() {
+    let persisted = vec![
+        test_ev("u1", "user", "First turn", 1),
+        test_ev("a1", "agent", "First reply", 2),
+        test_ev("u2", "user", "Second turn", 3),
+        test_ev("a2", "agent", "Second reply", 4),
+    ];
+    let replayed = vec![
+        user_item("rep-u-1".to_owned(), "Post-compaction turn".to_owned()),
+        agent_item(
+            "rep-a-1".to_owned(),
+            String::new(),
+            "Post-compaction reply".to_owned(),
+        ),
+    ];
+    let merged = reconcile_timeline_items(&replayed, &persisted, false);
+    let users: Vec<&str> = merged
+        .iter()
+        .filter(|i| i.kind == "user")
+        .map(|i| i.body.as_str())
+        .collect();
+    assert_eq!(
+        users,
+        vec!["First turn", "Second turn", "Post-compaction turn"]
     );
 }
