@@ -22,8 +22,8 @@ use crate::fleet_inbox_waits::{FleetWaitActionRequest, resolve_fleet_wait};
 use crate::fleet_routes::{is_self_target, resolve_target_peer};
 use crate::server::RouterState;
 use crate::web_fleet_health_routes::{
-    fleet_del_peer_html, fleet_health_html, fleet_save_peer_html, fleet_sync_html,
-    fleet_update_html,
+    fleet_del_bookmark_html, fleet_del_peer_html, fleet_health_html, fleet_save_peer_html,
+    fleet_sync_html, fleet_update_html,
 };
 use crate::web_fleet_partial::{
     render_fleet_inbox_partial, render_fleet_schedules_partial, render_fleet_search_partial,
@@ -125,6 +125,10 @@ fn sub_routes(prefix: &'static str) -> Router<RouterState> {
         .route(
             "/peers/{id}",
             delete(move |s, a, p| fleet_del_peer_html(s, a, p, prefix)),
+        )
+        .route(
+            "/bookmarks/{id}",
+            delete(move |s, a, p| fleet_del_bookmark_html(s, a, p, prefix)),
         )
         .route(
             "/update",

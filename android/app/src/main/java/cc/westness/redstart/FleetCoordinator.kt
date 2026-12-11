@@ -40,6 +40,11 @@ internal class FleetCoordinator(
     private val wakePollDelayMs: Long = 3_000L,
     private val onSelectHostAndAgentSession: (hostId: String, sessionId: String, prefillDraft: String?, agentId: String?, fallbackCwd: String?) -> Unit =
         { hid, sid, draft, _, _ -> onSelectHostAndSession(hid, sid, draft) },
+    private val triggerUpdate: suspend (RedstartUiState, String?, Boolean) -> Result<FleetUpdateApiResult> =
+        { snap, hid, inc -> FleetApiClient.triggerFleetUpdate(snap.url, snap.token, hid, inc) },
+    private val probeSelfHealth: suspend (String, String?) -> ServerHealthProbe = ServerSelfUpdateApi::probeHealth,
+    private val onReconnectAfterSelfUpdate: (RedstartUiState) -> Unit = {},
+    private val updatePoller: FleetUpdatePoller = FleetUpdatePoller(),
 ) {
     private val hostGen = AtomicLong(0L)
     private val inboxGen = AtomicLong(0L)
@@ -51,9 +56,9 @@ internal class FleetCoordinator(
     private val wakeJobs = ConcurrentHashMap<String, Job>()
     private val announcedDrivingKeys = ConcurrentHashMap.newKeySet<String>()
     private var searchDebounceJob: Job? = null
+    private var updatePollJob: Job? = null
     private var drivingPollJob: Job? = null
     private var drivingPollHostGen: Long = -1L
-
     private fun isHostCurrent(myHostGen: Long): Boolean = hostGen.get() == myHostGen
 
     private inline fun updateFleetIfCurrent(myHostGen: Long, crossinline transform: (FleetUiState) -> FleetUiState) {
@@ -167,38 +172,43 @@ internal class FleetCoordinator(
         }
     }
 
-    fun triggerHostUpdate(host: FleetHostHealthUi) {
-        val snap = state.value
-        val myHostGen = hostGen.get()
-        updateFleetIfCurrent(myHostGen) {
-            it.copy(updatingHostIds = it.updatingHostIds + host.hostId, feedback = "Triggering update on ${host.hostName}…")
-        }
-        scope.launch(Dispatchers.IO) {
-            val res = FleetApiClient.triggerFleetUpdate(snap.url, snap.token, host.hostId, host.isSelf)
-            if (!isHostCurrent(myHostGen)) return@launch
-            updateFleetIfCurrent(myHostGen) {
-                it.copy(
-                    updatingHostIds = it.updatingHostIds - host.hostId,
-                    feedback = res.getOrElse { err -> "Update failed: ${err.message}" },
-                )
-            }
-            if (isHostCurrent(myHostGen)) refreshHealth(checkUpdates = false)
-        }
-    }
+    fun triggerHostUpdate(host: FleetHostHealthUi) = launchUpdateFlow(
+        targetHostId = host.hostId,
+        includeSelf = host.isSelf,
+        selfHost = host.takeIf { it.isSelf },
+        initialIds = setOf(host.hostId),
+        startMsg = "Updating ${host.hostName}…",
+    )
 
     fun triggerRollingUpdateAll() {
+        val outdated = state.value.fleet.healthHosts.filter { it.online && it.updateAvailable }
+        val selfHost = outdated.firstOrNull { it.isSelf }
+        launchUpdateFlow(null, selfHost != null, selfHost, outdated.map { it.hostId }.toSet(), "Starting rolling update…")
+    }
+
+    private fun launchUpdateFlow(
+        targetHostId: String?,
+        includeSelf: Boolean,
+        selfHost: FleetHostHealthUi?,
+        initialIds: Set<String>,
+        startMsg: String,
+    ) {
         val snap = state.value
         val myHostGen = hostGen.get()
-        updateFleetIfCurrent(myHostGen) { it.copy(feedback = "Starting rolling self-update…") }
-        scope.launch(Dispatchers.IO) {
-            val includeSelf = snap.fleet.healthHosts.any { it.isSelf && it.updateAvailable }
-            val res = FleetApiClient.triggerFleetUpdate(snap.url, snap.token, null, includeSelf)
-            if (!isHostCurrent(myHostGen)) return@launch
-            updateFleetIfCurrent(myHostGen) {
-                it.copy(feedback = res.getOrElse { err -> "Rolling update failed: ${err.message}" })
-            }
-            if (isHostCurrent(myHostGen)) refreshHealth(checkUpdates = false)
+        updatePollJob?.cancel()
+        updateFleetIfCurrent(myHostGen) { it.copy(updatingHostIds = it.updatingHostIds + initialIds, feedback = startMsg) }
+        val job = scope.launch(Dispatchers.IO) {
+            updatePoller.runUpdateFlow(
+                snap = snap, targetHostId = targetHostId, includeSelf = includeSelf, selfHost = selfHost,
+                initialHostIds = initialIds, isActiveHost = { isHostCurrent(myHostGen) },
+                triggerUpdate = triggerUpdate, probeSelfHealth = probeSelfHealth,
+                fetchHealth = { fetchHealthData(snap, false) },
+                updateFleet = { fn -> updateFleetIfCurrent(myHostGen, fn) },
+                onSelfRecovered = { onReconnectAfterSelfUpdate(state.value); refreshHealth(checkUpdates = false) },
+                onRefreshHealth = { refreshHealth(checkUpdates = false) },
+            )
         }
+        if (!isHostCurrent(myHostGen)) job.cancel() else updatePollJob = job
     }
 
     fun wakeHost(host: FleetHostHealthUi) {
@@ -232,12 +242,7 @@ internal class FleetCoordinator(
         val res = wakePeer(snap, host.peerId)
         if (!isHostCurrent(myHostGen)) return
         if (res.isFailure) {
-            updateFleetIfCurrent(myHostGen) {
-                it.copy(
-                    wakingHostIds = it.wakingHostIds - host.hostId,
-                    feedback = "Wake failed: ${res.exceptionOrNull()?.message ?: "error"}",
-                )
-            }
+            updateFleetIfCurrent(myHostGen) { it.copy(wakingHostIds = it.wakingHostIds - host.hostId, feedback = "Wake failed: ${res.exceptionOrNull()?.message ?: "error"}") }
             return
         }
         val via = res.getOrNull()?.relayedVia?.let { " via $it" }.orEmpty()
@@ -246,26 +251,14 @@ internal class FleetCoordinator(
         val probeUrl = savedTarget?.baseUrl ?: host.wsUrl.ifBlank { host.webUrl }
         repeat(20) {
             delay(wakePollDelayMs)
+            if (!isHostCurrent(myHostGen) || !probeWakeHealth(probeUrl, savedTarget?.token)) return@repeat
             if (!isHostCurrent(myHostGen)) return
-            if (!probeWakeHealth(probeUrl, savedTarget?.token)) return@repeat
-            if (!isHostCurrent(myHostGen)) return
-            updateFleetIfCurrent(myHostGen) {
-                it.copy(wakingHostIds = it.wakingHostIds - host.hostId, feedback = "${host.hostName} is awake!")
-            }
-            if (savedTarget != null && isHostCurrent(myHostGen)) {
-                dismiss()
-                onSelectHostProfile(savedTarget)
-            } else if (isHostCurrent(myHostGen)) {
-                refreshHealth(checkUpdates = false)
-            }
+            updateFleetIfCurrent(myHostGen) { it.copy(wakingHostIds = it.wakingHostIds - host.hostId, feedback = "${host.hostName} is awake!") }
+            if (savedTarget != null && isHostCurrent(myHostGen)) { dismiss(); onSelectHostProfile(savedTarget) }
+            else if (isHostCurrent(myHostGen)) refreshHealth(checkUpdates = false)
             return
         }
-        updateFleetIfCurrent(myHostGen) {
-            it.copy(
-                wakingHostIds = it.wakingHostIds - host.hostId,
-                feedback = "${host.hostName} did not respond within 60s.",
-            )
-        }
+        updateFleetIfCurrent(myHostGen) { it.copy(wakingHostIds = it.wakingHostIds - host.hostId, feedback = "${host.hostName} did not respond within 60s.") }
     }
 
     fun saveTrustedPeer(
@@ -486,6 +479,7 @@ internal class FleetCoordinator(
         }
         inboxGen.incrementAndGet(); healthGen.incrementAndGet(); schedulesGen.incrementAndGet(); searchGen.incrementAndGet()
         wakeJobs.values.forEach { it.cancel() }; wakeJobs.clear()
+        updatePollJob?.cancel(); updatePollJob = null
         searchDebounceJob?.cancel(); searchDebounceJob = null; FeatureNudgeStore.resetHostPrefsSync()
         state.update { it.copy(fleet = FleetUiState()) }
     }

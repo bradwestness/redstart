@@ -14,6 +14,7 @@ import {
   readDeepLinkSessionId,
   syncFleetPrefsFromHost,
 } from '@rs/fleet';
+import { stopPeerUpdatePoll, triggerFleetHostUpdate } from '@rs/fleet_update';
 import { areFeatureTipsEnabled, getNudgeState } from '@rs/nudges';
 import { prefs } from '@rs/tts';
 import {
@@ -411,4 +412,76 @@ Deno.test('syncFleetPrefsFromHost ignores invalid theme values instead of persis
     assertStrictEqual(themeCalls, 0);
     assertStrictEqual(storageMap.get('rs_theme_pref'), 'light');
   });
+});
+
+Deno.test('triggerFleetHostUpdate polls peer /api/fleet/health until restart finishes and refreshes hosts', async () => {
+  resetAllClientState();
+  const timers: Array<() => void> = [];
+  const statuses: string[] = [];
+  let refreshCalls = 0;
+  let healthPolls = 0;
+  try {
+    await withBrowserEnv({
+      document: makeMockDocument(),
+      setTimeout: ((fn: () => void) => {
+        timers.push(fn);
+        return timers.length;
+      }) as unknown as typeof setTimeout,
+      clearTimeout: (() => {}) as unknown as typeof clearTimeout,
+    }, async () => {
+      await withApiClient({
+        post: <T>() =>
+          Promise.resolve({
+            ok: true,
+            results: [{
+              host_id: 'h-mac',
+              host_name: 'mac',
+              ok: true,
+              status: 'updating',
+              detail: 'restarting',
+            }],
+          } as T),
+        get: <T>() => {
+          healthPolls += 1;
+          const online = healthPolls >= 2;
+          return Promise.resolve({
+            hosts: [{
+              host_id: 'h-mac',
+              host_name: 'mac',
+              online,
+              server_version: online ? '0.5.3' : '0.5.2',
+              update_available: !online,
+            }],
+          } as T);
+        },
+      }, async () => {
+        await triggerFleetHostUpdate({
+          hostId: 'h-mac',
+          hostName: 'mac',
+          isSelfSingle: false,
+          includeSelf: false,
+          fromVersion: '0.5.2',
+          targetVersion: '0.5.3',
+          onStatus: (m) => statuses.push(m),
+          onRefreshHosts: () => {
+            refreshCalls += 1;
+          },
+        });
+        assertStrictEqual(timers.length, 1);
+        timers.shift()?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assertStrictEqual(healthPolls, 1);
+        assertStrictEqual(refreshCalls, 0);
+        timers.shift()?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assertStrictEqual(healthPolls, 2);
+        assertStrictEqual(refreshCalls, 1);
+        assert(statuses[statuses.length - 1]?.includes('back online'));
+      });
+    });
+  } finally {
+    stopPeerUpdatePoll();
+  }
 });

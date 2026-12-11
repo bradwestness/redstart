@@ -28,6 +28,8 @@ export interface AvailableServerUpdate {
 const BG_CHECK_DELAY_MS = 2_400;
 let availableUpdateInfo: AvailableServerUpdate | null = null;
 let bgCheckTimer: ReturnType<typeof setTimeout> | null = null;
+let restartPollTimer: ReturnType<typeof setTimeout> | null = null;
+let restartPollGen = 0;
 let lastBgCheckedVersion = '';
 let activeBgCheckToken = 0;
 let nextBgCheckToken = 0;
@@ -37,6 +39,14 @@ function clearBgCheckTimer(): void {
   if (bgCheckTimer !== null) {
     clearTimeout(bgCheckTimer);
     bgCheckTimer = null;
+  }
+}
+
+function clearRestartPollTimer(): void {
+  restartPollGen += 1;
+  if (restartPollTimer !== null) {
+    clearTimeout(restartPollTimer);
+    restartPollTimer = null;
   }
 }
 
@@ -56,6 +66,7 @@ export function setAvailableServerUpdateForTest(info: AvailableServerUpdate | nu
 
 export function resetServerUpdateForTest(): void {
   clearBgCheckTimer();
+  clearRestartPollTimer();
   availableUpdateInfo = null;
   lastBgCheckedVersion = '';
   activeBgCheckToken = 0;
@@ -218,10 +229,18 @@ export function scheduleBackgroundServerUpdateCheck(delayMs = BG_CHECK_DELAY_MS)
   }, delayMs);
 }
 
-export function waitForServerRestartAndReload(fromVersion: string, targetVersion: string): void {
+export function waitForServerRestartAndReload(
+  fromVersion: string,
+  targetVersion: string,
+  onStatus?: (msg: string) => void,
+  onTimeout?: () => void,
+): void {
+  clearRestartPollTimer();
+  const myGen = restartPollGen;
   let sawDown = false;
   let attempts = 0;
   const poll = async (): Promise<void> => {
+    if (myGen !== restartPollGen) return;
     attempts += 1;
     try {
       const sig = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
@@ -232,42 +251,63 @@ export function waitForServerRestartAndReload(fromVersion: string, targetVersion
         cache: 'no-store',
         signal: sig,
       });
+      if (myGen !== restartPollGen) return;
       if (res.ok) {
         const body = await readJsonRecord(res);
+        const serverVer = strField(body, 'server_version');
         const versionChanged = Boolean(
-          targetVersion && body.server_version === targetVersion && targetVersion !== fromVersion,
+          (targetVersion && serverVer === targetVersion && targetVersion !== fromVersion) ||
+            (fromVersion && serverVer && serverVer !== fromVersion),
         );
-        if (sawDown || versionChanged) return globalThis.location.reload();
+        if (sawDown || versionChanged) {
+          clearRestartPollTimer();
+          const msg = serverVer
+            ? `Server is back online on v${serverVer} — reloading…`
+            : 'Server is back online — reloading…';
+          setServerUpdateBusy(true, msg);
+          onStatus?.(msg);
+          return globalThis.location.reload();
+        }
       } else {
         sawDown = true;
       }
     } catch {
       sawDown = true;
     }
-    if (attempts >= 38) {
+    if (myGen !== restartPollGen) return;
+    if (attempts >= 45) {
+      clearRestartPollTimer();
       state.serverUpdateAvailable = false;
-      return setServerUpdateBusy(
-        false,
-        'Server restart is taking longer than expected — reload this tab once online.',
-      );
+      const timeoutMsg =
+        'Server restart is taking longer than expected — reload this tab once online.';
+      setServerUpdateBusy(false, timeoutMsg);
+      onStatus?.(timeoutMsg);
+      onTimeout?.();
+      return;
     }
-    setTimeout(() => void poll(), 750);
+    restartPollTimer = setTimeout(() => void poll(), 750);
   };
-  setTimeout(() => void poll(), 1500);
+  restartPollTimer = setTimeout(() => void poll(), 1200);
 }
 
-export async function triggerServerSelfUpdate(): Promise<void> {
+export async function triggerServerSelfUpdate(onStatus?: (msg: string) => void): Promise<void> {
   if (state.serverUpdateBusy) return;
   clearBgCheckTimer();
   updateOpSeq += 1;
   if (!hasServerCapability('self_update')) {
     state.serverUpdateAvailable = false;
-    return setServerUpdateBusy(false, 'Self-update is not enabled on this host.');
+    const msg = 'Self-update is not enabled on this host.';
+    setServerUpdateBusy(false, msg);
+    onStatus?.(msg);
+    return;
   }
   const startVersion = currentHandshakeServerVersion();
+  const expectedTarget = availableUpdateInfo?.latestVersion || '';
   availableUpdateInfo = null;
   appHooks.syncActiveNudge();
-  setServerUpdateBusy(true, 'Downloading & verifying latest redstart-server…');
+  const startMsg = 'Downloading & verifying latest redstart-server…';
+  setServerUpdateBusy(true, startMsg);
+  onStatus?.(startMsg);
   try {
     const res = await fetch(`${getBasePrefix()}/api/server/update`, {
       method: 'POST',
@@ -277,22 +317,41 @@ export async function triggerServerSelfUpdate(): Promise<void> {
     const data = await readJsonRecord(res);
     if (!res.ok) {
       if (isServerUpdateHandshakeStale(true, startVersion)) return resetStaleUpdateStatus();
-      return setServerUpdateBusy(
-        false,
-        strField(data, 'error') || `Server update failed (HTTP ${res.status}).`,
-      );
+      const errMsg = strField(data, 'error') || `Server update failed (HTTP ${res.status}).`;
+      setServerUpdateBusy(false, errMsg);
+      onStatus?.(errMsg);
+      return;
     }
     if (data.restarting) {
-      const toVer = strField(data, 'to_version');
-      setServerUpdateBusy(true, `Updated to v${toVer} — waiting for server restart…`);
-      waitForServerRestartAndReload(strField(data, 'from_version'), toVer);
+      const toVer = strField(data, 'to_version') || expectedTarget;
+      const waitMsg = toVer
+        ? `Updated to v${toVer} — waiting for server restart…`
+        : 'Update installed — waiting for server restart…';
+      setServerUpdateBusy(true, waitMsg);
+      onStatus?.(waitMsg);
+      waitForServerRestartAndReload(
+        strField(data, 'from_version') || startVersion,
+        toVer,
+        onStatus,
+      );
     } else {
       state.serverUpdateAvailable = false;
-      setServerUpdateBusy(false, strField(data, 'message') || 'Server is already up to date.');
+      const doneMsg = strField(data, 'message') || 'Server is already up to date.';
+      setServerUpdateBusy(false, doneMsg);
+      onStatus?.(doneMsg);
     }
   } catch (err) {
     if (isServerUpdateHandshakeStale(true, startVersion)) return resetStaleUpdateStatus();
-    setServerUpdateBusy(false, `Server update failed: ${getErrorMessage(err, 'network error')}`);
+    if (err instanceof TypeError || err instanceof SyntaxError) {
+      const dropMsg = 'Connection closed during update — waiting for server restart…';
+      setServerUpdateBusy(true, dropMsg);
+      onStatus?.(dropMsg);
+      waitForServerRestartAndReload(startVersion, expectedTarget, onStatus);
+      return;
+    }
+    const errMsg = `Server update failed: ${getErrorMessage(err, 'network error')}`;
+    setServerUpdateBusy(false, errMsg);
+    onStatus?.(errMsg);
   }
 }
 

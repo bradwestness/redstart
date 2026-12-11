@@ -32,6 +32,14 @@ interface TimelineWebState extends WebState {
 interface NoticePillElement extends HTMLElement {
   _rsNoticeTimer?: ReturnType<typeof setTimeout>;
 }
+let pendingScrollRaf: number | null = null;
+
+function clearPendingScrollRaf(): void {
+  if (pendingScrollRaf !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+    globalThis.cancelAnimationFrame(pendingScrollRaf);
+  }
+  pendingScrollRaf = null;
+}
 
 function getSeenTimelineKeys(): Set<string> {
   const s: TimelineWebState = state;
@@ -63,14 +71,11 @@ export function renderTimeline(forceReset = false): void {
   const el = $('rs-timeline');
   if (!el) return;
   const prevScrollTop = el.scrollTop;
-  if (!forceReset && state.isPinnedToBottom && Date.now() >= state.autoScrollingUntil) {
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (dist > 56) state.isPinnedToBottom = false;
-  }
   const anchor = !forceReset && !state.isPinnedToBottom ? captureTimelineAnchor(el) : null;
   const seenTimelineKeys = getSeenTimelineKeys();
   if (forceReset) {
     appHooks.hideActiveNudge();
+    clearPendingScrollRaf();
     resetStreamSmoother();
     closeTurnTelemetryPopover();
     teardownMediaElements(el);
@@ -287,7 +292,35 @@ export function renderTimeline(forceReset = false): void {
     last.remove();
   }
   if (state.isPinnedToBottom) {
+    if (forceReset) {
+      state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
+    }
     el.scrollTop = el.scrollHeight;
+    if (
+      forceReset &&
+      !state.isGenerating &&
+      state.items.length > 0 &&
+      typeof globalThis.requestAnimationFrame === 'function'
+    ) {
+      clearPendingScrollRaf();
+      const snapSid = state.sessionId;
+      const snapLoadSeq = state.loadSeq;
+      pendingScrollRaf = globalThis.requestAnimationFrame(() => {
+        pendingScrollRaf = null;
+        if (
+          !state.isPinnedToBottom ||
+          state.isGenerating ||
+          state.sessionId !== snapSid ||
+          state.loadSeq !== snapLoadSeq
+        ) {
+          return;
+        }
+        const cur = $('rs-timeline');
+        if (!cur) return;
+        state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 250);
+        cur.scrollTop = cur.scrollHeight;
+      });
+    }
   } else {
     restoreTimelineAnchor(el, anchor, prevScrollTop);
   }
@@ -353,5 +386,56 @@ export function setLiveActivity(label: string | null): void {
   appHooks.syncTabStatus();
 }
 
+export function bindTimelineScrollTracking(onUpdateJumpLatest: () => void): void {
+  const tl = $('rs-timeline');
+  if (!tl) return;
+  let lastTop = tl.scrollTop;
+  const markUserScrollUp = (): void => {
+    state.autoScrollingUntil = 0;
+    clearPendingScrollRaf();
+  };
+  tl.addEventListener('wheel', (ev: Event) => {
+    if ((ev as WheelEvent).deltaY < 0) markUserScrollUp();
+  }, { passive: true });
+  tl.addEventListener('touchstart', markUserScrollUp, { passive: true });
+  tl.addEventListener('scroll', () => {
+    const curTop = tl.scrollTop;
+    const scrolledUp = curTop < lastTop - 2;
+    const near = tl.scrollHeight - curTop - tl.clientHeight <= 48;
+    if (scrolledUp && !near && state.isPinnedToBottom) {
+      lastTop = curTop;
+      state.autoScrollingUntil = 0;
+      clearPendingScrollRaf();
+      state.isPinnedToBottom = false;
+      onUpdateJumpLatest();
+      return;
+    }
+    if (Date.now() < state.autoScrollingUntil) {
+      lastTop = curTop;
+      return;
+    }
+    lastTop = curTop;
+    if (state.isPinnedToBottom && !near && !scrolledUp) {
+      state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 200);
+      tl.scrollTop = tl.scrollHeight;
+      lastTop = tl.scrollTop;
+      return;
+    }
+    if (near === state.isPinnedToBottom) return;
+    state.isPinnedToBottom = near;
+    if (near) state.unseenUpdates = 0;
+    onUpdateJumpLatest();
+  }, { passive: true });
+}
+
+export function renderTimelineLoadingShimmer(): string {
+  return '<div class="rs-loading-stub rs-shimmer-stack" role="status" aria-label="Loading conversation">' +
+    '<div class="rs-shimmer-block is-user"><div class="rs-shimmer-line" style="width:72%"></div><div class="rs-shimmer-line" style="width:46%"></div></div>' +
+    '<div class="rs-shimmer-block"><div class="rs-shimmer-pill"></div><div class="rs-shimmer-line" style="width:94%"></div><div class="rs-shimmer-line" style="width:88%"></div><div class="rs-shimmer-line" style="width:62%"></div><div class="rs-shimmer-card"></div></div>' +
+    '<div class="rs-shimmer-block is-user" style="max-width:62%"><div class="rs-shimmer-line" style="width:80%"></div></div>' +
+    '<div class="rs-shimmer-block"><div class="rs-shimmer-line" style="width:91%"></div><div class="rs-shimmer-line" style="width:78%"></div><div class="rs-shimmer-line" style="width:52%"></div></div></div>';
+}
+
 appHooks.renderTimeline = renderTimeline;
 appHooks.setLiveActivity = setLiveActivity;
+appHooks.renderTimelineLoadingShimmer = renderTimelineLoadingShimmer;

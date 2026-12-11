@@ -1,6 +1,7 @@
 package cc.westness.redstart
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -45,6 +46,19 @@ internal data class FleetWakeApiResult(
     val ok: Boolean,
     val detail: String,
     val relayedVia: String?,
+)
+
+internal data class FleetUpdateHostOutcome(
+    val hostId: String,
+    val hostName: String,
+    val ok: Boolean,
+    val status: String,
+    val detail: String,
+)
+
+internal data class FleetUpdateApiResult(
+    val summary: String,
+    val results: List<FleetUpdateHostOutcome>,
 )
 
 /**
@@ -237,24 +251,33 @@ internal object FleetApiClient {
         token: String?,
         hostId: String? = null,
         includeSelf: Boolean = false,
-    ): Result<String> {
+    ): Result<FleetUpdateApiResult> {
         val body = JSONObject().apply {
             if (!hostId.isNullOrBlank()) put("host_id", hostId)
             put("include_self", includeSelf)
         }
         return postJson(wsUrl, token, "/api/fleet/update", body, UPDATE_READ_TIMEOUT_MS).map { json ->
             val arr = json.optJSONArray("results") ?: JSONArray()
-            if (arr.length() == 0) {
+            val outcomes = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        FleetUpdateHostOutcome(
+                            hostId = o.optString("host_id"),
+                            hostName = o.optString("host_name"),
+                            ok = o.optBoolean("ok", true),
+                            status = o.optString("status"),
+                            detail = o.optString("detail"),
+                        ),
+                    )
+                }
+            }
+            val summary = if (outcomes.isEmpty()) {
                 "No updates triggered."
             } else {
-                buildString {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        if (isNotEmpty()) append(" · ")
-                        append("${o.optString("host_name")}: ${o.optString("status")}")
-                    }
-                }.ifBlank { "Update dispatched." }
+                outcomes.joinToString(" · ") { "${it.hostName}: ${it.status}" }.ifBlank { "Update dispatched." }
             }
+            FleetUpdateApiResult(summary = summary, results = outcomes)
         }
     }
 
@@ -329,6 +352,30 @@ internal object FleetApiClient {
     private fun isTerminalClientError(code: Int): Boolean =
         code == 400 || code == 401 || code == 403 || code == 404 || code == 409
 
+    private fun executeSinglePost(
+        urlStr: String,
+        token: String?,
+        payload: ByteArray,
+        readTimeoutMs: Int,
+    ): Pair<Int, String>? {
+        val conn = (URL(urlStr).openConnection() as? HttpURLConnection) ?: return null
+        return try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = readTimeoutMs
+            conn.instanceFollowRedirects = false
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            token?.trim()?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            conn.outputStream.use { it.write(payload) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            code to (stream?.let(::readBounded).orEmpty())
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private suspend fun postJson(
         wsUrl: String,
         token: String?,
@@ -337,34 +384,28 @@ internal object FleetApiClient {
         readTimeoutMs: Int = READ_TIMEOUT_MS,
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         var lastErr = "Request failed"
+        var lastIoErr: IOException? = null
         val payload = body.toString().toByteArray(Charsets.UTF_8)
         for (urlStr in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
-            val conn = (URL(urlStr).openConnection() as? HttpURLConnection) ?: continue
             try {
-                conn.requestMethod = "POST"
-                conn.connectTimeout = CONNECT_TIMEOUT_MS
-                conn.readTimeout = readTimeoutMs
-                conn.instanceFollowRedirects = false
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json")
-                token?.trim()?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
-                conn.outputStream.use { it.write(payload) }
-                val code = conn.responseCode
-                val txt = (if (code in 200..299) conn.inputStream else conn.errorStream)?.let(::readBounded).orEmpty()
+                val (code, txt) = executeSinglePost(urlStr, token, payload, readTimeoutMs) ?: continue
                 if (code in 200..299) {
                     return@withContext Result.success(if (txt.isBlank()) JSONObject() else JSONObject(txt))
                 }
+                lastIoErr = null
                 lastErr = extractHttpError(txt, code)
                 if (isTerminalClientError(code)) {
                     return@withContext Result.failure(IllegalStateException(lastErr))
                 }
-            } catch (err: Exception) {
+            } catch (err: IOException) {
+                lastIoErr = err
                 lastErr = err.message ?: "Network error"
-            } finally {
-                conn.disconnect()
+            } catch (err: Exception) {
+                lastIoErr = null
+                lastErr = err.message ?: "Network error"
             }
         }
-        Result.failure(IllegalStateException(lastErr))
+        Result.failure(lastIoErr ?: IllegalStateException(lastErr))
     }
 
     private suspend fun deleteRequest(wsUrl: String, token: String?, endpoint: String): Boolean =

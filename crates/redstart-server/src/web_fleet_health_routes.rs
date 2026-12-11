@@ -14,7 +14,7 @@ use crate::fleet_routes::{is_self_target, resolve_target_peer};
 use crate::fleet_store::{
     FleetPeerPublic, UpsertFleetPeerRequest, delete_fleet_peer, upsert_fleet_peer,
 };
-use crate::host_peers::discover_tailnet_redstart_hosts;
+use crate::host_peers::{delete_saved_host, discover_tailnet_redstart_hosts, list_saved_hosts};
 use crate::self_update::UpdateChannel;
 use crate::self_update_routes::apply_self_update_for_fleet;
 use crate::server::RouterState;
@@ -69,8 +69,22 @@ async fn render_health_response(
                 .any(|p| p.web_url.eq_ignore_ascii_case(&d.web_url))
         })
         .collect();
-    Html(render_fleet_health_partial(&health, &peers, &unsaved, prefix, feedback).into_string())
-        .into_response()
+    let saved_bookmarks = match state.db().await {
+        Some(db) => list_saved_hosts(db.pool()).await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Html(
+        render_fleet_health_partial(
+            &health,
+            &peers,
+            &unsaved,
+            &saved_bookmarks,
+            prefix,
+            feedback,
+        )
+        .into_string(),
+    )
+    .into_response()
 }
 
 pub(crate) async fn fleet_health_html(
@@ -148,6 +162,21 @@ pub(crate) async fn fleet_del_peer_html(
         let _ = delete_fleet_peer(db.pool(), &id).await;
     }
     render_health_response(&state, false, prefix, Some("Removed trusted host.")).await
+}
+
+pub(crate) async fn fleet_del_bookmark_html(
+    State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
+    AxumPath(id): AxumPath<String>,
+    prefix: &'static str,
+) -> axum::response::Response {
+    if let Err(r) = check_auth(&auth) {
+        return r;
+    }
+    if let Some(db) = state.db().await {
+        let _ = delete_saved_host(db.pool(), &id).await;
+    }
+    render_health_response(&state, false, prefix, Some("Removed bookmark.")).await
 }
 
 pub(crate) async fn fleet_update_html(

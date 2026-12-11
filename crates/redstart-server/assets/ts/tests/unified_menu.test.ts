@@ -15,12 +15,22 @@ import {
   parseFleetSessionsPayload,
   partitionUnifiedLiveRecent,
   readStoredUnifiedTab,
+  refreshUnifiedSessions,
+  renderUnifiedSessionsInto,
   resetUnifiedMenuForTest,
   sortUnifiedSessions,
   type UnifiedMenuFilters,
   type UnifiedSessionRecord,
   writeStoredUnifiedTab,
 } from '@rs/unified_menu';
+import {
+  makeMockDocument,
+  makeMockEl,
+  resetAllClientState,
+  withApiClient,
+  withAppHooks,
+  withBrowserEnv,
+} from './test_env.ts';
 
 function assertEq<T>(actual: T, expected: T, msg = ''): void {
   if (actual !== expected) {
@@ -337,4 +347,74 @@ Deno.test('unified_menu sorts live_external and active turns first, partitions L
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: orig });
   }
+});
+
+Deno.test('unified_menu coalesces in-flight fleet fetches and prevents legacy single-agent flash while loading', async () => {
+  resetAllClientState();
+  resetUnifiedMenuForTest();
+  const listEl = makeMockEl('div', 'rs-session-list');
+  const listDom = listEl as unknown as HTMLElement;
+  listEl.innerHTML = '<div class="rs-muted">Connecting…</div>';
+  const doc = makeMockDocument({ 'rs-session-list': listEl });
+
+  let fleetCalls = 0;
+  const gate = Promise.withResolvers<unknown>();
+  let renderCalls = 0;
+  await withBrowserEnv({ document: doc }, async () => {
+    await withAppHooks({
+      renderSessions: () => {
+        renderCalls += 1;
+      },
+    }, async () => {
+      await withApiClient({
+        get: <T>() => {
+          fleetCalls += 1;
+          return gate.promise as Promise<T>;
+        },
+      }, async () => {
+        const p1 = refreshUnifiedSessions();
+        const p2 = refreshUnifiedSessions();
+        assertEq(
+          fleetCalls,
+          1,
+          'second refresh during boot must coalesce instead of canceling first fan-out',
+        );
+        assertEq(
+          renderUnifiedSessionsInto(listDom),
+          true,
+          'while loading, renderUnifiedSessionsInto must suppress legacy single-agent fallback',
+        );
+        gate.resolve({
+          self_host_id: 'h1',
+          self_host_name: 'mac',
+          host_count: 2,
+          reachable_hosts: 2,
+          has_multiple_hosts: true,
+          hosts: [],
+          agents: [{ id: 'omp', label: 'Oh My Pi' }],
+          sessions: [{
+            host_id: 'h1',
+            host_name: 'mac',
+            host_web_url: 'https://mac.ts.net:8444/',
+            host_ws_url: 'wss://mac.ts.net:8444/ws',
+            is_self: true,
+            agent_id: 'omp',
+            agent_label: 'Oh My Pi',
+            session_id: 's-1',
+            title: 'Unified Session',
+            updated_at: 1_700_000_000,
+            pinned: false,
+            archived: false,
+          }],
+          errors: [],
+        });
+        await Promise.all([p1, p2]);
+        assertEq(renderCalls, 1);
+        assertEq(renderUnifiedSessionsInto(listDom), true);
+        if (!listEl.innerHTML.includes('Unified Session')) {
+          throw new Error('expected unified session row after fetch resolved');
+        }
+      });
+    });
+  });
 });

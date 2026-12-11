@@ -51,6 +51,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "fleet",
     "fleet_matrix",
     "fleet_ops",
+    "fleet_update",
     "git_actions",
     "git_actions_dialogs",
     "git_visuals",

@@ -159,16 +159,18 @@ fn merge_tail_deduplicates_trailing_agent_when_tool_lists_diverge() {
 #[test]
 fn strip_user_attachments_slices_zero_alloc_for_trailing_attachments() {
     assert_eq!(
-        strip_user_attachments("Hello world\n[Attached file:///a.png]\n[Attached file:///b.png]\n"),
+        strip_attachment_trailers(
+            "Hello world\n[Attached file:///a.png]\n[Attached file:///b.png]\n"
+        ),
         "Hello world"
     );
     assert_eq!(
-        strip_user_attachments("Line 1\r\nLine 2\r\n[Attached file:///a.png]\r\n"),
+        strip_attachment_trailers("Line 1\r\nLine 2\r\n[Attached file:///a.png]\r\n"),
         "Line 1\r\nLine 2"
     );
-    assert_eq!(strip_user_attachments("[Attached file:///only.png]"), "");
+    assert_eq!(strip_attachment_trailers("[Attached file:///only.png]"), "");
     assert_eq!(
-        strip_user_attachments("Keep [Attached mid] inline\n[Attached file:///end.png]"),
+        strip_attachment_trailers("Keep [Attached mid] inline\n[Attached file:///end.png]"),
         "Keep [Attached mid] inline"
     );
 }

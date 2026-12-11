@@ -9,7 +9,7 @@ import * as sessions from '@rs/sessions';
 import * as snap from '@rs/snapshot_merge';
 import * as st from '@rs/state';
 import * as tabStatus from '@rs/tab_status';
-import { renderTimeline, setLiveActivity } from '@rs/timeline';
+import { renderTimeline, renderTimelineLoadingShimmer, setLiveActivity } from '@rs/timeline';
 import {
   countCompletedAssistantTurns,
   ensureTurnTelemetryAnchor,
@@ -33,6 +33,7 @@ type TurnHint = { label?: string | null; agent_id?: string | null };
 
 interface SessionSnapshotResponse {
   cwd?: string | null;
+  loaded_from_agent?: boolean;
   config_options?: unknown[];
   available_commands?: unknown[];
   items?: snap.SnapshotEventRecord[];
@@ -70,11 +71,13 @@ function clearReplayState(
   keepUsage = false,
 ): void {
   if (callHook) appHooks.resetReplayState();
-  state.isReplaying = false;
-  state.replayBuffer = buffer;
-  state.replayPlanSteps = null;
-  state.replayConfigOptions = null;
-  if (!keepUsage) state.replayUsage = null;
+  Object.assign(state, {
+    isReplaying: false,
+    replayBuffer: buffer,
+    replayPlanSteps: null,
+    replayConfigOptions: null,
+    ...(keepUsage ? {} : { replayUsage: null }),
+  });
 }
 
 function prepareTransition(): void {
@@ -173,14 +176,6 @@ export function attachPendingPermissions(
   return items;
 }
 
-export function renderTimelineLoadingShimmer(): string {
-  return '<div class="rs-loading-stub rs-shimmer-stack" role="status" aria-label="Loading conversation">' +
-    '<div class="rs-shimmer-block is-user"><div class="rs-shimmer-line" style="width:72%"></div><div class="rs-shimmer-line" style="width:46%"></div></div>' +
-    '<div class="rs-shimmer-block"><div class="rs-shimmer-pill"></div><div class="rs-shimmer-line" style="width:94%"></div><div class="rs-shimmer-line" style="width:88%"></div><div class="rs-shimmer-line" style="width:62%"></div><div class="rs-shimmer-card"></div></div>' +
-    '<div class="rs-shimmer-block is-user" style="max-width:62%"><div class="rs-shimmer-line" style="width:80%"></div></div>' +
-    '<div class="rs-shimmer-block"><div class="rs-shimmer-line" style="width:91%"></div><div class="rs-shimmer-line" style="width:78%"></div><div class="rs-shimmer-line" style="width:52%"></div></div></div>';
-}
-
 export async function selectSession(
   rawSession: string | SessionRecord | Record<string, unknown>,
   persist = true,
@@ -236,12 +231,16 @@ export async function selectSession(
     renderUsagePill();
     plan.renderPlanBar();
     renderTimeline(true);
-    if (tl && !cached.isPinnedToBottom) tl.scrollTop = cached.scrollTop;
+    if (tl && !cached.isPinnedToBottom) {
+      state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
+      tl.scrollTop = cached.scrollTop;
+    }
   } else {
     resetSessionView(true);
     if (tl) {
       teardownMediaElements(tl);
       tl.innerHTML = renderTimelineLoadingShimmer();
+      state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
       tl.scrollTop = tl.scrollHeight;
     }
     const bar = $('rs-live-progress');
@@ -272,8 +271,12 @@ export async function selectSession(
       applyInlineAvailableCommands(snapshot.available_commands);
     }
     const snapItems = parseSnapshotItems(snapshot?.items);
-    const baseItems = snapItems.length ? snapItems : cachedItems;
-    const eph = snapItems.length
+    const useSnap = snapItems.length > 0 &&
+      Boolean(snapshot?.loaded_from_agent || snapItems.length >= cachedItems.length);
+    const baseItems = useSnap
+      ? snapItems
+      : (snapItems.length ? snap.appendLiveDeltaItems(cachedItems, snapItems) : cachedItems);
+    const eph = useSnap
       ? snap.extractAnchoredEphemerals(cachedItems)
       : { dividers: [], others: [] };
     const pruned = snapshot
@@ -490,4 +493,3 @@ export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
 appHooks.selectSession = selectSession;
 appHooks.startNewSession = startNewSession;
 appHooks.refreshCurrentSessionSnapshotSilently = refreshCurrentSessionSnapshotSilently;
-appHooks.renderTimelineLoadingShimmer = renderTimelineLoadingShimmer;

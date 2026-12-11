@@ -4,19 +4,14 @@ use crate::host_peers::{DiscoveredTailnetHost, HostsOverviewResponse, SavedHostB
 use crate::web::{ICON_REFRESH, lucide};
 
 const ICON_SERVER: &str = r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>"#;
-const ICON_ACTIVITY: &str = r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>"#;
-const ICON_SYNC: &str = r#"<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>"#;
 const ICON_EXTERNAL_LINK: &str = r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#;
 const ICON_TRASH: &str = r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>"#;
 const ICON_CHECK: &str = r#"<path d="M20 6 9 17l-5-5"/>"#;
 const ICON_X_LOCAL: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
-
-/// Renders the unified `<dialog id="rs-hosts-dialog">` shell for Host Switching, Health & Trusted Hosts.
+/// Renders the unified tabless `<dialog id="rs-hosts-dialog">` shell for Hosts, Health, Updates & Sync.
 #[must_use]
 pub(crate) fn render_hosts_dialog(base_prefix: &str) -> Markup {
-    let hosts_partial_url = format!("{base_prefix}/partials/hosts");
     let health_partial_url = format!("{base_prefix}/partials/fleet/health");
-    let sync_url = format!("{base_prefix}/partials/fleet/sync");
 
     html! {
         dialog id="rs-hosts-dialog" {
@@ -27,15 +22,6 @@ pub(crate) fn render_hosts_dialog(base_prefix: &str) -> Markup {
                         strong { "Hosts" }
                     }
                     div style="display:flex;align-items:center;gap:0.35rem;" {
-                        button type="button" class="outline secondary rs-mini-btn"
-                            id="rs-hosts-sync-btn"
-                            title="Sync memories, bookmarks & preferences across trusted hosts"
-                            hx-post=(sync_url)
-                            hx-target="#rs-hosts-feedback"
-                            hx-swap="innerHTML" {
-                            (lucide(ICON_SYNC, 13))
-                            " Sync"
-                        }
                         button type="button" class="outline secondary rs-icon-btn"
                             id="rs-hosts-refresh-btn"
                             title="Refresh hosts"
@@ -50,29 +36,9 @@ pub(crate) fn render_hosts_dialog(base_prefix: &str) -> Markup {
                         }
                     }
                 }
-                nav class="rs-fleet-tabs" role="tablist" aria-label="Hosts sections"
-                    hx-sync="#rs-hosts-list:replace" {
-                    button type="button" class="rs-fleet-tab active" role="tab"
-                        data-hosts-tab="switch"
-                        aria-selected="true"
-                        hx-get=(hosts_partial_url)
-                        hx-target="#rs-hosts-list"
-                        hx-swap="innerHTML" {
-                        (lucide(ICON_SERVER, 14))
-                        " Switch & Bookmarks"
-                    }
-                    button type="button" class="rs-fleet-tab" role="tab"
-                        data-hosts-tab="health"
-                        aria-selected="false"
-                        hx-get=(health_partial_url)
-                        hx-target="#rs-hosts-list"
-                        hx-swap="innerHTML" {
-                        (lucide(ICON_ACTIVITY, 14))
-                        " Health & Trusted"
-                    }
-                }
                 div id="rs-hosts-feedback" aria-live="polite" {}
                 div id="rs-hosts-list"
+                    data-hosts-url=(health_partial_url)
                     hx-sync="#rs-hosts-list:replace" {
                     div class="rs-muted" { "Discovering hosts on your tailnet…" }
                 }

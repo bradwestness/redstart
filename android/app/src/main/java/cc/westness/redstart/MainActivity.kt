@@ -1577,13 +1577,12 @@ fun RedstartApp(
                         birdDrawableRes = birdRes,
                         onDismiss = { showAboutSheet = false },
                         serverSection = {
-                            ServerSelfUpdateCard(
+                            ConnectedHostVersionCard(
                                 handshake = state.serverHandshake,
-                                isUpdatingServer = state.isUpdatingServer,
-                                serverUpdateAvailable = state.serverUpdateAvailable,
-                                serverUpdateNotice = state.serverUpdateNotice,
-                                onCheckForUpdate = vm.serverSelfUpdate::checkForUpdate,
-                                onTriggerSelfUpdate = vm.serverSelfUpdate::triggerUpdate,
+                                onManageInHosts = {
+                                    showAboutSheet = false
+                                    vm.openHostManager()
+                                },
                             )
                         },
                     )
