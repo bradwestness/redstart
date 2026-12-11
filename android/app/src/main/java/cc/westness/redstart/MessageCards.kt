@@ -56,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -252,66 +254,73 @@ fun ChatMessageCard(
                 )
             }
             if (item.thought.isNotBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    shape = MaterialTheme.shapes.small,
+                val thoughtRail = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = toggleThought),
+                        .drawBehind {
+                            drawLine(
+                                color = thoughtRail,
+                                start = Offset(0f, 3.dp.toPx()),
+                                end = Offset(0f, (size.height - 3.dp.toPx()).coerceAtLeast(3.dp.toPx())),
+                                strokeWidth = 2.dp.toPx(),
+                            )
+                        }
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = toggleThought)
+                        .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                        val isActivelyThinking = isLive &&
-                            item.thoughtDurationMs == null &&
-                            item.body.isBlank() &&
-                            item.stats == null
-                        val thoughtLabel = when {
-                            item.thoughtDurationMs != null -> "Thought for ${TurnTelemetryApi.formatDurationMs(item.thoughtDurationMs)}"
-                            !isActivelyThinking -> "Thought"
-                            else -> "Thinking…"
-                        }
-                        val liveTicker = if (isActivelyThinking && !showThought) {
-                            extractLiveThoughtTicker(item.thought)
-                        } else {
-                            null
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RotatingChevron(
-                                expanded = showThought,
-                                contentDescription = if (showThought) "Collapse thought" else "Expand thought",
-                                tint = MaterialTheme.colorScheme.secondary,
-                                size = 16.dp,
-                            )
+                    val isActivelyThinking = isLive &&
+                        item.thoughtDurationMs == null &&
+                        item.body.isBlank() &&
+                        item.stats == null
+                    val thoughtLabel = when {
+                        item.thoughtDurationMs != null -> "Thought for ${TurnTelemetryApi.formatDurationMs(item.thoughtDurationMs)}"
+                        !isActivelyThinking -> "Thought"
+                        else -> "Thinking…"
+                    }
+                    val liveTicker = if (isActivelyThinking && !showThought) {
+                        extractLiveThoughtTicker(item.thought)
+                    } else {
+                        null
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RotatingChevron(
+                            expanded = showThought,
+                            contentDescription = if (showThought) "Collapse thought" else "Expand thought",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            size = 16.dp,
+                        )
+                        Text(
+                            text = thoughtLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                        )
+                        if (liveTicker != null) {
                             Text(
-                                text = thoughtLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.secondary,
+                                text = liveTicker,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                 maxLines = 1,
-                            )
-                            if (liveTicker != null) {
-                                Text(
-                                    text = liveTicker,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .padding(start = 4.dp)
-                                        .weight(1f),
-                                )
-                            }
-                        }
-                        if (showThought) {
-                            Text(
-                                text = item.thought,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .weight(1f),
                             )
                         }
+                    }
+                    if (showThought) {
+                        Text(
+                            text = item.thought,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
                     }
                 }
             }
@@ -791,21 +800,20 @@ fun ToolCallCard(
         else -> item.title
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().clickable(enabled = hasExpandableBody, onClick = toggleExpanded),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(tween(RedstartMotion.DUR_MED_MS, easing = FastOutSlowInEasing)),
     ) {
-        Column(
+        Row(
             modifier = Modifier
-                .animateContentSize(tween(RedstartMotion.DUR_MED_MS, easing = FastOutSlowInEasing))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = hasExpandableBody, onClick = toggleExpanded)
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
                 if (isRunning) {
                     CircularProgressIndicator(
                         strokeWidth = 2.dp,
@@ -1083,7 +1091,6 @@ fun ToolCallCard(
                 }
             }
         }
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

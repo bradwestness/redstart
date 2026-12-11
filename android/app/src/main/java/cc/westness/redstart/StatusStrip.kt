@@ -66,14 +66,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.SessionInfo
 
@@ -131,38 +132,34 @@ internal fun TuiStatusStrip(
             exit = fadeOut(tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing)) +
                 shrinkHorizontally(tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing)),
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.animateContentSize(
-                    animationSpec = tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing),
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(
-                        strokeWidth = 1.8.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(11.dp),
+            Row(
+                modifier = Modifier
+                    .animateContentSize(
+                        animationSpec = tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing),
                     )
-                    AnimatedContent(
-                        targetState = activityLabel ?: "",
-                        transitionSpec = {
-                            fadeIn(tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing)) togetherWith
-                                fadeOut(tween(RedstartMotion.DUR_FAST_MS / 2, easing = FastOutSlowInEasing))
-                        },
-                        label = "activity_label_swap",
-                    ) { labelText ->
-                        Text(
-                            text = labelText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                        )
-                    }
+                    .padding(horizontal = 2.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 1.8.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(11.dp),
+                )
+                AnimatedContent(
+                    targetState = activityLabel ?: "",
+                    transitionSpec = {
+                        fadeIn(tween(RedstartMotion.DUR_FAST_MS, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(RedstartMotion.DUR_FAST_MS / 2, easing = FastOutSlowInEasing))
+                    },
+                    label = "activity_label_swap",
+                ) { labelText ->
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -212,16 +209,18 @@ private fun PlanStatusChip(
     planAllDone: Boolean,
     onClick: () -> Unit,
 ) {
-    val tokens = LocalRedstartTokens.current
-    val accentColor = if (planAllDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary
+    val isLight = MaterialTheme.colorScheme.surface.luminance() >= 0.5f
+    val doneGreen = if (isLight) Color(0xFF15803D) else Color(0xFF4ADE80)
+    val accentColor = if (planAllDone) doneGreen else MaterialTheme.colorScheme.primary
     val contentColor = if (planVisible || planAllDone) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+    val bgColor = if (planVisible) accentColor.copy(alpha = 0.14f) else Color.Transparent
     Surface(
-        color = if (planVisible || planAllDone) accentColor.copy(alpha = 0.14f) else tokens.tonalFill,
+        color = bgColor,
         shape = MaterialTheme.shapes.small,
         modifier = Modifier.clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -248,32 +247,28 @@ private fun BranchStatusChip(
     label: String,
     onClick: () -> Unit,
 ) {
-    val tokens = LocalRedstartTokens.current
-    Surface(
-        color = tokens.tonalFill,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier.clickable(onClick = onClick),
+    Row(
+        modifier = Modifier
+            .clip(MaterialTheme.shapes.small)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.CallSplit,
-                contentDescription = "Open workspace",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 136.dp),
-            )
-        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.CallSplit,
+            contentDescription = "Open workspace",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 136.dp),
+        )
     }
 }
 
@@ -284,38 +279,29 @@ private fun ConfigOptionChip(
 ) {
     val currentLabel = opt.options.firstOrNull { it.value == opt.currentValue }?.name ?: opt.currentValue
     val chipLabel = formatConfigChipLabel(opt.name, currentLabel, opt.category, opt.id)
-    val tokens = LocalRedstartTokens.current
-    Surface(
-        color = tokens.tonalFill,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier.clickable(enabled = opt.options.size > 1, onClick = onSelect),
+    Row(
+        modifier = Modifier
+            .clip(MaterialTheme.shapes.small)
+            .clickable(enabled = opt.options.size > 1, onClick = onSelect)
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(
-                start = 8.dp,
-                end = if (opt.options.size > 1) 4.dp else 8.dp,
-                top = 4.dp,
-                bottom = 4.dp,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = chipLabel,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 156.dp),
+        Text(
+            text = chipLabel,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 156.dp),
+        )
+        if (opt.options.size > 1) {
+            Icon(
+                imageVector = Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                modifier = Modifier.size(14.dp),
             )
-            if (opt.options.size > 1) {
-                Icon(
-                    imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    modifier = Modifier.size(14.dp),
-                )
-            }
         }
     }
 }
@@ -340,8 +326,7 @@ private fun UsageStatusChip(
         pct >= 75 -> Color(0xFFF59E0B)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val tokens = LocalRedstartTokens.current
-    val chipFill = if (pct >= 75) usageTint.copy(alpha = 0.14f) else tokens.tonalFill
+    val chipFill = if (pct >= 75) usageTint.copy(alpha = 0.14f) else Color.Transparent
     Surface(
         color = chipFill,
         shape = MaterialTheme.shapes.small,

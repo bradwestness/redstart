@@ -108,3 +108,31 @@ export function patchSessionLiveAndMetaUi(
     }
   }
 }
+
+export function matchesLegacySessionFilter(
+  s: SessionRecord,
+  meta: { archived?: boolean; pinned?: boolean } | undefined,
+  filter: string,
+  hasActiveTurn: boolean,
+): boolean {
+  if (filter === 'live') {
+    return !meta?.archived && (
+      hasActiveTurn ||
+      s.liveState === 'active_turn' ||
+      s.liveState === 'live_local' ||
+      s.liveState === 'live_external'
+    );
+  }
+  if (filter === 'recent') return !meta?.archived;
+  if (filter === 'pinned') return Boolean(meta?.pinned) && !meta?.archived;
+  if (filter === 'archived') return Boolean(meta?.archived);
+  return true;
+}
+
+export function legacySessionEmptyMessage(filter: string, hasQuery: boolean): string {
+  if (hasQuery) return 'No sessions match.';
+  if (filter === 'live') return 'No live sessions.';
+  if (filter === 'pinned') return 'No pinned sessions.';
+  if (filter === 'archived') return 'No archived sessions.';
+  return 'No recent sessions yet.';
+}

@@ -88,7 +88,14 @@ class UnifiedMenuApiTest {
         assertEquals("peer returned HTTP 401 Unauthorized", snap.errors[0].error)
 
         val defaultVisible = UnifiedMenuLogic.filterSessions(snap.sessions, UnifiedFilterState(), "")
-        assertEquals(listOf("s-live", "s-pin"), defaultVisible.map { it.sessionId })
+        assertEquals(listOf("s-live"), defaultVisible.map { it.sessionId })
+
+        val allVisible = UnifiedMenuLogic.filterSessions(
+            snap.sessions,
+            UnifiedFilterState(tab = UnifiedFilterTab.ALL),
+            "",
+        )
+        assertEquals(listOf("s-live", "s-pin"), allVisible.map { it.sessionId })
 
         val liveOnly = UnifiedMenuLogic.filterSessions(
             snap.sessions,
@@ -106,14 +113,14 @@ class UnifiedMenuApiTest {
 
         val byHost = UnifiedMenuLogic.filterSessions(
             snap.sessions,
-            UnifiedFilterState(hostId = "h-gpu"),
+            UnifiedFilterState(tab = UnifiedFilterTab.ALL, hostId = "h-gpu"),
             "",
         )
         assertEquals(listOf("s-pin"), byHost.map { it.sessionId })
 
         val withArchived = UnifiedMenuLogic.filterSessions(
             snap.sessions,
-            UnifiedFilterState(includeArchived = true),
+            UnifiedFilterState(tab = UnifiedFilterTab.ALL, includeArchived = true),
             "",
         )
         assertEquals(3, withArchived.size)
@@ -253,8 +260,12 @@ class UnifiedMenuApiTest {
         assertEquals(UnifiedFilterTab.LIVE, UnifiedFilterTab.fromStored("live"))
         assertEquals(UnifiedFilterTab.PINNED, UnifiedFilterTab.fromStored("pinned"))
         assertEquals(UnifiedFilterTab.ALL, UnifiedFilterTab.fromStored("recent"))
-        assertEquals(UnifiedFilterTab.ALL, UnifiedFilterTab.fromStored(null))
-
+        assertEquals(UnifiedFilterTab.LIVE, UnifiedFilterTab.fromStored(null))
+        assertEquals(UnifiedFilterTab.LIVE, UnifiedFilterState().tab)
+        assertEquals("No live sessions.", UnifiedMenuLogic.emptyListMessage("", UnifiedFilterTab.LIVE))
+        assertEquals("No pinned sessions.", UnifiedMenuLogic.emptyListMessage("", UnifiedFilterTab.PINNED))
+        assertEquals("No sessions yet.", UnifiedMenuLogic.emptyListMessage("", UnifiedFilterTab.ALL))
+        assertEquals("No matching sessions.", UnifiedMenuLogic.emptyListMessage("foo", UnifiedFilterTab.LIVE))
         assertEquals(0, normalizeAutoArchiveDays("0"))
         assertEquals(7, normalizeAutoArchiveDays("7"))
         assertEquals(14, normalizeAutoArchiveDays("14"))

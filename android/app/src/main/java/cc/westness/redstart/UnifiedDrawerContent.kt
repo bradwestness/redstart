@@ -195,8 +195,8 @@ internal fun UnifiedSearchAndFilterBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilterChip(selected = filters.tab == UnifiedFilterTab.ALL, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.ALL)) }, label = { Text("All") }, border = null, colors = chipColors)
             FilterChip(selected = filters.tab == UnifiedFilterTab.LIVE, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.LIVE)) }, label = { Text("Live") }, border = null, colors = chipColors)
+            FilterChip(selected = filters.tab == UnifiedFilterTab.ALL, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.ALL)) }, label = { Text("All") }, border = null, colors = chipColors)
             FilterChip(selected = filters.tab == UnifiedFilterTab.PINNED, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.PINNED)) }, label = { Text("Pinned") }, border = null, colors = chipColors)
             val adv = filters.advancedCount
             FilterChip(
@@ -289,7 +289,7 @@ private fun UnifiedFilterPopoverCard(
 @Suppress("LongParameterList")
 internal fun UnifiedSessionList(
     sessions: List<UnifiedSessionUi>,
-    activeTab: UnifiedFilterTab = UnifiedFilterTab.ALL,
+    activeTab: UnifiedFilterTab = UnifiedFilterTab.LIVE,
     hostErrors: List<FleetSessionHostErrorUi> = emptyList(),
     activeSessionId: String?,
     activeAgentId: String?,
@@ -314,7 +314,7 @@ internal fun UnifiedSessionList(
         if (sessions.isEmpty() && !showRemoteHits) {
             item(key = "empty_sessions") {
                 Text(
-                    text = if (searchQuery.isNotBlank()) "No matching sessions." else "No sessions yet.",
+                    text = UnifiedMenuLogic.emptyListMessage(searchQuery, activeTab),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),

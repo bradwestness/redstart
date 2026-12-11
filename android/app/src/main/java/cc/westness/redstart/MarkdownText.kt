@@ -642,7 +642,7 @@ fun CodeBlockCard(
     Surface(
         color = colors.cardBg,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, colors.borderColor),
+        border = BorderStroke(0.5.dp, colors.borderColor),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column {
