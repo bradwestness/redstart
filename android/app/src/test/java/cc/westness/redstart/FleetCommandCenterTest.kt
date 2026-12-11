@@ -1143,6 +1143,7 @@ class FleetCommandCenterTest {
                 state = state,
                 searchIndex = idx,
                 onSelectHostAndSession = { _, _, _ -> },
+                onSelectHostProfile = {},
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
                 onSpeakDrivingAlert = {},
