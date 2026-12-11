@@ -28,6 +28,7 @@ use crate::server::RouterState;
 use crate::session_catalog::{
     CatalogSessionEntry, fetch_agent_session_list, merge_and_enrich_session_catalog,
 };
+use crate::session_list_paging::ListPagingLimits;
 use crate::session_omp_disk::collect_omp_disk_snapshot;
 use crate::session_omp_enrich::is_omp_agent_id;
 
@@ -104,6 +105,7 @@ pub(crate) async fn collect_host_all_sessions(
         None
     };
     let all_active_turns = state.app.registry.active_turns();
+    let paging = ListPagingLimits::fleet(limit);
     let running_handles = state.app.registry.running_handles_with_labels();
 
     let mut entries: Vec<HostAgentSessionEntry> = Vec::new();
@@ -121,7 +123,7 @@ pub(crate) async fn collect_host_all_sessions(
                     .cloned()
                     .collect();
                 async move {
-                    let raw = fetch_agent_session_list(&state, &handle).await;
+                    let raw = fetch_agent_session_list(&state, &handle, paging).await;
                     let raw_ids: Vec<String> = raw
                         .iter()
                         .filter_map(|item| {

@@ -332,6 +332,7 @@ pub fn teleport_and_matrix_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "host": { "type": "string", "description": "Target fleet host name or ID." },
+                    "cwd": { "type": "string", "description": "Optional local Git repository path to teleport (defaults to the session working directory)." },
                     "include_wip": { "type": "boolean", "description": "Include staged, unstaged, and untracked non-ignored changes (default true)." },
                     "include_checkpoints": { "type": "boolean", "description": "Include recent refs/redstart/checkpoints/* refs (default true)." },
                     "dest_repo_path": { "type": "string", "description": "Optional explicit destination repository path on the target host." },
@@ -369,6 +370,7 @@ pub fn teleport_and_matrix_tool_definitions() -> Vec<Value> {
                         }
                     },
                     "include_wip": { "type": "boolean", "description": "Include uncommitted working-tree changes (default true)." },
+                    "cwd": { "type": "string", "description": "Optional local Git repository path to teleport (defaults to the session working directory)." },
                     "keep_worktree": { "type": "boolean", "description": "Keep remote worktrees after passing (default false; failed worktrees are always kept)." },
                     "timeout_secs": { "type": "integer", "description": "Per-leg command timeout in seconds (default 300, max 900)." },
                     "reason": { "type": "string", "description": "Concise human-readable reason shown in the Approve/Deny prompt." }

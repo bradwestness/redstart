@@ -206,6 +206,7 @@ pub mod session_auto_archive;
 pub mod session_catalog;
 pub mod session_create;
 pub(crate) mod session_cwd;
+pub mod session_list_paging;
 pub mod session_load_coord;
 pub mod session_omp_disk;
 pub mod session_omp_enrich;

@@ -46,7 +46,17 @@ pub fn extract_upstream_session_meta(item: &Value) -> SessionMetaEnrichment {
 
     let fork_trigger = get_str(&["forkTrigger", "fork_trigger"]).map(|s| s.to_ascii_lowercase());
     let raw_role = get_str(&["sessionRole", "session_role"]).map(|s| s.to_ascii_lowercase());
-    let origin = get_str(&["origin"]).map(|s| s.to_ascii_lowercase());
+    // Goose (`goose acp` 1.6x+) tags `_meta.sessionType` as `user` | `scheduled` | `terminal` |
+    // `sub_agent` | `hidden`; sub-agent and hidden utility sessions are parent-owned/internal.
+    let goose_internal = get_str(&["sessionType", "session_type"]).is_some_and(|t| {
+        matches!(
+            t.to_ascii_lowercase().as_str(),
+            "sub_agent" | "subagent" | "hidden"
+        )
+    });
+    let origin = get_str(&["origin"])
+        .map(|s| s.to_ascii_lowercase())
+        .or_else(|| goose_internal.then(|| "subagent".to_owned()));
     let parent_session_id = get_str(&["parentSessionId", "parent_session_id", "parentSession"])
         .and_then(|raw| extract_session_id_from_ref(&raw));
     let branch_of =
