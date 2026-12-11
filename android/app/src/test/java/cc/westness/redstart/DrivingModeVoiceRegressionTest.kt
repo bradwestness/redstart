@@ -263,11 +263,6 @@ class DrivingModeVoiceRegressionTest {
             val voice = voiceField.get(vm) as VoiceController
             val epochField = RedstartViewModel::class.java.getDeclaredField("connectionEpoch").apply { isAccessible = true }
             val epoch = (epochField.get(vm) as java.util.concurrent.atomic.AtomicLong).get()
-            val handleEventMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "handleEvent",
-                Long::class.javaPrimitiveType,
-                RedstartEvent::class.java,
-            ).apply { isAccessible = true }
 
             stateFlow.update {
                 it.copy(
@@ -281,14 +276,14 @@ class DrivingModeVoiceRegressionTest {
 
             // Simulate user stopping/cancelling Turn 1 and Turn 1 finishing.
             vm.stopSpeaking()
-            handleEventMethod.invoke(vm, epoch, RedstartEvent.TextDelta("sess-remote", "Late muted text. "))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.TextDelta("sess-remote", "Late muted text. "))
             assertFalse("Muted turn must not enqueue speech", voice.hasActiveSpeech())
 
-            handleEventMethod.invoke(vm, epoch, RedstartEvent.TurnFinished("sess-remote", "cancelled"))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.TurnFinished("sess-remote", "cancelled"))
             assertFalse(vm.state.value.isGenerating)
 
             // Remote/scheduled Turn 2 begins directly with a single TextDelta (no UserTextDelta / ThoughtDelta).
-            handleEventMethod.invoke(vm, epoch, RedstartEvent.TextDelta("sess-remote", "Remote turn reply. "))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.TextDelta("sess-remote", "Remote turn reply. "))
             assertTrue(vm.state.value.isGenerating)
             assertTrue("First TextDelta of subsequent remote turn must be spoken", voice.hasActiveSpeech())
         } finally {
@@ -644,10 +639,6 @@ class DrivingModeVoiceRegressionTest {
             val vmState = stateField.get(vm) as MutableStateFlow<RedstartUiState>
             val voiceField = RedstartViewModel::class.java.getDeclaredField("voice").apply { isAccessible = true }
             val vmVoice = voiceField.get(vm) as VoiceController
-            val applyBridge = RedstartViewModel::class.java.getDeclaredMethod(
-                "applyPhoneBridgeEvent",
-                JSONObject::class.java,
-            ).apply { isAccessible = true }
 
             vmState.update {
                 it.copy(
@@ -658,7 +649,7 @@ class DrivingModeVoiceRegressionTest {
                     partialTranscript = "",
                 )
             }
-            applyBridge.invoke(vm, JSONObject("""{"action":"speak","text":"CI passed"}"""))
+            vm.eventCoordinator.rawDispatcher.applyPhoneBridgeEvent(vm.rt.connectionEpoch.get(), JSONObject("""{"action":"speak","text":"CI passed"}"""))
             assertFalse("ViewModel speak event must cancel passive Driving Mode mic", vm.state.value.isListening)
             assertTrue("ViewModel speak event must enqueue TTS", vmVoice.hasActiveSpeech())
             assertEquals("CI passed", vm.state.value.bannerMessage)

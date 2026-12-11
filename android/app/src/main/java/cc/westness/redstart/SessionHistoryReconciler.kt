@@ -2,6 +2,13 @@ package cc.westness.redstart
 
 import org.json.JSONObject
 import uniffi.redstart_core.PlanStep
+import uniffi.redstart_core.coreBuildTurnStats
+import uniffi.redstart_core.coreFinalizePlanSteps
+import uniffi.redstart_core.coreIsTerminalPlanStatus
+import uniffi.redstart_core.coreIsTerminalToolStatus
+import uniffi.redstart_core.coreIsTransientBusyError
+import uniffi.redstart_core.coreParsePlanJson
+import uniffi.redstart_core.coreReconcilePlanSteps
 
 /**
  * Pure Kotlin reconciler merging ACP `session/load` replayed timeline items with Redstart's
@@ -11,42 +18,11 @@ import uniffi.redstart_core.PlanStep
  * restarts, mid-turn cancellations, and agents with partial or unsupported `session/load` replay.
  */
 object SessionHistoryReconciler {
-    private fun isTerminalToolStatus(status: String?): Boolean {
-        val low = status?.lowercase().orEmpty()
-        return low == "completed" ||
-            low == "failed" ||
-            low == "error" ||
-            low == "cancelled" ||
-            low == "canceled"
-    }
+    private fun isTerminalToolStatus(status: String?): Boolean =
+        status != null && coreIsTerminalToolStatus(status)
 
-    fun parsePlanJson(planJson: String?): List<PlanStep> {
-        if (planJson.isNullOrBlank()) return emptyList()
-        val obj = runCatching { JSONObject(planJson) }.getOrNull() ?: return emptyList()
-        val arr = obj.optJSONArray("steps")
-            ?: obj.optJSONArray("todos")
-            ?: obj.optJSONArray("plan")
-            ?: obj.optJSONArray("entries")
-            ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val entry = arr.optJSONObject(i) ?: continue
-                val title = entry.optString("title").ifBlank {
-                    entry.optString("content").ifBlank {
-                        entry.optString("step").ifBlank { entry.optString("description") }
-                    }
-                }.trim()
-                if (title.isEmpty()) continue
-                val rawStatus = entry.optString("status", "pending").lowercase()
-                val normalized = when (rawStatus) {
-                    "done", "completed" -> "completed"
-                    "in_progress", "in-progress", "active" -> "in_progress"
-                    else -> rawStatus
-                }
-                add(PlanStep(content = title, status = normalized))
-            }
-        }
-    }
+    fun parsePlanJson(planJson: String?): List<PlanStep> =
+        if (planJson.isNullOrBlank()) emptyList() else coreParsePlanJson(planJson)
 
     private fun toTimelineItem(ev: PersistedEventUi): TimelineItem? = when (ev.kind) {
         "user" -> UserAttachments.userChatFromPersisted("db-${ev.itemKey}", ev.body, ev.rawJson)
@@ -208,57 +184,17 @@ object SessionHistoryReconciler {
         }
     }
 
-    fun isTerminalPlanStatus(status: String?): Boolean {
-        val low = status?.lowercase().orEmpty()
-        return low == "completed" ||
-            low == "done" ||
-            low == "skipped" ||
-            low == "failed" ||
-            low == "cancelled" ||
-            low == "canceled"
-    }
+    fun isTerminalPlanStatus(status: String?): Boolean =
+        status != null && coreIsTerminalPlanStatus(status)
 
-    fun finalizePlanSteps(steps: List<PlanStep>, stopReason: String?): List<PlanStep> {
-        if (steps.isEmpty()) return emptyList()
-        val lowReason = stopReason?.lowercase().orEmpty()
-        val isCancelled = lowReason == "cancelled" || lowReason == "canceled" || lowReason == "error"
-        if (isCancelled) {
-            return steps.map { step ->
-                if (isTerminalPlanStatus(step.status)) step else step.copy(status = "cancelled")
-            }
-        }
-        val hasPending = steps.any { step ->
-            val st = step.status.lowercase()
-            st.isEmpty() || st == "pending"
-        }
-        if (hasPending) return steps
-        return steps.map { step ->
-            val st = step.status.lowercase()
-            if (st == "in_progress" || st == "in-progress" || st == "active") {
-                step.copy(status = "completed")
-            } else {
-                step
-            }
-        }
-    }
+    fun finalizePlanSteps(steps: List<PlanStep>, stopReason: String?): List<PlanStep> =
+        coreFinalizePlanSteps(steps, stopReason)
 
     fun reconcilePlanSteps(
         replayedPlan: List<PlanStep>,
         persistedPlanJson: String?,
         hasActiveTurn: Boolean,
-    ): List<PlanStep> {
-        val persistedPlan = parsePlanJson(persistedPlanJson)
-        val chosen = when {
-            replayedPlan.isNotEmpty() && persistedPlan.isNotEmpty() -> {
-                val repResolved = replayedPlan.count { isTerminalPlanStatus(it.status) }
-                val perResolved = persistedPlan.count { isTerminalPlanStatus(it.status) }
-                if (perResolved >= repResolved) persistedPlan else replayedPlan
-            }
-            persistedPlan.isNotEmpty() -> persistedPlan
-            else -> replayedPlan
-        }
-        return if (hasActiveTurn) chosen else finalizePlanSteps(chosen, "end_turn")
-    }
+    ): List<PlanStep> = coreReconcilePlanSteps(replayedPlan, persistedPlanJson, hasActiveTurn)
 
     fun clearSessionAttention(current: RedstartUiState, sessionId: String): RedstartUiState {
         val base = if (current.bannerSessionId == sessionId) current.clearBanner() else current
@@ -351,17 +287,13 @@ object SessionHistoryReconciler {
         outputChars: Int,
         toolCalls: Int,
     ): TurnStats {
-        val exactDelta = if (startTok != null && endTok != null && endTok >= startTok) {
-            (endTok - startTok).toInt().takeIf { it > 0 }
-        } else {
-            null
-        }
+        val core = coreBuildTurnStats(elapsedMs, startTok, endTok, thoughtChars, outputChars, toolCalls)
         return TurnStats(
-            durationMs = elapsedMs.coerceAtLeast(1L),
-            thoughtTokens = if (thoughtChars > 0) (thoughtChars / 4).coerceAtLeast(1) else 0,
-            outputTokens = if (outputChars > 0) (outputChars / 4).coerceAtLeast(1) else 0,
-            toolCalls = toolCalls,
-            exactDeltaTokens = exactDelta,
+            durationMs = core.durationMs,
+            thoughtTokens = core.thoughtTokens,
+            outputTokens = core.outputTokens,
+            toolCalls = core.toolCalls,
+            exactDeltaTokens = core.exactDeltaTokens,
         )
     }
 
@@ -407,15 +339,7 @@ object SessionHistoryReconciler {
         queuedPrompts = previousState.queuedPrompts,
     ).withBanner("Failed to load session: $errorMessage")
 
-    fun isTransientBusyError(rawMessage: String?): Boolean {
-        val low = rawMessage?.lowercase().orEmpty()
-        return "being cancelled" in low ||
-            "being canceled" in low ||
-            "wait for it to finish" in low ||
-            "already running" in low ||
-            "prompt in progress" in low ||
-            "session is busy" in low
-    }
+    fun isTransientBusyError(rawMessage: String?): Boolean = coreIsTransientBusyError(rawMessage)
 
     fun resetForFreshSession(
         current: RedstartUiState,

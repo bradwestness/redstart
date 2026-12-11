@@ -58,15 +58,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import uniffi.redstart_core.PlanStep
+import uniffi.redstart_core.coreExtractLiveThoughtTicker
+import uniffi.redstart_core.coreIsChecklistToolTitle
 
-internal fun isChecklistToolTitle(title: String): Boolean {
-    val low = title.lowercase()
-    return low.contains("update_steps") ||
-        low.contains("update_plan") ||
-        low.contains("todo_write") ||
-        low.contains("todowrite") ||
-        low.contains("write_todos")
-}
+internal fun isChecklistToolTitle(title: String): Boolean = coreIsChecklistToolTitle(title)
 
 internal fun extractPlanStepsFromTool(title: String, detail: String?): List<PlanStep>? {
     val parsed = parseWellKnownToolDetail(title, detail) as? WellKnownToolView.Checklist ?: return null
@@ -449,11 +444,4 @@ private fun AgentTurnFooter(
     }
 }
 
-internal fun extractLiveThoughtTicker(thought: String): String? {
-    val line = thought
-        .lineSequence()
-        .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("#").trim() }
-        .lastOrNull { it.isNotEmpty() }
-        ?: return null
-    return line.take(120)
-}
+internal fun extractLiveThoughtTicker(thought: String): String? = coreExtractLiveThoughtTicker(thought)

@@ -507,9 +507,6 @@ class DrivingModeV2Round3RegressionTest {
             val stateFlow = stateField.get(vm) as MutableStateFlow<RedstartUiState>
             val selectGenField = RedstartViewModel::class.java.getDeclaredField("selectSessionGen").apply { isAccessible = true }
             val selectGen = selectGenField.get(vm) as AtomicLong
-            val submitMethod = RedstartViewModel::class.java.declaredMethods
-                .first { it.name.startsWith("submitPermissionResponse") }
-                .apply { isAccessible = true }
 
             val allowOnce = PermissionOption("once", "Allow once", "allow_once")
             val deny = PermissionOption("deny", "Deny", "reject_once")
@@ -537,7 +534,7 @@ class DrivingModeV2Round3RegressionTest {
                 allowFailure.await(3, TimeUnit.SECONDS)
                 throw IllegalStateException("network reset")
             }
-            submitMethod.invoke(vm, 1L, failingRpc)
+            vm.promptTurns.interactive.submitPermissionResponse(1uL, failingRpc)
             assertTrue("RPC coroutine must start", rpcStarted.await(2, TimeUnit.SECONDS))
             val rpcJob = (parentJob.children.toSet() - jobsBefore).single()
 
@@ -582,7 +579,7 @@ class DrivingModeV2Round3RegressionTest {
                 allowSameFail.await(3, TimeUnit.SECONDS)
                 throw IllegalStateException("agent timeout")
             }
-            submitMethod.invoke(vm, 1L, failingSameSession)
+            vm.promptTurns.interactive.submitPermissionResponse(1uL, failingSameSession)
             assertTrue("Same-session RPC coroutine must start", sameStarted.await(2, TimeUnit.SECONDS))
             val sameSessionJob = (parentJob.children.toSet() - jobsBeforeSame).single()
             allowSameFail.countDown()

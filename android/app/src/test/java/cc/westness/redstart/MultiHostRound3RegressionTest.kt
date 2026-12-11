@@ -244,13 +244,6 @@ class MultiHostRound3RegressionTest {
             val vmEpoch = epochField.get(vm) as AtomicLong
             val pendingField = RedstartViewModel::class.java.getDeclaredField("pendingConnectActions").apply { isAccessible = true }
             val pendingActions = pendingField.get(vm) as PendingConnectActionCoordinator
-            val dispatchMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "dispatchPendingPostConnectAction",
-                Long::class.javaPrimitiveType,
-                PendingPostConnectAction::class.java,
-                String::class.java,
-                kotlin.coroutines.Continuation::class.java,
-            ).apply { isAccessible = true }
 
             // Host B (epoch 2) is currently connecting with its own deferred action.
             vmEpoch.set(2L)
@@ -270,15 +263,11 @@ class MultiHostRound3RegressionTest {
             }
 
             // Stale Host A (epoch 1) tries to dispatch its drained post-connect action.
-            kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
-                dispatchMethod.invoke(
-                    vm,
-                    1L,
-                    PendingPostConnectAction.StartNewSession("/srv/host-a"),
-                    "sess-host-a",
-                    cont,
-                )
-            }
+            vm.connection.dispatchPendingPostConnectAction(
+                1L,
+                PendingPostConnectAction.StartNewSession("/srv/host-a"),
+                "sess-host-a",
+            )
 
             // Host B's pending action must remain untouched!
             val drainedB = pendingActions.takePendingBeforeSessionOpen(2L)
@@ -399,11 +388,6 @@ class MultiHostRound3RegressionTest {
             val bgIndexer = bgField.get(vm) as BackgroundSessionIndexer
             val activeSidField = BackgroundSessionIndexer::class.java.getDeclaredField("activeSessionId").apply { isAccessible = true }
             val activeEpochField = BackgroundSessionIndexer::class.java.getDeclaredField("activeEpoch").apply { isAccessible = true }
-            val handleEventMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "handleEvent",
-                Long::class.javaPrimitiveType,
-                RedstartEvent::class.java,
-            ).apply { isAccessible = true }
 
             // Simulate epoch 1 active indexer while live connection is epoch 2.
             activeSidField.set(bgIndexer, "sess-bg")
@@ -411,10 +395,10 @@ class MultiHostRound3RegressionTest {
             vmEpoch.set(2L)
             vmState.update { it.copy(activeHostId = "host-b", sessionId = "sess-b", isConnected = true) }
 
-            handleEventMethod.invoke(vm, 2L, RedstartEvent.AvailableCommands("sess-b", listOf(SlashCommandInfo("status", "Show status"))))
-            handleEventMethod.invoke(vm, 2L, RedstartEvent.ConfigOptionsUpdated(listOf(ConfigOptionInfo("mode", "Mode", null, "code", emptyList()))))
-            handleEventMethod.invoke(vm, 2L, RedstartEvent.AuthRequired("Sign in", listOf(AuthMethodInfo("m1", "Token", null, "token"))))
-            handleEventMethod.invoke(vm, 2L, RedstartEvent.ProtocolError("Visible error"))
+            vm.eventCoordinator.handleEvent(2L, RedstartEvent.AvailableCommands("sess-b", listOf(SlashCommandInfo("status", "Show status"))))
+            vm.eventCoordinator.handleEvent(2L, RedstartEvent.ConfigOptionsUpdated(listOf(ConfigOptionInfo("mode", "Mode", null, "code", emptyList()))))
+            vm.eventCoordinator.handleEvent(2L, RedstartEvent.AuthRequired("Sign in", listOf(AuthMethodInfo("m1", "Token", null, "token"))))
+            vm.eventCoordinator.handleEvent(2L, RedstartEvent.ProtocolError("Visible error"))
 
             assertEquals(1, vm.state.value.slashCommands.size)
             assertEquals(1, vm.state.value.configOptions.size)

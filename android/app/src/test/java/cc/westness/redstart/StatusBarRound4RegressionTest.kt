@@ -211,32 +211,20 @@ class StatusBarRound4RegressionTest {
         val vm = RedstartViewModel(context as Application)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val jobField = RedstartViewModel::class.java.getDeclaredField("activePromptJob").apply { isAccessible = true }
+            val jobField = ViewModelRuntime::class.java.getDeclaredField("activePromptJob").apply { isAccessible = true }
             assertTrue(
                 "activePromptJob must be @Volatile for cross-thread IO visibility",
                 Modifier.isVolatile(jobField.modifiers),
             )
-            val ownerField = RedstartViewModel::class.java.getDeclaredField("activePromptOwner").apply { isAccessible = true }
-            val hasLocalMethod = RedstartViewModel::class.java
-                .getDeclaredMethod("hasActiveLocalPromptFor", String::class.java)
-                .apply { isAccessible = true }
-
-            val ownerClass = Class.forName("cc.westness.redstart.ActivePromptOwner")
-            val ownerCtor = ownerClass.getDeclaredConstructor(Long::class.javaPrimitiveType, String::class.java).apply {
-                isAccessible = true
-            }
-            val owner = ownerCtor.newInstance(1L, "sess-sync-race")
-            @Suppress("UNCHECKED_CAST")
-            val ownerRef = ownerField.get(vm) as AtomicReference<Any?>
-            ownerRef.set(owner)
+            vm.rt.activePromptOwner.set(ActivePromptOwner(1L, "sess-sync-race"))
 
             // CoroutineStart.LAZY job in New state (before job.start(), where job.isActive == false).
             val gate = CompletableDeferred<Unit>()
             val lazyJob: Job = scope.launch(start = CoroutineStart.LAZY) { gate.await() }
             assertFalse("Unstarted LAZY job has isActive == false", lazyJob.isActive)
-            jobField.set(vm, lazyJob)
+            vm.rt.activePromptJob = lazyJob
 
-            val hasLocalBeforeStart = hasLocalMethod.invoke(vm, "sess-sync-race") as Boolean
+            val hasLocalBeforeStart = vm.rt.hasActiveLocalPromptFor("sess-sync-race")
             assertTrue(
                 "hasActiveLocalPromptFor must return true for assigned LAZY prompt job before job.start()",
                 hasLocalBeforeStart,
@@ -262,7 +250,7 @@ class StatusBarRound4RegressionTest {
             lazyJob.cancel()
             assertFalse(
                 "Cancelled prompt job must no longer report active local prompt",
-                hasLocalMethod.invoke(vm, "sess-sync-race") as Boolean,
+                vm.rt.hasActiveLocalPromptFor("sess-sync-race"),
             )
         } finally {
             scope.cancel()
@@ -424,9 +412,6 @@ class StatusBarRound4RegressionTest {
             )
 
             // 3. CancellationException during launchInteractiveResponse must post retry fallback once and settle.
-            val launchMethod = RedstartViewModel::class.java.declaredMethods
-                .first { it.name == "launchInteractiveResponse" }
-                .apply { isAccessible = true }
             val okNotifId = 200_985
             val okSettled = CountDownLatch(1)
             val okTracker = ActiveQuickReplyTracker(
@@ -441,11 +426,10 @@ class StatusBarRound4RegressionTest {
             )
             val okRpc: suspend () -> Unit = {}
             val noopRevert: (RedstartUiState, Throwable) -> RedstartUiState = { s, _ -> s }
-            launchMethod.invoke(
-                vm,
+            vm.promptTurns.interactive.launchInteractiveResponse(
                 okRpc,
                 { okTracker.onJobCompleted(null) },
-                { err: Throwable -> okTracker.reportFailure(err) },
+                { err -> okTracker.reportFailure(err) },
                 noopRevert,
             )
             assertTrue("Successful interactive response must settle", okSettled.await(3, TimeUnit.SECONDS))
@@ -469,11 +453,10 @@ class StatusBarRound4RegressionTest {
                 rpcStarted.countDown()
                 gate.await()
             }
-            launchMethod.invoke(
-                vm,
+            vm.promptTurns.interactive.launchInteractiveResponse(
                 hangingRpc,
                 { cancelTracker.onJobCompleted(null) },
-                { err: Throwable -> cancelTracker.reportFailure(err) },
+                { err -> cancelTracker.reportFailure(err) },
                 noopRevert,
             )
             assertTrue("Interactive response RPC must start before cancellation", rpcStarted.await(3, TimeUnit.SECONDS))

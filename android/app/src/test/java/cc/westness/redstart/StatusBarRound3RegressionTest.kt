@@ -38,7 +38,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import uniffi.redstart_core.PromptResourceAttachment
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -383,17 +382,6 @@ class StatusBarRound3RegressionTest {
             )
             val epochField = RedstartViewModel::class.java.getDeclaredField("connectionEpoch").apply { isAccessible = true }
             val epoch = epochField.get(vm) as AtomicLong
-            val persistMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "persistEnqueuedPromptAsync",
-                RedstartUiState::class.java,
-                String::class.java,
-                String::class.java,
-                String::class.java,
-                List::class.java,
-                List::class.java,
-                RecordedAudioClip::class.java,
-                ActiveQuickReplyContext::class.java,
-            ).apply { isAccessible = true }
 
             val settled = CountDownLatch(1)
             val qr = ActiveQuickReplyContext(
@@ -403,14 +391,13 @@ class StatusBarRound3RegressionTest {
                 onClearNotification = {},
                 onDispatchSettled = { settled.countDown() },
             )
-            persistMethod.invoke(
-                vm,
+            vm.promptTurns.persistEnqueuedPromptAsync(
                 state,
                 "sess-queue-race",
                 "pending-1",
                 "Queued while reconnecting",
-                emptyList<PendingImageAttachment>(),
-                emptyList<PromptResourceAttachment>(),
+                emptyList(),
+                emptyList(),
                 null,
                 qr,
             )
@@ -455,30 +442,15 @@ class StatusBarRound3RegressionTest {
                 isGenerating = false,
             )
 
-            val prepareMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "prepareOptimisticPromptTurn",
-                String::class.java,
-                String::class.java,
-                String::class.java,
-                RecordedAudioClip::class.java,
-                List::class.java,
-                List::class.java,
-                Boolean::class.javaPrimitiveType,
-                Boolean::class.javaPrimitiveType,
-            ).apply { isAccessible = true }
-            val stopIfIdleMethod = RedstartViewModel::class.java.getDeclaredMethod("stopTurnServiceIfIdle").apply {
-                isAccessible = true
-            }
 
             // clearComposerDraft = false corresponds to Quick-Reply (notification-action FGS exemption).
-            prepareMethod.invoke(
-                vm,
+            vm.promptTurns.prepareOptimisticPromptTurn(
                 "sess-opt",
                 "u-1",
                 "Hello from shade",
                 null,
-                emptyList<PendingImageAttachment>(),
-                emptyList<PromptResourceAttachment>(),
+                emptyList(),
+                emptyList(),
                 false,
                 false,
             )
@@ -486,7 +458,7 @@ class StatusBarRound3RegressionTest {
             assertTrue("isGenerating must be true immediately after prepareOptimisticPromptTurn", stateFlow.value.isGenerating)
             assertTrue("RedstartTurnService must be wanted", RedstartTurnService.isWanted())
 
-            stopIfIdleMethod.invoke(vm)
+            vm.rt.stopTurnServiceIfIdle()
             assertTrue("stopTurnServiceIfIdle must NOT kill FGS while optimistic turn is generating", RedstartTurnService.isWanted())
         } finally {
             RedstartViewModel::class.java.getDeclaredMethod("onCleared").apply { isAccessible = true }.invoke(vm)
