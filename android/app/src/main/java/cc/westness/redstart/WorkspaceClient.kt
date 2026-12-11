@@ -1,487 +1,224 @@
 package cc.westness.redstart
 
-import org.json.JSONArray
-import org.json.JSONObject
-import kotlinx.coroutines.CancellationException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
+import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
+import uniffi.redstart_core.CoreActiveTurn
+import uniffi.redstart_core.CoreClientState
+import uniffi.redstart_core.CoreCommitDetail
+import uniffi.redstart_core.CoreDirectoryList
+import uniffi.redstart_core.CoreFilePreview
+import uniffi.redstart_core.CoreGitGraphCommit
+import uniffi.redstart_core.CoreGitHistory
+import uniffi.redstart_core.CoreGitStatus
+import uniffi.redstart_core.CoreRailNodeKind
+import uniffi.redstart_core.CoreRailTrackKind
+import uniffi.redstart_core.CoreScheduledTask
+import uniffi.redstart_core.CoreSemanticHighlight
+import uniffi.redstart_core.CoreSemanticRailRow
+import uniffi.redstart_core.coreDeleteSchedule
+import uniffi.redstart_core.coreFetchActiveTurns
+import uniffi.redstart_core.coreFetchClientState
+import uniffi.redstart_core.coreFetchCommitDiff
+import uniffi.redstart_core.coreFetchDirectories
+import uniffi.redstart_core.coreFetchFileContent
+import uniffi.redstart_core.coreFetchFiles
+import uniffi.redstart_core.coreFetchGitDiff
+import uniffi.redstart_core.coreFetchGitHistory
+import uniffi.redstart_core.coreFetchGitStatus
+import uniffi.redstart_core.coreFetchRawMedia
+import uniffi.redstart_core.coreFetchSchedules
+import uniffi.redstart_core.coreFetchSessionMeta
+import uniffi.redstart_core.coreHttpGetJson
+import uniffi.redstart_core.coreHttpPostJson
+import uniffi.redstart_core.coreRunScheduleNow
+import uniffi.redstart_core.coreSaveClientState
+import uniffi.redstart_core.coreSaveSchedule
+import uniffi.redstart_core.coreSearchServerSessions
+import uniffi.redstart_core.coreUpsertSessionMeta
 
-data class GpuStatsUi(
-    val name: String,
-    val tempC: Int?,
-    val utilPct: Int?,
-    val memUsedMb: Long?,
-    val memTotalMb: Long?,
+internal fun CoreSemanticHighlight.toUi(): SemanticHighlightUi = SemanticHighlightUi(
+    language = language,
+    lines = lines.map { row -> row.map { SemanticSpan(it.start, it.length, it.kind) } },
+    intraline = intraline.map { row -> row.map { IntralineRange(it.start, it.length) } },
+    folds = folds.map { FoldRangeUi(it.start, it.end, it.kind) },
 )
 
-data class HostStatsUi(
-    val hostname: String,
-    val os: String,
-    val arch: String,
-    val uptimeSecs: Long?,
-    val loadAvg: List<Double>,
-    val cpuCores: Int,
-    val cpuUsagePct: Double? = null,
-    val memUsedMb: Long?,
-    val memTotalMb: Long?,
-    val diskUsedGb: Double?,
-    val diskTotalGb: Double?,
-    val gpu: GpuStatsUi?,
-    val gpus: List<GpuStatsUi> = listOfNotNull(gpu),
-    val runningAgents: List<String>,
-    val sampleIntervalSecs: Int? = null,
-    val window: String = "3m",
-    val charts: List<HostChartSvgUi> = emptyList(),
-)
-
-data class DirectoryEntryUi(
-    val name: String,
-    val path: String,
-    val isGitRepo: Boolean,
-)
-
-data class DirectoryListUi(
-    val currentDir: String,
-    val parentDir: String?,
-    val filter: String,
-    val exists: Boolean,
-    val entries: List<DirectoryEntryUi>,
-)
-
-data class FilePreviewUi(
-    val path: String,
-    val content: String,
-    val isDiff: Boolean,
-    val truncated: Boolean,
-    val isBinary: Boolean = false,
-    val mimeType: String = "text/plain",
-    val sizeBytes: Long = 0L,
-    val rawBytes: ByteArray? = null,
-    val commitDetail: CommitDetailUi? = null,
-    val allChanges: GitAllChangesUi? = null,
-    val highlight: SemanticHighlightUi? = null,
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is FilePreviewUi) return false
-        return path == other.path &&
-            content == other.content &&
-            isDiff == other.isDiff &&
-            truncated == other.truncated &&
-            isBinary == other.isBinary &&
-            mimeType == other.mimeType &&
-            sizeBytes == other.sizeBytes &&
-            rawBytes.contentEquals(other.rawBytes) &&
-            commitDetail == other.commitDetail &&
-            allChanges == other.allChanges &&
-            highlight == other.highlight
-    }
-
-    override fun hashCode(): Int {
-        var result = path.hashCode()
-        result = 31 * result + content.hashCode()
-        result = 31 * result + isDiff.hashCode()
-        result = 31 * result + truncated.hashCode()
-        result = 31 * result + isBinary.hashCode()
-        result = 31 * result + mimeType.hashCode()
-        result = 31 * result + sizeBytes.hashCode()
-        result = 31 * result + (rawBytes?.contentHashCode() ?: 0)
-        result = 31 * result + (commitDetail?.hashCode() ?: 0)
-        result = 31 * result + (allChanges?.hashCode() ?: 0)
-        result = 31 * result + (highlight?.hashCode() ?: 0)
-        return result
-    }
+private fun CoreRailNodeKind.toUi(): RailNodeKindUi = when (this) {
+    CoreRailNodeKind.COMMIT -> RailNodeKindUi.COMMIT
+    CoreRailNodeKind.MERGE -> RailNodeKindUi.MERGE
+    CoreRailNodeKind.ROOT -> RailNodeKindUi.ROOT
+    CoreRailNodeKind.TIP -> RailNodeKindUi.TIP
 }
 
-data class GraphEdgeUi(
-    val fromCol: Int,
-    val toCol: Int,
-    val colorIdx: Int,
-)
-
-enum class RailTrackKindUi {
-    PASS_THROUGH,
-    IN_STRAIGHT,
-    IN_MERGE,
-    OUT_STRAIGHT,
-    OUT_FORK,
-    OUT_JOIN,
+private fun CoreRailTrackKind.toUi(): RailTrackKindUi = when (this) {
+    CoreRailTrackKind.PASS_THROUGH -> RailTrackKindUi.PASS_THROUGH
+    CoreRailTrackKind.IN_STRAIGHT -> RailTrackKindUi.IN_STRAIGHT
+    CoreRailTrackKind.IN_MERGE -> RailTrackKindUi.IN_MERGE
+    CoreRailTrackKind.OUT_STRAIGHT -> RailTrackKindUi.OUT_STRAIGHT
+    CoreRailTrackKind.OUT_FORK -> RailTrackKindUi.OUT_FORK
+    CoreRailTrackKind.OUT_JOIN -> RailTrackKindUi.OUT_JOIN
 }
 
-enum class RailNodeKindUi {
-    COMMIT,
-    MERGE,
-    ROOT,
-    TIP,
+private fun CoreSemanticRailRow.toUi(): SemanticRailRowUi = SemanticRailRowUi(
+    lanes = lanes,
+    node = RailNodeUi(node.lane, node.colorIdx, node.kind.toUi()),
+    tracks = tracks.map { RailTrackUi(it.kind.toUi(), it.fromLane, it.toLane, it.colorIdx) },
+)
+
+private fun CoreGitStatus.toUi(): GitStatusUi = GitStatusUi(
+    isRepo = isRepo,
+    branch = branch,
+    ahead = ahead,
+    behind = behind,
+    files = files.map {
+        GitFileChangeUi(
+            path = it.path,
+            status = it.status,
+            staged = it.staged,
+            added = it.added,
+            removed = it.removed,
+            binary = it.binary,
+            oldPath = it.oldPath,
+            indexStatus = it.indexStatus,
+            worktreeStatus = it.worktreeStatus,
+        )
+    },
+)
+
+private fun CoreGitGraphCommit.toUi(): GitGraphCommitUi = GitGraphCommitUi(
+    hash = hash,
+    shortHash = shortHash,
+    parents = parents,
+    author = author,
+    timestamp = timestamp,
+    subject = subject,
+    refs = refs,
+    col = col,
+    colorIdx = colorIdx,
+    passThrough = passThrough,
+    inEdges = inEdges.map { GraphEdgeUi(it.fromCol, it.toCol, it.colorIdx) },
+    outEdges = outEdges.map { GraphEdgeUi(it.fromCol, it.toCol, it.colorIdx) },
+    rail = rail?.toUi(),
+)
+
+private fun CoreGitHistory.toUi(): GitHistoryUi = GitHistoryUi(
+    isRepo = isRepo,
+    path = path,
+    maxLanes = maxLanes,
+    commits = commits.map(CoreGitGraphCommit::toUi),
+    railPalette = railPalette,
+)
+
+private fun CoreCommitDetail.toUi(): CommitDetailUi = CommitDetailUi(
+    hash = hash,
+    shortHash = shortHash,
+    parents = parents,
+    author = author,
+    authorEmail = authorEmail,
+    timestamp = timestamp,
+    subject = subject,
+    body = body,
+    files = files.map {
+        CommitFileStatUi(it.path, it.added, it.removed, it.binary, it.status, it.oldPath)
+    },
+)
+
+private fun CoreFilePreview.toUi(): FilePreviewUi = FilePreviewUi(
+    path = path,
+    content = content,
+    isDiff = isDiff,
+    truncated = truncated,
+    isBinary = isBinary,
+    mimeType = mimeType,
+    sizeBytes = sizeBytes,
+    rawBytes = rawBytes,
+    commitDetail = commitDetail?.toUi(),
+    highlight = highlight?.toUi(),
+)
+
+private fun CoreDirectoryList.toUi(): DirectoryListUi = DirectoryListUi(
+    currentDir = currentDir,
+    parentDir = parentDir,
+    filter = filter,
+    exists = exists,
+    entries = entries.map { DirectoryEntryUi(it.name, it.path, it.isGitRepo) },
+)
+
+private fun CoreScheduledTask.toUi(): ScheduledTaskUi = ScheduledTaskUi(
+    id = id,
+    name = name,
+    prompt = prompt,
+    cronExpr = cronExpr,
+    agentId = agentId,
+    cwd = cwd,
+    reuseSession = reuseSession,
+    enabled = enabled,
+    lastRunAt = lastRunAt,
+    lastStatus = lastStatus,
+    lastError = lastError,
+    lastSessionId = lastSessionId,
+    lastPreview = lastPreview,
+    nextRunAt = nextRunAt,
+)
+
+private fun CoreClientState.toUi(): ClientStateUi = ClientStateUi(
+    activeAgentId = activeAgentId,
+    activeSessionId = activeSessionId,
+    activeCwd = activeCwd,
+    lastSessionsByAgent = lastSessionsByAgent.associateTo(LinkedHashMap()) { it.key to it.value },
+    busySendMode = busySendMode,
+)
+
+private fun CoreActiveTurn.toUi(): ActiveTurnUi = ActiveTurnUi(agentId, sessionId, label, startedAt)
+
+private inline fun <T> withCancellableCore(block: () -> T): T {
+    if (CancellableHttp.isCancelled()) throw CancellationException()
+    val res = block()
+    if (CancellableHttp.isCancelled()) throw CancellationException()
+    return res
 }
-
-data class RailTrackUi(
-    val kind: RailTrackKindUi,
-    val fromLane: Int,
-    val toLane: Int,
-    val colorIdx: Int,
-)
-
-data class RailNodeUi(
-    val lane: Int,
-    val colorIdx: Int,
-    val kind: RailNodeKindUi,
-)
-
-data class SemanticRailRowUi(
-    val lanes: Int,
-    val node: RailNodeUi,
-    val tracks: List<RailTrackUi>,
-)
-
-data class GitGraphCommitUi(
-    val hash: String,
-    val shortHash: String,
-    val parents: List<String>,
-    val author: String,
-    val timestamp: Long,
-    val subject: String,
-    val refs: List<String>,
-    val col: Int,
-    val colorIdx: Int,
-    val passThrough: List<Int>,
-    val inEdges: List<GraphEdgeUi>,
-    val outEdges: List<GraphEdgeUi>,
-    val rail: SemanticRailRowUi? = null,
-)
-
-data class GitHistoryUi(
-    val isRepo: Boolean,
-    val path: String?,
-    val maxLanes: Int,
-    val commits: List<GitGraphCommitUi>,
-    val railPalette: List<String> = emptyList(),
-)
-
-data class ClientStateUi(
-    val activeAgentId: String?,
-    val activeSessionId: String?,
-    val activeCwd: String?,
-    val lastSessionsByAgent: Map<String, String>,
-    val busySendMode: String? = null,
-)
-
-data class ScheduledTaskUi(
-    val id: String,
-    val name: String,
-    val prompt: String,
-    val cronExpr: String,
-    val agentId: String?,
-    val cwd: String,
-    val reuseSession: Boolean,
-    val enabled: Boolean,
-    val lastRunAt: Long?,
-    val lastStatus: String?,
-    val lastError: String?,
-    val lastSessionId: String?,
-    val lastPreview: String?,
-    val nextRunAt: Long?,
-)
 
 /**
- * Lightweight HTTP client querying `redstart-server`'s workspace and `/host/stats` endpoints.
+ * Thin Kotlin facade delegating workspace, git, schedules, and session-state HTTP/JSON calls
+ * to the shared Rust `redstart-core` (`reqwest` + `rustls`) UniFFI client.
  */
-data class ActiveTurnUi(
-    val agentId: String,
-    val sessionId: String,
-    val label: String,
-    val startedAt: Long,
-)
-
-data class PersistedEventUi(
-    val itemKey: String,
-    val kind: String,
-    val toolCallId: String?,
-    val title: String?,
-    val toolKind: String?,
-    val status: String?,
-    val thought: String,
-    val body: String,
-    val rawJson: String?,
-)
-
-data class SessionHistoryUi(
-    val sessionId: String,
-    val items: List<PersistedEventUi>,
-    val planJson: String?,
-    val activeTurn: ActiveTurnUi?,
-)
-
 object WorkspaceClient {
+    internal const val PREVIEW_READ_TIMEOUT_MS = 8_000
+
     internal fun JSONObject.optNonBlankString(key: String): String? =
         if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 
-    fun fetchGitStatus(wsUrl: String, token: String?, cwd: String): GitStatusUi? {
-        val qs = "cwd=${enc(cwd)}"
-        val json = getJson(wsUrl, token, "/workspace/git", qs) ?: return null
-        val arr = json.optJSONArray("files")
-        val files = buildList {
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val path = o.optString("path")
-                    if (path.isBlank()) continue
-                    add(GitFileChangeUi(
-                        path = path,
-                        status = o.optString("status", "M"),
-                        staged = o.optBoolean("staged", false),
-                        added = o.optInt("added", 0),
-                        removed = o.optInt("removed", 0),
-                        binary = o.optBoolean("binary", false),
-                        oldPath = o.optNonBlankString("old_path"),
-                        indexStatus = o.optNonBlankString("index_status"),
-                        worktreeStatus = o.optNonBlankString("worktree_status"),
-                    ))
-                }
-            }
-        }
-        return GitStatusUi(
-            isRepo = json.optBoolean("is_repo", false),
-            branch = json.optNonBlankString("branch"),
-            ahead = json.optInt("ahead", 0),
-            behind = json.optInt("behind", 0),
-            files = files,
-        )
-    }
+    private fun enc(raw: String): String = URLEncoder.encode(raw, "UTF-8")
 
-    fun fetchGitHistory(wsUrl: String, token: String?, cwd: String, path: String? = null): GitHistoryUi? {
-        val qs = buildString {
-            append("cwd=").append(enc(cwd))
-            if (!path.isNullOrBlank()) append("&path=").append(enc(path))
-        }
-        val json = getJson(wsUrl, token, "/workspace/history", qs) ?: return null
-        val arr = json.optJSONArray("commits") ?: JSONArray()
-        val commits = buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                fun parseInts(key: String): List<Int> {
-                    val a = o.optJSONArray(key) ?: return emptyList()
-                    return List(a.length()) { idx -> a.optInt(idx) }
-                }
-                fun parseStrings(key: String): List<String> {
-                    val a = o.optJSONArray(key) ?: return emptyList()
-                    return buildList {
-                        for (idx in 0 until a.length()) {
-                            a.optString(idx).takeIf { it.isNotBlank() }?.let(::add)
-                        }
-                    }
-                }
-                fun parseEdges(key: String): List<GraphEdgeUi> {
-                    val a = o.optJSONArray(key) ?: return emptyList()
-                    return buildList {
-                        for (idx in 0 until a.length()) {
-                            val e = a.optJSONObject(idx) ?: continue
-                            add(
-                                GraphEdgeUi(
-                                    fromCol = e.optInt("from_col"),
-                                    toCol = e.optInt("to_col"),
-                                    colorIdx = e.optInt("color_idx"),
-                                ),
-                            )
-                        }
-                    }
-                }
-                add(
-                    GitGraphCommitUi(
-                        hash = o.optString("hash"),
-                        shortHash = o.optString("short_hash"),
-                        parents = parseStrings("parents"),
-                        author = o.optString("author"),
-                        timestamp = o.optLong("timestamp", 0L),
-                        subject = o.optString("subject"),
-                        refs = parseStrings("refs"),
-                        col = o.optInt("col"),
-                        colorIdx = o.optInt("color_idx"),
-                        passThrough = parseInts("pass_through"),
-                        inEdges = parseEdges("in_edges"),
-                        outEdges = parseEdges("out_edges"),
-                        rail = parseSemanticRailRow(o.optJSONObject("rail")),
-                    ),
-                )
-            }
-        }
-        val paletteArr = json.optJSONArray("rail_palette")
-        val railPalette = buildList {
-            if (paletteArr != null) {
-                for (i in 0 until paletteArr.length()) {
-                    paletteArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-                }
-            }
-        }
-        return GitHistoryUi(
-            isRepo = json.optBoolean("is_repo", false),
-            path = json.optNonBlankString("path"),
-            maxLanes = json.optInt("max_lanes", 1),
-            commits = commits,
-            railPalette = railPalette,
-        )
-    }
+    fun fetchGitStatus(wsUrl: String, token: String?, cwd: String): GitStatusUi? =
+        withCancellableCore { coreFetchGitStatus(wsUrl, token, cwd)?.toUi() }
 
-    fun fetchCommitDiff(wsUrl: String, token: String?, cwd: String, hash: String, path: String? = null): FilePreviewUi? {
-        val qs = buildString {
-            append("cwd=").append(enc(cwd))
-            append("&hash=").append(enc(hash))
-            if (!path.isNullOrBlank()) append("&path=").append(enc(path))
-        }
-        val json = getJson(wsUrl, token, "/workspace/commit", qs, readTimeoutMs = PREVIEW_READ_TIMEOUT_MS) ?: return null
-        val diff = json.optString("diff", "")
-        val commitHash = json.optString("hash", hash).ifBlank { hash }
-        val parentsArr = json.optJSONArray("parents")
-        val parents = buildList {
-            if (parentsArr != null) {
-                for (i in 0 until parentsArr.length()) {
-                    parentsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-                }
-            }
-        }
-        val filesArr = json.optJSONArray("files")
-        val files = buildList {
-            if (filesArr != null) {
-                for (i in 0 until filesArr.length()) {
-                    val f = filesArr.optJSONObject(i) ?: continue
-                    val fPath = f.optString("path")
-                    if (fPath.isBlank()) continue
-                    add(CommitFileStatUi(
-                        path = fPath,
-                        added = f.optInt("added", 0),
-                        removed = f.optInt("removed", 0),
-                        binary = f.optBoolean("binary", false),
-                        status = f.optNonBlankString("status"),
-                        oldPath = f.optNonBlankString("old_path"),
-                    ))
-                }
-            }
-        }
-        val detail = if (json.has("subject") || json.has("author")) {
-            CommitDetailUi(
-                hash = commitHash,
-                shortHash = json.optString("short_hash", commitHash.take(7)).ifBlank { commitHash.take(7) },
-                parents = parents,
-                author = json.optString("author", ""),
-                authorEmail = json.optString("author_email", ""),
-                timestamp = json.optLong("timestamp", 0L),
-                subject = json.optString("subject", ""),
-                body = json.optString("body", ""),
-                files = files,
-            )
-        } else {
-            null
-        }
-        return FilePreviewUi(
-            path = json.optString("path", hash.take(7)),
-            content = diff,
-            isDiff = true,
-            truncated = json.optBoolean("truncated", false),
-            commitDetail = detail,
-            highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
-        )
-    }
+    fun fetchGitHistory(wsUrl: String, token: String?, cwd: String, path: String? = null): GitHistoryUi? =
+        withCancellableCore { coreFetchGitHistory(wsUrl, token, cwd, path)?.toUi() }
 
-    fun fetchDirectories(wsUrl: String, token: String?, cwd: String, path: String? = null): DirectoryListUi? {
-        val qs = buildString {
-            append("cwd=").append(enc(cwd))
-            if (!path.isNullOrBlank()) append("&path=").append(enc(path))
-        }
-        val json = getJson(wsUrl, token, "/workspace/dirs", qs) ?: return null
-        val arr = json.optJSONArray("entries")
-        val entries = buildList {
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val name = o.optString("name")
-                    val entryPath = o.optString("path")
-                    if (name.isBlank() || entryPath.isBlank()) continue
-                    add(
-                        DirectoryEntryUi(
-                            name = name,
-                            path = entryPath,
-                            isGitRepo = o.optBoolean("is_git_repo", false),
-                        ),
-                    )
-                }
-            }
-        }
-        return DirectoryListUi(
-            currentDir = json.optString("current_dir", cwd),
-            parentDir = json.optNonBlankString("parent_dir"),
-            filter = json.optString("filter", ""),
-            exists = json.optBoolean("exists", false),
-            entries = entries,
-        )
-    }
+    fun fetchCommitDiff(wsUrl: String, token: String?, cwd: String, hash: String, path: String? = null): FilePreviewUi? =
+        withCancellableCore { coreFetchCommitDiff(wsUrl, token, cwd, hash, path)?.toUi() }
 
-    fun fetchGitDiff(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? {
-        val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
-        val json = getJson(wsUrl, token, "/workspace/diff", qs, readTimeoutMs = PREVIEW_READ_TIMEOUT_MS) ?: return null
-        return FilePreviewUi(
-            path = json.optString("path", path),
-            content = json.optString("diff", ""),
-            isDiff = true,
-            truncated = json.optBoolean("truncated", false),
-            highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
-        )
-    }
+    fun fetchDirectories(wsUrl: String, token: String?, cwd: String, path: String? = null): DirectoryListUi? =
+        withCancellableCore { coreFetchDirectories(wsUrl, token, cwd, path)?.toUi() }
 
-    fun fetchFiles(wsUrl: String, token: String?, cwd: String, query: String): List<String>? {
-        val qs = buildString {
-            append("cwd=").append(enc(cwd))
-            if (query.isNotBlank()) {
-                append("&q=").append(enc(query.trim()))
-            }
-        }
-        val json = getJson(wsUrl, token, "/workspace/files", qs) ?: return null
-        val arr = json.optJSONArray("files") ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-            }
-        }
-    }
+    fun fetchGitDiff(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? =
+        withCancellableCore { coreFetchGitDiff(wsUrl, token, cwd, path)?.toUi() }
 
-    fun fetchFileContent(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? {
-        val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
-        val json = getJson(wsUrl, token, "/workspace/file", qs, readTimeoutMs = PREVIEW_READ_TIMEOUT_MS) ?: return null
-        val isBinary = json.optBoolean("is_binary", false)
-        val mimeType = json.optString("mime_type", "text/plain")
-        val sizeBytes = json.optLong("size_bytes", 0L)
-        val rawBytes = if (isBinary && mimeType.startsWith("image/") && mimeType != "image/svg+xml") {
-            getBytes(wsUrl, token, "/workspace/raw", qs)
-        } else {
-            null
-        }
-        return FilePreviewUi(
-            path = json.optString("path", path),
-            content = json.optString("content", ""),
-            isDiff = false,
-            truncated = json.optBoolean("truncated", false),
-            isBinary = isBinary,
-            mimeType = mimeType,
-            sizeBytes = sizeBytes,
-            rawBytes = rawBytes,
-            highlight = parseSemanticHighlightJson(json.optJSONObject("highlight")),
-        )
-    }
+    fun fetchFiles(wsUrl: String, token: String?, cwd: String, query: String): List<String>? =
+        withCancellableCore { coreFetchFiles(wsUrl, token, cwd, query) }
 
-    fun fetchRawMedia(wsUrl: String, token: String?, cwd: String, path: String): ByteArray? {
-        val qs = "cwd=${enc(cwd)}&path=${enc(path)}"
-        return getBytes(wsUrl, token, "/workspace/raw", qs)
-    }
+    fun fetchFileContent(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? =
+        withCancellableCore { coreFetchFileContent(wsUrl, token, cwd, path)?.toUi() }
 
-    fun fetchSchedules(wsUrl: String, token: String?): List<ScheduledTaskUi>? {
-        val arr = getJsonArray(wsUrl, token, "/api/schedules", "") ?: return null
-        return buildList {
-            for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let { parseScheduledTask(it) }?.let(::add)
-            }
-        }
-    }
+    fun fetchRawMedia(wsUrl: String, token: String?, cwd: String, path: String): ByteArray? =
+        withCancellableCore { coreFetchRawMedia(wsUrl, token, cwd, path) }
 
+    fun fetchSchedules(wsUrl: String, token: String?): List<ScheduledTaskUi>? =
+        withCancellableCore { coreFetchSchedules(wsUrl, token)?.map(CoreScheduledTask::toUi) }
+
+    @Suppress("LongParameterList")
     fun saveSchedule(
         wsUrl: String,
         token: String?,
@@ -493,131 +230,15 @@ object WorkspaceClient {
         cwd: String,
         reuseSession: Boolean,
         enabled: Boolean,
-    ): Result<ScheduledTaskUi> {
-        val body = JSONObject().apply {
-            if (!id.isNullOrBlank()) put("id", id)
-            put("name", name)
-            put("prompt", prompt)
-            put("cron_expr", cronExpr)
-            if (!agentId.isNullOrBlank()) put("agent_id", agentId)
-            put("cwd", cwd)
-            put("reuse_session", reuseSession)
-            put("enabled", enabled)
-        }.toString()
-        val res = postJsonResult(wsUrl, token, "/api/schedules", body)
-        return res.mapCatching { json ->
-            parseScheduledTask(json) ?: error("Invalid schedule response")
-        }
+    ): Result<ScheduledTaskUi> = runCatching {
+        coreSaveSchedule(wsUrl, token, id, name, prompt, cronExpr, agentId, cwd, reuseSession, enabled).toUi()
     }
 
-    fun deleteSchedule(wsUrl: String, token: String?, id: String): Boolean {
-        val encoded = ServerUrlResolver.encodePathSegment(id)
-        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, "/api/schedules/$encoded")) {
-            var authRejected = false
-            val ok = runCatching {
-                val conn = (URL(base).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "DELETE"
-                    connectTimeout = 3500
-                    readTimeout = 4500
-                    instanceFollowRedirects = false
-                    if (!token.isNullOrBlank()) {
-                        setRequestProperty("Authorization", "Bearer $token")
-                    }
-                }
-                try {
-                    val code = conn.responseCode
-                    if (code == 401 || code == 403) {
-                        authRejected = true
-                        return@runCatching false
-                    }
-                    code in 200..299
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrDefault(false)
-            if (ok) return true
-            if (authRejected) return false
-        }
-        return false
-    }
+    fun deleteSchedule(wsUrl: String, token: String?, id: String): Boolean =
+        coreDeleteSchedule(wsUrl, token, id)
 
-    fun runScheduleNow(wsUrl: String, token: String?, id: String): Result<ScheduledTaskUi> {
-        val encoded = ServerUrlResolver.encodePathSegment(id)
-        val res = postJsonResult(wsUrl, token, "/api/schedules/$encoded/run", "{}")
-        return res.mapCatching { json ->
-            parseScheduledTask(json) ?: error("Invalid schedule response")
-        }
-    }
-
-    private fun parseScheduledTask(o: JSONObject): ScheduledTaskUi? {
-        val id = o.optString("id")
-        if (id.isBlank()) return null
-        fun optStr(key: String): String? = if (o.isNull(key)) null else o.optString(key).takeIf { it.isNotBlank() }
-        fun optLongOrNull(key: String): Long? = if (o.isNull(key)) null else o.optLong(key, -1L).takeIf { it >= 0L }
-        return ScheduledTaskUi(
-            id = id,
-            name = o.optString("name", id),
-            prompt = o.optString("prompt", ""),
-            cronExpr = o.optString("cron_expr", ""),
-            agentId = optStr("agent_id"),
-            cwd = o.optString("cwd", ""),
-            reuseSession = o.optBoolean("reuse_session", false),
-            enabled = o.optBoolean("enabled", true),
-            lastRunAt = optLongOrNull("last_run_at"),
-            lastStatus = optStr("last_status"),
-            lastError = optStr("last_error"),
-            lastSessionId = optStr("last_session_id"),
-            lastPreview = optStr("last_preview"),
-            nextRunAt = optLongOrNull("next_run_at"),
-        )
-    }
-
-    private fun postJsonResult(wsUrl: String, token: String?, endpoint: String, body: String): Result<JSONObject> {
-        var lastError = "Request failed"
-        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
-            var authRejected = false
-            val attempt = runCatching {
-                val conn = (URL(base).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 3500
-                    readTimeout = 4500
-                    instanceFollowRedirects = false
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "application/json")
-                    if (!token.isNullOrBlank()) {
-                        setRequestProperty("Authorization", "Bearer $token")
-                    }
-                }
-                try {
-                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                    val code = conn.responseCode
-                    if (code == 401 || code == 403) {
-                        authRejected = true
-                        lastError = "Unauthorized ($code)"
-                        return@runCatching null
-                    }
-                    if (code !in 200..299) {
-                        val errText = runCatching {
-                            conn.errorStream?.use { readBounded(it, 4096) }?.let { String(it, Charsets.UTF_8) }
-                        }.getOrNull()?.trim()
-                        lastError = errText?.takeIf { it.isNotEmpty() } ?: "HTTP $code"
-                        if (code == 400) {
-                            authRejected = true // Don't retry validation errors on alternate paths
-                        }
-                        return@runCatching null
-                    }
-                    val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }
-                        ?: return@runCatching null
-                    JSONObject(String(raw, Charsets.UTF_8))
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
-            if (attempt != null) return Result.success(attempt)
-            if (authRejected) break
-        }
-        return Result.failure(IllegalStateException(lastError))
+    fun runScheduleNow(wsUrl: String, token: String?, id: String): Result<ScheduledTaskUi> = runCatching {
+        coreRunScheduleNow(wsUrl, token, id).toUi()
     }
 
     fun fetchHostStats(
@@ -633,19 +254,8 @@ object WorkspaceClient {
         return parseHostStatsResponse(json)
     }
 
-    fun fetchSessionMeta(wsUrl: String, token: String?): Pair<Set<String>, Set<String>>? {
-        val arr = getJsonArray(wsUrl, token, "/api/meta", "") ?: return null
-        val pinned = HashSet<String>()
-        val archived = HashSet<String>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val sid = o.optString("session_id")
-            if (sid.isBlank()) continue
-            if (o.optBoolean("pinned", false)) pinned.add(sid)
-            if (o.optBoolean("archived", false)) archived.add(sid)
-        }
-        return pinned to archived
-    }
+    fun fetchSessionMeta(wsUrl: String, token: String?): Pair<Set<String>, Set<String>>? =
+        withCancellableCore { coreFetchSessionMeta(wsUrl, token)?.let { it.pinned.toSet() to it.archived.toSet() } }
 
     fun upsertSessionMeta(
         wsUrl: String,
@@ -654,35 +264,11 @@ object WorkspaceClient {
         pinned: Boolean? = null,
         archived: Boolean? = null,
         title: String? = null,
-    ): Boolean {
-        val payload = JSONObject().apply {
-            put("session_id", sessionId)
-            if (pinned != null) put("pinned", pinned)
-            if (archived != null) put("archived", archived)
-            if (title != null) put("title", title)
-        }.toString()
-        return postJson(wsUrl, token, "/api/meta", payload) != null
-    }
-    fun fetchClientState(wsUrl: String, token: String?): ClientStateUi? {
-        val obj = getJson(wsUrl, token, "/api/state", "") ?: return null
-        val byAgentObj = obj.optJSONObject("last_sessions_by_agent")
-        val byAgent = LinkedHashMap<String, String>()
-        if (byAgentObj != null) {
-            val keys = byAgentObj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = byAgentObj.optNonBlankString(k)
-                if (k.isNotBlank() && v != null) byAgent[k] = v
-            }
-        }
-        return ClientStateUi(
-            activeAgentId = obj.optNonBlankString("active_agent_id"),
-            activeSessionId = obj.optNonBlankString("active_session_id"),
-            activeCwd = obj.optNonBlankString("active_cwd"),
-            lastSessionsByAgent = byAgent,
-            busySendMode = obj.optNonBlankString("busy_send_mode"),
-        )
-    }
+    ): Boolean = coreUpsertSessionMeta(wsUrl, token, sessionId, pinned, archived, title)
+
+    fun fetchClientState(wsUrl: String, token: String?): ClientStateUi? =
+        withCancellableCore { coreFetchClientState(wsUrl, token)?.toUi() }
+
     fun saveClientState(
         wsUrl: String,
         token: String?,
@@ -690,146 +276,22 @@ object WorkspaceClient {
         activeSessionId: String? = null,
         activeCwd: String? = null,
         busySendMode: String? = null,
-    ): Boolean {
-        val payload = JSONObject().apply {
-            if (!activeAgentId.isNullOrBlank()) put("active_agent_id", activeAgentId)
-            if (!activeSessionId.isNullOrBlank()) put("active_session_id", activeSessionId)
-            if (!activeCwd.isNullOrBlank()) put("active_cwd", activeCwd)
-            if (!busySendMode.isNullOrBlank()) put("busy_send_mode", busySendMode)
-        }.toString()
-        return postJson(wsUrl, token, "/api/state", payload) != null
-    }
+    ): Boolean = coreSaveClientState(wsUrl, token, activeAgentId, activeSessionId, activeCwd, busySendMode)
 
-    fun searchServerSessions(wsUrl: String, token: String?, query: String): Map<String, String>? {
-        val arr = getJsonArray(wsUrl, token, "/api/search", "q=${enc(query)}") ?: return null
-        val out = LinkedHashMap<String, String>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val sid = o.optString("session_id")
-            val snip = o.optString("snippet")
-            if (sid.isNotBlank() && snip.isNotBlank()) out[sid] = snip
+    fun searchServerSessions(wsUrl: String, token: String?, query: String): Map<String, String>? =
+        withCancellableCore {
+            coreSearchServerSessions(wsUrl, token, query)?.associateTo(LinkedHashMap()) { it.key to it.value }
         }
-        return out
+
+    fun fetchSessionHistory(wsUrl: String, token: String?, sessionId: String): SessionHistoryUi? {
+        if (sessionId.isBlank()) return null
+        val obj = getJson(wsUrl, token, "/api/sessions/${ServerUrlResolver.encodePathSegment(sessionId)}/history", "")
+            ?: return null
+        return SessionHistoryReconciler.parseSessionHistoryJson(obj, sessionId)
     }
 
-    private fun enc(raw: String): String = URLEncoder.encode(raw, "UTF-8")
-    private const val MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
-    private const val MAX_RAW_RESPONSE_BYTES = 8 * 1024 * 1024
-
-    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val n = stream.read(buf)
-            if (n <= 0) break
-            total += n
-            if (total > maxBytes) return null
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
-    }
-
-    private fun getBytes(wsUrl: String, token: String?, endpoint: String, queryString: String): ByteArray? {
-        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
-            val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
-            var authRejected = false
-            val bytes = runCatching {
-                val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 4000
-                    readTimeout = 8000
-                    instanceFollowRedirects = false
-                    if (!token.isNullOrBlank()) {
-                        setRequestProperty("Authorization", "Bearer $token")
-                    }
-                }
-                try {
-                    val code = conn.responseCode
-                    if (code == 401 || code == 403) {
-                        authRejected = true
-                        return@runCatching null
-                    }
-                    if (code !in 200..299) return@runCatching null
-                    conn.inputStream.use { readBounded(it, MAX_RAW_RESPONSE_BYTES) }
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
-            if (bytes != null) return bytes
-            if (authRejected) return null
-        }
-        return null
-    }
-
-    @Suppress("LongParameterList")
-    private fun <T> executeJsonEndpoint(
-        wsUrl: String,
-        token: String?,
-        endpoint: String,
-        queryString: String,
-        method: String,
-        readTimeoutMs: Int,
-        body: String? = null,
-        parse: (ByteArray) -> T,
-    ): T? {
-        for (base in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
-            if (CancellableHttp.isCancelled()) throw CancellationException()
-            val fullUrl = if (queryString.isNotBlank()) "$base?$queryString" else base
-            val (result, authRejected) = attemptJsonRequest(fullUrl, token, method, readTimeoutMs, body, parse)
-            if (CancellableHttp.isCancelled()) throw CancellationException()
-            if (result != null) return result
-            if (authRejected) return null
-        }
-        return null
-    }
-
-    private fun <T> attemptJsonRequest(
-        fullUrl: String,
-        token: String?,
-        method: String,
-        readTimeoutMs: Int,
-        body: String?,
-        parse: (ByteArray) -> T,
-    ): Pair<T?, Boolean> {
-        var authRejected = false
-        val parsed = runCatching {
-            val conn = openJsonConnection(fullUrl, token, method, readTimeoutMs, body != null)
-            CancellableHttp.track(conn)
-            try {
-                if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                if (code == 401 || code == 403) { authRejected = true; return@runCatching null }
-                if (code !in 200..299) return@runCatching null
-                val raw = conn.inputStream.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) } ?: return@runCatching null
-                parse(raw)
-            } finally {
-                CancellableHttp.clear(conn)
-                conn.disconnect()
-            }
-        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-        return parsed to authRejected
-    }
-
-    private fun openJsonConnection(
-        fullUrl: String,
-        token: String?,
-        method: String,
-        readTimeoutMs: Int,
-        hasBody: Boolean,
-    ): HttpURLConnection = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-        requestMethod = method
-        doOutput = hasBody
-        connectTimeout = 3500
-        readTimeout = readTimeoutMs
-        instanceFollowRedirects = false
-        if (hasBody) setRequestProperty("Content-Type", "application/json")
-        setRequestProperty("Accept", "application/json")
-        if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
-    }
-
-    private fun getJsonArray(wsUrl: String, token: String?, endpoint: String, queryString: String): JSONArray? =
-        executeJsonEndpoint(wsUrl, token, endpoint, queryString, "GET", 4500) { JSONArray(String(it, Charsets.UTF_8)) }
+    fun fetchActiveTurns(wsUrl: String, token: String?): List<ActiveTurnUi>? =
+        withCancellableCore { coreFetchActiveTurns(wsUrl, token)?.map(CoreActiveTurn::toUi) }
 
     internal fun postJson(
         wsUrl: String,
@@ -837,34 +299,11 @@ object WorkspaceClient {
         endpoint: String,
         body: String,
         readTimeoutMs: Int = 4500,
-    ): JSONObject? =
-        executeJsonEndpoint(wsUrl, token, endpoint, "", "POST", readTimeoutMs, body) { JSONObject(String(it, Charsets.UTF_8)) }
-
-    fun fetchSessionHistory(wsUrl: String, token: String?, sessionId: String): SessionHistoryUi? {
-        if (sessionId.isBlank()) return null
-        val obj = getJson(wsUrl, token, "/api/sessions/${ServerUrlResolver.encodePathSegment(sessionId)}/history", "") ?: return null
-        return SessionHistoryReconciler.parseSessionHistoryJson(obj, sessionId)
+    ): JSONObject? = withCancellableCore {
+        val raw = coreHttpPostJson(wsUrl, token, endpoint, body, readTimeoutMs.coerceAtLeast(500).toULong())
+            ?: return@withCancellableCore null
+        runCatching { JSONObject(raw) }.getOrNull()
     }
-
-    fun fetchActiveTurns(wsUrl: String, token: String?): List<ActiveTurnUi>? {
-        val arr = getJsonArray(wsUrl, token, "/api/active-turns", "") ?: return null
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val sid = obj.optNonBlankString("session_id") ?: continue
-                add(
-                    ActiveTurnUi(
-                        agentId = obj.optNonBlankString("agent_id").orEmpty(),
-                        sessionId = sid,
-                        label = obj.optNonBlankString("label") ?: "Working…",
-                        startedAt = obj.optLong("started_at", 0L),
-                    ),
-                )
-            }
-        }
-    }
-
-    internal const val PREVIEW_READ_TIMEOUT_MS = 8_000
 
     internal fun getJson(
         wsUrl: String,
@@ -872,6 +311,9 @@ object WorkspaceClient {
         endpoint: String,
         queryString: String,
         readTimeoutMs: Int = 4500,
-    ): JSONObject? =
-        executeJsonEndpoint(wsUrl, token, endpoint, queryString, "GET", readTimeoutMs) { JSONObject(String(it, Charsets.UTF_8)) }
+    ): JSONObject? = withCancellableCore {
+        val raw = coreHttpGetJson(wsUrl, token, endpoint, queryString, readTimeoutMs.coerceAtLeast(500).toULong())
+            ?: return@withCancellableCore null
+        runCatching { JSONObject(raw) }.getOrNull()
+    }
 }

@@ -1,8 +1,8 @@
 package cc.westness.redstart
 
 import androidx.compose.ui.graphics.Color
-import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.redstart_core.coreParseSemanticHighlightJson
 
 internal object SemanticTokenKind {
     const val PLAIN = 0
@@ -107,76 +107,7 @@ internal data class SyntaxPalette(
     }
 }
 
-private const val MAX_PARSED_LINES = 6_000
-private const val MAX_PARSED_SPANS_PER_LINE = 256
-private const val MAX_PARSED_FOLDS = 2_048
-
 internal fun parseSemanticHighlightJson(obj: JSONObject?): SemanticHighlightUi? {
-    val linesArr = obj?.optJSONArray("lines") ?: return null
-    val lineCount = linesArr.length().coerceAtMost(MAX_PARSED_LINES)
-    val lines = List(lineCount) { idx -> parseSemanticSpanRow(linesArr.optJSONArray(idx)) }
-    val intraArr = obj.optJSONArray("intraline")
-    val intraline = if (intraArr != null && intraArr.length() > 0) {
-        val intraCount = intraArr.length().coerceAtMost(MAX_PARSED_LINES)
-        List(intraCount) { idx -> parseIntralineRow(intraArr.optJSONArray(idx)) }
-    } else {
-        emptyList()
-    }
-    val folds = parseFoldRangesArray(obj.optJSONArray("folds"))
-    return SemanticHighlightUi(
-        language = obj.optString("language", ""),
-        lines = lines,
-        intraline = intraline,
-        folds = folds,
-    )
-}
-
-private fun parseFoldRangesArray(arr: JSONArray?): List<FoldRangeUi> {
-    if (arr == null || arr.length() == 0) return emptyList()
-    val count = arr.length().coerceAtMost(MAX_PARSED_FOLDS)
-    val out = ArrayList<FoldRangeUi>(count)
-    for (i in 0 until count) {
-        val tuple = arr.optJSONArray(i) ?: continue
-        if (tuple.length() < 2) continue
-        val start = tuple.optInt(0, -1)
-        val end = tuple.optInt(1, -1)
-        val kind = if (tuple.length() >= 3) tuple.optInt(2, SemanticFoldKind.REGION) else SemanticFoldKind.REGION
-        if (start >= 0 && end > start) {
-            out.add(FoldRangeUi(start, end, kind))
-        }
-    }
-    return out
-}
-
-private fun parseIntralineRow(rowArr: JSONArray?): List<IntralineRange> {
-    if (rowArr == null || rowArr.length() == 0) return emptyList()
-    val rangeCount = rowArr.length().coerceAtMost(MAX_PARSED_SPANS_PER_LINE)
-    val ranges = ArrayList<IntralineRange>(rangeCount)
-    for (j in 0 until rangeCount) {
-        val tuple = rowArr.optJSONArray(j) ?: continue
-        if (tuple.length() < 2) continue
-        val start = tuple.optInt(0, -1)
-        val len = tuple.optInt(1, 0)
-        if (start >= 0 && len > 0) {
-            ranges.add(IntralineRange(start, len))
-        }
-    }
-    return ranges
-}
-
-private fun parseSemanticSpanRow(rowArr: JSONArray?): List<SemanticSpan> {
-    if (rowArr == null || rowArr.length() == 0) return emptyList()
-    val spanCount = rowArr.length().coerceAtMost(MAX_PARSED_SPANS_PER_LINE)
-    val spans = ArrayList<SemanticSpan>(spanCount)
-    for (j in 0 until spanCount) {
-        val tuple = rowArr.optJSONArray(j) ?: continue
-        if (tuple.length() < 3) continue
-        val start = tuple.optInt(0, -1)
-        val len = tuple.optInt(1, 0)
-        val kind = tuple.optInt(2, SemanticTokenKind.PLAIN)
-        if (start >= 0 && len > 0 && kind != SemanticTokenKind.PLAIN) {
-            spans.add(SemanticSpan(start, len, kind))
-        }
-    }
-    return spans
+    if (obj == null) return null
+    return coreParseSemanticHighlightJson(obj.toString())?.toUi()
 }

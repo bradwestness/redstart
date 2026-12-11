@@ -1,6 +1,7 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.util.Properties
+import java.io.File
 
 plugins {
     id("com.android.application")
@@ -138,6 +139,13 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
+            all { test ->
+                val targetDir = rootProject.file("../target")
+                val jnaPaths = listOf("release", "debug")
+                    .map { targetDir.resolve(it).absolutePath }
+                    .joinToString(File.pathSeparator)
+                test.systemProperty("jna.library.path", jnaPaths)
+            }
         }
     }
 
@@ -272,6 +280,7 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.19.1@aar")
 
     testImplementation(composeBom)
+    testImplementation("net.java.dev.jna:jna:5.19.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
