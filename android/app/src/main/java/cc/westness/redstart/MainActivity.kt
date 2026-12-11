@@ -1,140 +1,49 @@
 package cc.westness.redstart
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AddCircleOutline
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.core.content.ContextCompat
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
-import cc.westness.redstart.ui.theme.LocalRedstartTokens
-import cc.westness.redstart.ui.theme.RedstartTheme
-import cc.westness.redstart.ui.theme.ThemePreference
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import cc.westness.redstart.ui.theme.RedstartTheme
+import cc.westness.redstart.ui.theme.ThemePreference
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
-import uniffi.redstart_core.ConfigOptionInfo
-import uniffi.redstart_core.SessionInfo
+
 class MainActivity : ComponentActivity() {
     private val vm: RedstartViewModel by viewModels()
     private val foregroundToken = Any()
@@ -157,14 +66,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by vm.state.collectAsState()
-            RedstartTheme(
-                preference = state.themePreference,
-                agentId = state.activeAgentId,
-            ) {
-                RedstartApp(
-                    vm = vm,
-                    onScanQr = ::launchQrScanner,
-                )
+            RedstartTheme(preference = state.themePreference, agentId = state.activeAgentId) {
+                RedstartApp(vm = vm, onScanQr = ::launchQrScanner)
             }
         }
     }
@@ -193,9 +96,7 @@ class MainActivity : ComponentActivity() {
                 volumeKeyPttActive = false
                 vm.stopPushToTalk()
             }
-            if (wentToBackground) {
-                vm.onAppBackgrounded()
-            }
+            if (wentToBackground) vm.onAppBackgrounded()
         }
         super.onStop()
     }
@@ -212,10 +113,8 @@ class MainActivity : ComponentActivity() {
         val st = vm.state.value
         if (isVolKey && st.volumeKeyPttEnabled && st.serverHandshake?.isHardIncompatible() != true) {
             if (event?.repeatCount == 0 && !volumeKeyPttActive) {
-                val hasMic = ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.RECORD_AUDIO,
-                ) == PackageManager.PERMISSION_GRANTED
+                val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
                     volumeKeyPttActive = true
                     vm.startPushToTalk()
@@ -246,8 +145,8 @@ class MainActivity : ComponentActivity() {
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
             .enableAutoZoom()
             .build()
-        val scanner = GmsBarcodeScanning.getClient(this, options)
-        scanner.startScan()
+        GmsBarcodeScanning.getClient(this, options)
+            .startScan()
             .addOnSuccessListener { barcode ->
                 barcode.rawValue?.let { vm.applyPairingPayload(it) }
             }
@@ -270,285 +169,28 @@ fun RedstartApp(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    var pendingEnterDrivingMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        val enterDriving = pendingEnterDrivingMode
-        pendingEnterDrivingMode = false
-        if (granted && enterDriving) {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            vm.enterDrivingMode()
-        } else if (!granted) {
-            vm.dismissBanner()
-        }
-    }
-    val requestEnterDrivingMode: () -> Unit = {
-        if (state.serverHandshake?.isHardIncompatible() != true) {
-            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-            if (hasMic) {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                vm.enterDrivingMode()
-            } else {
-                pendingEnterDrivingMode = true
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
-        }
-    }
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) {
-            vm.attachImageUri(uri)
-        }
-    }
-    var pendingCameraUriString by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingCameraForOcr by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture(),
-    ) { success ->
-        val uri = pendingCameraUriString?.let { Uri.parse(it) }
-        val forOcr = pendingCameraForOcr
-        pendingCameraUriString = null
-        pendingCameraForOcr = false
-        if (success && uri != null) {
-            if (forOcr) {
-                scope.launch {
-                    try {
-                        DeviceCaptureHelpers.recognizeTextFromUri(context, uri)
-                            .onSuccess { extracted ->
-                                if (extracted.isNotBlank()) {
-                                    vm.appendDraftText(extracted)
-                                } else {
-                                    vm.showTransientBanner("No text detected in photo")
-                                }
-                            }
-                            .onFailure { err ->
-                                vm.showTransientBanner("OCR failed: ${err.message ?: "unknown error"}")
-                            }
-                    } finally {
-                        DeviceCaptureHelpers.deleteCaptureUri(context, uri)
-                    }
-                }
-            } else {
-                vm.attachImageUri(uri, deleteCaptureAfterEncode = true)
-            }
-        } else if (uri != null) {
-            DeviceCaptureHelpers.deleteCaptureUri(context, uri)
-        }
-    }
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            val uri = DeviceCaptureHelpers.createCameraCaptureUri(context)
-            pendingCameraUriString = uri.toString()
-            cameraLauncher.launch(uri)
-        } else {
-            pendingCameraForOcr = false
-            vm.showTransientBanner("Camera permission required")
-        }
-    }
-    val docScannerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
-            val pages = scanResult?.pages.orEmpty()
-            for (page in pages) {
-                vm.attachImageUri(page.imageUri)
-            }
-        }
-    }
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            scope.launch {
-                DeviceCaptureHelpers.resolveCurrentLocationTag(context)
-                    .onSuccess { tag -> vm.appendDraftText(tag) }
-                    .onFailure { err ->
-                        vm.showTransientBanner(err.message ?: "Could not fetch location")
-                    }
-            }
-        } else {
-            vm.showTransientBanner("Location permission denied")
-        }
-    }
-    fun launchCameraCapture(forOcr: Boolean) {
-        pendingCameraForOcr = forOcr
-        val hasCamera = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasCamera) {
-            val uri = DeviceCaptureHelpers.createCameraCaptureUri(context)
-            pendingCameraUriString = uri.toString()
-            cameraLauncher.launch(uri)
-        } else {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-    }
-    fun launchDocumentScanner() {
-        val activity = context as? Activity ?: return
-        val options = GmsDocumentScannerOptions.Builder()
-            .setGalleryImportAllowed(true)
-            .setPageLimit(5)
-            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-            .build()
-        GmsDocumentScanning.getClient(options)
-            .getStartScanIntent(activity)
-            .addOnSuccessListener { intentSender ->
-                docScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-            }
-            .addOnFailureListener { err ->
-                vm.showTransientBanner("Document scanner unavailable: ${err.message ?: "error"}")
-            }
-    }
-    fun launchLocationContext() {
-        val hasLocation = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasLocation) {
-            scope.launch {
-                DeviceCaptureHelpers.resolveCurrentLocationTag(context)
-                    .onSuccess { tag -> vm.appendDraftText(tag) }
-                    .onFailure { err ->
-                        vm.showTransientBanner(err.message ?: "Could not fetch location")
-                    }
-            }
-        } else {
-            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
-    }
-    var showAttachSheet by remember { mutableStateOf(false) }
+    val modals = remember { RedstartModalState(state.unifiedMenuTab) }
+    val captureActions = rememberDeviceCaptureActions(
+        vm = vm,
+        hardIncompatible = state.serverHandshake?.isHardIncompatible() == true,
+        haptics = haptics,
+        scope = scope,
+    )
 
-    var urlInput by remember(state.activeHostId, state.url) { mutableStateOf(state.url) }
-    var cwdInput by remember(state.activeHostId, state.cwd) { mutableStateOf(state.cwd) }
-    var additionalDirsInput by remember(state.activeHostId, state.additionalDirs) { mutableStateOf(state.additionalDirs) }
-    var mcpServersInput by remember(state.activeHostId, state.mcpServersRaw) { mutableStateOf(state.mcpServersRaw) }
-    val promptInput = state.composerDraft
-    LaunchedEffect(state.sharedDraftText) {
-        val incoming = state.sharedDraftText
-        if (!incoming.isNullOrBlank()) {
-            val next = if (promptInput.isBlank()) incoming else "$promptInput\n$incoming"
-            vm.updateComposerDraft(next)
-            vm.consumeSharedDraftText()
-        }
-    }
-    LaunchedEffect(state.hapticEventSeq) {
-        if (state.hapticEventSeq > 0) {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-    }
-    LaunchedEffect(state.pendingQuickVoice, state.isConnected, state.sessionId, state.serverHandshake) {
-        if (state.pendingQuickVoice && state.isConnected && state.sessionId != null && state.serverHandshake?.isHardIncompatible() != true) {
-            vm.consumeQuickVoice()
-            val hasMic = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMic) {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                vm.startPushToTalk(
-                    draftPrefix = promptInput,
-                    allowRawAudio = false,
-                    onSent = { vm.updateComposerDraft("") },
-                )
-            } else {
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
-        }
-    }
-    var showNewSessionRepoSheet by remember { mutableStateOf(false) }
-    var newSessionWorktreeMode by remember { mutableStateOf(false) }
-    var worktreeCleanupTarget by remember { mutableStateOf<WorktreeCleanupTarget?>(null) }
-    var sessionActionsTarget by remember { mutableStateOf<SessionInfo?>(null) }
-    var sessionActionsItem by remember { mutableStateOf<UnifiedSessionUi?>(null) }
-    var activeConfigSheet by remember { mutableStateOf<ConfigOptionInfo?>(null) }
-    var showSessionAudioSheet by remember { mutableStateOf(false) }
-    var showWorkspaceSheet by remember { mutableStateOf(false) }
-    var workspaceInitialTab by remember { mutableStateOf(0) }
-    var showVoiceSettingsSheet by remember { mutableStateOf(false) }
-    var showSchedulesSheet by remember { mutableStateOf(false) }
-    var showAboutSheet by remember { mutableStateOf(false) }
-    var showAuthSheet by remember { mutableStateOf(false) }
-    var showUsageSheet by remember { mutableStateOf(false) }
-    var showAttentionSheet by remember { mutableStateOf(false) }
-    var showMcpHubSheet by remember { mutableStateOf(false) }
-    var teleportTarget by remember { mutableStateOf<TeleportRequestTarget?>(null) }
-    var handoffTarget by remember { mutableStateOf<HandoffRequestTarget?>(null) }
-    var showMatrixSheet by remember { mutableStateOf(false) }
-    var unifiedFilters by remember { mutableStateOf(UnifiedFilterState(tab = state.unifiedMenuTab)) }
-    var unifiedSnapshot by remember { mutableStateOf<FleetSessionsSnapshotUi?>(null) }
-    var unifiedRefreshTick by remember { mutableStateOf(0) }
-    LaunchedEffect(state.isDrivingMode) {
-        if (state.isDrivingMode) {
-            showAttachSheet = false
-            showNewSessionRepoSheet = false
-            worktreeCleanupTarget = null
-            sessionActionsTarget = null
-            sessionActionsItem = null
-            activeConfigSheet = null
-            showSessionAudioSheet = false
-            showWorkspaceSheet = false
-            showVoiceSettingsSheet = false
-            showSchedulesSheet = false
-            showAboutSheet = false
-            showAuthSheet = false
-            showUsageSheet = false
-            showAttentionSheet = false
-            teleportTarget = null
-            handoffTarget = null
-            showMatrixSheet = false
-            showMcpHubSheet = false
-            vm.fleet.dismiss()
-            if (drawerState.isOpen) drawerState.close()
-        }
-    }
-    val canonicalHostUrl = remember(state.url) { ServerUrlResolver.canonicalHostBaseUrl(state.url) }
-    LaunchedEffect(state.activeHostId, canonicalHostUrl) {
-        worktreeCleanupTarget = null
-        showNewSessionRepoSheet = false
-        showMcpHubSheet = false
-        teleportTarget = null
-        handoffTarget = null
-        showMatrixSheet = false
-        unifiedSnapshot = null
-        unifiedFilters = UnifiedFilterState(tab = state.unifiedMenuTab)
-    }
-    LaunchedEffect(
-        drawerState.isOpen,
-        state.isConnected,
-        state.activeHostId,
-        state.url,
-        state.token,
-        unifiedFilters.includeArchived,
-        unifiedRefreshTick,
-    ) {
-        if (drawerState.isOpen) {
-            vm.refreshSessions()
-            vm.syncActiveTurns()
-            if (state.isConnected) {
-                val fetched = UnifiedMenuApi.fetchFleetSessions(
-                    wsUrl = state.url,
-                    token = state.token,
-                    includeArchived = unifiedFilters.includeArchived,
-                )
-                if (fetched != null) unifiedSnapshot = fetched
-            }
-        }
-    }
+    RedstartAppEffects(
+        state = state,
+        vm = vm,
+        modals = modals,
+        drawerState = drawerState,
+        captureActions = captureActions,
+    )
+
     val appVersion = remember(context) {
         runCatching {
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: "0.1.0"
     }
-
     val showTailscaleCard = !state.isConnected &&
         state.url.isNotBlank() &&
         !state.isVpnActive &&
@@ -566,107 +208,26 @@ fun RedstartApp(
             .distinct()
             .take(12)
     }
-    val unifiedSessionsFiltered = remember(
-        unifiedSnapshot,
-        unifiedFilters,
-        state.sessionSearchQuery,
-        state.sessions,
-        state.pinnedSessionIds,
-        state.archivedSessionIds,
-        state.activeTurns,
-        state.hostName,
-        state.activeAgentId,
-        state.availableAgents,
-    ) {
-        val snap = unifiedSnapshot
-        val base = if (snap != null) {
-            snap.sessions.map { item ->
-                val isActiveAgentRow = item.isSelf &&
-                    (state.activeAgentId.isNullOrBlank() || item.agentId == state.activeAgentId)
-                if (!isActiveAgentRow) {
-                    item
-                } else {
-                    item.copy(
-                        pinned = item.sessionId in state.pinnedSessionIds,
-                        archived = item.sessionId in state.archivedSessionIds,
-                        activeTurnLabel = state.activeTurns[item.sessionId]?.label ?: item.activeTurnLabel,
-                    )
-                }
-            }
-        } else {
-            val activeLabel = state.availableAgents.firstOrNull { it.id == state.activeAgentId }?.label
-                ?: state.activeAgentId.orEmpty()
-            state.sessions.map { s ->
-                UnifiedSessionUi(
-                    hostId = state.activeHostId.ifBlank { "self" },
-                    hostName = state.hostName.ifBlank { "This host" },
-                    hostWebUrl = "",
-                    hostWsUrl = state.url,
-                    isSelf = true,
-                    agentId = state.activeAgentId.orEmpty(),
-                    agentLabel = activeLabel,
-                    sessionId = s.id,
-                    title = s.title,
-                    cwd = s.cwd,
-                    updatedAt = state.sessionCatalogMeta[s.id]?.updatedAt ?: 0L,
-                    pinned = s.id in state.pinnedSessionIds,
-                    archived = s.id in state.archivedSessionIds,
-                    activeTurnLabel = state.activeTurns[s.id]?.label,
-                    liveState = state.sessionCatalogMeta[s.id]?.liveState,
-                )
-            }
-        }
-        UnifiedMenuLogic.filterSessions(base, unifiedFilters, state.sessionSearchQuery)
-    }
-    var pendingChatDownloadPath by remember { mutableStateOf<String?>(null) }
+
     val latestCwd by rememberUpdatedState(state.cwd)
     val triggerHostFileDownload: (String) -> Unit = remember(vm) {
         { targetPath -> WorkspaceDownloadCoordinator.enqueue(vm, targetPath) }
     }
-    val hostSvgProvider = remember(state.url, state.token) {
-        val url = state.url
-        val tok = state.token
-        HostSvgProvider(
-            hostKey = ServerUrlResolver.canonicalHostBaseUrl(url),
-            export = { kind, source, isDark, maxWidthDp, format, backdrop ->
-                HostSvgExportClient.exportDiagram(
-                    url,
-                    tok,
-                    DiagramExportRequest(kind, source, isDark, maxWidthDp, format, backdrop),
-                )
-            },
-            fetch = { kind, source, isDark, maxWidthDp ->
-                HostSvgClient.fetchRenderedSvg(url, tok, kind, source, isDark, maxWidthDp)
-            },
-        )
-    }
-
-    val hostHighlightProvider = remember(state.url, state.token) {
-        val url = state.url
-        val tok = state.token?.ifBlank { null }
-        HostHighlightProvider(
-            hostKey = "${ServerUrlResolver.canonicalHostBaseUrl(url)}|${tok.orEmpty().hashCode()}",
-            fetch = { code, lang, path, isDiff ->
-                HostHighlightClient.fetchHighlight(url, tok, code, lang, path, isDiff)
-            },
-        )
-    }
-
+    val hostSvgProvider = rememberHostSvgProvider(state.url, state.token)
+    val hostHighlightProvider = rememberHostHighlightProvider(state.url, state.token)
     val handleWorkspaceFileHref: (String) -> Unit = remember(vm) {
         { href ->
             val resolved = resolveWorkspaceFileHref(href, latestCwd)
             if (resolved != null) {
                 if (resolved.isArtifact || !resolved.isRelative) {
-                    pendingChatDownloadPath = resolved.path
+                    modals.pendingChatDownloadPath = resolved.path
                 } else {
-                    workspaceInitialTab = 1
                     vm.openWorkspaceFile(resolved.path)
-                    showWorkspaceSheet = true
+                    modals.openWorkspace(1)
                 }
             }
         }
     }
-
     val workspaceMediaContext = remember(state.url, state.token, latestCwd, vm) {
         WorkspaceMediaContext(
             wsUrl = state.url,
@@ -675,7 +236,6 @@ fun RedstartApp(
             onDownload = { path, cwd -> WorkspaceDownloadCoordinator.enqueue(vm, path, cwd) },
         )
     }
-
     val nudgeAnchors = remember { NudgeAnchorRegistry() }
     val nudgeController = rememberFeatureNudgeController(state.url, state.token, state.isConnected)
     val nudgePrefs by nudgeController.prefs.collectAsState()
@@ -688,1457 +248,236 @@ fun RedstartApp(
         LocalNudgeAnchors provides nudgeAnchors,
         LocalNudgeController provides nudgeController,
     ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = !state.isDrivingMode,
-        modifier = Modifier
-            .fillMaxSize()
-            .suppressBehindDrivingMode(state.isDrivingMode),
-        drawerContent = {
-            ModalDrawerSheet {
-                UnifiedDrawerHeader(
-                    onClose = { scope.launch { drawerState.close() } },
-                    onNewSession = {
-                        newSessionWorktreeMode = false
-                        showNewSessionRepoSheet = true
-                    },
-                )
-                HorizontalDivider()
-                val drawerAgents = unifiedSnapshot?.agents?.takeIf { it.isNotEmpty() }
-                    ?: state.availableAgents.map { FleetSessionAgentUi(it.id, it.label) }
-                UnifiedSearchAndFilterBar(
-                    searchQuery = state.sessionSearchQuery,
-                    onSearchChange = { q ->
-                        vm.updateSessionSearch(q)
-                        if (state.isConnected) {
-                            vm.fleet.updateSearchQuery(if (q.trim().length >= 2) q else "")
-                        }
-                    },
-                    filters = unifiedFilters,
-                    onFiltersChange = { next ->
-                        if (next.tab != unifiedFilters.tab) vm.setUnifiedMenuTab(next.tab)
-                        unifiedFilters = next
-                    },
-                    hosts = unifiedSnapshot?.hosts.orEmpty(),
-                    agents = drawerAgents,
-                )
-                UnifiedSessionList(
-                    sessions = unifiedSessionsFiltered,
-                    activeTab = unifiedFilters.tab,
-                    hostErrors = unifiedSnapshot?.errors.orEmpty(),
-                    activeSessionId = state.sessionId,
-                    activeAgentId = state.activeAgentId,
-                    showHostTag = unifiedSnapshot?.hasMultipleHosts == true,
-                    showAgentTag = drawerAgents.size > 1,
-                    searchQuery = state.sessionSearchQuery,
-                    fleetState = state.fleet,
-                    worktrees = state.worktrees,
-                    onSelect = { item ->
-                        scope.launch { drawerState.close() }
-                        if (item.isSelf && (item.agentId.isBlank() || item.agentId == state.activeAgentId)) {
-                            val local = state.sessions.firstOrNull { it.id == item.sessionId }
-                                ?: SessionInfo(id = item.sessionId, title = item.title, cwd = item.cwd)
-                            vm.selectSession(local)
-                        } else {
-                            val ok = vm.fleet.jumpToHostSession(
-                                hostId = item.hostId,
-                                hostWsUrl = item.hostWsUrl,
-                                hostWebUrl = item.hostWebUrl,
-                                isSelf = item.isSelf,
-                                sessionId = item.sessionId,
-                                agentId = item.agentId,
-                                fallbackCwd = item.cwd,
-                            )
-                            if (!ok) vm.openHostManager()
-                        }
-                    },
-                    onOpenLocalActions = { item ->
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        sessionActionsItem = item
-                        sessionActionsTarget = state.sessions.firstOrNull { it.id == item.sessionId }
-                            ?: SessionInfo(id = item.sessionId, title = item.title, cwd = item.cwd)
-                    },
-                    onCleanupWorktree = { wt, sid -> worktreeCleanupTarget = WorktreeCleanupTarget(wt, sid) },
-                    onJumpRemoteHit = { hit ->
-                        scope.launch { drawerState.close() }
-                        if (!vm.fleet.jumpToHostSession(hit.hostId, hit.hostWsUrl, hit.hostWebUrl, hit.isSelf, hit.sessionId, agentId = hit.agentId, fallbackCwd = hit.cwd)) {
-                            vm.openHostManager()
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                DrawerFooterDock(
-                    activeScheduleCount = state.schedules.count { it.enabled },
-                    hostsSelected = state.showHostManager || state.showConnectionEditor,
-                    mcpSelected = showMcpHubSheet,
-                    schedulesSelected = showSchedulesSheet,
-                    prefsSelected = showSessionAudioSheet || showVoiceSettingsSheet,
-                    onOpenHosts = {
-                        scope.launch { drawerState.close() }
-                        if (state.savedHosts.isNotEmpty() || state.isConnected) {
-                            vm.openHostManager()
-                        } else {
-                            vm.toggleConnectionEditor()
-                        }
-                    },
-                    onOpenMcp = {
-                        scope.launch { drawerState.close() }
-                        showMcpHubSheet = true
-                    },
-                    onOpenSchedules = {
-                        scope.launch { drawerState.close() }
-                        vm.refreshSchedules()
-                        showSchedulesSheet = true
-                    },
-                    onOpenPrefs = {
-                        scope.launch { drawerState.close() }
-                        showSessionAudioSheet = true
-                    },
-                )
-            }
-        },
-    ) {
-        if (!state.isDrivingMode) {
-            RedstartAlertDialogs(
-                state = state,
-                vm = vm,
-                pendingChatDownloadPath = pendingChatDownloadPath,
-                onDismissChatDownload = { pendingChatDownloadPath = null },
-                onConfirmChatDownload = triggerHostFileDownload,
-            )
-        }
-
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(
-                            onClick = { scope.launch { drawerState.open() } },
-                            modifier = Modifier
-                                .padding(start = 6.dp)
-                                .size(52.dp)
-                                .nudgeAnchor(NudgeId.HOST_SWITCHER),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Image(
-                                    painter = painterResource(birdRes),
-                                    contentDescription = "Open Redstart menu",
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape),
-                                )
-                                if (state.sessionsAwaitingAttention.isNotEmpty()) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(12.dp),
-                                    ) {}
-                                }
-                            }
-                        }
-                    },
-                    title = {
-                        val activeSessionTitle = state.sessions
-                            .firstOrNull { it.id == state.sessionId }
-                            ?.title
-                            ?.takeIf { it.isNotBlank() }
-                        val primaryTitle = when {
-                            state.sessionId != null -> activeSessionTitle
-                                ?: if (state.isLoadingSession || !state.isConnected) "Loading…" else "New session"
-                            state.isLoadingSession || (!state.isConnected && state.url.isNotBlank()) -> "Loading…"
-                            else -> state.hostName
-                        }
-                        val displayCwd = state.cwd
-                            .trim()
-                            .trimEnd('/', '\\')
-                            .let { trimmed ->
-                                trimmed.substringAfterLast('/').substringAfterLast('\\')
-                                    .ifBlank { trimmed }
-                            }
-                        val activeAgent = state.availableAgents.firstOrNull { it.id == state.activeAgentId }
-                        val activeAgentLabel = activeAgent?.let {
-                            formatAgentChipLabel(it.label, it.remoteHostName)
-                        }
-                        val subtitle = if (state.isConnected) {
-                            listOfNotNull(
-                                displayCwd.takeIf { it.isNotBlank() },
-                                activeAgentLabel?.takeIf { it.isNotBlank() },
-                                state.hostName.takeIf { it.isNotBlank() },
-                            ).joinToString(" · ").ifBlank { state.connectionState }
-                        } else {
-                            state.connectionState
-                        }
-                        Column(
-                            modifier = if (state.isConnected) {
-                                Modifier.nudgeAnchor(NudgeId.GIT_ACTIONS).clickable {
-                                    workspaceInitialTab = 0
-                                    vm.refreshWorkspace()
-                                    nudgeController.markUsed(NudgeId.GIT_ACTIONS)
-                                    showWorkspaceSheet = true
-                                }
-                            } else {
-                                Modifier
-                            },
-                        ) {
-                            Text(
-                                text = primaryTitle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = if (state.isConnected && displayCwd.isNotBlank()) {
-                                        FontFamily.Monospace
-                                    } else {
-                                        FontFamily.Default
-                                    },
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    },
-                    actions = {
-                        if (state.isConnected || state.attentionInbox.counts.total > 0 || state.fleet.inboxTotalCount > 0) {
-                            TopBarAttentionButton(
-                                counts = state.attentionInbox.counts,
-                                onClick = { vm.refreshAttentionInbox(); showAttentionSheet = true },
-                            )
-                        }
-                        if (state.isConnected || state.usedTokens != null || state.sessionUsage != null) {
-                            TopBarContextRingButton(
-                                usedTokens = state.usedTokens,
-                                maxTokens = state.maxTokens,
-                                rateLimitUtilization = state.sessionUsage?.rateLimitUtilization,
-                                isActive = showUsageSheet,
-                                onClick = { showUsageSheet = !showUsageSheet },
-                            )
-                        }
-                        IconButton(onClick = vm::toggleVoiceReplies) {
-                            Icon(
-                                imageVector = if (state.voiceRepliesEnabled) {
-                                    Icons.AutoMirrored.Filled.VolumeUp
-                                } else {
-                                    Icons.AutoMirrored.Filled.VolumeOff
-                                },
-                                contentDescription = if (state.voiceRepliesEnabled) {
-                                    "Mute spoken replies"
-                                } else {
-                                    "Enable spoken replies"
-                                },
-                                tint = if (state.voiceRepliesEnabled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                        if (state.isConnected) {
-                            IconButton(
-                                onClick = {
-                                    if (showWorkspaceSheet) {
-                                        showWorkspaceSheet = false
-                                    } else {
-                                        workspaceInitialTab = 0
-                                        vm.refreshWorkspace()
-                                        showWorkspaceSheet = true
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = if (showWorkspaceSheet) PanelRightCloseIcon else PanelRightOpenIcon,
-                                    contentDescription = if (showWorkspaceSheet) "Hide workspace panel" else "Show workspace panel",
-                                    tint = if (showWorkspaceSheet) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
-                        }
-                    },
-                )
-            },
-        ) { padding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .imePadding()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (showTailscaleCard) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Connect to Tailscale first",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            Text(
-                                text = "Tailscale VPN doesn't appear connected on this device. Turn on Tailscale to reach ${state.hostName} — Redstart will reconnect automatically.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f),
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Button(
-                                    onClick = { TailscaleVpnMonitor.openTailscaleOrVpnSettings(context) },
-                                ) {
-                                    Text("Open Tailscale")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        vm.connect(
-                                            url = state.url,
-                                            cwd = state.cwd,
-                                            token = state.token,
-                                            hostName = state.hostName,
-                                            preferredSessionId = state.sessionId,
-                                        )
-                                    },
-                                ) {
-                                    Text("Retry")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!state.isDrivingMode) {
-                    ServerCompatibilityNotice(
-                        handshake = state.serverHandshake,
-                        dismissedKey = state.dismissedCompatibilityKey,
-                        onDismissSoftBanner = vm::dismissCompatibilityBanner,
-                        onRetryConnect = {
-                            vm.connect(
-                                url = state.url,
-                                cwd = state.cwd,
-                                token = state.token,
-                                hostName = state.hostName,
-                                preferredSessionId = state.sessionId,
-                            )
-                        },
-                        onOpenHostSettings = { vm.openHostManager() },
-                        suppressDialogs = state.isDrivingMode,
-                        isUpdatingServer = state.isUpdatingServer,
-                        serverUpdateNotice = state.serverUpdateNotice,
-                        onTriggerSelfUpdate = vm.serverSelfUpdate::triggerUpdate,
-                    )
-                }
-
-                if (!state.isConnected && state.url.isNotBlank() && !state.showConnectionEditor && !showTailscaleCard && state.serverHandshake?.isHardIncompatible() != true) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.small,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = state.connectionState,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = vm::reconnectNow) {
-                                Text("Continue here")
-                            }
-                        }
-                    }
-                }
-
-                if (!state.isDrivingMode && state.attentionInbox.items.isNotEmpty()) {
-                    AttentionStripBanner(
-                        inbox = state.attentionInbox, activeSessionId = state.sessionId, busyIds = state.attentionBusyIds,
-                        onJump = vm::jumpToAttentionItem, onRespondPermission = vm::respondAttentionPermission,
-                        onRespondElicitation = vm::respondAttentionElicitation, onDismissUnread = vm::markAttentionSessionRead, onResolveInterruptedRun = vm.attentionCoordinator::resolveInterruptedRun, onResolveParkedWait = vm.attentionCoordinator::resolveParkedWait,
-                        onOpenInbox = { vm.refreshAttentionInbox(); showAttentionSheet = true },
-                    )
-                }
-
-                state.bannerMessage?.let { msg ->
-                    val targetSid = state.bannerSessionId?.takeIf { it.isNotBlank() && (it != state.sessionId || (!state.bannerAgentId.isNullOrBlank() && !state.bannerAgentId.equals(state.activeAgentId, ignoreCase = true))) }
-                    ErrorBannerCard(msg, targetSid, { sid -> vm.selectAgentAndSession(state.bannerAgentId, sid) }, vm::dismissBanner)
-                }
-
-                HostAndFleetSheets(
-                    state = state,
-                    vm = vm,
-                    onScanQr = onScanQr,
-                    showMcpHub = showMcpHubSheet,
-                    onShowMcpHubChange = { showMcpHubSheet = it },
-                )
-
-                if (!state.isDrivingMode && state.showConnectionEditor) {
-                    ConnectionSettingsBottomSheet(
-                        url = urlInput,
-                        cwd = cwdInput,
-                        additionalDirs = additionalDirsInput,
-                        mcpServers = mcpServersInput,
-                        discoveredHosts = state.discoveredHosts,
-                        onUrlChange = { urlInput = it },
-                        onCwdChange = { cwdInput = it },
-                        onAdditionalDirsChange = {
-                            additionalDirsInput = it
-                            vm.updateAdditionalDirs(it)
-                        },
-                        onMcpServersChange = {
-                            mcpServersInput = it
-                            vm.updateMcpServers(it)
-                        },
-                        onConnect = { vm.connectFromSettings(urlInput, cwdInput) },
-                        onScanQr = {
-                            vm.toggleConnectionEditor()
-                            onScanQr()
-                        },
-                        onSelectDiscoveredHost = vm::connectToDiscoveredHost,
-                        onDismiss = vm::toggleConnectionEditor,
-                    )
-                }
-
-                val listState = rememberLazyListState()
-                var isPinnedToBottom by remember(state.sessionId, state.sessionRenderRevision) {
-                    mutableStateOf(true)
-                }
-                val isAtBottom by remember {
-                    derivedStateOf {
-                        val info = listState.layoutInfo
-                        val total = info.totalItemsCount
-                        if (total <= 0 || !listState.canScrollForward) {
-                            true
-                        } else {
-                            val lastVisible = info.visibleItemsInfo.lastOrNull()
-                            if (lastVisible == null) {
-                                true
-                            } else if (lastVisible.index < total - 1) {
-                                false
-                            } else {
-                                (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 96
-                            }
-                        }
-                    }
-                }
-                val currentIsGenerating = rememberUpdatedState(state.isGenerating)
-                val currentIsAtBottom = rememberUpdatedState(isAtBottom)
-                val expansionState = remember(state.sessionId) {
-                    TimelineExpansionState(
-                        onUserExpand = {
-                            if (currentIsGenerating.value || !currentIsAtBottom.value) {
-                                isPinnedToBottom = false
-                            }
-                        },
-                    )
-                }
-                // Anchor the visible slice by start index so appending new streaming items never drops
-                // items from the top of the list and jerks the user's scroll position.
-                var windowStartIndex by remember(state.sessionId, state.sessionRenderRevision) {
-                    mutableIntStateOf((state.items.size - 40).coerceAtLeast(0))
-                }
-                val clampedStart = windowStartIndex.coerceIn(0, state.items.size)
-                val hiddenCount = clampedStart
-                val visibleItems = remember(state.items, clampedStart) {
-                    if (clampedStart > 0) state.items.subList(clampedStart, state.items.size) else state.items
-                }
-                val lastUserIdx = remember(visibleItems) {
-                    visibleItems.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
-                }
-                val displayEntries = remember(visibleItems, state.isGenerating, lastUserIdx) {
-                    groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx)
-                }
-                val totalRowCount = displayEntries.size + (if (hiddenCount > 0) 1 else 0)
-
-                var unseenUpdates by remember(state.sessionRenderRevision) { mutableIntStateOf(0) }
-                var prevItemCount by remember(state.sessionRenderRevision) { mutableIntStateOf(state.items.size) }
-                var prevLastUserId by remember(state.sessionRenderRevision) {
-                    mutableStateOf(visibleItems.getOrNull(lastUserIdx)?.id)
-                }
-                var wasUserScrolling by remember(state.sessionId) { mutableStateOf(false) }
-
-                LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
-                    if (listState.isScrollInProgress) {
-                        wasUserScrolling = true
-                        isPinnedToBottom = isAtBottom
-                        if (isAtBottom) unseenUpdates = 0
-                    } else if (wasUserScrolling) {
-                        wasUserScrolling = false
-                        isPinnedToBottom = isAtBottom
-                        if (isAtBottom) unseenUpdates = 0
-                    }
-                }
-
-                // Instant jump to bottom whenever a session finishes loading/restoring (no fast-scroll blur).
-                LaunchedEffect(state.sessionRenderRevision) {
-                    isPinnedToBottom = true
-                    unseenUpdates = 0
-                    prevItemCount = state.items.size
-                    prevLastUserId = visibleItems.getOrNull(lastUserIdx)?.id
-                    if (totalRowCount > 0) {
-                        listState.scrollToItem(totalRowCount - 1, Int.MAX_VALUE)
-                    }
-                }
-
-                // During live streaming, follow the bottom ONLY when pinned and not actively scrolled/paused;
-                // when reading scrolled up or inside an expanded card, keep viewport calm and count updates.
-                val lastItemTail = when (val last = visibleItems.lastOrNull()) {
-                    is TimelineItem.Chat -> last.body.length + last.thought.length
-                    is TimelineItem.Tool -> (last.detail?.length ?: 0) + last.status.length
-                    is TimelineItem.Subagent -> (last.summary?.length ?: 0) + last.toolCount * 31 + last.status.hashCode()
-                    is TimelineItem.Elicitation -> (last.resolvedLabel?.length ?: 0) + last.fields.size
-                    is TimelineItem.Permission -> last.resolvedLabel?.length ?: 0
-                    is TimelineItem.SystemDivider -> last.label.length
-                    null -> 0
-                }
-                val currentLastUserId = visibleItems.getOrNull(lastUserIdx)?.id
-                LaunchedEffect(displayEntries.size, state.items.size, lastItemTail, state.isGenerating, currentLastUserId) {
-                    if (currentLastUserId != null && currentLastUserId != prevLastUserId) {
-                        prevLastUserId = currentLastUserId
-                        isPinnedToBottom = true
-                        unseenUpdates = 0
-                    }
-                    if (state.items.size > prevItemCount && (!isPinnedToBottom || !isAtBottom)) {
-                        unseenUpdates += (state.items.size - prevItemCount)
-                    }
-                    prevItemCount = state.items.size
-                    if (totalRowCount > 0 && isPinnedToBottom && !listState.isScrollInProgress) {
-                        listState.scrollToItem(totalRowCount - 1, Int.MAX_VALUE)
-                    }
-                }
-
-                val hardIncompatible = state.serverHandshake?.isHardIncompatible() == true
-                val canSend = !hardIncompatible && ((state.sessionId != null && state.isConnected) || state.url.isNotBlank())
-                val pttScale by animateFloatAsState(
-                    targetValue = if (state.isListening) 1.14f else 1f,
-                    label = "pttScale",
-                )
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
-                    if (state.items.isEmpty() && state.isLoadingSession) {
-                        ConversationLoadingShimmer()
-                    } else if (state.items.isEmpty() && state.isConnected) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = "Connected to ${state.hostName}",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = state.cwd,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                            Text(
-                                text = "Hold the mic button to talk, or type below.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 12.dp),
-                            )
-                        }
-                    } else {
-                        val seenEntryKeys = remember(state.sessionRenderRevision) {
-                            displayEntries.map { it.stableKey }.toMutableSet()
-                        }
-                        CompositionLocalProvider(LocalTimelineExpansionState provides expansionState) {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
-                            ) {
-                                if (hiddenCount > 0) {
-                                    item(key = "load_earlier") {
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            TextButton(onClick = { windowStartIndex = (clampedStart - 40).coerceAtLeast(0) }) {
-                                                Text("Load earlier ($hiddenCount hidden)")
-                                            }
-                                        }
-                                    }
-                                }
-                                val lastVisibleId = visibleItems.lastOrNull()?.id
-                                val loadMedia: suspend (String, String) -> ByteArray? = { mediaCwd, mediaPath ->
-                                    WorkspaceClient.fetchRawMedia(state.url, state.token?.ifBlank { null }, mediaCwd, mediaPath)
-                                }
-                                items(displayEntries.size, key = { idx -> displayEntries[idx].stableKey }) { dIdx ->
-                                    val entry = displayEntries[dIdx]
-                                    val isFreshLiveEntry = remember(entry.stableKey, state.sessionRenderRevision) {
-                                        val fresh = !state.isLoadingSession && seenEntryKeys.add(entry.stableKey)
-                                        fresh
-                                    }
-                                    val tokens = LocalRedstartTokens.current
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .animateItem(
-                                                fadeInSpec = if (state.isLoadingSession) null else RedstartMotion.itemFadeInSpec(),
-                                                placementSpec = RedstartMotion.itemPlacementSpec(),
-                                                fadeOutSpec = RedstartMotion.itemFadeOutSpec(),
-                                            ),
-                                        contentAlignment = Alignment.TopCenter,
-                                    ) {
-                                        Box(modifier = Modifier.widthIn(max = tokens.readingMaxWidth).fillMaxWidth()) {
-                                        TimelineItemReveal(animateEntrance = isFreshLiveEntry) {
-                                            when (entry) {
-                                                is TimelineDisplayEntry.ActivityGroup -> ToolGroupCard(
-                                                    group = entry,
-                                                    sessionCwd = state.cwd,
-                                                    lastUserIdx = lastUserIdx,
-                                                    isAgentGenerating = state.isGenerating,
-                                                    onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
-                                                    loadMediaBytes = loadMedia,
-                                                )
-                                                is TimelineDisplayEntry.Single -> {
-                                                    val idx = entry.entry.index
-                                                    when (val item = entry.entry.item) {
-                                                        is TimelineItem.Chat -> ChatMessageCard(
-                                                            item = item,
-                                                            isLive = state.isGenerating && item.id == lastVisibleId,
-                                                            isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
-                                                            onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
-                                                                { vm.toggleSpeakTurn(item.id, item.body) }
-                                                            } else null,
-                                                        )
-                                                        is TimelineItem.Tool -> ToolCallCard(
-                                                            item = item,
-                                                            sessionCwd = state.cwd,
-                                                            hasSubsequentUserMessage = idx < lastUserIdx || ElicitationReplyHelper.hasPendingElicitation(state.items),
-                                                            isAgentGenerating = state.isGenerating,
-                                                            onAnswerQuestion = { answer -> vm.sendPrompt(answer) },
-                                                            loadMediaBytes = loadMedia,
-                                                        )
-                                                        is TimelineItem.Permission -> PermissionRequestCard(
-                                                            item = item,
-                                                            onRespond = { reqId, opt, answers -> vm.respondToPermission(reqId, opt, answers) },
-                                                        )
-                                                        is TimelineItem.Elicitation -> ElicitationRequestCard(
-                                                            item = item,
-                                                            onRespond = { reqIdJson, action, contentJson ->
-                                                                vm.respondToElicitation(reqIdJson, action, contentJson)
-                                                            },
-                                                        )
-                                                        is TimelineItem.SystemDivider -> SystemDividerRow(label = item.label)
-                                                        is TimelineItem.Subagent -> SubagentActivityCard(item = item)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = (!isPinnedToBottom || !isAtBottom) && totalRowCount > 0,
-                        enter = RedstartMotion.pillEnter(),
-                        exit = RedstartMotion.pillExit(),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 10.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-                            shadowElevation = 6.dp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable {
-                                    isPinnedToBottom = true
-                                    unseenUpdates = 0
-                                    scope.launch {
-                                        if (totalRowCount > 0) {
-                                            listState.animateScrollToItem(totalRowCount - 1, Int.MAX_VALUE)
-                                        }
-                                    }
-                                },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ArrowDownward,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = if (unseenUpdates > 0) {
-                                        "View latest ${if (unseenUpdates == 1) "update" else "$unseenUpdates updates"}"
-                                    } else {
-                                        "Jump to latest"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (!state.isDrivingMode) {
-                activeConfigSheet?.let { opt ->
-                    ConfigOptionBottomSheet(
-                        option = opt,
-                        onDismiss = { activeConfigSheet = null },
-                        onChoose = { value -> vm.setConfigOption(opt.id, value) },
-                    )
-                }
-
-                if (showAttentionSheet) {
-                    RedstartAttentionSheetHost(state = state, vm = vm, onDismiss = { showAttentionSheet = false })
-                }
-
-                if (showUsageSheet) {
-                    val usageSnapshot = state.sessionUsage ?: SessionUsageUi(
-                        usedTokens = state.usedTokens,
-                        maxTokens = state.maxTokens,
-                        costAmount = state.sessionCostAmount,
-                        costCurrency = state.sessionCostCurrency,
-                    )
-                    val quotaUrl = state.url.trim()
-                    val quotaToken = state.token
-                    val onFetchQuota: (suspend (String?, Boolean) -> AgentQuotaSnapshotUi?)? =
-                        remember(quotaUrl, quotaToken) {
-                            if (quotaUrl.isNotBlank()) {
-                                { agentId, forceRefresh ->
-                                    AgentQuotaClient.fetch(
-                                        wsUrl = quotaUrl,
-                                        token = quotaToken,
-                                        agentId = agentId,
-                                        forceRefresh = forceRefresh,
-                                    )
-                                }
-                            } else {
-                                null
-                            }
-                        }
-                    UsageInspectorBottomSheet(
-                        usage = usageSnapshot,
-                        activeAgentId = state.activeAgentId,
-                        hasMultipleAgents = state.availableAgents.size > 1,
-                        onFetchQuota = onFetchQuota,
-                        onExportTranscript = if (state.items.isNotEmpty()) {
-                            { shareSessionTranscript(context, state) }
-                        } else {
-                            null
-                        },
-                        onCompactContext = if (state.sessionId != null && state.isConnected && !state.isGenerating) vm::compactCurrentSession else null,
-                        onDismiss = { showUsageSheet = false },
-                    )
-                }
-
-                if (showWorkspaceSheet) {
-                    WorkspaceInspectorBottomSheet(
-                        cwd = state.cwd,
-                        gitStatus = state.gitStatus,
-                        gitHistory = state.gitHistory,
-                        gitHistoryPath = state.gitHistoryPath,
-                        files = state.workspaceFiles,
-                        fileQuery = state.workspaceFileQuery,
-                        hostStats = state.hostStats,
-                        activePreview = state.activeFilePreview, loadingPreviewTitle = state.loadingFilePreviewTitle, previewError = state.filePreviewError,
-                        isLoading = state.workspaceLoading,
-                        initialTab = workspaceInitialTab,
-                        onRefresh = vm::refreshWorkspace,
-                        onSearchFiles = vm::searchWorkspaceFiles,
-                        onOpenDiff = vm::openGitDiff,
-                        onOpenAllChanges = vm::openAllChangesDiff,
-                        onLoadDiffContext = vm::loadDiffContext,
-                        onOpenFile = vm::openWorkspaceFile,
-                        onOpenHistory = vm::openGitHistory,
-                        onOpenCommit = vm::openCommitDiff,
-                        onClosePreview = vm::closeFilePreview,
-                        onAttachFile = vm::attachWorkspaceFileToPrompt,
-                        onDownloadFile = triggerHostFileDownload,
-                        onPollHostStats = { isDark, window -> WorkspaceClient.fetchHostStats(state.url.trim(), state.token, state.cwd, isDark, window) },
-                        reviewActions = vm.inlineReview.toActions(state) { vm.closeFilePreview(); showWorkspaceSheet = false },
-                        gitActionsHost = if (state.url.isNotBlank() && state.cwd.isNotBlank()) GitActionsHost(state.url.trim(), state.token, state.cwd, vm::refreshWorkspace, coordinator = vm.gitActions) else null,
-                        onOpenHandoff = state.sessionId?.takeIf { state.isConnected && it.isNotBlank() }?.let { sid -> { showWorkspaceSheet = false; handoffTarget = HandoffRequestTarget(sid, state.activeAgentId, state.cwd) } },
-                        onOpenTeleport = if (state.isConnected && state.cwd.isNotBlank()) { { showWorkspaceSheet = false; teleportTarget = TeleportRequestTarget(state.cwd, state.sessionId, state.activeAgentId) } } else null,
-                        onOpenMatrix = if (state.isConnected && state.cwd.isNotBlank()) { { showWorkspaceSheet = false; showMatrixSheet = true } } else null,
-                        onDismiss = { showWorkspaceSheet = false },
-                    )
-                }
-
-                if (showSessionAudioSheet) {
-                    SessionAudioBottomSheet(
-                        voiceRepliesEnabled = state.voiceRepliesEnabled,
-                        conciseModeEnabled = state.conciseModeEnabled,
-                        handsFreeEnabled = state.handsFreeEnabled,
-                        rawAudioPromptsEnabled = state.rawAudioPromptsEnabled,
-                        volumeKeyPttEnabled = state.volumeKeyPttEnabled,
-                        mediaButtonEnabled = state.mediaButtonEnabled,
-                        pttAutoSendEnabled = state.pttAutoSendEnabled,
-                        enterToSendEnabled = state.enterToSendEnabled,
-                        busySendMode = state.busySendMode,
-                        autoArchiveDays = state.autoArchiveDays,
-                        themePreference = state.themePreference,
-                        agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
-                        authSupportsLogout = state.authSupportsLogout,
-                        authMethodsCount = state.authMethods.size,
-                        isSpeaking = state.isSpeaking,
-                        onToggleVoiceReplies = vm::toggleVoiceReplies,
-                        onConciseModeChange = vm::setConciseModeEnabled,
-                        onHandsFreeChange = vm::setHandsFreeEnabled,
-                        onRawAudioChange = vm::setRawAudioPromptsEnabled,
-                        onVolumeKeyPttChange = vm::setVolumeKeyPttEnabled,
-                        onMediaButtonChange = vm::setMediaButtonEnabled,
-                        onPttAutoSendChange = vm::setPttAutoSendEnabled,
-                        onEnterToSendChange = vm::setEnterToSendEnabled,
-                        onBusySendModeChange = vm::setBusySendMode,
-                        onAutoArchiveDaysChange = { days ->
-                            vm.setAutoArchiveDays(days)
-                            unifiedRefreshTick += 1
-                        },
-                        onThemePreferenceChange = vm::setThemePreference,
-                        onOpenAbout = { showAboutSheet = true },
-                        onOpenAuth = { showAuthSheet = true },
-                        onStopSpeaking = vm::stopSpeaking,
-                        onOpenVoiceSettings = { showVoiceSettingsSheet = true },
-                        onEnterDrivingMode = requestEnterDrivingMode,
-                        featureTipsEnabled = nudgePrefs.enabled,
-                        onFeatureTipsEnabledChange = nudgeController::setTipsEnabled,
-                        onResetFeatureTips = { nudgeController.resetAll(); vm.showTransientBanner("Feature tips reset") }, pushHost = PushHostContext(state.activeHostId, state.hostName, state.url, state.token),
-                        onDismiss = { showSessionAudioSheet = false },
-                    )
-                }
-
-                if (showAttachSheet) {
-                    AttachActionBottomSheet(
-                        canAttachImages = state.agentCapabilities?.imagePrompt != false,
-                        onTakePhoto = { launchCameraCapture(forOcr = false) },
-                        onScanDocument = { launchDocumentScanner() },
-                        onScanTextOcr = { launchCameraCapture(forOcr = true) },
-                        onPickPhoto = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                        onAttachLocation = { launchLocationContext() },
-                        onDismiss = { showAttachSheet = false },
-                    )
-                }
-
-                if (showVoiceSettingsSheet) {
-                    VoiceSettingsBottomSheet(
-                        voices = state.availableVoices,
-                        selectedVoiceName = state.selectedVoiceName,
-                        speechRate = state.speechRate,
-                        speechPitch = state.speechPitch,
-                        onSelectVoice = vm::selectVoice,
-                        onSpeechRateChange = vm::setSpeechRate,
-                        onSpeechPitchChange = vm::setSpeechPitch,
-                        onPreview = vm::previewVoice,
-                        onDismiss = { showVoiceSettingsSheet = false },
-                    )
-                }
-
-                if (showSchedulesSheet) {
-                    RedstartSchedulesSheetHost(
+        Box(modifier = Modifier.fillMaxSize()) {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                gesturesEnabled = !state.isDrivingMode,
+                modifier = Modifier.fillMaxSize().suppressBehindDrivingMode(state.isDrivingMode),
+                drawerContent = {
+                    MainDrawerContent(
                         state = state,
                         vm = vm,
-                        knownCwds = knownCwds,
-                        onDismiss = { showSchedulesSheet = false },
+                        modals = modals,
+                        drawerState = drawerState,
+                        scope = scope,
+                        haptics = haptics,
+                    )
+                },
+            ) {
+                if (!state.isDrivingMode) {
+                    RedstartAlertDialogs(
+                        state = state,
+                        vm = vm,
+                        pendingChatDownloadPath = modals.pendingChatDownloadPath,
+                        onDismissChatDownload = { modals.pendingChatDownloadPath = null },
+                        onConfirmChatDownload = triggerHostFileDownload,
                     )
                 }
-
-                if (showAboutSheet) {
-                    AboutBottomSheet(
-                        versionName = appVersion,
-                        birdDrawableRes = birdRes,
-                        onDismiss = { showAboutSheet = false },
-                        serverSection = {
-                            ConnectedHostVersionCard(
-                                handshake = state.serverHandshake,
-                                onManageInHosts = {
-                                    showAboutSheet = false
-                                    vm.openHostManager()
-                                },
-                            )
-                        },
-                    )
-                }
-
-                val activeAuthPrompt = state.pendingAuthPrompt
-                if (activeAuthPrompt != null || showAuthSheet) {
-                    AuthLifecycleDialog(
-                        title = if (activeAuthPrompt != null) "Authentication Required" else "Agent Authentication",
-                        message = activeAuthPrompt?.message ?: "Choose an authentication method or sign out of the current agent.",
-                        supportsLogout = state.authSupportsLogout,
-                        methods = activeAuthPrompt?.methods?.ifEmpty { state.authMethods } ?: state.authMethods,
-                        onAuthenticate = vm::authenticateAgent,
-                        onLogout = vm::logoutAgent,
-                        onDismiss = {
-                            showAuthSheet = false
-                            vm.dismissAuthPrompt()
-                        },
-                    )
-                }
-
-                SessionDrawerSheetsHost(
-                    state = state,
-                    vm = vm,
-                    knownCwds = knownCwds,
-                    sessionActionsTarget = sessionActionsTarget,
-                    showNewSessionSheet = showNewSessionRepoSheet,
-                    startInWorktreeMode = newSessionWorktreeMode,
-                    cleanupTarget = worktreeCleanupTarget,
-                    onDismissSessionActions = {
-                        sessionActionsTarget = null
-                        sessionActionsItem = null
-                    },
-                    onDismissNewSession = { showNewSessionRepoSheet = false },
-                    onDismissCleanup = { worktreeCleanupTarget = null },
-                    onCloseDrawer = { scope.launch { drawerState.close() } },
-                    sessionActionsItem = sessionActionsItem,
-                    onSessionMetaMutated = { unifiedRefreshTick += 1 },
-                    onRequestTeleport = { target -> teleportTarget = target },
-                    onRequestHandoff = { target -> handoffTarget = target },
-                )
-                handoffTarget?.let { target ->
-                    SessionHandoffBottomSheet(
-                        wsUrl = state.url,
-                        token = state.token,
-                        target = target,
-                        initialAgents = state.availableAgents,
-                        onHandoffSuccess = { res ->
-                            handoffTarget = null
-                            val via = res.remoteHostName?.let { " (via $it)" }.orEmpty()
-                            vm.showBannerNotice("Handed off session to ${res.agentLabel}$via")
-                            vm.selectAgentAndSession(res.agentId, res.sessionId, res.cwd)
-                        },
-                        onDismiss = { handoffTarget = null },
-                    )
-                }
-                teleportTarget?.let { target ->
-                    WorktreeTeleportBottomSheet(
-                        wsUrl = state.url,
-                        token = state.token,
-                        target = target,
-                        activeAgentId = state.activeAgentId,
-                        onTeleportSuccess = { res ->
-                            teleportTarget = null
-                            val sid = res.sessionId
-                            if (!sid.isNullOrBlank()) {
-                                val ok = vm.fleet.jumpToHostSession(
-                                    hostId = res.hostId,
-                                    hostWsUrl = "",
-                                    hostWebUrl = res.hostWebUrl,
-                                    isSelf = res.isSelf,
-                                    sessionId = sid,
-                                    agentId = res.agentId,
-                                    prefillDraft = res.handoffPrompt,
-                                    fallbackCwd = res.worktreePath,
-                                )
-                                if (ok) {
-                                    vm.showBannerNotice("Teleported to ${res.hostName} (${res.branch})")
+                Scaffold(
+                    topBar = {
+                        RedstartTopBar(
+                            state = state,
+                            birdRes = birdRes,
+                            showWorkspaceSheet = modals.showWorkspaceSheet,
+                            showUsageSheet = modals.showUsageSheet,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenWorkspaceFromTitle = {
+                                vm.refreshWorkspace()
+                                nudgeController.markUsed(NudgeId.GIT_ACTIONS)
+                                modals.openWorkspace(0)
+                            },
+                            onOpenAttention = {
+                                vm.refreshAttentionInbox()
+                                modals.showAttentionSheet = true
+                            },
+                            onToggleUsage = { modals.showUsageSheet = !modals.showUsageSheet },
+                            onToggleVoiceReplies = vm::toggleVoiceReplies,
+                            onToggleWorkspace = {
+                                if (modals.showWorkspaceSheet) {
+                                    modals.showWorkspaceSheet = false
                                 } else {
-                                    vm.openHostManager()
+                                    vm.refreshWorkspace()
+                                    modals.openWorkspace(0)
                                 }
-                            } else {
-                                vm.showBannerNotice("Teleported worktree to ${res.hostName}: ${res.worktreePath}")
-                            }
-                        },
-                        onDismiss = { teleportTarget = null },
-                    )
-                }
-                if (showMatrixSheet && state.isConnected && state.cwd.isNotBlank()) {
-                    FleetMatrixBottomSheet(
-                        wsUrl = state.url,
-                        token = state.token,
-                        cwd = state.cwd,
-                        onOpenWorktreeSession = { leg ->
-                            showMatrixSheet = false
-                            scope.launch { openMatrixWorktreeSession(state, vm, leg) }
-                        },
-                        onDismiss = { showMatrixSheet = false },
-                    )
-                }
-                }
-
-                ComposerAutocompletePopup(
-                    promptInput = promptInput,
-                    slashCommands = state.slashCommands,
-                    workspaceFiles = state.workspaceFiles,
-                    gitStatus = state.gitStatus,
-                    serverUrl = state.url,
-                    token = state.token,
-                    cwd = state.cwd,
-                    onUpdateDraft = vm::updateComposerDraft,
-                )
-
-                AnimatedVisibility(
-                    visible = state.isListening || state.isRecordingAudioClip,
-                    enter = RedstartMotion.panelEnter(),
-                    exit = RedstartMotion.panelExit(),
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+                            },
+                        )
+                    },
+                ) { padding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(padding)
+                            .imePadding()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Mic,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = voiceBannerLabel(state.isRecordingAudioClip, state.isPttLatched),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                LinearProgressIndicator(
-                                    progress = { (state.voiceRmsDb / 10f).coerceIn(0.08f, 1f) },
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(width = 48.dp, height = 4.dp),
-                                )
-                                if (state.isPttLatched) {
-                                    IconButton(onClick = vm::cancelPushToTalk, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Default.Close, contentDescription = "Cancel recording", tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                            if (state.partialTranscript.isNotBlank()) {
-                                Text(
-                                    text = state.partialTranscript,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            }
-                        }
+                        RedstartStatusBanners(
+                            state = state,
+                            vm = vm,
+                            showTailscaleCard = showTailscaleCard,
+                            onOpenAttention = {
+                                vm.refreshAttentionInbox()
+                                modals.showAttentionSheet = true
+                            },
+                        )
+                        RedstartModalSheetsHost(
+                            state = state,
+                            vm = vm,
+                            modals = modals,
+                            knownCwds = knownCwds,
+                            appVersion = appVersion,
+                            birdRes = birdRes,
+                            captureActions = captureActions,
+                            nudgeController = nudgeController,
+                            nudgePrefs = nudgePrefs,
+                            scope = scope,
+                            onScanQr = onScanQr,
+                            onCloseDrawer = { scope.launch { drawerState.close() } },
+                            onTriggerHostFileDownload = triggerHostFileDownload,
+                        )
+                        ChatTimelinePane(
+                            state = state,
+                            vm = vm,
+                            scope = scope,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ComposerDock(
+                            state = state,
+                            vm = vm,
+                            modals = modals,
+                            nudgeController = nudgeController,
+                            haptics = haptics,
+                            onRequestMicPermission = captureActions.requestMicPermission,
+                            onEnterDrivingMode = captureActions.requestEnterDrivingMode,
+                        )
                     }
                 }
+            }
+            RedstartNudgeOverlayHost(
+                state = state,
+                controller = nudgeController,
+                anchors = nudgeAnchors,
+                hasAnyOverlay = modals.hasAnyOverlay(drawerState.isOpen),
+                onUpdateServer = { ver ->
+                    vm.showTransientBanner("Updating server to v$ver…")
+                    vm.serverSelfUpdate.triggerUpdate()
+                },
+                onDismissTips = { vm.showTransientBanner("Feature tips turned off") },
+            )
+            DrivingModeHost(
+                state = state,
+                onCanvasTap = { vm.onDrivingModeTap(allowCancelTurn = false) },
+                onPrimaryTap = { vm.onDrivingModeTap(allowCancelTurn = true) },
+                onTogglePause = vm::toggleDrivingModePause,
+                onExit = vm::exitDrivingMode,
+            )
+        }
+    }
+}
 
-                val statusActivity = state.activityLabel ?: if (state.isSpeaking) "Speaking…" else null
-                val gitBranchChip = state.gitStatus?.takeIf { it.isRepo && !it.branch.isNullOrBlank() }?.let { g ->
-                    if (g.files.isNotEmpty()) "${g.branch}* ${g.files.size}" else g.branch
-                }
-                val planSteps = state.planSteps
-                val planDoneCount = remember(planSteps) {
-                    planSteps.count { it.status == "completed" || it.status == "done" }
-                }
-                val planAllDone = planSteps.isNotEmpty() && planDoneCount == planSteps.size
-                val planAllResolved = remember(planSteps) {
-                    planSteps.isNotEmpty() && planSteps.all { SessionHistoryReconciler.isTerminalPlanStatus(it.status) }
-                }
-                var planVisibleOverride by remember(state.sessionId, planAllResolved, state.isGenerating) {
-                    mutableStateOf<Boolean?>(null)
-                }
-                val showPlanCard = planSteps.isNotEmpty() &&
-                    (planVisibleOverride ?: (state.isGenerating && !planAllResolved))
-                val planBadgeLabel = if (planSteps.isNotEmpty()) {
-                    "Plan $planDoneCount/${planSteps.size}"
-                } else {
-                    null
-                }
-                val activeDownloads by ActiveDownloadTracker.downloads.collectAsState()
-                val changesPill = rememberMainChangesPillUi(state, vm) { workspaceInitialTab = 0; vm.refreshWorkspace(); nudgeController.markUsed(NudgeId.GIT_ACTIONS); showWorkspaceSheet = true }
-                val hasStatusStrip = statusActivity != null ||
-                    activeDownloads.isNotEmpty() ||
-                    changesPill != null ||
-                    planBadgeLabel != null ||
-                    state.configOptions.isNotEmpty() ||
-                    gitBranchChip != null
-                val hasAttachments = state.pendingImages.isNotEmpty() || state.pendingResources.isNotEmpty()
+@Composable
+private fun RedstartAppEffects(
+    state: RedstartUiState,
+    vm: RedstartViewModel,
+    modals: RedstartModalState,
+    drawerState: androidx.compose.material3.DrawerState,
+    captureActions: DeviceCaptureActions,
+) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val promptInput = state.composerDraft
 
-                val composerTokens = LocalRedstartTokens.current
-                AnimatedVisibility(
-                    visible = showPlanCard,
-                    enter = RedstartMotion.panelEnter(),
-                    exit = RedstartMotion.panelExit(),
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Box(modifier = Modifier.widthIn(max = composerTokens.readingMaxWidth).fillMaxWidth()) {
-                            PlanTrackerBanner(planSteps)
-                        }
-                    }
-                }
-
-                if (state.queuedPrompts.isNotEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Box(modifier = Modifier.widthIn(max = composerTokens.readingMaxWidth).fillMaxWidth()) {
-                            PromptQueueBar(
-                                queued = state.queuedPrompts,
-                                onSendNow = { id -> if (!hardIncompatible) vm.sendQueuedPromptNow(id) },
-                                onEdit = vm::editQueuedPrompt,
-                                onRemove = vm::removeQueuedPrompt,
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = composerTokens.elevatedSurface,
-                    border = BorderStroke(composerTokens.hairlineWidth, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
-                    modifier = Modifier.widthIn(max = composerTokens.readingMaxWidth).fillMaxWidth(),
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = state.isGenerating,
-                            enter = RedstartMotion.fadeEnter(),
-                            exit = RedstartMotion.fadeExit(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.TopCenter),
-                        ) {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.5.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                        if (state.pendingImages.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                state.pendingImages.forEach { img ->
-                                    val bmp = remember(img.id) {
-                                        BitmapFactory.decodeByteArray(img.previewBytes, 0, img.previewBytes.size)
-                                    }
-                                    Box(modifier = Modifier.size(62.dp)) {
-                                        if (bmp != null) {
-                                            Image(
-                                                bitmap = bmp.asImageBitmap(),
-                                                contentDescription = img.label,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(MaterialTheme.shapes.small),
-                                            )
-                                        }
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(2.dp)
-                                                .size(20.dp)
-                                                .clickable { vm.removePendingImage(img.id) },
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Close,
-                                                    contentDescription = "Remove image",
-                                                    modifier = Modifier.size(13.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (state.pendingResources.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                state.pendingResources.forEach { res ->
-                                    Surface(
-                                        color = composerTokens.tonalFill,
-                                        shape = MaterialTheme.shapes.small,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Link,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                            Text(
-                                                text = res.name ?: res.uri,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Remove link",
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clickable { vm.removePendingResource(res.uri) },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        val focusManager = LocalFocusManager.current
-                        val keyboardController = LocalSoftwareKeyboardController.current
-                        val sendCurrentDraft = {
-                            if (!hardIncompatible) {
-                                val localAction = if (!hasAttachments) parseLocalSlashCommand(promptInput) else null
-                                if (localAction != null) {
-                                    nudgeController.markUsed(NudgeId.SLASH_COMMANDS)
-                                    vm.updateComposerDraft("")
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                    dispatchLocalSlashAction(
-                                        action = localAction,
-                                        state = state,
-                                        vm = vm,
-                                        callbacks = LocalSlashCallbacks(
-                                            onOpenUsage = { showUsageSheet = true },
-                                            onOpenWorkspaceTab = { tab ->
-                                                workspaceInitialTab = tab
-                                                vm.refreshWorkspace()
-                                                showWorkspaceSheet = true
-                                            },
-                                            onOpenConfigOption = { opt -> activeConfigSheet = opt },
-                                            onOpenSchedules = {
-                                                vm.refreshSchedules()
-                                                showSchedulesSheet = true
-                                            },
-                                            onOpenHandoff = {
-                                                val sid = state.sessionId
-                                                if (sid.isNullOrBlank()) {
-                                                    vm.showBannerNotice("Open a session first before handing it off.")
-                                                } else {
-                                                    handoffTarget = HandoffRequestTarget(sid, state.activeAgentId, state.cwd)
-                                                }
-                                            },
-                                            onExport = { shareSessionTranscript(context, state) },
-                                        ),
-                                    )
-                                } else if (canSend && (promptInput.isNotBlank() || hasAttachments)) {
-                                    vm.sendPrompt(promptInput)
-                                    vm.updateComposerDraft("")
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Bottom,
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (hasStatusStrip) {
-                                    TuiStatusStrip(
-                                        activityLabel = statusActivity,
-                                        configOptions = state.configOptions,
-                                        usedTokens = null,
-                                        maxTokens = null,
-                                        hasRateLimitOnly = false,
-                                        sessionCostAmount = null,
-                                        sessionCostCurrency = null,
-                                        onOpenUsage = null,
-                                        onSelectConfig = { activeConfigSheet = it },
-                                        gitBranchLabel = gitBranchChip,
-                                        onOpenWorkspace = {
-                                            workspaceInitialTab = 0
-                                            vm.refreshWorkspace()
-                                            showWorkspaceSheet = true
-                                        },
-                                        planBadgeLabel = planBadgeLabel,
-                                        planVisible = showPlanCard,
-                                        planAllDone = planAllDone,
-                                        onTogglePlan = { planVisibleOverride = !showPlanCard },
-                                        activeDownloads = activeDownloads,
-                                        onCancelDownload = { dlId -> WorkspaceDownloadCoordinator.cancelDownload(context, dlId) },
-                                        changesPill = changesPill,
-                                    )
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    IconButton(
-                                        onClick = { showAttachSheet = true },
-                                        modifier = Modifier.size(38.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.AddCircleOutline,
-                                            contentDescription = "Attach or capture",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-
-                                    val historyNav = remember { ComposerHistoryNavigator() }
-                                    TextField(
-                                        value = promptInput,
-                                        onValueChange = { next ->
-                                            historyNav.reset()
-                                            vm.updateComposerDraft(next)
-                                        },
-                                        maxLines = 4,
-                                        keyboardOptions = KeyboardOptions(
-                                            capitalization = KeyboardCapitalization.Sentences,
-                                            imeAction = if (state.enterToSendEnabled) ImeAction.Send else ImeAction.Default,
-                                        ),
-                                        keyboardActions = KeyboardActions(
-                                            onSend = { sendCurrentDraft() },
-                                        ),
-                                        placeholder = {
-                                            Text(
-                                                ElicitationReplyHelper.composerPlaceholder(state),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                            )
-                                        },
-                                        colors = TextFieldDefaults.colors(
-                                            focusedContainerColor = Color.Transparent,
-                                            unfocusedContainerColor = Color.Transparent,
-                                            disabledContainerColor = Color.Transparent,
-                                            focusedIndicatorColor = Color.Transparent,
-                                            unfocusedIndicatorColor = Color.Transparent,
-                                            disabledIndicatorColor = Color.Transparent,
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .nudgeAnchor(NudgeId.FILE_MENTIONS)
-                                            .nudgeAnchor(NudgeId.SLASH_COMMANDS)
-                                            .onPreviewKeyEvent { ev ->
-                                                handleComposerKeyEvent(
-                                                    ev = ev,
-                                                    state = state,
-                                                    promptInput = promptInput,
-                                                    historyNav = historyNav,
-                                                    onSend = sendCurrentDraft,
-                                                    onEditQueued = vm::editQueuedPrompt,
-                                                    onReplaceDraft = vm::updateComposerDraft,
-                                                )
-                                            },
-                                    )
-                                }
-                            }
-
-                            ComposerActionRail(
-                                hasDraftContent = promptInput.isNotBlank() || hasAttachments,
-                                isGenerating = state.isGenerating,
-                                isListening = state.isListening || state.isRecordingAudioClip,
-                                canSend = canSend,
-                                busySendMode = state.busySendMode,
-                                pttScale = pttScale,
-                                sessionKey = state.sessionId,
-                                onSend = sendCurrentDraft,
-                                onStopTurn = { vm.cancelActiveTurn() },
-                                onPttPress = {
-                                    val hasMic = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO,
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (!hasMic) {
-                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        false
-                                    } else {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        vm.startPushToTalk(
-                                            draftPrefix = promptInput,
-                                            onSent = { vm.updateComposerDraft("") },
-                                        )
-                                        true
-                                    }
-                                },
-                                onPttRelease = { completed ->
-                                    if (completed) vm.stopPushToTalk() else vm.cancelPushToTalk()
-                                },
-                                isPttLatched = state.isPttLatched,
-                                onPttLatch = vm::latchPushToTalk,
-                                onEnterDrivingMode = requestEnterDrivingMode,
-                            )
-                        }
-                    }
-                    }
-                }
-                }
+    LaunchedEffect(state.sharedDraftText) {
+        val incoming = state.sharedDraftText
+        if (!incoming.isNullOrBlank()) {
+            val next = if (promptInput.isBlank()) incoming else "$promptInput\n$incoming"
+            vm.updateComposerDraft(next)
+            vm.consumeSharedDraftText()
+        }
+    }
+    LaunchedEffect(state.hapticEventSeq) {
+        if (state.hapticEventSeq > 0) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+    LaunchedEffect(state.pendingQuickVoice, state.isConnected, state.sessionId, state.serverHandshake) {
+        val ready = state.pendingQuickVoice &&
+            state.isConnected &&
+            state.sessionId != null &&
+            state.serverHandshake?.isHardIncompatible() != true
+        if (ready) {
+            vm.consumeQuickVoice()
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                vm.startPushToTalk(
+                    draftPrefix = promptInput,
+                    allowRawAudio = false,
+                    onSent = { vm.updateComposerDraft("") },
+                )
+            } else {
+                captureActions.requestMicPermission()
             }
         }
     }
-    val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || showMcpHubSheet || showMatrixSheet || teleportTarget != null || handoffTarget != null || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
-    RedstartNudgeOverlayHost(state, nudgeController, nudgeAnchors, hasAnyOverlay, { ver -> vm.showTransientBanner("Updating server to v$ver…"); vm.serverSelfUpdate.triggerUpdate() }) { vm.showTransientBanner("Feature tips turned off") }
-    DrivingModeHost(
-        state = state,
-        onCanvasTap = { vm.onDrivingModeTap(allowCancelTurn = false) },
-        onPrimaryTap = { vm.onDrivingModeTap(allowCancelTurn = true) },
-        onTogglePause = vm::toggleDrivingModePause,
-        onExit = vm::exitDrivingMode,
+    LaunchedEffect(state.isDrivingMode) {
+        if (state.isDrivingMode) {
+            modals.dismissAllForDrivingMode()
+            vm.fleet.dismiss()
+            if (drawerState.isOpen) drawerState.close()
+        }
+    }
+    val canonicalHostUrl = remember(state.url) { ServerUrlResolver.canonicalHostBaseUrl(state.url) }
+    LaunchedEffect(state.activeHostId, canonicalHostUrl) {
+        modals.resetForHostSwitch(state.unifiedMenuTab)
+    }
+    LaunchedEffect(
+        drawerState.isOpen,
+        state.isConnected,
+        state.activeHostId,
+        state.url,
+        state.token,
+        modals.unifiedFilters.includeArchived,
+        modals.unifiedRefreshTick,
+    ) {
+        if (drawerState.isOpen) {
+            vm.refreshSessions()
+            vm.syncActiveTurns()
+            if (state.isConnected) {
+                val fetched = UnifiedMenuApi.fetchFleetSessions(
+                    wsUrl = state.url,
+                    token = state.token,
+                    includeArchived = modals.unifiedFilters.includeArchived,
+                )
+                if (fetched != null) modals.unifiedSnapshot = fetched
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberHostSvgProvider(url: String, token: String?): HostSvgProvider = remember(url, token) {
+    HostSvgProvider(
+        hostKey = ServerUrlResolver.canonicalHostBaseUrl(url),
+        export = { kind, source, isDark, maxWidthDp, format, backdrop ->
+            HostSvgExportClient.exportDiagram(
+                url,
+                token,
+                DiagramExportRequest(kind, source, isDark, maxWidthDp, format, backdrop),
+            )
+        },
+        fetch = { kind, source, isDark, maxWidthDp ->
+            HostSvgClient.fetchRenderedSvg(url, token, kind, source, isDark, maxWidthDp)
+        },
     )
-    }
-    }
+}
+
+@Composable
+private fun rememberHostHighlightProvider(url: String, token: String?): HostHighlightProvider = remember(url, token) {
+    val cleanToken = token?.ifBlank { null }
+    HostHighlightProvider(
+        hostKey = "${ServerUrlResolver.canonicalHostBaseUrl(url)}|${cleanToken.orEmpty().hashCode()}",
+        fetch = { code, lang, path, isDiff ->
+            HostHighlightClient.fetchHighlight(url, cleanToken, code, lang, path, isDiff)
+        },
+    )
 }
