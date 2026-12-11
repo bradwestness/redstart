@@ -11,9 +11,7 @@ use std::time::Duration;
 use tracing::warn;
 
 use crate::agent::{ActiveTurnInfo, AgentHandle};
-use crate::agent_list_fanout::{
-    collect_cwd_hints_for_agent, execute_session_list_fanout, plan_session_list_fanout_async,
-};
+use crate::agent_list_fanout::try_fetch_fanout_session_list;
 use crate::auth::RequestAuth;
 use crate::db_types::{PersistedSessionEvent, SessionMeta};
 use crate::registry::AgentActiveTurn;
@@ -138,21 +136,9 @@ pub(crate) async fn fetch_agent_session_list(
     })
     .to_string();
 
-    if agent.is_per_cwd_lister() {
-        let hints = collect_cwd_hints_for_agent(&state.db, Some(agent_id)).await;
-        if let Some((fanout_id, extra_cwds)) =
-            plan_session_list_fanout_async(agent, &list_req, hints).await
-            && let Some(merged_line) =
-                execute_session_list_fanout(agent, fanout_id, extra_cwds).await
-            && let Ok(val) = serde_json::from_str::<Value>(&merged_line)
-        {
-            return val
-                .get("result")
-                .and_then(|r| r.get("sessions"))
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-        }
+    if let Some(fanned) = try_fetch_fanout_session_list(&state.db, agent_id, agent, &list_req).await
+    {
+        return fanned;
     }
 
     let started = tokio::time::Instant::now();

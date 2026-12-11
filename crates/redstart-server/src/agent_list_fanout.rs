@@ -77,6 +77,29 @@ pub(crate) async fn collect_cwd_hints_for_agent(
     }
     hints
 }
+
+/// Runs per-CWD `session/list` fan-out for per-workspace agents (`qwen`, `opencode`) when enabled.
+pub(crate) async fn try_fetch_fanout_session_list(
+    db_cell: &OnceCell<ServerDb>,
+    agent_id: &str,
+    agent: &AgentHandle,
+    list_req: &str,
+) -> Option<Vec<Value>> {
+    if !agent.is_per_cwd_lister() {
+        return None;
+    }
+    let hints = collect_cwd_hints_for_agent(db_cell, Some(agent_id)).await;
+    let (fanout_id, extra_cwds) = plan_session_list_fanout_async(agent, list_req, hints).await?;
+    let merged_line = execute_session_list_fanout(agent, fanout_id, extra_cwds).await?;
+    let val = serde_json::from_str::<Value>(&merged_line).ok()?;
+    Some(
+        val.get("result")
+            .and_then(|r| r.get("sessions"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+    )
+}
 struct FanoutRpcGuard<'a> {
     agent: &'a AgentHandle,
     req_ids: Vec<String>,
