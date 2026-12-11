@@ -227,8 +227,7 @@ pub fn core_reconcile_plan_steps(
 ) -> Vec<PlanStep> {
     let persisted_plan = persisted_plan_json
         .as_deref()
-        .map(core_parse_plan_json)
-        .unwrap_or_default();
+        .map_or_else(Vec::new, core_parse_plan_json);
     let chosen = match (!replayed_plan.is_empty(), !persisted_plan.is_empty()) {
         (true, true) => {
             let rep_resolved = replayed_plan

@@ -414,6 +414,52 @@ internal class PromptTurnCoordinator(
         return stats to thoughtMs
     }
 
+    private data class FinalizedTurnCapture(
+        val wasStillActive: Boolean,
+        val items: List<TimelineItem>,
+        val title: String,
+        val hostSubText: String?,
+        val agentId: String?,
+    )
+
+    private fun commitFinalizedTurnState(
+        myTurnGen: Long,
+        myEpoch: Long,
+        sessionId: String,
+        completedNormally: Boolean,
+        stats: TurnStats,
+        thoughtMs: Long?,
+    ): FinalizedTurnCapture? {
+        var capture: FinalizedTurnCapture? = null
+        rt.state.update { cur ->
+            when {
+                rt.isStaleTurn(myTurnGen, myEpoch) -> { capture = null; cur }
+                cur.sessionId == sessionId -> {
+                    val next = SessionHistoryReconciler.applyCompletedStats(cur, stats, thoughtMs)
+                    capture = FinalizedTurnCapture(
+                        wasStillActive = true,
+                        items = next.items,
+                        title = sessionTitleIn(next, sessionId),
+                        hostSubText = rt.hostManager.notificationHostSubText(next),
+                        agentId = cur.activeAgentId,
+                    )
+                    next
+                }
+                else -> {
+                    capture = FinalizedTurnCapture(
+                        wasStillActive = false,
+                        items = cur.items,
+                        title = sessionTitleIn(cur, sessionId),
+                        hostSubText = rt.hostManager.notificationHostSubText(cur),
+                        agentId = cur.activeAgentId,
+                    )
+                    if (completedNormally) cur.copy(sessionsAwaitingAttention = cur.sessionsAwaitingAttention + sessionId) else cur
+                }
+            }
+        }
+        return capture
+    }
+
     private fun finalizePromptTurn(
         owner: ActivePromptOwner,
         succeeded: Boolean,
@@ -426,40 +472,15 @@ internal class PromptTurnCoordinator(
         rt.activePromptOwner.compareAndSet(owner, null)
         val completedNormally = succeeded && !isNonRelistenStopReason(stopReason)
         val (stats, thoughtMs) = snapshotCompletedTurnStats()
-        var wasStillActive = false
-        var applied = false
-        var capturedItems: List<TimelineItem> = emptyList()
-        var capturedTitle = ""
-        var capturedHostSubText: String? = null
-        var capturedAgentId: String? = null
-        val turnHostId = rt.epochHostIds[myEpoch].orEmpty()
-        rt.state.update { cur ->
-            when {
-                rt.isStaleTurn(myTurnGen, myEpoch) -> { wasStillActive = false; applied = false; cur }
-                cur.sessionId == sessionId -> {
-                    wasStillActive = true; applied = true; capturedAgentId = cur.activeAgentId
-                    SessionHistoryReconciler.applyCompletedStats(cur, stats, thoughtMs).also { next ->
-                        capturedItems = next.items
-                        capturedTitle = sessionTitleIn(next, sessionId)
-                        capturedHostSubText = rt.hostManager.notificationHostSubText(next)
-                    }
-                }
-                else -> {
-                    wasStillActive = false; applied = true; capturedAgentId = cur.activeAgentId
-                    capturedItems = cur.items
-                    capturedTitle = sessionTitleIn(cur, sessionId)
-                    capturedHostSubText = rt.hostManager.notificationHostSubText(cur)
-                    if (completedNormally) cur.copy(sessionsAwaitingAttention = cur.sessionsAwaitingAttention + sessionId) else cur
-                }
-            }
-        }
-        if (!applied || rt.isStaleTurn(myTurnGen, myEpoch)) return
-        if (wasStillActive) rt.voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = completedNormally)
+        val capture = commitFinalizedTurnState(myTurnGen, myEpoch, sessionId, completedNormally, stats, thoughtMs) ?: return
+        if (rt.isStaleTurn(myTurnGen, myEpoch)) return
+        if (capture.wasStillActive) rt.voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = completedNormally)
         rt.stopTurnServiceIfIdle()
         if (completedNormally && !rt.isStaleTurn(myTurnGen, myEpoch)) {
+            val turnHostId = rt.epochHostIds[myEpoch].orEmpty()
             RedstartNotifications.notifyCompletedTurnFromTimeline(
-                rt.application, capturedTitle, capturedItems, sessionId, wasStillActive,
-                hostId = turnHostId.ifBlank { null }, hostName = capturedHostSubText, agentId = capturedAgentId,
+                rt.application, capture.title, capture.items, sessionId, capture.wasStillActive,
+                hostId = turnHostId.ifBlank { null }, hostName = capture.hostSubText, agentId = capture.agentId,
             )
         }
         if (!rt.isStaleTurn(myTurnGen, myEpoch) && myEpoch == rt.connectionEpoch.get()) {

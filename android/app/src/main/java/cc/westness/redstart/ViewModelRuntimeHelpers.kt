@@ -5,20 +5,6 @@ import kotlinx.coroutines.flow.update
 import uniffi.redstart_core.McpServerConfig
 import uniffi.redstart_core.RedstartClient
 
-internal fun ViewModelRuntime.hasActiveLocalPromptFor(sessionId: String?): Boolean =
-    sessionId != null &&
-        activePromptJob?.let { !it.isCompleted && !it.isCancelled } == true &&
-        activePromptOwner.get()?.sessionId == sessionId
-
-internal fun ViewModelRuntime.isSelectionCurrent(myGen: Long, myEpoch: Long): Boolean =
-    myGen == selectSessionGen.get() && myEpoch == connectionEpoch.get()
-
-internal fun ViewModelRuntime.isStaleTurn(myTurnGen: Long, myEpoch: Long): Boolean =
-    myTurnGen != turnGeneration.get() || myEpoch != connectionEpoch.get()
-
-internal fun ViewModelRuntime.sameSessionContext(epoch: Long, selectGen: Long, sessionId: String?): Boolean =
-    epoch == connectionEpoch.get() && selectGen == selectSessionGen.get() && state.value.sessionId == sessionId
-
 internal inline fun ViewModelRuntime.updateStateForEpoch(
     epoch: Long,
     crossinline transform: (RedstartUiState) -> RedstartUiState,
@@ -35,14 +21,6 @@ internal inline fun ViewModelRuntime.updateStateForEpoch(
     }
     return applied
 }
-
-internal fun ViewModelRuntime.matchesActiveSession(eventSessionId: String): Boolean {
-    val current = state.value.sessionId ?: return false
-    return eventSessionId.isBlank() || current == eventSessionId
-}
-
-internal fun ViewModelRuntime.matchesActiveSessionForEpoch(epoch: Long, eventSessionId: String): Boolean =
-    epoch == connectionEpoch.get() && matchesActiveSession(eventSessionId)
 
 internal fun ViewModelRuntime.activeSessionTitle(): String {
     val s = state.value

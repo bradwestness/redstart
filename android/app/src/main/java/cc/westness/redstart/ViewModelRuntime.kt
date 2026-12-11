@@ -93,4 +93,26 @@ internal class ViewModelRuntime(
 
     val client: RedstartClient?
         get() = clientHolder.current
+
+    fun hasActiveLocalPromptFor(sessionId: String?): Boolean =
+        sessionId != null &&
+            activePromptJob?.let { !it.isCompleted && !it.isCancelled } == true &&
+            activePromptOwner.get()?.sessionId == sessionId
+
+    fun isSelectionCurrent(myGen: Long, myEpoch: Long): Boolean =
+        myGen == selectSessionGen.get() && myEpoch == connectionEpoch.get()
+
+    fun isStaleTurn(myTurnGen: Long, myEpoch: Long): Boolean =
+        myTurnGen != turnGeneration.get() || myEpoch != connectionEpoch.get()
+
+    fun sameSessionContext(epoch: Long, selectGen: Long, sessionId: String?): Boolean =
+        epoch == connectionEpoch.get() && selectGen == selectSessionGen.get() && state.value.sessionId == sessionId
+
+    fun matchesActiveSession(eventSessionId: String): Boolean {
+        val current = state.value.sessionId ?: return false
+        return eventSessionId.isBlank() || current == eventSessionId
+    }
+
+    fun matchesActiveSessionForEpoch(epoch: Long, eventSessionId: String): Boolean =
+        epoch == connectionEpoch.get() && matchesActiveSession(eventSessionId)
 }
