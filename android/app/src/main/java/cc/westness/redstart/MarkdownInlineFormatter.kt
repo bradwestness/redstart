@@ -6,6 +6,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -328,4 +329,51 @@ internal fun AnnotatedString.Builder.appendFormattedRuns(
         line,
         InlineFormatContext(codeBg, primaryColor, onOpenUrl, onWorkspaceFile),
     )
+}
+
+private val HEADING_REGEX = Regex("""^(#{1,6})\s+(.*)$""")
+private val ORDERED_LIST_REGEX = Regex("""^(\d+)\.\s+(.*)$""")
+
+internal fun renderInlineMarkdown(
+    text: String,
+    codeBg: Color,
+    primaryColor: Color,
+    onWorkspaceFile: ((String) -> Unit)? = null,
+    onOpenUrl: ((String) -> Unit)? = null,
+): AnnotatedString = buildAnnotatedString {
+    val lines = text.lines()
+    lines.forEachIndexed { lineIdx, rawLine ->
+        val trimmed = rawLine.trimStart()
+        val indent = rawLine.length - trimmed.length
+        val headingMatch = HEADING_REGEX.matchEntire(trimmed)
+        val orderedMatch = if (headingMatch == null) ORDERED_LIST_REGEX.matchEntire(trimmed) else null
+        if (headingMatch != null) {
+            val level = headingMatch.groupValues[1].length
+            val content = headingMatch.groupValues[2]
+            val size = when (level) {
+                1 -> 20.sp
+                2 -> 18.sp
+                3 -> 16.sp
+                4 -> 15.sp
+                else -> 14.sp
+            }
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = size)) {
+                appendFormattedRuns(content, codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+            }
+        } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ")) {
+            val prefixSpaces = " ".repeat((indent / 2).coerceAtMost(4) * 2)
+            append("$prefixSpaces• ")
+            appendFormattedRuns(trimmed.drop(2), codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+        } else if (orderedMatch != null) {
+            val prefixSpaces = " ".repeat((indent / 2).coerceAtMost(4) * 2)
+            withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
+                append("$prefixSpaces${orderedMatch.groupValues[1]}. ")
+            }
+            appendFormattedRuns(orderedMatch.groupValues[2], codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+        } else {
+            appendFormattedRuns(rawLine, codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+        }
+
+        if (lineIdx < lines.lastIndex) append('\n')
+    }
 }

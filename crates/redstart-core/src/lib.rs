@@ -1,9 +1,34 @@
+mod diff_classify;
+mod http_client;
 mod inbound;
 #[cfg(test)]
 mod lifecycle_tests;
+mod markdown_blocks;
+mod markdown_inline_images;
+mod markdown_links;
 mod transport;
 mod types;
+mod workspace_api;
+mod workspace_api_models;
+mod workspace_api_parse;
+mod workspace_state_api;
 
+pub use diff_classify::*;
+pub use http_client::{
+    candidate_http_endpoints, core_http_delete, core_http_get_bytes, core_http_get_json,
+    core_http_post_json, core_http_post_json_checked,
+};
+pub use markdown_blocks::*;
+pub use markdown_inline_images::split_multiline_with_inline_images;
+pub use markdown_links::{
+    CoreParsedLinkDestination, is_safe_file_link_url, is_safe_web_link_url,
+    parse_angle_auto_link_url, parse_bare_http_url, parse_markdown_link_destination,
+    safe_auto_link_http_url,
+};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, Once};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub use types::{
     AgentCapabilitiesInfo, AuthMethodInfo, ConfigOptionChoice, ConfigOptionInfo, ConnectionState,
     ElicitationFieldInfo, ElicitationOptionInfo, McpServerConfig, PairingConfig, PermissionOption,
@@ -12,11 +37,10 @@ pub use types::{
     ServerCompatibilityKind, ServerHandshakeEventInfo, SessionInfo, SlashCommandInfo,
     UserQuestionInfo, UserQuestionOptionInfo,
 };
-
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, Once};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+pub use workspace_api::*;
+pub use workspace_api_models::*;
+pub use workspace_api_parse::core_parse_semantic_highlight_json;
+pub use workspace_state_api::*;
 
 use futures_util::StreamExt;
 use redstart_protocol::{
@@ -145,7 +169,7 @@ pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
 
 static INIT_CRYPTO: Once = Once::new();
 
-fn ensure_rustls_provider() {
+pub(crate) fn ensure_rustls_provider() {
     INIT_CRYPTO.call_once(|| {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();

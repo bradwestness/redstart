@@ -2807,6 +2807,7 @@ dependencies = [
  "futures-util",
  "redstart-protocol",
  "redstart-server",
+ "reqwest",
  "rustls",
  "serde_json",
  "thiserror",

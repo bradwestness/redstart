@@ -115,33 +115,8 @@ internal fun inferToolDiffStatus(added: Int, removed: Int, detail: String?): Str
     }
 }
 
-private val GIT_DIFF_BOUNDARY_AB_REGEX = Regex("^a/(.+?) b/(.+)$")
-
-/**
- * Extracts the destination path from the remainder after `"diff --git "`.
- * Checks symmetric `a/<X> b/<X>` and noprefix `<X> <X>` forms before falling back to regex so
- * paths containing `" b/"` (e.g. `docs/part b/spec.md`) parse accurately.
- */
-internal fun parseGitDiffBoundaryPath(rest: String): String {
-    if (rest.startsWith("a/") && rest.length >= 7 && (rest.length - 5) % 2 == 0) {
-        val pathLen = (rest.length - 5) / 2
-        if (rest.regionMatches(2 + pathLen, " b/", 0, 3)) {
-            val left = rest.substring(2, 2 + pathLen)
-            val right = rest.substring(5 + pathLen)
-            if (left == right) return left
-        }
-    }
-    GIT_DIFF_BOUNDARY_AB_REGEX.find(rest)?.groupValues?.getOrNull(2)?.let { return it }
-    if (rest.length >= 3 && (rest.length - 1) % 2 == 0) {
-        val mid = (rest.length - 1) / 2
-        if (rest[mid] == ' ') {
-            val left = rest.substring(0, mid)
-            val right = rest.substring(mid + 1)
-            if (left == right) return left
-        }
-    }
-    return rest.trim()
-}
+internal fun parseGitDiffBoundaryPath(rest: String): String =
+    uniffi.redstart_core.parseGitDiffBoundaryPath(rest)
 
 /**
  * Returns true only when [path] appears in [gitStatus] and EVERY matching record is deleted
