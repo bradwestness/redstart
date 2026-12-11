@@ -72,6 +72,27 @@ pub struct AgentHandle {
     last_restart: Arc<Mutex<Option<Instant>>>,
 }
 
+/// RAII guard cancelling a coalesced `initialize` reservation if dropped before completion.
+pub(crate) struct PendingInitGuard<'a> {
+    agent: &'a AgentHandle,
+    init_id: String,
+    armed: bool,
+}
+
+impl PendingInitGuard<'_> {
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingInitGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.agent.cancel_pending_init(&self.init_id);
+        }
+    }
+}
+
 impl AgentHandle {
     /// Spawns the supervisor task managing the persistent ACP subprocess.
     #[must_use]
@@ -232,24 +253,50 @@ impl AgentHandle {
 
     /// Registers a lossless oneshot waiter for an internal JSON-RPC request ID, sends `line`,
     /// and waits for the matching JSON-RPC response without being vulnerable to broadcast lag.
+    /// Returns a cancellation-safe RAII guard for a coalesced `initialize` reservation.
+    pub(crate) fn guard_pending_init(&self, init_id: String) -> PendingInitGuard<'_> {
+        PendingInitGuard {
+            agent: self,
+            init_id,
+            armed: true,
+        }
+    }
+
     pub async fn call_internal_rpc(
         &self,
         req_id: &str,
         line: String,
         timeout: Duration,
     ) -> Result<Value> {
-        let rx = self.pending_rpcs.register(req_id);
-        if let Err(err) = self.send_line(line).await {
-            self.pending_rpcs.remove(req_id);
-            return Err(err);
+        struct PendingRpcCleanup<'a> {
+            pending: &'a PendingRpcMap,
+            req_id: String,
+            armed: bool,
         }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(val)) => Ok(val),
-            Ok(Err(_)) => Err(anyhow!("agent child process restarted")),
-            Err(_) => {
-                self.pending_rpcs.remove(req_id);
-                Err(anyhow!("timed out waiting for internal RPC reply"))
+        impl Drop for PendingRpcCleanup<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.pending.remove(&self.req_id);
+                }
             }
+        }
+        let rx = self.pending_rpcs.register(req_id);
+        let mut cleanup = PendingRpcCleanup {
+            pending: &self.pending_rpcs,
+            req_id: req_id.to_owned(),
+            armed: true,
+        };
+        self.send_line(line).await?;
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(val)) => {
+                cleanup.armed = false;
+                Ok(val)
+            }
+            Ok(Err(_)) => {
+                cleanup.armed = false;
+                Err(anyhow!("agent child process restarted"))
+            }
+            Err(_) => Err(anyhow!("timed out waiting for internal RPC reply")),
         }
     }
 
@@ -499,8 +546,25 @@ impl AgentHandle {
         self.canonical.cached_available_commands()
     }
 
+    /// Returns whether this agent scopes `session/list` per workspace directory (`qwen`, `opencode`).
+    #[must_use]
+    pub fn is_per_cwd_lister(&self) -> bool {
+        self.canonical.is_per_cwd_lister()
+    }
+
+    /// Snapshots `(default_cwd, known_cwds)` without holding locks across filesystem syscalls.
+    #[must_use]
+    pub fn snapshot_fanout_cwds(&self) -> Option<(Option<String>, Vec<String>)> {
+        self.canonical.snapshot_fanout_cwds()
+    }
+
+    /// Records `(sessionId, cwd)` pairs from host-side disk session catalogs into `SessionCwdCache`.
+    pub fn observe_session_list_entries(&self, entries: &[Value]) {
+        self.canonical.observe_session_list_entries(entries);
+    }
+
     /// Returns `(req_id, extra_cwds)` when an inbound `session/list {}` should be fanned out
-    /// across known workspaces for per-`cwd` agents (e.g. `qwen`).
+    /// across known workspaces for per-`cwd` agents (e.g. `qwen`, `opencode`).
     #[must_use]
     pub fn plan_session_list_fanout(
         &self,
@@ -509,7 +573,6 @@ impl AgentHandle {
     ) -> Option<(Value, Vec<String>)> {
         self.canonical.plan_session_list_fanout(line, extra_hints)
     }
-
     /// Returns the authoritative `cwd` reported by this agent for `session_id`, if known.
     #[must_use]
     pub fn session_cwd(&self, session_id: &str) -> Option<String> {

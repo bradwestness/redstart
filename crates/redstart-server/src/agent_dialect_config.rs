@@ -163,7 +163,13 @@ impl FastModelTracker {
                     .to_string(),
             );
         }
-        let normalized_val = encode_fast_model_value(Some(decode_fast_model_value(&req.value)));
+        let decoded = decode_fast_model_value(&req.value);
+        let canonical_val = if self.backend == FastModelBackend::Qwen {
+            crate::agent_fast_model::qwen_base_model_id(decoded)
+        } else {
+            decoded
+        };
+        let normalized_val = encode_fast_model_value(Some(canonical_val));
         let cwd = self
             .session_cwds
             .get(&req.session_id)
@@ -345,4 +351,109 @@ pub(crate) fn resolve_set_config_response(
         }
     }
     (None, line)
+}
+
+pub(crate) fn track_inbound_rpc(
+    guard: &mut crate::agent_canonical::CanonicalState,
+    method: &str,
+    value: &Value,
+    resolved_cwd: Option<String>,
+    line: &str,
+    steer_ctx: &mut Option<(u64, crate::agent_turn_coord::SteerTransitionGuard)>,
+    notify_prompt_on_reset: bool,
+) -> Option<crate::agent_turn_coord::SteerTransitionGuard> {
+    const MAX_PENDING_CONFIG_REQS: usize = 32;
+    const MAX_PENDING_STEERS: usize = 16;
+
+    let id = value
+        .get("id")
+        .filter(|v| matches!(v, Value::Number(_) | Value::String(_)))
+        .cloned();
+    let extract_sid = || {
+        value
+            .get("params")
+            .and_then(|p| p.get("sessionId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    match method {
+        "initialize" => {
+            if let Some(req_id) = id {
+                let negotiated = crate::agent_dialect::negotiate_canonical_version(
+                    &crate::agent_dialect::extract_client_canonical_versions(line),
+                );
+                guard.negotiated_version = negotiated;
+                push_bounded(
+                    &mut guard.pending_init_ids,
+                    (req_id, negotiated),
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        "session/new" | "session/fork" => {
+            if let Some(req_id) = id {
+                push_bounded(
+                    &mut guard.pending_new_ids,
+                    (req_id, resolved_cwd),
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        "session/load" | "session/resume" => {
+            if let (Some(req_id), Some(sid)) = (id, extract_sid()) {
+                push_bounded(
+                    &mut guard.pending_load_ids,
+                    (req_id, sid, resolved_cwd),
+                    MAX_PENDING_CONFIG_REQS,
+                );
+            }
+        }
+        "session/prompt" => {
+            if let (Some(req_id), Some(sid)) = (id, extract_sid()) {
+                let stale = guard.async_steers.remove_guard(&sid);
+                push_bounded(
+                    &mut guard.pending_prompt_ids,
+                    (req_id, sid, notify_prompt_on_reset),
+                    MAX_PENDING_CONFIG_REQS,
+                );
+                return stale;
+            }
+        }
+        "session/cancel" => {
+            if let Some(sid) = extract_sid() {
+                return guard.async_steers.remove_guard(&sid);
+            }
+        }
+        "session/close" => {
+            if let Some(sid) = extract_sid() {
+                guard.ctx_binding.revoke_for_session(&sid);
+                return guard.async_steers.remove_guard(&sid);
+            }
+        }
+        "authenticate" | "_session/steering" | "session/set_config_option" => {
+            return crate::agent_canonical::track_inbound_aux_rpc(
+                guard,
+                method,
+                id,
+                value,
+                line,
+                steer_ctx,
+                MAX_PENDING_CONFIG_REQS,
+                MAX_PENDING_STEERS,
+            );
+        }
+        _ => {}
+    }
+    None
+}
+
+pub(crate) fn push_bounded<T>(vec: &mut Vec<T>, item: T, max: usize) {
+    let _ = push_bounded_returning(vec, item, max);
+}
+
+pub(crate) fn push_bounded_returning<T>(vec: &mut Vec<T>, item: T, max: usize) -> Option<T> {
+    let evicted = (vec.len() >= max).then(|| vec.remove(0));
+    vec.push(item);
+    evicted
 }

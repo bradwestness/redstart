@@ -8,15 +8,11 @@ pub(crate) use crate::agent_canonical_dispatch::{
     CanonicalStdoutAction, NativeSteerRetryContext, RetryStdinRequest,
 };
 use crate::agent_canonical_dispatch::{handle_stdout_method, handle_stdout_response};
-use crate::agent_dialect::{
-    CANONICAL_ACP_V1, extract_client_canonical_versions, negotiate_canonical_version,
-    resolve_abs_cwd,
-};
+use crate::agent_dialect::{CANONICAL_ACP_V1, resolve_abs_cwd};
 use crate::agent_dialect_config::{
     FastModelTracker, InboundConfigAction, PendingConfigChange, SessionConfigCache,
-    parse_set_config_request,
 };
-use crate::agent_elicitation::{PendingNativeSteer, build_pending_native_steer};
+use crate::agent_elicitation::PendingNativeSteer;
 use crate::agent_frame_security::{is_reserved_host_method, rpc_ids_equal};
 use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp};
 use crate::agent_phase2::{Phase2State, SystemPromptMode};
@@ -30,7 +26,6 @@ use crate::session_cwd::{
 };
 
 const MAX_PENDING_CONFIG_REQS: usize = 32;
-const MAX_PENDING_STEERS: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct CanonicalState {
@@ -52,6 +47,8 @@ pub(crate) struct CanonicalState {
     pub(crate) pending_config_reqs: Vec<PendingConfigChange>,
     pub(crate) pending_auth_ids: Vec<Value>,
     pub(crate) pending_steer_ids: Vec<PendingNativeSteer>,
+    pub(crate) async_steers: crate::agent_stream_state::AsyncSteerTracker,
+    pub(crate) tool_outputs: crate::agent_stream_state::ToolOutputAccumulator,
     pub(crate) pending_prompt_ids: Vec<(Value, String, bool)>,
     pub(crate) configs: SessionConfigCache,
     pub(crate) ctx_binding: SessionCtxTokenBinding,
@@ -71,9 +68,10 @@ pub(crate) struct CanonicalSessionTracker {
 impl CanonicalSessionTracker {
     #[must_use]
     pub(crate) fn new(command: &str, cwd: Option<&Path>) -> Self {
+        let cmd_low = command.to_ascii_lowercase();
         let mut st = CanonicalState {
             negotiated_version: CANONICAL_ACP_V1,
-            is_per_cwd_lister: command.to_ascii_lowercase().contains("qwen"),
+            is_per_cwd_lister: cmd_low.contains("qwen") || cmd_low.contains("opencode"),
             fast_model: FastModelTracker::new(command),
             ..CanonicalState::default()
         };
@@ -145,7 +143,7 @@ impl CanonicalSessionTracker {
                         raw_cwd.clone(),
                     );
                 }
-                track_inbound_rpc(
+                crate::agent_dialect_config::track_inbound_rpc(
                     &mut guard,
                     method,
                     value,
@@ -197,13 +195,12 @@ impl CanonicalSessionTracker {
                 return CanonicalStdoutAction::Drop;
             }
             let method_owned = method.to_owned();
-            return handle_stdout_method(
-                &mut self.lock(),
-                &method_owned,
-                line,
-                &mut value,
-                is_loading,
-            );
+            let (action, dropped_guard) = {
+                let mut guard = self.lock();
+                handle_stdout_method(&mut guard, &method_owned, line, &mut value, is_loading)
+            };
+            drop(dropped_guard);
+            return action;
         }
         let Some(resp_id) = value.get("id").cloned() else {
             return CanonicalStdoutAction::Forward(line);
@@ -216,22 +213,39 @@ impl CanonicalSessionTracker {
         action
     }
 
-    /// Returns `(req_id, extra_cwds)` when an inbound `session/list {}` (no `cwd`) should be
-    /// fanned out across known workspace directories for a per-`cwd` agent such as `qwen`.
+    #[must_use]
+    pub(crate) fn is_per_cwd_lister(&self) -> bool {
+        self.lock().is_per_cwd_lister
+    }
+
+    #[must_use]
+    pub(crate) fn snapshot_fanout_cwds(&self) -> Option<(Option<String>, Vec<String>)> {
+        let g = self.lock();
+        g.is_per_cwd_lister.then(|| {
+            (
+                g.default_cwd.clone(),
+                g.known_cwds.iter().cloned().collect(),
+            )
+        })
+    }
+
+    pub(crate) fn observe_session_list_entries(&self, entries: &[Value]) {
+        self.lock()
+            .session_cwds
+            .observe_session_list_result(&serde_json::json!({ "sessions": entries }));
+    }
+
     #[must_use]
     pub(crate) fn plan_session_list_fanout(
         &self,
         line: &str,
         extra_hints: &[String],
     ) -> Option<(Value, Vec<String>)> {
-        let guard = self.lock();
-        if !guard.is_per_cwd_lister {
-            return None;
-        }
+        let (default_cwd, known_cwds) = self.snapshot_fanout_cwds()?;
         crate::agent_list_fanout::plan_fanout_cwds(
             line,
-            guard.default_cwd.as_deref(),
-            guard.known_cwds.iter(),
+            default_cwd.as_deref(),
+            known_cwds.iter(),
             extra_hints,
         )
     }
@@ -335,7 +349,7 @@ impl CanonicalSessionTracker {
     }
 
     pub(crate) fn reset(&self) -> Vec<Value> {
-        let (dropped_steers, fallback_prompts) = {
+        let (dropped_steers, dropped_async, fallback_prompts) = {
             let mut guard = self.lock();
             guard.reset_gen = guard.reset_gen.wrapping_add(1);
             guard.supports_native_steering = false;
@@ -350,95 +364,53 @@ impl CanonicalSessionTracker {
             guard.pending_config_reqs.clear();
             guard.pending_auth_ids.clear();
             guard.ctx_binding.reset_pending();
+            guard.tool_outputs.clear();
             let fallbacks: Vec<Value> = guard
                 .pending_prompt_ids
                 .drain(..)
                 .filter_map(|(id, _, notify)| notify.then_some(id))
                 .collect();
             guard.configs.clear();
-            (std::mem::take(&mut guard.pending_steer_ids), fallbacks)
+            (
+                std::mem::take(&mut guard.pending_steer_ids),
+                guard.async_steers.drain_all(),
+                fallbacks,
+            )
         };
         let mut interrupted_ids: Vec<Value> =
             dropped_steers.iter().map(|s| s.req_id.clone()).collect();
-        for req_id in fallback_prompts {
+        for req_id in dropped_async
+            .iter()
+            .map(|p| p.req_id.clone())
+            .chain(fallback_prompts)
+        {
             if !interrupted_ids.iter().any(|e| rpc_ids_equal(e, &req_id)) {
                 interrupted_ids.push(req_id);
             }
         }
-        drop(dropped_steers);
+        drop((dropped_steers, dropped_async));
         interrupted_ids
     }
 }
 
-fn track_inbound_rpc(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn track_inbound_aux_rpc(
     guard: &mut CanonicalState,
     method: &str,
+    id: Option<Value>,
     value: &Value,
-    resolved_cwd: Option<String>,
     line: &str,
     steer_ctx: &mut Option<(u64, SteerTransitionGuard)>,
-    notify_prompt_on_reset: bool,
+    max_reqs: usize,
+    max_steers: usize,
 ) -> Option<SteerTransitionGuard> {
-    let id = value
-        .get("id")
-        .filter(|v| matches!(v, Value::Number(_) | Value::String(_)))
-        .cloned();
-    let extract_sid = || {
-        value
-            .get("params")
-            .and_then(|p| p.get("sessionId"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+    use crate::agent_dialect_config::{
+        parse_set_config_request, push_bounded, push_bounded_returning,
     };
     match method {
-        "initialize" => {
-            if let Some(req_id) = id {
-                let negotiated =
-                    negotiate_canonical_version(&extract_client_canonical_versions(line));
-                guard.negotiated_version = negotiated;
-                push_bounded(
-                    &mut guard.pending_init_ids,
-                    (req_id, negotiated),
-                    MAX_PENDING_CONFIG_REQS,
-                );
-            }
-        }
-        "session/new" | "session/fork" => {
-            if let Some(req_id) = id {
-                push_bounded(
-                    &mut guard.pending_new_ids,
-                    (req_id, resolved_cwd),
-                    MAX_PENDING_CONFIG_REQS,
-                );
-            }
-        }
-        "session/load" | "session/resume" => {
-            if let (Some(req_id), Some(sid)) = (id, extract_sid()) {
-                push_bounded(
-                    &mut guard.pending_load_ids,
-                    (req_id, sid, resolved_cwd),
-                    MAX_PENDING_CONFIG_REQS,
-                );
-            }
-        }
-        "session/prompt" => {
-            if let (Some(req_id), Some(sid)) = (id, extract_sid()) {
-                push_bounded(
-                    &mut guard.pending_prompt_ids,
-                    (req_id, sid, notify_prompt_on_reset),
-                    MAX_PENDING_CONFIG_REQS,
-                );
-            }
-        }
-        "session/close" => {
-            if let Some(sid) = extract_sid() {
-                guard.ctx_binding.revoke_for_session(&sid);
-            }
-        }
         "authenticate" => {
             if let Some(req_id) = id {
-                push_bounded(&mut guard.pending_auth_ids, req_id, MAX_PENDING_CONFIG_REQS);
+                push_bounded(&mut guard.pending_auth_ids, req_id, max_reqs);
             }
         }
         "_session/steering" => {
@@ -447,14 +419,14 @@ fn track_inbound_rpc(
                     Some((g, guard)) => (Some(g), Some(guard)),
                     None => (None, None),
                 };
-                let pending =
-                    build_pending_native_steer(req_id, value, expected_preempt_gen, steer_guard);
-                return push_bounded_returning(
-                    &mut guard.pending_steer_ids,
-                    pending,
-                    MAX_PENDING_STEERS,
-                )
-                .and_then(|evicted| evicted.steer_guard);
+                let pending = crate::agent_elicitation::build_pending_native_steer(
+                    req_id,
+                    value,
+                    expected_preempt_gen,
+                    steer_guard,
+                );
+                return push_bounded_returning(&mut guard.pending_steer_ids, pending, max_steers)
+                    .and_then(|evicted| evicted.steer_guard);
             }
         }
         "session/set_config_option" => {
@@ -469,21 +441,11 @@ fn track_inbound_rpc(
                         fallback_sent: false,
                         is_fast_model_rpc: false,
                     },
-                    MAX_PENDING_CONFIG_REQS,
+                    max_reqs,
                 );
             }
         }
         _ => {}
     }
     None
-}
-
-fn push_bounded<T>(vec: &mut Vec<T>, item: T, max: usize) {
-    let _ = push_bounded_returning(vec, item, max);
-}
-
-fn push_bounded_returning<T>(vec: &mut Vec<T>, item: T, max: usize) -> Option<T> {
-    let evicted = (vec.len() >= max).then(|| vec.remove(0));
-    vec.push(item);
-    evicted
 }

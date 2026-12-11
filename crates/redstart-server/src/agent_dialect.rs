@@ -238,6 +238,9 @@ fn normalize_session_update_frame(
 
     match kind.as_str() {
         "agent_message_chunk" => {
+            if crate::agent_tool_norm::is_codex_hook_warning_chunk(update) {
+                return OutboundAction::Drop;
+            }
             let text_empty = update
                 .get("content")
                 .and_then(|c| c.get("text"))
@@ -253,7 +256,12 @@ fn normalize_session_update_frame(
         }
         "tool_call" | "tool_call_update" => {
             modified |= normalize_tool_update_fields(update);
-            if kind == "tool_call_update" && is_metadata_only_tool_update(update) {
+            modified |=
+                crate::agent_tool_norm::normalize_vendor_tool_update(update, kind == "tool_call");
+            if kind == "tool_call_update"
+                && !crate::agent_tool_norm::has_streamable_tool_meta(update)
+                && is_metadata_only_tool_update(update)
+            {
                 return OutboundAction::Drop;
             }
             modified |= crate::tool_classify::enrich_tool_update_meta(update);

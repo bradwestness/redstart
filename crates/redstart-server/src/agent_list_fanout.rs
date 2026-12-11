@@ -12,11 +12,26 @@ use crate::agent_dialect::resolve_abs_cwd;
 use crate::db::ServerDb;
 
 const FANOUT_LIST_TIMEOUT: Duration = Duration::from_secs(6);
+const FANOUT_PLAN_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_FANOUT_EXTRA_CWDS: usize = 12;
+const MAX_LIST_SESSIONS: usize = 1000;
+const MAX_LIST_ACCUMULATED_BYTES: usize = 4 * 1024 * 1024;
 
-/// Collects recent workspace `cwd` hints from SQLite client state and session metadata
-/// so host-side `session/list` fan-out surfaces per-workspace sessions across repos.
-pub(crate) async fn collect_cwd_hints(db_cell: &OnceCell<ServerDb>) -> Vec<String> {
-    let Ok(db) = db_cell
+fn push_unique_bounded(hints: &mut Vec<String>, cwd: String) {
+    if hints.len() < MAX_FANOUT_EXTRA_CWDS && !cwd.trim().is_empty() && !hints.contains(&cwd) {
+        hints.push(cwd);
+    }
+}
+
+/// Collects recent workspace `cwd` hints prioritizing agent-matching `session_meta` entries and
+/// agent-specific disk stores (`opencode.db`, `~/.qwen/projects/`) ahead of cross-agent fallbacks.
+pub(crate) async fn collect_cwd_hints_for_agent(
+    db_cell: &OnceCell<ServerDb>,
+    agent_id: Option<&str>,
+) -> Vec<String> {
+    let mut hints = Vec::new();
+    let mut fallback_cwds = Vec::new();
+    if let Ok(db) = db_cell
         .get_or_try_init(|| async {
             let path = ServerDb::default_path();
             match ServerDb::open(&path).await {
@@ -25,32 +40,43 @@ pub(crate) async fn collect_cwd_hints(db_cell: &OnceCell<ServerDb>) -> Vec<Strin
             }
         })
         .await
-    else {
-        return Vec::new();
-    };
-    let mut hints = Vec::new();
-    if let Ok(st) = db.get_client_state().await
-        && let Some(cwd) = st.active_cwd
-        && !cwd.trim().is_empty()
     {
-        hints.push(cwd);
-    }
-    if let Ok(metas) = db.list_meta().await {
-        for m in metas.into_iter().take(12) {
-            if let Some(cwd) = m.cwd
-                && !cwd.trim().is_empty()
-                && !hints.contains(&cwd)
-            {
-                hints.push(cwd);
-                if hints.len() >= 4 {
-                    break;
+        if let Ok(metas) = db.list_meta().await {
+            for m in metas.into_iter().take(64) {
+                let Some(cwd) = m.cwd.filter(|s| !s.trim().is_empty()) else {
+                    continue;
+                };
+                let matches_agent = agent_id.is_some_and(|aid| {
+                    m.agent_id
+                        .as_deref()
+                        .is_some_and(|ma| ma.eq_ignore_ascii_case(aid))
+                });
+                if matches_agent {
+                    push_unique_bounded(&mut hints, cwd);
+                } else if fallback_cwds.len() < MAX_FANOUT_EXTRA_CWDS
+                    && !fallback_cwds.contains(&cwd)
+                {
+                    fallback_cwds.push(cwd);
                 }
             }
         }
+        if let Ok(st) = db.get_client_state().await
+            && let Some(cwd) = st.active_cwd.filter(|s| !s.trim().is_empty())
+            && !fallback_cwds.contains(&cwd)
+        {
+            fallback_cwds.insert(0, cwd);
+        }
+    }
+    if let Some(aid) = agent_id {
+        for cwd in crate::session_disk_catalog::collect_agent_disk_cwd_hints(aid).await {
+            push_unique_bounded(&mut hints, cwd);
+        }
+    }
+    for cwd in fallback_cwds {
+        push_unique_bounded(&mut hints, cwd);
     }
     hints
 }
-
 struct FanoutRpcGuard<'a> {
     agent: &'a AgentHandle,
     req_ids: Vec<String>,
@@ -119,11 +145,12 @@ pub(crate) async fn execute_session_list_fanout(
         })
         .to_string();
         let rx = agent.register_internal_rpc(&rid);
+        rpc_guard.req_ids.push(rid.clone());
         if agent.send_line(req).await.is_ok() {
-            rpc_guard.req_ids.push(rid);
             waiters.push(rx);
         } else {
             agent.remove_internal_rpc(&rid);
+            rpc_guard.req_ids.pop();
         }
     }
 
@@ -138,13 +165,17 @@ pub(crate) async fn execute_session_list_fanout(
 
     let mut seen = HashSet::new();
     let mut merged = Vec::new();
-    for val in replies.into_iter().flatten() {
+    let mut approx_bytes = 0usize;
+    'outer: for val in replies.into_iter().flatten() {
         if let Some(arr) = val
             .get("result")
             .and_then(|r| r.get("sessions"))
             .and_then(Value::as_array)
         {
             for sess in arr {
+                if merged.len() >= MAX_LIST_SESSIONS || approx_bytes >= MAX_LIST_ACCUMULATED_BYTES {
+                    break 'outer;
+                }
                 let key = sess
                     .get("sessionId")
                     .or_else(|| sess.get("id"))
@@ -153,6 +184,8 @@ pub(crate) async fn execute_session_list_fanout(
                 if let Some(sid) = key
                     && seen.insert(sid)
                 {
+                    approx_bytes = approx_bytes
+                        .saturating_add(serde_json::to_string(sess).map_or(256, |s| s.len()));
                     merged.push(sess.clone());
                 }
             }
@@ -167,7 +200,7 @@ pub(crate) async fn execute_session_list_fanout(
     .ok()
 }
 
-const MAX_KNOWN_CWDS: usize = 8;
+const MAX_KNOWN_CWDS: usize = 16;
 
 /// Records a recently observed workspace directory at the front of `known`, deduplicating and
 /// bounding the history to `MAX_KNOWN_CWDS`.
@@ -183,12 +216,9 @@ pub(crate) fn record_known_cwd(known: &mut std::collections::VecDeque<String>, c
 
 /// Plans `(req_id, extra_cwds)` when an inbound `session/list {}` (no `cwd`) should fan out
 /// across known workspace directories for a per-`cwd` agent such as `qwen`.
-pub(crate) fn plan_fanout_cwds<'a>(
-    line: &str,
-    default_cwd: Option<&str>,
-    known_cwds: impl Iterator<Item = &'a String>,
-    extra_hints: &'a [String],
-) -> Option<(Value, Vec<String>)> {
+/// Parses a `session/list` request lacking an explicit `params.cwd` and returns its JSON-RPC `id`.
+#[must_use]
+pub(crate) fn parse_unscoped_session_list_id(line: &str) -> Option<Value> {
     if !line.contains("\"session/list\"") {
         return None;
     }
@@ -204,9 +234,49 @@ pub(crate) fn plan_fanout_cwds<'a>(
     {
         return None;
     }
-    let req_id = value.get("id").filter(|v| !v.is_null())?.clone();
+    value.get("id").filter(|v| !v.is_null()).cloned()
+}
+
+/// Async version of `plan_fanout_cwds` that performs `canonicalize`/`is_dir` off Tokio worker
+/// threads with a bounded timeout and never holds `CanonicalSessionTracker`'s mutex.
+pub(crate) async fn plan_session_list_fanout_async(
+    agent: &AgentHandle,
+    line: &str,
+    extra_hints: Vec<String>,
+) -> Option<(Value, Vec<String>)> {
+    let req_id = parse_unscoped_session_list_id(line)?;
+    let (default_cwd, known_cwds) = agent.snapshot_fanout_cwds()?;
+    let extras = tokio::time::timeout(
+        FANOUT_PLAN_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            resolve_valid_extra_cwds(default_cwd.as_deref(), &known_cwds, &extra_hints)
+        }),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)?;
+    (!extras.is_empty()).then_some((req_id, extras))
+}
+
+pub(crate) fn plan_fanout_cwds<'a>(
+    line: &str,
+    default_cwd: Option<&str>,
+    known_cwds: impl Iterator<Item = &'a String>,
+    extra_hints: &'a [String],
+) -> Option<(Value, Vec<String>)> {
+    let req_id = parse_unscoped_session_list_id(line)?;
+    let known: Vec<String> = known_cwds.cloned().collect();
+    let extras = resolve_valid_extra_cwds(default_cwd, &known, extra_hints);
+    (!extras.is_empty()).then_some((req_id, extras))
+}
+
+fn resolve_valid_extra_cwds(
+    default_cwd: Option<&str>,
+    known_cwds: &[String],
+    extra_hints: &[String],
+) -> Vec<String> {
     let mut extras = Vec::new();
-    for cand in known_cwds.chain(extra_hints.iter()) {
+    for cand in known_cwds.iter().chain(extra_hints.iter()) {
         let Some(canon) = resolve_abs_cwd(cand) else {
             continue;
         };
@@ -215,14 +285,38 @@ pub(crate) fn plan_fanout_cwds<'a>(
         }
         if !extras.contains(&canon) && Path::new(&canon).is_dir() {
             extras.push(canon);
-            if extras.len() >= 4 {
+            if extras.len() >= MAX_FANOUT_EXTRA_CWDS {
                 break;
             }
         }
     }
-    if extras.is_empty() {
-        None
-    } else {
-        Some((req_id, extras))
+    extras
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agent_canonical::CanonicalSessionTracker;
+
+    #[test]
+    fn enables_per_cwd_session_list_fanout_for_opencode_and_qwen() {
+        let dir = std::env::temp_dir();
+        let hint = dir.to_string_lossy().into_owned();
+        let req = r#"{"jsonrpc":"2.0","id":7,"method":"session/list","params":{}}"#;
+
+        for cmd in ["/opt/homebrew/bin/opencode", "/opt/homebrew/bin/qwen"] {
+            let tracker = CanonicalSessionTracker::new(cmd, None);
+            let planned = tracker.plan_session_list_fanout(req, std::slice::from_ref(&hint));
+            assert!(
+                planned.is_some(),
+                "expected per-CWD session/list fanout for {cmd}"
+            );
+        }
+
+        let codex = CanonicalSessionTracker::new("/opt/homebrew/bin/codex-acp", None);
+        assert!(
+            codex
+                .plan_session_list_fanout(req, std::slice::from_ref(&hint))
+                .is_none()
+        );
     }
 }

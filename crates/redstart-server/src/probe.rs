@@ -342,6 +342,7 @@ fn inspect_notification(val: &Value, obs: &mut ProbeObservations) {
         || parse_session_info_update(val).is_some()
         || parse_permission_request(val).is_some()
         || !parse_config_options(val).is_empty()
+        || is_standard_metadata_session_update(val)
     {
         return;
     }
@@ -355,4 +356,14 @@ fn inspect_notification(val: &Value, obs: &mut ProbeObservations) {
     } else if let Some(method) = val.get("method").and_then(Value::as_str) {
         obs.unknown_updates.insert(method.to_owned());
     }
+}
+
+fn is_standard_metadata_session_update(val: &Value) -> bool {
+    val.get("method").and_then(Value::as_str) == Some("session/update")
+        && val
+            .get("params")
+            .and_then(|p| p.get("update"))
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(Value::as_str)
+            == Some("session_info_update")
 }
