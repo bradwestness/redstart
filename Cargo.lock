@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "redstart-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "futures-util",
@@ -2818,7 +2818,7 @@ dependencies = [
 
 [[package]]
 name = "redstart-protocol"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2826,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "redstart-server"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "axum",
