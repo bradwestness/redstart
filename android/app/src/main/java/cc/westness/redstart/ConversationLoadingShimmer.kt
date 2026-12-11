@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 @Composable
 internal fun ConversationLoadingShimmer(modifier: Modifier = Modifier) {
@@ -75,36 +76,34 @@ internal fun ConversationLoadingShimmer(modifier: Modifier = Modifier) {
     ) {
         ShimmerUserBubble(
             brush = brush,
-            widthFraction = 0.78f,
             twoLines = true,
             modifier = Modifier.testTag("shimmerFirstBlock"),
         )
-        ShimmerAgentBlock(brush = brush, includeCard = true)
-        ShimmerUserBubble(brush = brush, widthFraction = 0.62f, twoLines = false)
-        ShimmerAgentBlock(brush = brush, includeCard = false)
+        ShimmerAgentBlock(brush = brush, includeToolRow = true)
+        ShimmerUserBubble(brush = brush, twoLines = false)
+        ShimmerAgentBlock(brush = brush, includeToolRow = false)
     }
 }
 
 @Composable
 private fun ShimmerUserBubble(
     brush: Brush,
-    widthFraction: Float,
     twoLines: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val tokens = LocalRedstartTokens.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-        modifier = modifier.fillMaxWidth(widthFraction),
+        color = tokens.tonalFill,
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.88f).height(12.dp))
+            ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.76f).height(12.dp))
             if (twoLines) {
-                ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.54f).height(12.dp))
+                ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.48f).height(12.dp))
             }
         }
     }
@@ -113,41 +112,27 @@ private fun ShimmerUserBubble(
 @Composable
 private fun ShimmerAgentBlock(
     brush: Brush,
-    includeCard: Boolean,
+    includeToolRow: Boolean,
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            if (includeCard) {
-                ShimmerBar(
-                    brush = brush,
-                    modifier = Modifier
-                        .width(96.dp)
-                        .height(18.dp),
-                    radiusDp = 999,
-                )
-            }
-            ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.95f).height(12.dp))
-            ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.86f).height(12.dp))
-            ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.60f).height(12.dp))
-            if (includeCard) {
-                ShimmerBar(
-                    brush = brush,
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    radiusDp = 10,
-                )
+        if (includeToolRow) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 2.dp),
+            ) {
+                ShimmerBar(brush = brush, modifier = Modifier.size(14.dp), radiusDp = 999)
+                ShimmerBar(brush = brush, modifier = Modifier.width(136.dp).height(11.dp))
             }
         }
+        ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.95f).height(12.dp))
+        ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.86f).height(12.dp))
+        ShimmerBar(brush = brush, modifier = Modifier.fillMaxWidth(0.60f).height(12.dp))
     }
 }
 

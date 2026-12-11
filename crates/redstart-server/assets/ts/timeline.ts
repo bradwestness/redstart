@@ -431,8 +431,8 @@ export function bindTimelineScrollTracking(onUpdateJumpLatest: () => void): void
 export function renderTimelineLoadingShimmer(): string {
   return '<div class="rs-loading-stub rs-shimmer-stack" role="status" aria-label="Loading conversation">' +
     '<div class="rs-shimmer-block is-user"><div class="rs-shimmer-line" style="width:72%"></div><div class="rs-shimmer-line" style="width:46%"></div></div>' +
-    '<div class="rs-shimmer-block"><div class="rs-shimmer-pill"></div><div class="rs-shimmer-line" style="width:94%"></div><div class="rs-shimmer-line" style="width:88%"></div><div class="rs-shimmer-line" style="width:62%"></div><div class="rs-shimmer-card"></div></div>' +
-    '<div class="rs-shimmer-block is-user" style="max-width:62%"><div class="rs-shimmer-line" style="width:80%"></div></div>' +
+    '<div class="rs-shimmer-block"><div class="rs-shimmer-tool-row"><span class="rs-shimmer-dot"></span><span class="rs-shimmer-line" style="width:38%;height:0.68rem;"></span></div><div class="rs-shimmer-line" style="width:94%"></div><div class="rs-shimmer-line" style="width:88%"></div><div class="rs-shimmer-line" style="width:62%"></div></div>' +
+    '<div class="rs-shimmer-block is-user"><div class="rs-shimmer-line" style="width:58%"></div></div>' +
     '<div class="rs-shimmer-block"><div class="rs-shimmer-line" style="width:91%"></div><div class="rs-shimmer-line" style="width:78%"></div><div class="rs-shimmer-line" style="width:52%"></div></div></div>';
 }
 
