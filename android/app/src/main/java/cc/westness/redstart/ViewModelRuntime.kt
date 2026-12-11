@@ -45,7 +45,7 @@ internal class ViewModelRuntime(
     val gitActions: GitActionsCoordinator,
     val promptQueueStore: PromptQueueStore,
     val draftStore: SessionDraftStore,
-    val sessionRefresher: SessionRefreshCoordinator,
+    val sessionRefresher: SessionRefreshCoordinator<RedstartClient>,
     val nextLocalId: AtomicLong = AtomicLong(1L),
     val connectionEpoch: AtomicLong = AtomicLong(0L),
     val selectSessionGen: AtomicLong = AtomicLong(0L),

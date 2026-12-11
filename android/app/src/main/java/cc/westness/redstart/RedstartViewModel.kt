@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.redstart_core.RedstartClient
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.SessionInfo
 import java.util.concurrent.atomic.AtomicLong
@@ -80,15 +81,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         state = _state,
         searchIndex = searchIndex,
-        onSelectHostSession = { hid, sid, draft -> selectHostAndSession(hid, sid, draft) },
+        onSelectHostAndSession = { hid, sid, draft -> selectHostAndSession(hid, sid, draft) },
         onSelectHostProfile = ::selectHostProfile,
-        onSelectAgentSession = ::selectAgentAndSession,
+        onSelectAgentAndSession = ::selectAgentAndSession,
         onApplySyncedPrefs = { map ->
             FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs, { v, r -> voice.configureTts(v, r, _state.value.speechPitch) }) { mode ->
                 hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) }
             }
         },
-        onDrivingModeFleetAlert = { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) },
+        onSpeakDrivingAlert = { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) },
         onSelectHostAndAgentSession = ::selectHostAndSession,
         onReconnectAfterSelfUpdate = { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) },
     )
@@ -102,7 +103,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     )
     private val promptQueueStore = PromptQueueStore()
     private val draftStore = SessionDraftStore()
-    private val sessionRefresher = SessionRefreshCoordinator(
+    private val sessionRefresher: SessionRefreshCoordinator<RedstartClient> = SessionRefreshCoordinator(
         scope = viewModelScope,
         state = _state,
         clientProvider = { clientHolder.current },
@@ -117,7 +118,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         ),
     )
 
-    private val rt = ViewModelRuntime(
+    private val rt: ViewModelRuntime = ViewModelRuntime(
         application = application,
         prefs = prefs,
         scope = viewModelScope,
@@ -446,7 +447,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     suspend fun browseDirectories(path: String): DirectoryListUi? = workspaceInspector.browseDirectories(path)
     fun openCommitDiff(hash: String) = workspaceInspector.openCommitDiff(hash)
     fun openAllChangesDiff(mode: String = "working", filterPaths: List<String>? = null) = workspaceInspector.openAllChangesDiff(mode, filterPaths)
-    internal suspend fun loadDiffContext(target: DiffExpandTarget, startLine: Int, endLine: Int): DiffContextSliceUi? = workspaceInspector.loadDiffContext(target, startLine, endLine)
+    internal suspend fun loadDiffContext(path: String, gitRef: String?, startLine: Int, endLine: Int, repoRelative: Boolean = false): DiffContextSliceUi? = workspaceInspector.loadDiffContext(path, gitRef, startLine, endLine, repoRelative)
     fun openGitDiff(path: String) = workspaceInspector.openGitDiff(path)
     fun openWorkspaceFile(path: String) = workspaceInspector.openWorkspaceFile(path)
     fun closeFilePreview() = workspaceInspector.closeFilePreview()

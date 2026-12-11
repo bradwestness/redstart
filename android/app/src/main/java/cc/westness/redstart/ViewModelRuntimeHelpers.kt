@@ -177,7 +177,7 @@ internal fun ViewModelRuntime.scheduleIdleBackgroundIndexing(expectedEpoch: Long
 
 internal fun ViewModelRuntime.refreshSessionsAndWorktrees(expectedEpoch: Long? = null) {
     sessionRefresher.refreshSessions(expectedEpoch)
-    worktrees.refreshAll(expectedEpoch)
+    worktrees.refreshAll(expectedEpoch = expectedEpoch)
 }
 
 internal fun ViewModelRuntime.teardownActiveHostScopedResourcesLocked() {
