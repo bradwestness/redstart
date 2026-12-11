@@ -1491,7 +1491,7 @@ fun RedstartApp(
                         onPollHostStats = { isDark, window -> WorkspaceClient.fetchHostStats(state.url.trim(), state.token, state.cwd, isDark, window) },
                         reviewActions = vm.inlineReview.toActions(state) { vm.closeFilePreview(); showWorkspaceSheet = false },
                         gitActionsHost = if (state.url.isNotBlank() && state.cwd.isNotBlank()) GitActionsHost(state.url.trim(), state.token, state.cwd, vm::refreshWorkspace, coordinator = vm.gitActions) else null,
-                        onOpenHandoff = if (state.isConnected && !state.sessionId.isNullOrBlank()) { { showWorkspaceSheet = false; handoffTarget = HandoffRequestTarget(state.sessionId, state.activeAgentId, state.cwd) } } else null,
+                        onOpenHandoff = state.sessionId?.takeIf { state.isConnected && it.isNotBlank() }?.let { sid -> { showWorkspaceSheet = false; handoffTarget = HandoffRequestTarget(sid, state.activeAgentId, state.cwd) } },
                         onOpenTeleport = if (state.isConnected && state.cwd.isNotBlank()) { { showWorkspaceSheet = false; teleportTarget = TeleportRequestTarget(state.cwd, state.sessionId, state.activeAgentId) } } else null,
                         onOpenMatrix = if (state.isConnected && state.cwd.isNotBlank()) { { showWorkspaceSheet = false; showMatrixSheet = true } } else null,
                         onDismiss = { showWorkspaceSheet = false },

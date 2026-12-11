@@ -145,8 +145,7 @@ async fn session_handoff_handler(
     let events = if let Some(db) = db.as_ref() {
         db.read_session_snapshot(source_sid, 200)
             .await
-            .map(|(evs, _)| evs)
-            .unwrap_or_default()
+            .map_or_default(|(evs, _)| evs)
     } else {
         Vec::new()
     };
@@ -260,16 +259,14 @@ async fn collect_git_summary(cwd: &Path) -> String {
     let status = run_command_stdout_bounded(status_cmd, MAX_GIT_SUMMARY_BYTES, GIT_SUMMARY_TIMEOUT)
         .await
         .ok()
-        .map(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned());
 
     let mut diff_cmd = Command::new("git");
     diff_cmd.current_dir(cwd).args(["diff", "--stat"]);
     let diff = run_command_stdout_bounded(diff_cmd, MAX_GIT_SUMMARY_BYTES, GIT_SUMMARY_TIMEOUT)
         .await
         .ok()
-        .map(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned());
 
     let mut out = String::new();
     if !status.is_empty() {
