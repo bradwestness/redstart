@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-10
+
 ### Fixed
 - **Multi-Agent ACP Tool Normalization, Async Steering, Replay Filtering & Catalog Discovery (`codex`, `claude`, `opencode`, `gemini`, `goose`, `omp`, `qwen`):**
   - Materialized vendor tool outputs and edit diffs into bounded canonical ACP `content` blocks in [agent_tool_norm.rs](crates/redstart-server/src/agent_tool_norm.rs), [agent_stream_state.rs](crates/redstart-server/src/agent_stream_state.rs), and [agent_dialect.rs](crates/redstart-server/src/agent_dialect.rs): statefully accumulated Codex `_meta.terminal_output_delta` / `_meta.terminal_exit` and Goose `_meta.toolNotification` (`live_output`) shell chunks, synthesized Claude Code `_meta.claudeCode.toolResponse` `Edit` diffs, `omp` `rawOutput.details` edit diffs & `rawOutput.content` text (stripping bulky `details.trace`/`details.meta`), and Goose `toolCall.toolName` kind inference + `rawInput.{path,before,after}` diffs, and dropped Codex `session/load` hook-timeout warning chunks lacking a `messageId`.
@@ -679,7 +681,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/bradwestness/redstart/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/bradwestness/redstart/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/bradwestness/redstart/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/bradwestness/redstart/compare/v0.3.0...v0.4.0
