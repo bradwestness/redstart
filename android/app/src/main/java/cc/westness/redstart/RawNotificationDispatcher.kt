@@ -142,7 +142,7 @@ internal class RawNotificationDispatcher(
         }
     }
 
-    private fun applyPhoneBridgeEvent(epoch: Long, params: JSONObject) {
+    internal fun applyPhoneBridgeEvent(epoch: Long, params: JSONObject) {
         val ev = parsePhoneBridgeEvent(params) ?: return
         if (!rt.updateStateForEpoch(epoch) { applyPhoneBridgeEventToState(it, ev) }) return
         if (ev is PhoneBridgeEvent.Speak && epoch == rt.connectionEpoch.get()) {

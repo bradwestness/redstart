@@ -50,14 +50,6 @@ class MultiHostRound4RegressionTest {
             val turnGenField = RedstartViewModel::class.java.getDeclaredField("turnGeneration").apply { isAccessible = true }
             val pendingField = RedstartViewModel::class.java.getDeclaredField("pendingConnectActions").apply { isAccessible = true }
             val reconnectField = RedstartViewModel::class.java.getDeclaredField("reconnectCoordinator").apply { isAccessible = true }
-            val scheduleReconnectMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "scheduleAutoReconnect",
-                Long::class.javaPrimitiveType,
-            ).apply { isAccessible = true }
-            val teardownMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "teardownActiveHostEpochLocked",
-                String::class.java,
-            ).apply { isAccessible = true }
 
             val epoch = epochField.get(vm) as AtomicLong
             val selectGen = selectGenField.get(vm) as AtomicLong
@@ -76,7 +68,7 @@ class MultiHostRound4RegressionTest {
             assertTrue(pending.isConnectInFlight())
 
             // Teardown must advance epoch/generations and clear connectInFlight & pending actions synchronously.
-            teardownMethod.invoke(vm, "Host switch test")
+            vm.rt.teardownActiveHostEpochLocked("Host switch test")
             assertEquals(11L, epoch.get())
             assertTrue(selectGen.get() > prevSelect)
             assertTrue(turnGen.get() > prevTurn)
@@ -85,7 +77,7 @@ class MultiHostRound4RegressionTest {
             assertNull(pending.finishConnectAndDrain(10L))
 
             // A stale-epoch (10L) Disconnect callback attempting to schedule auto-reconnect must be rejected.
-            scheduleReconnectMethod.invoke(vm, 10L)
+            vm.connection.scheduleAutoReconnect(10L)
             assertFalse("Stale epoch must NOT re-arm AutoReconnectCoordinator", reconnect.isScheduled())
         } finally {
             vm.onAppBackgrounded()

@@ -14,7 +14,7 @@ import uniffi.redstart_core.ServerHandshakeEventInfo
 internal class RedstartEventCoordinator(
     private val rt: ViewModelRuntime,
 ) {
-    private val rawDispatcher = RawNotificationDispatcher(rt)
+    internal val rawDispatcher = RawNotificationDispatcher(rt)
 
     fun handleServerHandshakeEvent(
         epoch: Long,

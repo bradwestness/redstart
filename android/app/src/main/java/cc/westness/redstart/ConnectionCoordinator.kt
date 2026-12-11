@@ -366,7 +366,7 @@ internal class ConnectionCoordinator(
         scheduleAutoReconnect(epoch)
     }
 
-    private suspend fun dispatchPendingPostConnectAction(
+    internal suspend fun dispatchPendingPostConnectAction(
         epoch: Long,
         action: PendingPostConnectAction,
         currentSessionId: String?,
@@ -435,7 +435,7 @@ internal class ConnectionCoordinator(
         commitConnectFailureState(err.message ?: err.toString(), epoch, trimmedUrl, isAutoReconnect)
     }
 
-    private fun commitConnectFailureState(
+    internal fun commitConnectFailureState(
         errText: String,
         epoch: Long,
         trimmedUrl: String,

@@ -211,7 +211,7 @@ internal class PromptTurnCoordinator(
     }
 
     @Suppress("LongParameterList")
-    private fun persistEnqueuedPromptAsync(
+    internal fun persistEnqueuedPromptAsync(
         s: RedstartUiState,
         sid: String,
         entryId: String,
@@ -313,7 +313,7 @@ internal class PromptTurnCoordinator(
     }
 
     @Suppress("LongParameterList")
-    private fun prepareOptimisticPromptTurn(
+    internal fun prepareOptimisticPromptTurn(
         sessionId: String,
         msgId: String,
         trimmed: String,

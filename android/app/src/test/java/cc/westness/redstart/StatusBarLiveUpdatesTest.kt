@@ -466,11 +466,6 @@ class StatusBarLiveUpdatesTest {
             val stateFlow = stateField.get(vm) as MutableStateFlow<RedstartUiState>
             val epochField = RedstartViewModel::class.java.getDeclaredField("connectionEpoch").apply { isAccessible = true }
             val epoch = (epochField.get(vm) as AtomicLong).get()
-            val handleEvent = RedstartViewModel::class.java.getDeclaredMethod(
-                "handleEvent",
-                Long::class.javaPrimitiveType,
-                RedstartEvent::class.java,
-            ).apply { isAccessible = true }
 
             stateFlow.value = RedstartUiState(
                 sessionId = "sess-1",
@@ -484,8 +479,7 @@ class StatusBarLiveUpdatesTest {
             shadowOf(Looper.getMainLooper()).idle()
 
             // 1. Question tool starts -> activityLabel & ongoing notification move to ATTENTION.
-            handleEvent.invoke(
-                vm,
+            vm.eventCoordinator.handleEvent(
                 epoch,
                 RedstartEvent.ToolCall("sess-1", "q-1", "ask_user_question", "other", "in_progress", null),
             )
@@ -497,8 +491,8 @@ class StatusBarLiveUpdatesTest {
             )
 
             // 2. Concurrent TextDelta, parallel non-question ToolCall, and onAppPausing must NOT demote.
-            handleEvent.invoke(vm, epoch, RedstartEvent.TextDelta("sess-1", "Picking option…"))
-            handleEvent.invoke(vm, epoch, RedstartEvent.ToolCall("sess-1", "t-2", "read_file", "read", "in_progress", null))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.TextDelta("sess-1", "Picking option…"))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.ToolCall("sess-1", "t-2", "read_file", "read", "in_progress", null))
             vm.onAppPausing()
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals("Waiting for your answer…", vm.state.value.activityLabel)
@@ -508,7 +502,7 @@ class StatusBarLiveUpdatesTest {
             )
 
             // 3. Question tool completes (even with blank title) -> reverts to LOW importance.
-            handleEvent.invoke(vm, epoch, RedstartEvent.ToolCall("sess-1", "q-1", "", null, "completed", null))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.ToolCall("sess-1", "q-1", "", null, "completed", null))
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals("Working…", vm.state.value.activityLabel)
             assertEquals(
@@ -517,8 +511,7 @@ class StatusBarLiveUpdatesTest {
             )
 
             // 4. PermissionRequest + concurrent TextDelta keeps ATTENTION channel.
-            handleEvent.invoke(
-                vm,
+            vm.eventCoordinator.handleEvent(
                 epoch,
                 RedstartEvent.PermissionRequest(
                     requestId = 42uL,
@@ -528,7 +521,7 @@ class StatusBarLiveUpdatesTest {
                     questions = emptyList(),
                 ),
             )
-            handleEvent.invoke(vm, epoch, RedstartEvent.TextDelta("sess-1", "Still explaining…"))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.TextDelta("sess-1", "Still explaining…"))
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals("Waiting for approval…", vm.state.value.activityLabel)
             assertEquals(
@@ -557,11 +550,6 @@ class StatusBarLiveUpdatesTest {
             val stateFlow = stateField.get(vm) as MutableStateFlow<RedstartUiState>
             val epochField = RedstartViewModel::class.java.getDeclaredField("connectionEpoch").apply { isAccessible = true }
             val epoch = (epochField.get(vm) as AtomicLong).get()
-            val handleEvent = RedstartViewModel::class.java.getDeclaredMethod(
-                "handleEvent",
-                Long::class.javaPrimitiveType,
-                RedstartEvent::class.java,
-            ).apply { isAccessible = true }
 
             // Turn 1 left an in_progress question tool; user answered in Turn 2 with a follow-up prompt.
             stateFlow.value = RedstartUiState(
@@ -579,8 +567,8 @@ class StatusBarLiveUpdatesTest {
             svc.onStartCommand(Intent(context, RedstartTurnService::class.java), 0, 1)
             shadowOf(Looper.getMainLooper()).idle()
 
-            handleEvent.invoke(vm, epoch, RedstartEvent.TextDelta("sess-1", "Got it, applying Option A."))
-            handleEvent.invoke(vm, epoch, RedstartEvent.ToolCall("sess-1", "t-2", "read_file", "read", "in_progress", null))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.TextDelta("sess-1", "Got it, applying Option A."))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.ToolCall("sess-1", "t-2", "read_file", "read", "in_progress", null))
             vm.onAppPausing()
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals("Running read_file…", vm.state.value.activityLabel)
@@ -590,7 +578,7 @@ class StatusBarLiveUpdatesTest {
             )
 
             // Even a late in_progress update for the historical Turn-1 question tool must not re-promote.
-            handleEvent.invoke(vm, epoch, RedstartEvent.ToolCall("sess-1", "q-1", "ask_user_question", "other", "in_progress", null))
+            vm.eventCoordinator.handleEvent(epoch, RedstartEvent.ToolCall("sess-1", "q-1", "ask_user_question", "other", "in_progress", null))
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals("Working…", vm.state.value.activityLabel)
             assertEquals(
@@ -619,11 +607,6 @@ class StatusBarLiveUpdatesTest {
             val stateFlow = stateField.get(vm) as MutableStateFlow<RedstartUiState>
             val epochField = RedstartViewModel::class.java.getDeclaredField("connectionEpoch").apply { isAccessible = true }
             val epoch = (epochField.get(vm) as AtomicLong).get()
-            val handleEvent = RedstartViewModel::class.java.getDeclaredMethod(
-                "handleEvent",
-                Long::class.javaPrimitiveType,
-                RedstartEvent::class.java,
-            ).apply { isAccessible = true }
 
             // Service already running (e.g. background quick reply), while local UI state is not yet isGenerating.
             stateFlow.value = RedstartUiState(
@@ -637,8 +620,7 @@ class StatusBarLiveUpdatesTest {
             svc.onStartCommand(Intent(context, RedstartTurnService::class.java), 0, 1)
             shadowOf(Looper.getMainLooper()).idle()
 
-            handleEvent.invoke(
-                vm,
+            vm.eventCoordinator.handleEvent(
                 epoch,
                 RedstartEvent.PermissionRequest(
                     requestId = 77uL,
@@ -668,8 +650,7 @@ class StatusBarLiveUpdatesTest {
                 shadowNm.getNotification(RedstartNotifications.ONGOING_NOTIFICATION_ID)?.channelId,
             )
 
-            handleEvent.invoke(
-                vm,
+            vm.eventCoordinator.handleEvent(
                 epoch,
                 RedstartEvent.ElicitationRequest(
                     requestIdJson = "\"el-77\"",

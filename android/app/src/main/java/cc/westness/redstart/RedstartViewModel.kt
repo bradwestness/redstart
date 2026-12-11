@@ -118,7 +118,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         ),
     )
 
-    private val rt: ViewModelRuntime = ViewModelRuntime(
+    internal val rt: ViewModelRuntime = ViewModelRuntime(
         application = application,
         prefs = prefs,
         scope = viewModelScope,
@@ -150,10 +150,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         selectSessionGen = selectSessionGen,
         turnGeneration = turnGeneration,
     )
-    private val connection = ConnectionCoordinator(rt)
-    private val sessionSwitch = SessionSwitchCoordinator(rt)
-    private val promptTurns = PromptTurnCoordinator(rt)
-    private val eventCoordinator = RedstartEventCoordinator(rt)
+    internal val connection = ConnectionCoordinator(rt)
+    internal val sessionSwitch = SessionSwitchCoordinator(rt)
+    internal val promptTurns = PromptTurnCoordinator(rt)
+    internal val eventCoordinator = RedstartEventCoordinator(rt)
     private val settingsAndTriggers = SettingsAndTriggerCoordinator(rt)
 
     init {

@@ -402,18 +402,6 @@ class MultiHostRound2RegressionTest {
             val vmState = stateField.get(vm) as MutableStateFlow<RedstartUiState>
             val epochField = RedstartViewModel::class.java.getDeclaredField("connectionEpoch").apply { isAccessible = true }
             val epochAtomic = epochField.get(vm) as AtomicLong
-            val handleEventMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "handleEvent",
-                Long::class.javaPrimitiveType,
-                RedstartEvent::class.java,
-            ).apply { isAccessible = true }
-            val commitFailMethod = RedstartViewModel::class.java.getDeclaredMethod(
-                "commitConnectFailureState",
-                String::class.java,
-                Long::class.javaPrimitiveType,
-                String::class.java,
-                Boolean::class.javaPrimitiveType,
-            ).apply { isAccessible = true }
 
             epochAtomic.set(5L)
             vmState.update {
@@ -428,25 +416,22 @@ class MultiHostRound2RegressionTest {
             }
 
             // Fire stale epoch 4 events: none may touch Host B's state.
-            handleEventMethod.invoke(vm, 4L, RedstartEvent.AvailableCommands("sess-a", listOf(SlashCommandInfo("stale", "desc"))))
-            handleEventMethod.invoke(
-                vm,
+            vm.eventCoordinator.handleEvent(4L, RedstartEvent.AvailableCommands("sess-a", listOf(SlashCommandInfo("stale", "desc"))))
+            vm.eventCoordinator.handleEvent(
                 4L,
                 RedstartEvent.ConfigOptionsUpdated(listOf(ConfigOptionInfo("mode", "Mode", null, "code", emptyList()))),
             )
-            handleEventMethod.invoke(vm, 4L, RedstartEvent.SessionInfoUpdated("sess-a", "Host A Title"))
-            handleEventMethod.invoke(
-                vm,
+            vm.eventCoordinator.handleEvent(4L, RedstartEvent.SessionInfoUpdated("sess-a", "Host A Title"))
+            vm.eventCoordinator.handleEvent(
                 4L,
                 RedstartEvent.AuthRequired("Stale auth", listOf(AuthMethodInfo("m1", "Token", null, "token"))),
             )
-            handleEventMethod.invoke(vm, 4L, RedstartEvent.ProtocolError("Stale error"))
-            handleEventMethod.invoke(
-                vm,
+            vm.eventCoordinator.handleEvent(4L, RedstartEvent.ProtocolError("Stale error"))
+            vm.eventCoordinator.handleEvent(
                 4L,
                 RedstartEvent.PromptQueueUpdated("sess-b", listOf(QueuedPromptSnapshot("q1", "stale prompt", "stale prompt", 0u))),
             )
-            commitFailMethod.invoke(vm, "Host A offline", 4L, "wss://a.tail123.ts.net/acp", false)
+            vm.connection.commitConnectFailureState("Host A offline", 4L, "wss://a.tail123.ts.net/acp", false)
 
             val s = vm.state.value
             assertTrue(s.isConnected)

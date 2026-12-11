@@ -100,7 +100,12 @@ internal class PromptInteractiveCoordinator(
         job.start()
     }
 
-    private fun launchInteractiveResponse(
+    internal fun submitPermissionResponse(requestId: ULong, rpc: suspend () -> Unit) =
+        launchInteractiveResponse(rpc) { cur, err ->
+            ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatRedstartError(err)}")
+        }
+
+    internal fun launchInteractiveResponse(
         rpc: suspend () -> Unit,
         onSettled: (() -> Unit)? = null,
         onFailure: ((Throwable) -> Unit)? = null,
