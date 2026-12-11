@@ -206,6 +206,7 @@ pub mod server;
 pub(crate) mod server_state;
 pub mod session_auto_archive;
 pub mod session_catalog;
+pub mod session_claude_disk;
 pub mod session_create;
 pub(crate) mod session_cwd;
 pub(crate) mod session_disk_catalog;

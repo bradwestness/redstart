@@ -155,6 +155,11 @@ pub(crate) async fn collect_host_all_sessions(
                         &loaded,
                         omp_disk.as_ref(),
                     );
+                    crate::session_claude_disk::filter_claude_sessions_if_applicable(
+                        &agent_id,
+                        &mut merged,
+                    )
+                    .await;
                     crate::session_auto_archive::apply_auto_archive_cutoff(
                         &mut merged,
                         auto_archive_days,
