@@ -1408,6 +1408,44 @@ fn compiled_web_css_keeps_tool_group_centered_and_supports_collapsible_sidebar()
 }
 
 #[test]
+fn compiled_web_css_aligns_timeline_plan_bar_and_composer_dock() {
+    let css = web_assets::web_css_source();
+    assert!(css.contains("--rs-content-gutter: 1.25rem;"));
+    let tl_start = css
+        .find(".rs-timeline {")
+        .expect("missing .rs-timeline rule");
+    let tl_end = css[tl_start..]
+        .find('}')
+        .map(|i| tl_start + i)
+        .expect("unclosed .rs-timeline rule");
+    let tl_rule = &css[tl_start..=tl_end];
+    assert!(
+        tl_rule.contains("scrollbar-gutter: stable both-edges;"),
+        ".rs-timeline must reserve symmetric scrollbar gutters so chat history stays centered with the composer dock: {tl_rule}"
+    );
+    assert!(
+        tl_rule.contains("var(--rs-content-gutter)"),
+        ".rs-timeline must share --rs-content-gutter horizontal padding: {tl_rule}"
+    );
+    for selector in [".rs-plan-bar {", ".rs-composer-dock {"] {
+        let start = css
+            .find(selector)
+            .unwrap_or_else(|| panic!("missing {selector} rule"));
+        let end = css[start..]
+            .find('}')
+            .map(|i| start + i)
+            .expect("unclosed rule");
+        let rule = &css[start..=end];
+        assert!(
+            rule.contains(
+                "width: min(calc(100% - var(--rs-content-gutter) * 2 - var(--rs-timeline-gutter, 0px)), var(--rs-content-max));"
+            ),
+            "{selector} must share the same content gutter width formula as .rs-timeline: {rule}"
+        );
+    }
+}
+
+#[test]
 fn compiled_web_css_bundles_modular_layers_and_normalizes_pico_controls() {
     let css = web_assets::web_css_source();
     for marker in [
