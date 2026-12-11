@@ -21,7 +21,10 @@ use tracing::{debug, info, warn};
 
 use crate::agent::{AgentHandle, PromptSendError};
 use crate::agent_elicitation::inject_client_elicitation_capability;
-use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
+use crate::agent_list_fanout::{
+    collect_cwd_hints_for_agent, execute_session_list_fanout, parse_unscoped_session_list_id,
+    plan_session_list_fanout_async,
+};
 use crate::agent_prompt_queue_ext::{
     QueuePromptIntercept, handle_queue_mode_prompt, parse_queue_mode_prompt,
     try_handle_redstart_queue_rpc,
@@ -1272,10 +1275,12 @@ async fn handle_socket(
                             }
                             continue;
                         }
-                        if line.contains("\"session/list\"") {
-                            let hints = collect_cwd_hints(&db_cell).await;
+                        if agent.is_per_cwd_lister()
+                            && parse_unscoped_session_list_id(&line).is_some()
+                        {
+                            let hints = collect_cwd_hints_for_agent(&db_cell, Some(&agent_id)).await;
                             if let Some((req_id, extra_cwds)) =
-                                agent.plan_session_list_fanout(&line, &hints)
+                                plan_session_list_fanout_async(&agent, &line, hints).await
                             {
                                 let a = agent.clone();
                                 let reply_tx = host_reply_tx.clone();

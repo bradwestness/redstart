@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::user_attachments::is_attachment_content_block;
 
-const HARNESS_USER_BLOCK_TAGS: &[&str] = &["system-reminder", "system-notice"];
+const HARNESS_USER_BLOCK_TAGS: &[&str] = &["system-reminder", "system-notice", "session_context"];
 const MAX_HARNESS_OPEN_TAG_BYTES: usize = 256;
 
 /// Outcome of sanitizing a `session/update` `user_message_chunk` payload in place.
@@ -27,14 +27,49 @@ pub fn strip_leading_harness_user_blocks(raw: &str) -> &str {
     loop {
         let trimmed = rest.trim_start();
         let Some((close_tag, after_open)) = match_harness_open_tag(trimmed) else {
-            return if stripped_any { trimmed } else { raw };
+            let candidate = if stripped_any { trimmed } else { raw };
+            return if is_synthetic_function_response_only(candidate) {
+                ""
+            } else {
+                candidate
+            };
         };
         let Some(close_idx) = after_open.find(close_tag) else {
-            return if stripped_any { trimmed } else { raw };
+            let candidate = if stripped_any { trimmed } else { raw };
+            return if is_synthetic_function_response_only(candidate) {
+                ""
+            } else {
+                candidate
+            };
         };
         rest = &after_open[close_idx + close_tag.len()..];
         stripped_any = true;
     }
+}
+
+/// Matches Gemini CLI's synthetic tool-result replay chunks consisting solely of one or more
+/// `[Function Response: <tool_name>]` markers (with no normal user prose).
+fn is_synthetic_function_response_only(raw: &str) -> bool {
+    let mut rest = raw.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    let mut count = 0usize;
+    while !rest.is_empty() {
+        let Some(after_prefix) = rest.strip_prefix("[Function Response:") else {
+            return false;
+        };
+        let Some(close_idx) = after_prefix.find(']') else {
+            return false;
+        };
+        let inner = &after_prefix[..close_idx];
+        if inner.trim().is_empty() || inner.contains('\n') || inner.contains('[') {
+            return false;
+        }
+        count += 1;
+        rest = after_prefix[close_idx + 1..].trim_start();
+    }
+    count > 0
 }
 
 fn match_harness_open_tag(s: &str) -> Option<(&'static str, &str)> {
@@ -53,10 +88,10 @@ fn match_harness_open_tag(s: &str) -> Option<(&'static str, &str)> {
         if after_name.as_bytes()[..gt_idx].contains(&b'<') {
             return None;
         }
-        let close_tag = if tag == "system-reminder" {
-            "</system-reminder>"
-        } else {
-            "</system-notice>"
+        let close_tag = match tag {
+            "system-reminder" => "</system-reminder>",
+            "system-notice" => "</system-notice>",
+            _ => "</session_context>",
         };
         return Some((close_tag, &after_name[gt_idx + 1..]));
     }
@@ -287,5 +322,34 @@ mod tests {
         };
         let item = persisted_event_to_snapshot_item(&persisted_prefixed).unwrap();
         assert_eq!(item.body, "fix parser");
+    }
+
+    #[test]
+    fn strips_gemini_session_context_and_drops_synthetic_function_response_chunks() {
+        let ctx = "<session_context>\nThis is the Gemini CLI.\n</session_context>\n";
+        assert_eq!(strip_leading_harness_user_blocks(ctx), "");
+
+        let ctx_plus_prompt = "<session_context>\nEnv info\n</session_context>\nFix the bug";
+        assert_eq!(
+            strip_leading_harness_user_blocks(ctx_plus_prompt),
+            "Fix the bug"
+        );
+
+        assert_eq!(
+            strip_leading_harness_user_blocks(
+                "[Function Response: update_topic][Function Response: read_file]"
+            ),
+            ""
+        );
+        assert_eq!(
+            strip_leading_harness_user_blocks("  [Function Response: run_shell_command]  "),
+            ""
+        );
+
+        // Real user prose mentioning `[Function Response: ...]` must never be stripped.
+        let prose = "Why did Gemini emit [Function Response: read_file] here?";
+        assert_eq!(strip_leading_harness_user_blocks(prose), prose);
+        let trailing = "[Function Response: read_file] please explain this";
+        assert_eq!(strip_leading_harness_user_blocks(trailing), trailing);
     }
 }

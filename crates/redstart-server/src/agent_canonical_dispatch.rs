@@ -78,6 +78,14 @@ pub(crate) fn handle_stdout_response(
         .position(|p| rpc_ids_equal(&p.req_id, resp_id))
     {
         let pending = guard.pending_steer_ids.remove(pos);
+        if crate::agent_stream_state::is_started_new_turn_outcome(value)
+            && let Some(sid) = pending.session_id
+        {
+            let evicted = guard
+                .async_steers
+                .park(sid, pending.req_id, pending.steer_guard);
+            return (CanonicalStdoutAction::Drop, evicted);
+        }
         let (action_opt, dropped_guard) =
             crate::agent_elicitation::resolve_native_steer_response(pending, resp_id, value);
         let action =
@@ -166,7 +174,7 @@ pub(crate) fn handle_stdout_method(
     line: String,
     value: &mut Value,
     is_loading: bool,
-) -> CanonicalStdoutAction {
+) -> (CanonicalStdoutAction, Option<SteerTransitionGuard>) {
     if method == "session/update" {
         return handle_session_update(guard, line, value, is_loading);
     }
@@ -174,9 +182,12 @@ pub(crate) fn handle_stdout_method(
         && !is_loading
         && let Some(sidecar) = translate_omp_compaction_end(guard, value)
     {
-        return CanonicalStdoutAction::ForwardWithSidecar(line, sidecar);
+        return (
+            CanonicalStdoutAction::ForwardWithSidecar(line, sidecar),
+            None,
+        );
     }
-    CanonicalStdoutAction::Forward(line)
+    (CanonicalStdoutAction::Forward(line), None)
 }
 
 fn translate_omp_compaction_end(guard: &mut CanonicalState, value: &Value) -> Option<String> {
@@ -211,10 +222,10 @@ fn translate_omp_compaction_end(guard: &mut CanonicalState, value: &Value) -> Op
 
 pub(crate) fn handle_session_update(
     guard: &mut CanonicalState,
-    line: String,
+    mut line: String,
     value: &mut Value,
     is_loading: bool,
-) -> CanonicalStdoutAction {
+) -> (CanonicalStdoutAction, Option<SteerTransitionGuard>) {
     let kind = value
         .get("params")
         .and_then(|p| p.get("update"))
@@ -223,7 +234,7 @@ pub(crate) fn handle_session_update(
         .unwrap_or("")
         .to_owned();
     if is_reserved_host_session_update(&kind) {
-        return CanonicalStdoutAction::Drop;
+        return (CanonicalStdoutAction::Drop, None);
     }
     let Some(sid) = value
         .get("params")
@@ -231,54 +242,53 @@ pub(crate) fn handle_session_update(
         .and_then(Value::as_str)
         .map(str::to_owned)
     else {
-        return CanonicalStdoutAction::Forward(line);
+        return (CanonicalStdoutAction::Forward(line), None);
     };
     match kind.as_str() {
         "user_message_chunk" => {
             if let Some(update) = value.get_mut("params").and_then(|p| p.get_mut("update")) {
                 match crate::user_harness_filter::sanitize_user_message_chunk_update(update) {
                     crate::user_harness_filter::UserChunkSanitizeOutcome::DropEmpty => {
-                        return CanonicalStdoutAction::Drop;
+                        return (CanonicalStdoutAction::Drop, None);
                     }
                     crate::user_harness_filter::UserChunkSanitizeOutcome::Modified => {
                         if let Ok(rewritten) = serde_json::to_string(value) {
-                            return CanonicalStdoutAction::Forward(rewritten);
+                            return (CanonicalStdoutAction::Forward(rewritten), None);
                         }
                     }
                     crate::user_harness_filter::UserChunkSanitizeOutcome::Unchanged => {}
                 }
             }
         }
-        "config_option_update" => {
-            if let Some(opts) = value
-                .get_mut("params")
-                .and_then(|p| p.get_mut("update"))
-                .and_then(|u| u.get_mut("configOptions"))
-                .and_then(Value::as_array_mut)
+        "tool_call" | "tool_call_update" => {
+            if crate::agent_stream_state::apply_tool_stream_update(
+                &mut guard.tool_outputs,
+                &sid,
+                &kind,
+                &mut line,
+                value,
+            ) {
+                return (CanonicalStdoutAction::Drop, None);
+            }
+        }
+        "session_info_update" => {
+            if !is_loading
+                && let Some((sidecar, guard_opt)) = guard.async_steers.complete_on_idle(&sid, value)
             {
-                let default_cwd = guard.default_cwd.clone();
-                let injected = guard
-                    .fast_model
-                    .sync_and_inject(&sid, opts, default_cwd.as_deref());
-                guard.configs.store(&sid, opts.clone());
-                if injected && let Ok(rewritten) = serde_json::to_string(value) {
-                    return CanonicalStdoutAction::Forward(rewritten);
-                }
+                return (
+                    CanonicalStdoutAction::ForwardWithSidecar(line, sidecar),
+                    guard_opt,
+                );
+            }
+        }
+        "config_option_update" => {
+            if let Some(rewritten) = apply_config_option_update(guard, &sid, value) {
+                return (CanonicalStdoutAction::Forward(rewritten), None);
             }
         }
         "current_mode_update" => {
-            if let Some(next_mode) = value
-                .get("params")
-                .and_then(|p| p.get("update"))
-                .and_then(|u| u.get("currentModeId").or_else(|| u.get("modeId")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && let Some(updated_opts) = guard.configs.apply_value(&sid, "mode", next_mode)
-                && let Some(rewritten) =
-                    crate::agent_elicitation::build_config_option_update_frame(&sid, &updated_opts)
-            {
-                return CanonicalStdoutAction::Forward(rewritten);
+            if let Some(rewritten) = apply_current_mode_update(guard, &sid, value) {
+                return (CanonicalStdoutAction::Forward(rewritten), None);
             }
         }
         "available_commands_update" => {
@@ -291,23 +301,48 @@ pub(crate) fn handle_session_update(
                 guard.phase2.observe_available_commands(cmds);
             }
         }
-        "session_compaction" | "compaction" => {
-            guard.phase2.observe_native_compaction(&sid);
-        }
+        "session_compaction" | "compaction" => guard.phase2.observe_native_compaction(&sid),
         _ => {}
     }
     if !is_loading && let Some(sidecar) = guard.phase3.observe_session_update(&sid, &kind, value) {
         let out_line = serde_json::to_string(value).unwrap_or(line);
-        return CanonicalStdoutAction::ForwardWithSidecar(out_line, sidecar);
+        return (
+            CanonicalStdoutAction::ForwardWithSidecar(out_line, sidecar),
+            None,
+        );
     }
     if kind == "subagent_update"
         && let Ok(rewritten) = serde_json::to_string(value)
     {
-        return CanonicalStdoutAction::Forward(rewritten);
+        return (CanonicalStdoutAction::Forward(rewritten), None);
     }
-    CanonicalStdoutAction::Forward(line)
+    (CanonicalStdoutAction::Forward(line), None)
 }
 
+fn apply_config_option_update(g: &mut CanonicalState, sid: &str, v: &mut Value) -> Option<String> {
+    let opts = v
+        .get_mut("params")?
+        .get_mut("update")?
+        .get_mut("configOptions")?
+        .as_array_mut()?;
+    let injected = g
+        .fast_model
+        .sync_and_inject(sid, opts, g.default_cwd.clone().as_deref());
+    g.configs.store(sid, opts.clone());
+    injected.then(|| serde_json::to_string(v).ok()).flatten()
+}
+
+fn apply_current_mode_update(g: &mut CanonicalState, sid: &str, v: &Value) -> Option<String> {
+    let upd = v.get("params")?.get("update")?;
+    let mode = upd
+        .get("currentModeId")
+        .or_else(|| upd.get("modeId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let opts = g.configs.apply_value(sid, "mode", mode)?;
+    crate::agent_elicitation::build_config_option_update_frame(sid, &opts)
+}
 fn maybe_with_auth_sidecar(
     guard: &CanonicalState,
     line: String,
@@ -332,7 +367,8 @@ fn apply_init_response(
             .and_then(|a| a.get("name"))
             .and_then(Value::as_str)
         {
-            if name.to_ascii_lowercase().contains("qwen") {
+            let name_low = name.to_ascii_lowercase();
+            if name_low.contains("qwen") || name_low.contains("opencode") {
                 guard.is_per_cwd_lister = true;
             }
             guard.fast_model.observe_agent_name(name);

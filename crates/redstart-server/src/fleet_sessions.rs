@@ -123,7 +123,7 @@ pub(crate) async fn collect_host_all_sessions(
                     .cloned()
                     .collect();
                 async move {
-                    let raw = fetch_agent_session_list(&state, &handle, paging).await;
+                    let raw = fetch_agent_session_list(&state, &agent_id, &handle, paging).await;
                     let raw_ids: Vec<String> = raw
                         .iter()
                         .filter_map(|item| {

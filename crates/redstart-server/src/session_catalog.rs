@@ -11,7 +11,7 @@ use std::time::Duration;
 use tracing::warn;
 
 use crate::agent::{ActiveTurnInfo, AgentHandle};
-use crate::agent_list_fanout::{collect_cwd_hints, execute_session_list_fanout};
+use crate::agent_list_fanout::try_fetch_fanout_session_list;
 use crate::auth::RequestAuth;
 use crate::db_types::{PersistedSessionEvent, SessionMeta};
 use crate::registry::AgentActiveTurn;
@@ -103,13 +103,14 @@ pub(crate) async fn ensure_agent_initialized(agent: &AgentHandle, id_prefix: &st
     {
         return true;
     }
+    let mut guard = agent.guard_pending_init(init_id.clone());
     if let Ok(v) = agent
         .call_internal_rpc(&init_id, init_req, CATALOG_RPC_TIMEOUT)
         .await
     {
+        guard.disarm();
         v.get("error").is_none_or(Value::is_null)
     } else {
-        agent.cancel_pending_init(&init_id);
         false
     }
 }
@@ -118,6 +119,7 @@ pub(crate) async fn ensure_agent_initialized(agent: &AgentHandle, id_prefix: &st
 /// `limits`, whose total budget starts with the first `session/list` request).
 pub(crate) async fn fetch_agent_session_list(
     state: &RouterState,
+    agent_id: &str,
     agent: &AgentHandle,
     limits: ListPagingLimits,
 ) -> Vec<Value> {
@@ -134,27 +136,27 @@ pub(crate) async fn fetch_agent_session_list(
     })
     .to_string();
 
-    let hints = collect_cwd_hints(&state.db).await;
-    if let Some((fanout_id, extra_cwds)) = agent.plan_session_list_fanout(&list_req, &hints)
-        && let Some(merged_line) = execute_session_list_fanout(agent, fanout_id, extra_cwds).await
-        && let Ok(val) = serde_json::from_str::<Value>(&merged_line)
+    if let Some(fanned) = try_fetch_fanout_session_list(&state.db, agent_id, agent, &list_req).await
     {
-        return val
-            .get("result")
-            .and_then(|r| r.get("sessions"))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        return fanned;
     }
 
     let started = tokio::time::Instant::now();
-    let Ok(first) = agent
+    let sessions = match agent
         .call_internal_rpc(&req_id, list_req, CATALOG_RPC_TIMEOUT)
         .await
-    else {
-        return Vec::new();
+    {
+        Ok(first) => {
+            crate::session_list_paging::fetch_remaining_pages(agent, first, started, limits).await
+        }
+        Err(_) => Vec::new(),
     };
-    crate::session_list_paging::fetch_remaining_pages(agent, first, started, limits).await
+    if sessions.is_empty() && crate::session_disk_catalog::is_gemini_agent_id(agent_id) {
+        let disk_sessions = crate::session_disk_catalog::collect_gemini_disk_sessions_async().await;
+        agent.observe_session_list_entries(&disk_sessions);
+        return disk_sessions;
+    }
+    sessions
 }
 
 fn parse_epoch_secs(val: Option<&Value>) -> Option<i64> {
@@ -305,7 +307,7 @@ async fn session_catalog_handler(
     };
 
     let raw_sessions =
-        fetch_agent_session_list(&state, &agent_handle, ListPagingLimits::CATALOG).await;
+        fetch_agent_session_list(&state, &agent_id, &agent_handle, ListPagingLimits::CATALOG).await;
     let meta_list = if let Some(db) = state.db().await {
         match db.list_meta().await {
             Ok(list) => list,

@@ -99,7 +99,7 @@ impl FastModelBackend {
     ) -> Option<String> {
         match self {
             Self::Qwen => {
-                let effective = decode_fast_model_value(raw_value);
+                let effective = qwen_base_model_id(decode_fast_model_value(raw_value));
                 let mut params = json!({
                     "key": "fastModel",
                     "value": effective,
@@ -206,7 +206,16 @@ pub(crate) fn synthesize_fast_model_option(
     }));
 
     let mut seen_current = current == FAST_MODEL_DEFAULT_VALUE;
-    for (val, name, desc) in model_choices {
+    let mut seen_values = std::collections::HashSet::with_capacity(model_choices.len());
+    for (raw_val, name, desc) in model_choices {
+        let val = if backend == FastModelBackend::Qwen {
+            qwen_base_model_id(&raw_val).to_owned()
+        } else {
+            raw_val
+        };
+        if !seen_values.insert(val.clone()) {
+            continue;
+        }
         if val == current {
             seen_current = true;
         }
@@ -321,7 +330,22 @@ fn read_bounded_regular_file(path: &Path) -> Result<String, String> {
     if meta.len() > MAX_CONFIG_FILE_BYTES {
         return Err("config file exceeds 256 KiB safety limit".to_owned());
     }
-    let file = std::fs::File::open(path).map_err(|e| format!("open: {e}"))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).map_err(|e| format!("open: {e}"))?;
+    if !file
+        .metadata()
+        .map_err(|e| format!("fstat: {e}"))?
+        .file_type()
+        .is_file()
+    {
+        return Err("refusing to read non-regular config file".to_owned());
+    }
     let mut raw = String::new();
     file.take(MAX_CONFIG_FILE_BYTES.saturating_add(1))
         .read_to_string(&mut raw)
@@ -338,14 +362,17 @@ fn read_json_string_field(path: &Path, key: &str) -> Option<String> {
     val.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && validate_fast_model_value(s).is_ok())
         .map(str::to_owned)
 }
 
 fn read_qwen_fast_model(session_cwd: Option<&str>) -> Option<String> {
     if let Some(cwd) = session_cwd.filter(|s| !s.trim().is_empty()) {
-        let ws_path = Path::new(cwd).join(".qwen").join("settings.json");
-        if let Some(val) = read_json_string_field(&ws_path, "fastModel") {
+        let qwen_dir = Path::new(cwd).join(".qwen");
+        if std::fs::symlink_metadata(&qwen_dir)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+            && let Some(val) = read_json_string_field(&qwen_dir.join("settings.json"), "fastModel")
+        {
             return Some(val);
         }
     }
@@ -445,50 +472,8 @@ fn atomic_write_config(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(
     }
     res
 }
+pub(crate) use crate::agent_tool_norm::qwen_base_model_id;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn synthesizes_acp_v1_compliant_redstart_fast_model_option() {
-        let model_opts = vec![json!({
-            "id": "model",
-            "name": "Model",
-            "category": "model",
-            "type": "select",
-            "currentValue": "llama-primary",
-            "options": [
-                { "value": "llama-primary", "name": "llama-primary" },
-                { "value": "llama-fast", "name": "llama-fast" }
-            ]
-        })];
-
-        let synthesized =
-            synthesize_fast_model_option(FastModelBackend::Qwen, &model_opts, Some("llama-fast"))
-                .expect("synthesized");
-        assert_eq!(synthesized["id"], FAST_MODEL_CONFIG_ID);
-        assert_eq!(synthesized["category"], FAST_MODEL_CATEGORY);
-        assert!(
-            synthesized["category"]
-                .as_str()
-                .expect("cat")
-                .starts_with('_')
-        );
-        assert_eq!(synthesized["currentValue"], "llama-fast");
-        assert_eq!(synthesized["options"][0]["value"], FAST_MODEL_DEFAULT_VALUE);
-        assert_eq!(synthesized["_meta"]["redstart"]["extension"], "fast_model");
-        assert_eq!(synthesized["_meta"]["redstart"]["chipPrefix"], "Fast");
-
-        // Builds valid Qwen setCoreValue RPC mapping __default__ -> ""
-        let rpc = FastModelBackend::Qwen
-            .build_rpc_mutation(&json!(7), FAST_MODEL_DEFAULT_VALUE, Some("/repo"))
-            .expect("rpc");
-        let parsed: Value = serde_json::from_str(&rpc).expect("json");
-        assert_eq!(parsed["method"], "qwen/settings/setCoreValue");
-        assert_eq!(parsed["params"]["key"], "fastModel");
-        assert_eq!(parsed["params"]["value"], "");
-        assert_eq!(parsed["params"]["scope"], "user");
-        assert_eq!(parsed["params"]["cwd"], "/repo");
-    }
-}
+#[path = "agent_fast_model_tests.rs"]
+mod tests;
