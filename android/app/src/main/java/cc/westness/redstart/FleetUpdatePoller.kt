@@ -58,6 +58,30 @@ internal class FleetUpdatePoller(
         return false to null
     }
 
+    private suspend fun fetchHealthSafely(
+        fetchHealth: suspend () -> Pair<List<FleetHostHealthUi>, List<FleetPeerUi>>,
+    ): Pair<List<FleetHostHealthUi>, List<FleetPeerUi>>? = try {
+        fetchHealth()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun reconcilePeerHealthTick(
+        hosts: List<FleetHostHealthUi>,
+        remaining: MutableMap<String, PeerUpdatePollTarget>,
+    ) {
+        for (host in hosts) {
+            val target = remaining[host.hostId] ?: continue
+            if (!host.online) {
+                target.sawDown = true
+            } else if (isPeerSettled(host, target)) {
+                remaining.remove(host.hostId)
+            }
+        }
+    }
+
     @Suppress("LongParameterList")
     suspend fun pollUpdatedPeers(
         targets: List<PeerUpdatePollTarget>,
@@ -73,27 +97,48 @@ internal class FleetUpdatePoller(
             if (!isActiveHost()) return remaining.values.toList()
             if (peerPollDelayMs > 0L) delay(peerPollDelayMs)
             if (!isActiveHost()) return remaining.values.toList()
-            val (hosts, peers) = try {
-                fetchHealth()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                continue
-            }
+            val (hosts, peers) = fetchHealthSafely(fetchHealth) ?: continue
             if (!isActiveHost()) return remaining.values.toList()
             onTick(hosts, peers)
-            hosts.forEach { host ->
-                val target = remaining[host.hostId] ?: return@forEach
-                if (!host.online) {
-                    target.sawDown = true
-                } else if (isPeerSettled(host, target)) {
-                    remaining.remove(host.hostId)
-                }
-            }
+            reconcilePeerHealthTick(hosts, remaining)
             if (remaining.isEmpty()) return emptyList()
         }
         return remaining.values.toList()
     }
+
+    private fun isSelfUpdating(
+        selfHost: FleetHostHealthUi?,
+        includeSelf: Boolean,
+        targetHostId: String?,
+        res: Result<FleetUpdateApiResult>,
+        outcomes: List<FleetUpdateHostOutcome>,
+    ): Boolean {
+        if (selfHost == null) return false
+        if (includeSelf && res.exceptionOrNull() is IOException) return true
+        return outcomes.any { it.status == "updating" && (targetHostId != null || it.hostId == selfHost.hostId) }
+    }
+
+    private fun buildPeerPollTargets(
+        snap: RedstartUiState,
+        outcomes: List<FleetUpdateHostOutcome>,
+    ): List<PeerUpdatePollTarget> = outcomes.filter { it.status == "updating" }.map { out ->
+        val known = snap.fleet.healthHosts.firstOrNull { it.hostId == out.hostId }
+        PeerUpdatePollTarget(
+            out.hostId,
+            out.hostName.ifBlank { known?.hostName ?: out.hostId },
+            known?.serverVersion,
+            known?.latestVersion,
+        )
+    }
+
+    private fun formatUpdateResultFeedback(res: Result<FleetUpdateApiResult>, targetHostId: String?): String =
+        res.fold(
+            onSuccess = { it.summary },
+            onFailure = { err ->
+                val prefix = if (targetHostId == null) "Rolling update failed" else "Update failed"
+                "$prefix: ${err.message}"
+            },
+        )
 
     @Suppress("LongParameterList")
     suspend fun runUpdateFlow(
@@ -116,36 +161,17 @@ internal class FleetUpdatePoller(
             val res = triggerUpdate(snap, targetHostId, includeSelf)
             if (!isActiveHost()) return
             val outcomes = res.getOrNull()?.results.orEmpty()
-            val selfDropped = includeSelf && res.exceptionOrNull() is IOException
-            val selfUpdating = selfHost != null && (
-                selfDropped ||
-                    outcomes.any { it.status == "updating" && (targetHostId != null || it.hostId == selfHost.hostId) }
-                )
-            if (selfUpdating && selfHost != null) {
+            if (selfHost != null && isSelfUpdating(selfHost, includeSelf, targetHostId, res, outcomes)) {
                 awaitSelfUpdate(snap, selfHost, isActiveHost, probeSelfHealth, updateFleet, onSelfRecovered)
                 return
             }
-            val updatingPeers = outcomes.filter { it.status == "updating" }.map { out ->
-                val known = snap.fleet.healthHosts.firstOrNull { it.hostId == out.hostId }
-                PeerUpdatePollTarget(
-                    out.hostId,
-                    out.hostName.ifBlank { known?.hostName ?: out.hostId },
-                    known?.serverVersion,
-                    known?.latestVersion,
-                )
-            }
+            val updatingPeers = buildPeerPollTargets(snap, outcomes)
             if (updatingPeers.isNotEmpty()) {
                 updatingPeers.forEach { trackedIds.add(it.hostId) }
                 awaitPeerUpdates(updatingPeers, isActiveHost, fetchHealth, updateFleet, onRefreshHealth)
                 return
             }
-            val fb = res.fold(
-                onSuccess = { it.summary },
-                onFailure = { err ->
-                    if (targetHostId == null) "Rolling update failed: ${err.message}" else "Update failed: ${err.message}"
-                },
-            )
-            updateFleet { it.copy(feedback = fb) }
+            updateFleet { it.copy(feedback = formatUpdateResultFeedback(res, targetHostId)) }
             if (isActiveHost()) onRefreshHealth()
         } finally {
             if (isActiveHost()) {

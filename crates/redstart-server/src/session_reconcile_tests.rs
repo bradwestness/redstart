@@ -174,31 +174,3 @@ fn strip_user_attachments_slices_zero_alloc_for_trailing_attachments() {
         "Keep [Attached mid] inline"
     );
 }
-
-#[test]
-fn preserves_richer_persisted_history_when_replayed_tail_is_disjoint() {
-    let persisted = vec![
-        test_ev("u1", "user", "First turn", 1),
-        test_ev("a1", "agent", "First reply", 2),
-        test_ev("u2", "user", "Second turn", 3),
-        test_ev("a2", "agent", "Second reply", 4),
-    ];
-    let replayed = vec![
-        user_item("rep-u-1".to_owned(), "Post-compaction turn".to_owned()),
-        agent_item(
-            "rep-a-1".to_owned(),
-            String::new(),
-            "Post-compaction reply".to_owned(),
-        ),
-    ];
-    let merged = reconcile_timeline_items(&replayed, &persisted, false);
-    let users: Vec<&str> = merged
-        .iter()
-        .filter(|i| i.kind == "user")
-        .map(|i| i.body.as_str())
-        .collect();
-    assert_eq!(
-        users,
-        vec!["First turn", "Second turn", "Post-compaction turn"]
-    );
-}

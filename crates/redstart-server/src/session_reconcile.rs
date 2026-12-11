@@ -323,18 +323,7 @@ fn merge_tail_items(base: &[SnapshotItem], extra: &[SnapshotItem]) -> Vec<Snapsh
     }
 
     enrich_replayed_user_attachments(&mut out, extra);
-
     let Some((b_idx, e_idx)) = find_best_anchor(&out, extra) else {
-        let has_overlap = out
-            .iter()
-            .any(|o| extra.iter().any(|e| items_exact_or_user_match(o, e)));
-        let out_u = out.iter().filter(|i| i.kind == "user").count();
-        let extra_u = extra.iter().filter(|i| i.kind == "user").count();
-        if !has_overlap && extra_u > out_u && extra.len() > out.len() {
-            let mut combined = extra.to_vec();
-            combined.extend(out);
-            return combined;
-        }
         return out;
     };
 

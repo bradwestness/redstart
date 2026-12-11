@@ -351,6 +351,30 @@ internal object FleetApiClient {
     private fun isTerminalClientError(code: Int): Boolean =
         code == 400 || code == 401 || code == 403 || code == 404 || code == 409
 
+    private fun executeSinglePost(
+        urlStr: String,
+        token: String?,
+        payload: ByteArray,
+        readTimeoutMs: Int,
+    ): Pair<Int, String>? {
+        val conn = (URL(urlStr).openConnection() as? HttpURLConnection) ?: return null
+        return try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = readTimeoutMs
+            conn.instanceFollowRedirects = false
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            token?.trim()?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            conn.outputStream.use { it.write(payload) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            code to (stream?.let(::readBounded).orEmpty())
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private suspend fun postJson(
         wsUrl: String,
         token: String?,
@@ -362,18 +386,8 @@ internal object FleetApiClient {
         var lastIoErr: IOException? = null
         val payload = body.toString().toByteArray(Charsets.UTF_8)
         for (urlStr in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
-            val conn = (URL(urlStr).openConnection() as? HttpURLConnection) ?: continue
             try {
-                conn.requestMethod = "POST"
-                conn.connectTimeout = CONNECT_TIMEOUT_MS
-                conn.readTimeout = readTimeoutMs
-                conn.instanceFollowRedirects = false
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json")
-                token?.trim()?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
-                conn.outputStream.use { it.write(payload) }
-                val code = conn.responseCode
-                val txt = (if (code in 200..299) conn.inputStream else conn.errorStream)?.let(::readBounded).orEmpty()
+                val (code, txt) = executeSinglePost(urlStr, token, payload, readTimeoutMs) ?: continue
                 if (code in 200..299) {
                     return@withContext Result.success(if (txt.isBlank()) JSONObject() else JSONObject(txt))
                 }
@@ -388,8 +402,6 @@ internal object FleetApiClient {
             } catch (err: Exception) {
                 lastIoErr = null
                 lastErr = err.message ?: "Network error"
-            } finally {
-                conn.disconnect()
             }
         }
         Result.failure(lastIoErr ?: IllegalStateException(lastErr))
