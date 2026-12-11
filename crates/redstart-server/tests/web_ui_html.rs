@@ -189,6 +189,20 @@ fn rendered_web_ui_stage3_unified_primary_menu_and_footer_dock() {
     ] {
         assert!(doc.select(&sel(id)).next().is_some(), "missing {id}");
     }
+    let filter_tabs: Vec<(&str, bool)> = doc
+        .select(&sel("#rs-filter-chips button[data-filter]"))
+        .map(|el| {
+            (
+                el.value().attr("data-filter").unwrap_or(""),
+                el.value().classes().any(|c| c == "active"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        filter_tabs,
+        vec![("live", true), ("recent", false), ("pinned", false)],
+        "Live must be the first and default-active session filter chip"
+    );
     for removed in [
         ".rs-topbar-actions #rs-mcp-hub-btn",
         "#rs-agent-chips",

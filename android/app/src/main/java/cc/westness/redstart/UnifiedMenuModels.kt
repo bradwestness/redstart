@@ -1,16 +1,16 @@
 package cc.westness.redstart
 
 enum class UnifiedFilterTab(val wireValue: String) {
-    ALL("recent"),
     LIVE("live"),
+    ALL("recent"),
     PINNED("pinned"),
     ;
 
     companion object {
         fun fromStored(raw: String?): UnifiedFilterTab = when (raw?.trim()?.lowercase()) {
-            "live" -> LIVE
+            "recent", "all" -> ALL
             "pinned" -> PINNED
-            else -> ALL
+            else -> LIVE
         }
     }
 }
@@ -133,7 +133,7 @@ internal data class FleetLaunchResultUi(
 )
 
 internal data class UnifiedFilterState(
-    val tab: UnifiedFilterTab = UnifiedFilterTab.ALL,
+    val tab: UnifiedFilterTab = UnifiedFilterTab.LIVE,
     val hostId: String? = null,
     val agentId: String? = null,
     val includeArchived: Boolean = false,
@@ -167,6 +167,13 @@ internal object UnifiedMenuLogic {
             live = live,
             recent = recent,
         )
+    }
+
+    fun emptyListMessage(searchQuery: String, activeTab: UnifiedFilterTab): String = when {
+        searchQuery.isNotBlank() -> "No matching sessions."
+        activeTab == UnifiedFilterTab.LIVE -> "No live sessions."
+        activeTab == UnifiedFilterTab.PINNED -> "No pinned sessions."
+        else -> "No sessions yet."
     }
 
     fun filterSessions(

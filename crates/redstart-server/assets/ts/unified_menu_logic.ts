@@ -150,14 +150,14 @@ export function parseFleetSessionsPayload(raw: unknown): FleetSessionsPayload | 
 export const UNIFIED_TAB_STORAGE_KEY = 'rs_unified_menu_tab';
 
 export function normalizeUnifiedFilterTab(raw: unknown): UnifiedFilterTab {
-  return raw === 'live' || raw === 'pinned' ? raw : 'recent';
+  return raw === 'recent' || raw === 'pinned' ? raw : 'live';
 }
 
 export function readStoredUnifiedTab(): UnifiedFilterTab {
   try {
     return normalizeUnifiedFilterTab(globalThis.localStorage?.getItem(UNIFIED_TAB_STORAGE_KEY));
   } catch {
-    return 'recent';
+    return 'live';
   }
 }
 

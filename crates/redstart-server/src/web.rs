@@ -114,8 +114,8 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 input type="search" id="rs-search-input" placeholder="Search sessions, repos, hosts…" autocomplete="off";
                             }
                             div class="rs-chips rs-menu-filter-bar" id="rs-filter-chips" {
-                                button type="button" class="rs-chip active" data-filter="recent" { "All" }
-                                button type="button" class="rs-chip" data-filter="live" { "Live" }
+                                button type="button" class="rs-chip active" data-filter="live" { "Live" }
+                                button type="button" class="rs-chip" data-filter="recent" { "All" }
                                 button type="button" class="rs-chip" data-filter="pinned" { "Pinned" }
                                 button type="button" class="rs-chip rs-filter-trigger" id="rs-menu-filter-btn" aria-expanded="false" aria-controls="rs-menu-filter-popover" title="Filter by host, agent, or archived" {
                                     (lucide(ICON_FILTER, 12))

@@ -14,7 +14,7 @@ import { applyBusySendModeFromServer, setAutoArchiveDays, setBusySendMode } from
 import { refreshSessions, renderSessions } from '@rs/sessions';
 import { state } from '@rs/state';
 import { prefs } from '@rs/tts';
-import { resetUnifiedMenuForTest } from '@rs/unified_menu';
+import { resetUnifiedMenuForTest, setUnifiedFilterTab } from '@rs/unified_menu';
 import { boot } from '@rs/ws';
 
 function makeMemoryStorage(): {
@@ -172,6 +172,7 @@ Deno.test('Hosts dialog Sync button pulls and applies synced prefs and nudges on
 Deno.test('setAutoArchiveDays refreshes local catalog + unified menu without resurrecting or hiding sessions', async () => {
   resetAllClientState();
   resetUnifiedMenuForTest();
+  setUnifiedFilterTab('recent');
   const { storage } = makeMemoryStorage();
   const listEl = makeMockEl('div', 'rs-session-list');
   const doc = makeMockDocument({ 'rs-session-list': listEl });

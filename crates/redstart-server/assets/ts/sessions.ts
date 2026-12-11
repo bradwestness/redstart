@@ -16,7 +16,11 @@ import {
 } from '@rs/state';
 import { clearSessionNeedsInput, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
-import { patchSessionLiveAndMetaUi } from '@rs/session_badges';
+import {
+  legacySessionEmptyMessage,
+  matchesLegacySessionFilter,
+  patchSessionLiveAndMetaUi,
+} from '@rs/session_badges';
 import * as unifiedMenu from '@rs/unified_menu';
 import * as wt from '@rs/worktrees';
 import type {
@@ -250,10 +254,7 @@ export function renderSessions(): void {
           (s.sessionId || '').toLowerCase().includes(q) ||
           Boolean(state.searchSnippets[s.sessionId]);
       }
-      if (state.filter === 'recent') return !m?.archived;
-      if (state.filter === 'pinned') return Boolean(m?.pinned) && !m?.archived;
-      if (state.filter === 'archived') return Boolean(m?.archived);
-      return true;
+      return matchesLegacySessionFilter(s, m, state.filter, state.activeTurns.has(s.sessionId));
     })
     .map((s, idx) => ({ s, idx }))
     .sort((a, b) => {
@@ -273,11 +274,7 @@ export function renderSessions(): void {
   }
 
   if (!visible.length) {
-    const emptyMsg = q
-      ? 'No sessions match.'
-      : (state.filter === 'archived'
-        ? 'No archived sessions.'
-        : (state.filter === 'pinned' ? 'No pinned sessions.' : 'No recent sessions yet.'));
+    const emptyMsg = legacySessionEmptyMessage(state.filter, Boolean(q));
     const html = `<div class="rs-muted" style="padding:0.5rem">${emptyMsg}</div>`;
     if (list.innerHTML !== html) list.innerHTML = html;
     return;

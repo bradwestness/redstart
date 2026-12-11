@@ -339,9 +339,9 @@ Deno.test('unified_menu sorts live_external and active turns first, partitions L
     },
   });
   try {
-    assertEq(readStoredUnifiedTab(), 'recent');
-    writeStoredUnifiedTab('live');
     assertEq(readStoredUnifiedTab(), 'live');
+    writeStoredUnifiedTab('recent');
+    assertEq(readStoredUnifiedTab(), 'recent');
     writeStoredUnifiedTab('pinned');
     assertEq(readStoredUnifiedTab(), 'pinned');
   } finally {
@@ -405,6 +405,7 @@ Deno.test('unified_menu coalesces in-flight fleet fetches and prevents legacy si
             updated_at: 1_700_000_000,
             pinned: false,
             archived: false,
+            live_state: 'live_local',
           }],
           errors: [],
         });

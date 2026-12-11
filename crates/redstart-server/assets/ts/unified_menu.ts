@@ -60,7 +60,7 @@ let unifiedInFlightPromise: Promise<void> | null = null;
 let unifiedInFlightArchived: boolean | null = null;
 let menuInitialized = false;
 const filters: UnifiedMenuFilters = {
-  tab: 'recent',
+  tab: 'live',
   hostId: null,
   agentId: null,
   includeArchived: false,
@@ -73,7 +73,7 @@ export function resetUnifiedMenuForTest(): void {
   unifiedInFlightPromise = null;
   unifiedInFlightArchived = null;
   menuInitialized = false;
-  filters.tab = 'recent';
+  filters.tab = 'live';
   filters.hostId = null;
   filters.agentId = null;
   filters.includeArchived = false;
@@ -274,9 +274,13 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     : '';
 
   if (!matched.length) {
-    list.innerHTML = `${errorsHtml}<div class="rs-muted" style="padding:0.5rem 0.4rem;">${
-      query.trim() ? 'No matching sessions.' : 'No sessions yet.'
-    }</div>`;
+    const emptyCopy = query.trim()
+      ? 'No matching sessions.'
+      : (filters.tab === 'live'
+        ? 'No live sessions.'
+        : (filters.tab === 'pinned' ? 'No pinned sessions.' : 'No sessions yet.'));
+    list.innerHTML =
+      `${errorsHtml}<div class="rs-muted" style="padding:0.5rem 0.4rem;">${emptyCopy}</div>`;
     return true;
   }
 

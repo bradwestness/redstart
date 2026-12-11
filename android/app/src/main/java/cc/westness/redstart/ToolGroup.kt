@@ -1,7 +1,6 @@
 package cc.westness.redstart
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,7 +15,6 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,12 +28,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 internal class TimelineExpansionState(
     private val onUserExpand: () -> Unit = {},
@@ -324,106 +324,105 @@ internal fun ToolGroupCard(
         }
     }
 
-    val tokens = LocalRedstartTokens.current
-    Surface(
-        color = tokens.chromeSurface.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(tokens.hairlineWidth, tokens.hairlineColor),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggle)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when (group.status) {
-                    ActivityGroupStatus.ACTIVE -> CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    ActivityGroupStatus.ERROR -> Icon(
-                        imageVector = Icons.Default.ErrorOutline,
-                        contentDescription = "Failed",
-                        tint = Color(0xFFF87171),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    ActivityGroupStatus.DONE -> Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Completed",
-                        tint = Color(0xFF4ADE80),
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Text(
-                    text = group.summary,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+    val railColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (group.status) {
+                ActivityGroupStatus.ACTIVE -> CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
                 )
-                if (group.toolCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = tokens.tonalFill,
-                    ) {
-                        Text(
-                            text = "${group.toolCount}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                RotatingChevron(
-                    expanded = expanded,
-                    contentDescription = if (expanded) "Collapse group" else "Expand group",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                ActivityGroupStatus.ERROR -> Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = "Failed",
+                    tint = Color(0xFFF87171),
+                    modifier = Modifier.size(16.dp),
+                )
+                ActivityGroupStatus.DONE -> Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "Completed",
+                    tint = Color(0xFF4ADE80),
+                    modifier = Modifier.size(16.dp),
                 )
             }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = RedstartMotion.expandEnter(),
-                exit = RedstartMotion.expandExit(),
-            ) {
-                CompositionLocalProvider(LocalTimelineIsTopLevel provides false) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        group.entries.forEach { entry ->
-                            key(entry.item.id) {
-                                when (val child = entry.item) {
-                                    is TimelineItem.Tool -> ToolCallCard(
-                                        item = child,
-                                        sessionCwd = sessionCwd,
-                                        hasSubsequentUserMessage = entry.index < lastUserIdx,
-                                        isAgentGenerating = isAgentGenerating,
-                                        onAnswerQuestion = onAnswerQuestion,
-                                        loadMediaBytes = loadMediaBytes,
+            Text(
+                text = group.summary,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (group.toolCount > 0) {
+                Text(
+                    text = "${group.toolCount}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                )
+            }
+            RotatingChevron(
+                expanded = expanded,
+                contentDescription = if (expanded) "Collapse group" else "Expand group",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = RedstartMotion.expandEnter(),
+            exit = RedstartMotion.expandExit(),
+        ) {
+            CompositionLocalProvider(LocalTimelineIsTopLevel provides false) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp)
+                        .drawBehind {
+                            val inset = 4.dp.toPx()
+                            drawLine(
+                                color = railColor,
+                                start = Offset(0f, inset),
+                                end = Offset(0f, (size.height - inset).coerceAtLeast(inset)),
+                                strokeWidth = 1.5.dp.toPx(),
+                            )
+                        }
+                        .padding(start = 10.dp, top = 2.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    group.entries.forEach { entry ->
+                        key(entry.item.id) {
+                            when (val child = entry.item) {
+                                is TimelineItem.Tool -> ToolCallCard(
+                                    item = child,
+                                    sessionCwd = sessionCwd,
+                                    hasSubsequentUserMessage = entry.index < lastUserIdx,
+                                    isAgentGenerating = isAgentGenerating,
+                                    onAnswerQuestion = onAnswerQuestion,
+                                    loadMediaBytes = loadMediaBytes,
+                                )
+                                is TimelineItem.Chat -> if (child.body.isBlank() && child.thought.isNotBlank()) {
+                                    GroupThoughtCard(
+                                        thought = child.thought,
+                                        showLabel = group.toolCount > 0,
                                     )
-                                    is TimelineItem.Chat -> if (child.body.isBlank() && child.thought.isNotBlank()) {
-                                        GroupThoughtCard(
-                                            thought = child.thought,
-                                            showLabel = group.toolCount > 0,
-                                        )
-                                    } else {
-                                        ChatMessageCard(
-                                            item = child,
-                                            isLive = false,
-                                            isSpeakingThis = false,
-                                            onToggleSpeak = null,
-                                        )
-                                    }
-                                    is TimelineItem.Permission, is TimelineItem.Elicitation, is TimelineItem.SystemDivider, is TimelineItem.Subagent -> Unit
+                                } else {
+                                    ChatMessageCard(
+                                        item = child,
+                                        isLive = false,
+                                        isSpeakingThis = false,
+                                        onToggleSpeak = null,
+                                    )
                                 }
+                                is TimelineItem.Permission, is TimelineItem.Elicitation, is TimelineItem.SystemDivider, is TimelineItem.Subagent -> Unit
                             }
                         }
                     }
@@ -438,31 +437,24 @@ private fun GroupThoughtCard(
     thought: String,
     showLabel: Boolean,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (showLabel) {
-                Text(
-                    text = "Thought",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        if (showLabel) {
             Text(
-                text = thought,
-                style = MaterialTheme.typography.bodySmall,
+                text = "Thought",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Text(
+            text = thought,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
