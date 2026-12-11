@@ -403,7 +403,13 @@ mod tests {
                 "https://box.ts.net/dev/api/state",
             ]
         );
-        assert!(candidate_http_endpoints("https://box.ts.net/acp", "/api/state").is_empty());
-        assert!(candidate_http_endpoints("ws://user:pass@localhost/acp", "/api/state").is_empty());
+        assert_eq!(
+            candidate_http_endpoints("https://box.ts.net/acp", "/api/state"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            candidate_http_endpoints("ws://user:pass@localhost/acp", "/api/state"),
+            Vec::<String>::new()
+        );
     }
 }

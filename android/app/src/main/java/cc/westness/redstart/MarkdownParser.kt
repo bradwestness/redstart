@@ -60,6 +60,13 @@ private fun CoreMarkdownBlock.toUi(): MdBlock = when (this) {
     CoreMarkdownBlock.HorizontalRule -> MdBlock.HorizontalRule
 }
 
+
+internal fun splitLineWithInlineImages(line: String, wrapText: (String) -> MdBlock): List<MdBlock>? {
+    if (!line.contains("![")) return null
+    val blocks = splitMultilineWithInlineImages(line)
+    if (blocks.none { it is MdBlock.ImageBlock }) return null
+    return blocks.map { block -> if (block is MdBlock.TextBlock) wrapText(block.text) else block }
+}
 internal fun splitMultilineWithInlineImages(text: String): List<MdBlock> =
     coreSplitMultilineWithInlineImages(text).map(CoreMarkdownBlock::toUi)
 
