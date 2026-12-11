@@ -36,6 +36,12 @@ pub struct ManifestAgentSummary {
     pub name: String,
     pub running: bool,
     pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_agent_id: Option<String>,
 }
 
 /// Summary of a known local Git repository on this host (credentials stripped from remote URL).
@@ -142,6 +148,9 @@ pub(crate) async fn build_host_manifest(
             id: a.id,
             name: a.label,
             running: a.running,
+            remote_host_id: a.remote_host_id,
+            remote_host_name: a.remote_host_name,
+            remote_agent_id: a.remote_agent_id,
         })
         .collect();
 

@@ -112,6 +112,18 @@ pub(crate) async fn migrate_attention_columns(pool: &SqlitePool) -> Result<()> {
             "last_read_at",
             "ALTER TABLE session_meta ADD COLUMN last_read_at INTEGER",
         ),
+        (
+            "remote_host_id",
+            "ALTER TABLE session_meta ADD COLUMN remote_host_id TEXT",
+        ),
+        (
+            "remote_agent_id",
+            "ALTER TABLE session_meta ADD COLUMN remote_agent_id TEXT",
+        ),
+        (
+            "handoff_parent_id",
+            "ALTER TABLE session_meta ADD COLUMN handoff_parent_id TEXT",
+        ),
     ];
 
     for (col_name, ddl) in columns {

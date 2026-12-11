@@ -94,6 +94,7 @@
     "@rs/unified_menu_logic": "./assets/ts/unified_menu_logic.ts",
     "@rs/smart_launch": "./assets/ts/smart_launch.ts",
     "@rs/worktree_teleport": "./assets/ts/worktree_teleport.ts",
+    "@rs/session_handoff": "./assets/ts/session_handoff.ts",
     "@rs/fleet_matrix": "./assets/ts/fleet_matrix.ts",
     "@rs/fleet_ops": "./assets/ts/fleet_ops.ts",
     "@rs/fleet_update": "./assets/ts/fleet_update.ts",

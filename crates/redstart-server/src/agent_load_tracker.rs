@@ -33,6 +33,7 @@ const RESERVED_HOST_RPC_PREFIXES: &[&str] = &[
     "rs-ccomp-",
     "rs-run-",
     "rs-launch-",
+    "rs-handoff-",
     crate::agent_auto_auth::AUTO_AUTH_RPC_PREFIX,
     "qinit-",
     "qload-",

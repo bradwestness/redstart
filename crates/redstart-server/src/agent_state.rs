@@ -122,6 +122,10 @@ impl InitCache {
         }
     }
 
+    pub(crate) fn cached_result_value(&self) -> Option<Value> {
+        self.lock().cached_result.clone()
+    }
+
     pub(crate) fn begin_initialize(&self, line: &str) -> InitAttempt {
         let Some(id) = Self::extract_init_id(line) else {
             return InitAttempt::SendToAgent;

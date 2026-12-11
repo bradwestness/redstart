@@ -437,6 +437,7 @@ internal fun SessionDrawerSheetsHost(
     sessionActionsItem: UnifiedSessionUi? = null,
     onSessionMetaMutated: () -> Unit = {},
     onRequestTeleport: ((TeleportRequestTarget) -> Unit)? = null,
+    onRequestHandoff: ((HandoffRequestTarget) -> Unit)? = null,
 ) {
     sessionActionsTarget?.let { target ->
         val isOther = sessionActionsItem != null && sessionActionsItem.agentId.isNotBlank() && sessionActionsItem.agentId != state.activeAgentId
@@ -456,6 +457,7 @@ internal fun SessionDrawerSheetsHost(
             onFork = { vm.forkSession(target); onCloseDrawer() },
             onClose = { vm.closeSession(target) },
             onTeleport = buildSessionTeleportAction(target, state, sessionActionsItem, onCloseDrawer, onRequestTeleport),
+            onHandoff = buildSessionHandoffAction(target, state, sessionActionsItem, onCloseDrawer, onRequestHandoff),
             onDismiss = onDismissSessionActions,
         )
     }

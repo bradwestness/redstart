@@ -7,9 +7,9 @@ use serde_json::json;
 use crate::server::RouterState;
 
 /// Embedded 192x192 PNG brand icon for PWA manifest and Apple Touch Icon.
-pub const PWA_ICON_192_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
-/// Embedded 512x512 PNG brand icon for PWA manifest (any & maskable).
-pub const PWA_ICON_512_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
+pub const PWA_ICON_192_PNG: &[u8] = include_bytes!("../../../assets/pwa-icon-192.png");
+/// Embedded 512x512 full-bleed PNG brand icon for PWA manifest (any & maskable).
+pub const PWA_ICON_512_PNG: &[u8] = include_bytes!("../../../assets/play-store/icon-512.png");
 
 const THEME_COLOR_DARK: &str = "#14171d";
 

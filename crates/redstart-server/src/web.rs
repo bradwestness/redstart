@@ -44,6 +44,8 @@ const ICON_SERVER: &str = r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="
 const ICON_PLUG: &str = r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#;
 const ICON_LAYERS: &str = r#"<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>"#;
 const ICON_FILTER: &str = r#"<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>"#;
+const ICON_ARROW_LEFT_RIGHT: &str =
+    r#"<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>"#;
 
 /// Returns the concise repo/directory basename for the compact top bar subtitle, falling back to
 /// the original path for root/home-only values.
@@ -278,6 +280,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 div class="rs-muted rs-mono" id="rs-ws-cwd" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" { (default_cwd) }
                             }
                             div style="display:flex;align-items:center;gap:0.25rem;flex-shrink:0;" {
+                                button type="button" class="rs-icon-btn" id="rs-handoff-btn" title="Continue with another agent (same workspace)" aria-label="Continue with another agent" { (lucide(ICON_ARROW_LEFT_RIGHT, 15)) }
                                 button type="button" class="rs-icon-btn" id="rs-teleport-btn" title="Continue on another host (Worktree Teleport)" aria-label="Continue on another host" { (lucide(ICON_SEND, 15)) }
                                 button type="button" class="rs-icon-btn" id="rs-matrix-btn" title="Verify across hosts (Cross-OS Matrix)" aria-label="Verify across hosts" { (lucide(ICON_LAYERS, 15)) }
                                 button type="button" class="rs-icon-btn" id="rs-ws-refresh-btn" title="Refresh workspace" aria-label="Refresh workspace" { (lucide(ICON_REFRESH, 15)) }

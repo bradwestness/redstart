@@ -85,5 +85,35 @@ pub(crate) fn render_teleport_and_matrix_dialogs() -> Markup {
                 }
             }
         }
+        (render_handoff_dialog())
+    }
+}
+
+fn render_handoff_dialog() -> Markup {
+    html! {
+        dialog id="rs-handoff-dialog" {
+            article style="max-width: 520px; width: 92vw;" {
+                header {
+                    button type="button" aria-label="Close" rel="prev" id="rs-handoff-close" {}
+                    strong { "Continue with Another Agent" }
+                }
+                form id="rs-handoff-form" style="margin:0;display:flex;flex-direction:column;gap:0.75rem;" {
+                    div class="rs-muted rs-mono" id="rs-handoff-source-meta" style="font-size:0.78rem;" {}
+                    div {
+                        div class="rs-section-label" { "Target Agent (Local or Remote Peer)" }
+                        div class="rs-chips" id="rs-handoff-agents" {}
+                    }
+                    div {
+                        label class="rs-section-label" for="rs-handoff-note-input" { "Handoff note (optional)" }
+                        textarea id="rs-handoff-note-input" rows="3" placeholder="e.g. Finish fixing the failing test and tighten error handling." style="margin:0;" {}
+                    }
+                    div class="rs-muted" id="rs-handoff-status" style="font-size:0.8rem;" hidden {}
+                    footer class="rs-dialog-actions" {
+                        button type="button" class="outline secondary rs-sm-btn rs-dialog-cancel-btn" id="rs-handoff-cancel" { "Cancel" }
+                        button type="submit" class="rs-sm-btn rs-btn-accent" id="rs-handoff-submit" { "Hand Off & Continue" }
+                    }
+                }
+            }
+        }
     }
 }

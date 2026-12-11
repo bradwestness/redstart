@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Button
@@ -999,6 +1000,7 @@ fun SessionActionsBottomSheet(
     onClose: () -> Unit,
     onDismiss: () -> Unit,
     onTeleport: (() -> Unit)? = null,
+    onHandoff: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SessionActionsContent(
@@ -1023,12 +1025,8 @@ fun SessionActionsBottomSheet(
                 onClose()
                 onDismiss()
             },
-            onTeleport = onTeleport?.let { fn ->
-                {
-                    fn()
-                    onDismiss()
-                }
-            },
+            onTeleport = onTeleport?.let { fn -> { fn(); onDismiss() } },
+            onHandoff = onHandoff?.let { fn -> { fn(); onDismiss() } },
         )
     }
 }
@@ -1046,6 +1044,7 @@ internal fun SessionActionsContent(
     onFork: () -> Unit,
     onClose: () -> Unit,
     onTeleport: (() -> Unit)? = null,
+    onHandoff: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -1157,6 +1156,26 @@ internal fun SessionActionsContent(
                     )
                     Text(
                         text = "Branch conversation into a new session",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (onHandoff != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onHandoff)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Continue with another agent", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Hand off this session on the same workspace to a local or remote agent",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
