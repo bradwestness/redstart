@@ -8,8 +8,8 @@
   <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host server, built-in Web UI, and native Android Jetpack Compose client with Push-to-Talk, streaming TTS, and zero third-party relays." />
   <meta name="author" content="Brad Westness" />
   <link rel="canonical" href="https://redstart.westness.cc/" />
-  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)" />
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#14171d" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f8f9fb" media="(prefers-color-scheme: light)" />
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Redstart" />
@@ -138,7 +138,7 @@
             <h2>See Redstart in Action</h2>
             <p class="section-lead">
               Full feature parity between the Obsidian &amp; Alabaster Studio Web PWA and the native Android Jetpack Compose app—with
-              a floating composer dock, unified multi-host menu, Mermaid diagrams, multi-branch Git graphs, Worktree Teleport, and Cross-OS Matrix runs.
+              a flatter, borderless chat timeline, Live-first unified multi-host menu, cross-host remote agents, Mermaid diagrams, and multi-branch Git graphs.
             </p>
           </div>
           <div class="carousel-controls" aria-label="Carousel controls">
@@ -165,8 +165,8 @@
             <div id="carousel-track" class="coverflow-track">
               <article class="carousel-slide"
                        data-index="0"
-                       data-title="Web UI · 3-Pane Studio Workspace"
-                       data-desc="Resizable unified multi-host sidebar, centered chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Teleport, and Matrix."
+                       data-title="Web UI · 3-Pane Obsidian Studio Workspace"
+                       data-desc="Live-first unified multi-host sidebar, flatter borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Handoff, Teleport, and Matrix."
                        aria-label="1 of 9: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
@@ -372,8 +372,8 @@
 
           <div class="coverflow-caption-bar" aria-live="polite">
             <div class="coverflow-caption-text">
-              <strong id="coverflow-title">Web UI · 3-Pane Studio Workspace</strong>
-              <span id="coverflow-desc">Resizable unified multi-host sidebar, centered chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Teleport, and Matrix.</span>
+              <strong id="coverflow-title">Web UI · 3-Pane Obsidian Studio Workspace</strong>
+              <span id="coverflow-desc">Live-first unified multi-host sidebar, flatter borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Handoff, Teleport, and Matrix.</span>
             </div>
             <span class="coverflow-hint">Drag, scrub, or click side previews &middot; Click center to zoom</span>
           </div>
@@ -384,25 +384,25 @@
     <section id="highlights" class="section">
       <div class="container">
         <div class="highlights-head">
-          <span class="spotlight-badge">New in v0.5 &middot; Tailnet Fleet &amp; Studio Polish</span>
+          <span class="spotlight-badge">New in v0.5 &middot; Tailnet Fleet &amp; Obsidian Studio</span>
           <h2>Built for Multi-Host Fleets &amp; Homelabs</h2>
           <p class="section-lead">
-            Go beyond a single machine—teleport uncommitted worktrees across workstations, verify builds across OSes,
-            share OAuth MCP servers automatically, and steer durable long-running agents from anywhere on your tailnet.
+            Go beyond a single machine—run any sibling host&rsquo;s agents directly against local repos with mid-session handoff,
+            teleport worktrees, verify builds across OSes, and share OAuth MCP servers automatically across your tailnet.
           </p>
         </div>
         <div class="highlights-grid">
           <article class="highlight-card">
             <div class="highlight-top">
               <span class="highlight-icon" aria-hidden="true">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></svg>
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
               </span>
-              <span class="highlight-tag">Peer-to-Peer</span>
+              <span class="highlight-tag">Zero Repo Sync</span>
             </div>
-            <h3>Worktree Teleport</h3>
+            <h3>Cross-Host Remote Agents &amp; Handoff</h3>
             <p>
-              Beam unpushed commits, exact uncommitted WIP, and checkpoints straight to any sibling host over your tailnet
-              with zero Git remote push required—opening right into an isolated linked worktree with your composer draft preserved.
+              Run an ACP agent on a sibling machine directly against your local repository over a multiplexed Tailscale tunnel—or
+              use <code>/handoff</code> mid-session to continue on a different local or remote model with uncommitted WIP intact.
             </p>
           </article>
 
@@ -413,13 +413,12 @@
               </span>
               <span class="highlight-tag">Linux &middot; macOS &middot; Windows</span>
             </div>
-            <h3>Cross-OS Build &amp; Verify Matrix</h3>
+            <h3>Worktree Teleport &amp; Cross-OS Matrix</h3>
             <p>
-              Fan out parallel builds, tests, or agentic checks across your tailnet hosts in one tap (or via MCP
-              <code>run_matrix_verify</code>), stream live logs, pull back SHA-256-verified artifacts, and jump straight into any failed worktree.
+              Beam unpushed commits and uncommitted WIP into an isolated worktree on any sibling host, or fan out parallel
+              builds and checks via <code>run_matrix_verify</code> with live logs and SHA-256-verified artifacts.
             </p>
           </article>
-
           <article class="highlight-card">
             <div class="highlight-top">
               <span class="highlight-icon" aria-hidden="true">
@@ -455,10 +454,10 @@
               </span>
               <span class="highlight-tag">Web PWA &amp; Android</span>
             </div>
-            <h3>Studio UI &amp; Unified Multi-Host Menu</h3>
+            <h3>Obsidian Studio UI &amp; Live-First Menu</h3>
             <p>
-              Refreshed Obsidian &amp; Alabaster Studio surfaces, floating composer dock, flush underline tabs, unified
-              all-hosts recents with <code>All / Live / Pinned</code> filters, smart <code>+ New</code> launcher, and quick remote-agnostic Git actions.
+              Flatter Obsidian &amp; Alabaster Studio surfaces with borderless chat rhythm, floating composer dock, consolidated
+              Hosts control with post-update health polling, <code>Live / All / Pinned</code> filters, and quick Git actions.
             </p>
           </article>
 
@@ -771,7 +770,7 @@ redstart-core (Rust async rustls WebSocket + ACP client)
         │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp  (Tailscale Serve TLS + Whois Auth)
         ▼
 redstart-server (Axum + Tokio supervisor, SQLite FTS5, Durable DAGs,
-                 Tailnet Mesh, Shared MCP Hub, Worktree Teleport &amp; Matrix)
+                 Remote-Agent Tunnel &amp; Handoff, Shared MCP Hub, Teleport &amp; Matrix)
         │  JSON-RPC 2.0 over stdio
         ▼
 Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode, omp, goose…)</code></pre>
