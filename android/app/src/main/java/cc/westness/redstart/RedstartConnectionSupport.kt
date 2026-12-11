@@ -481,17 +481,7 @@ internal object ServerAgentsApi {
         val agents = buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id")
-                if (id.isBlank()) continue
-                add(
-                    ServerAgentInfo(
-                        id = id,
-                        label = obj.optString("label", id),
-                        command = obj.optString("command", ""),
-                        wsPath = obj.optString("ws_path", "/acp/$id"),
-                        running = obj.optBoolean("running", false),
-                    ),
-                )
+                parseServerAgentJson(obj)?.let(::add)
             }
         }
         return if (agents.isEmpty()) null else (defaultId to agents)

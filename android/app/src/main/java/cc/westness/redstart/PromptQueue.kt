@@ -127,6 +127,7 @@ data class ServerAgentInfo(
     val command: String,
     val wsPath: String,
     val running: Boolean,
+    val remoteHostId: String? = null, val remoteHostName: String? = null, val remoteAgentId: String? = null,
 )
 
 enum class SessionFilter {

@@ -45,6 +45,7 @@ import { bindViewerEvents, downloadWorkspaceFile } from '@rs/viewer';
 import { bindVoicePagehide } from '@rs/voice';
 import { boot, didOtherDeviceSwitchSession } from '@rs/ws';
 import { handleNewSessionFormSubmit, initWorktreesUi, isWorktreeCreateBusy } from '@rs/worktrees';
+import { initSessionHandoffUi } from '@rs/session_handoff';
 import { consumeHandoffDraftFromUrl, initWorktreeTeleportUi } from '@rs/worktree_teleport';
 import { isHardIncompatibleServer } from '@rs/ws_handshake';
 
@@ -480,6 +481,7 @@ export function initWebUi(): void {
   initUnifiedMenu();
   initWorktreesUi();
   initWorktreeTeleportUi();
+  initSessionHandoffUi();
   initFleetMatrixUi();
   void consumeHandoffDraftFromUrl(urlParams);
   bindShellControls(shell);

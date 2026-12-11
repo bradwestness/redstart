@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -96,6 +96,12 @@ pub struct AgentDescriptor {
     pub running: bool,
     pub ws_path: String,
     pub latest_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_agent_id: Option<String>,
 }
 
 /// Response payload for `GET /agents`.
@@ -146,6 +152,7 @@ pub struct AgentRegistry {
     auto_discover: bool,
     pub(crate) default_cwd: Option<PathBuf>,
     specs: Arc<Mutex<Vec<AgentSpec>>>,
+    remote_specs: crate::remote_agent_catalog::RemoteAgentStore,
     handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
     last_discover: Arc<Mutex<Option<Instant>>>,
     hooks: Arc<Mutex<RegistryHooks>>,
@@ -172,6 +179,7 @@ impl AgentRegistry {
             auto_discover: false,
             default_cwd: None,
             specs: Arc::new(Mutex::new(vec![spec])),
+            remote_specs: crate::remote_agent_catalog::RemoteAgentStore::default(),
             handles: Arc::new(Mutex::new(map)),
             last_discover: Arc::new(Mutex::new(None)),
             hooks: Arc::new(Mutex::new(RegistryHooks::default())),
@@ -213,10 +221,23 @@ impl AgentRegistry {
             auto_discover,
             default_cwd,
             specs: Arc::new(Mutex::new(specs)),
+            remote_specs: crate::remote_agent_catalog::RemoteAgentStore::default(),
             handles: Arc::new(Mutex::new(map)),
             last_discover: Arc::new(Mutex::new(Some(Instant::now()))),
             hooks: Arc::new(Mutex::new(RegistryHooks::default())),
         }
+    }
+
+    fn lock_handles(&self) -> std::sync::MutexGuard<'_, HashMap<String, AgentHandle>> {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock_specs(&self) -> std::sync::MutexGuard<'_, Vec<AgentSpec>> {
+        self.specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn attach_hook(
@@ -228,12 +249,7 @@ impl AgentRegistry {
             .hooks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner));
-        for (id, handle) in self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-        {
+        for (id, handle) in self.lock_handles().iter() {
             apply(id, handle);
         }
     }
@@ -277,27 +293,18 @@ impl AgentRegistry {
     /// Returns an already-spawned handle for `id` without lazily starting a new subprocess.
     #[must_use]
     pub fn get_running(&self, id: &str) -> Option<AgentHandle> {
-        let key = id.to_ascii_lowercase();
-        self.handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-            .cloned()
+        self.lock_handles().get(&id.to_ascii_lowercase()).cloned()
     }
 
     /// Returns `(agent_id, display_label, handle)` for every currently spawned agent handle.
     #[must_use]
     pub fn running_handles_with_labels(&self) -> Vec<(String, String, AgentHandle)> {
         let labels: HashMap<String, String> = self
-            .specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_specs()
             .iter()
             .map(|s| (s.id.clone(), s.label.clone()))
             .collect();
-        self.handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.lock_handles()
             .iter()
             .map(|(id, handle)| {
                 let label = labels.get(id).cloned().unwrap_or_else(|| id.clone());
@@ -310,9 +317,7 @@ impl AgentRegistry {
     #[must_use]
     pub fn label_for_agent(&self, agent_id: &str) -> String {
         let key = agent_id.to_ascii_lowercase();
-        self.specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.lock_specs()
             .iter()
             .find(|s| s.id == key)
             .map_or_else(|| key.clone(), |s| s.label.clone())
@@ -335,10 +340,7 @@ impl AgentRegistry {
         *last = Some(Instant::now());
         drop(last);
         let discovered = discover_local_agents(self.default_cwd.as_ref());
-        let mut specs_guard = self
-            .specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut specs_guard = self.lock_specs();
         for spec in discovered {
             if !specs_guard.iter().any(|existing| existing.id == spec.id) {
                 specs_guard.push(spec);
@@ -363,35 +365,28 @@ impl AgentRegistry {
     #[must_use]
     pub fn get_or_spawn(&self, id: &str) -> Option<AgentHandle> {
         let key = id.to_ascii_lowercase();
-        {
-            let guard = self
-                .handles
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(existing) = guard.get(&key) {
-                return Some(existing.clone());
-            }
+        if let Some(existing) = self.lock_handles().get(&key).cloned() {
+            return Some(existing);
         }
-
         self.refresh_discovered(false);
-
-        let spec = {
-            let specs_guard = self
-                .specs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            specs_guard.iter().find(|s| s.id == key).cloned()
-        }?;
-
-        let mut guard = self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let local_spec = self.lock_specs().iter().find(|s| s.id == key).cloned();
+        let remote_spec = if local_spec.is_none() {
+            self.remote_specs.find(&key)
+        } else {
+            None
+        };
+        if local_spec.is_none() && remote_spec.is_none() {
+            return None;
+        }
+        let mut guard = self.lock_handles();
         if let Some(existing) = guard.get(&key) {
             return Some(existing.clone());
         }
-        let handle =
-            AgentHandle::spawn_with_id(Some(key.clone()), spec.command, spec.args, spec.cwd);
+        let handle = match (local_spec, remote_spec) {
+            (Some(s), _) => AgentHandle::spawn_with_id(Some(key.clone()), s.command, s.args, s.cwd),
+            (None, Some(r)) => AgentHandle::spawn_remote_tunnel(r),
+            (None, None) => return None,
+        };
         handle.interactive().set_agent_id(key.clone());
         self.hooks
             .lock()
@@ -401,14 +396,44 @@ impl AgentRegistry {
         Some(handle)
     }
 
+    /// Resolves and lazily spawns ONLY a local agent from `self.specs` (never a remote tunnel).
+    #[must_use]
+    pub fn get_or_spawn_local(&self, id: &str) -> Option<AgentHandle> {
+        let key = id.to_ascii_lowercase();
+        self.refresh_discovered(false);
+        if !self.lock_specs().iter().any(|s| s.id == key) {
+            return None;
+        }
+        self.get_or_spawn(&key)
+    }
+
+    pub fn sync_remote_agents(&self, specs: Vec<crate::remote_agent_catalog::RemoteAgentSpec>) {
+        let mut keep: HashSet<String> = specs.iter().map(|s| s.id.clone()).collect();
+        keep.extend(self.lock_specs().iter().map(|s| s.id.clone()));
+        self.remote_specs.replace(specs);
+        let mut removed = Vec::new();
+        self.lock_handles().retain(|k, h| {
+            if keep.contains(k) {
+                true
+            } else {
+                removed.push(h.clone());
+                false
+            }
+        });
+        for h in removed {
+            h.shutdown();
+        }
+    }
+
+    #[must_use]
+    pub fn is_remote_agent(&self, id: &str) -> bool {
+        self.remote_specs.contains(&id.to_ascii_lowercase())
+    }
+
     /// Returns whether the default agent is currently running.
     #[must_use]
     pub fn is_default_running(&self) -> bool {
-        let guard = self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
+        self.lock_handles()
             .get(&self.default_id)
             .is_some_and(AgentHandle::is_running)
     }
@@ -417,27 +442,16 @@ impl AgentRegistry {
     #[must_use]
     pub fn list_specs(&self) -> Vec<AgentSpec> {
         self.refresh_discovered(false);
-        self.specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.lock_specs().clone()
     }
 
     /// Returns metadata for all configured and discovered agents, suitable for `GET /agents`.
     #[must_use]
     pub fn list_agents(&self) -> AgentsResponse {
         self.refresh_discovered(false);
-        let specs_snapshot = {
-            self.specs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        };
-        let guard = self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let agents = specs_snapshot
+        let specs_snapshot = self.lock_specs().clone();
+        let guard = self.lock_handles();
+        let mut agents: Vec<AgentDescriptor> = specs_snapshot
             .iter()
             .map(|spec| {
                 let handle = guard.get(&spec.id);
@@ -448,9 +462,13 @@ impl AgentRegistry {
                     running: handle.is_some_and(AgentHandle::is_running),
                     ws_path: format!("/acp/{}", spec.id),
                     latest_seq: handle.map_or(0, AgentHandle::latest_seq),
+                    remote_host_id: None,
+                    remote_host_name: None,
+                    remote_agent_id: None,
                 }
             })
             .collect();
+        self.remote_specs.append_descriptors(&mut agents, &guard);
         AgentsResponse {
             default: self.default_id.clone(),
             agents,
@@ -460,12 +478,8 @@ impl AgentRegistry {
     /// Returns all currently in-flight prompt turns across spawned agent processes.
     #[must_use]
     pub fn active_turns(&self) -> Vec<AgentActiveTurn> {
-        let guard = self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = Vec::new();
-        for (agent_id, handle) in guard.iter() {
+        for (agent_id, handle) in self.lock_handles().iter() {
             for turn in handle.active_turns() {
                 out.push(AgentActiveTurn {
                     agent_id: agent_id.clone(),
@@ -478,37 +492,23 @@ impl AgentRegistry {
         out
     }
 
-    /// Returns whether any spawned agent process currently has an active turn on `session_id`.
+    fn any_handle(&self, pred: impl Fn(&AgentHandle) -> bool) -> bool {
+        self.lock_handles().values().any(pred)
+    }
     #[must_use]
-    pub fn has_active_turn(&self, session_id: &str) -> bool {
-        self.handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .any(|handle| handle.has_active_turn(session_id))
+    pub fn has_active_turn(&self, sid: &str) -> bool {
+        self.any_handle(|h| h.has_active_turn(sid))
     }
 
-    /// Returns whether any spawned agent process currently has an active `session/load` on `session_id`.
     #[must_use]
-    pub fn has_active_load(&self, session_id: &str) -> bool {
-        self.handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .any(|handle| handle.has_active_load(session_id))
+    pub fn has_active_load(&self, sid: &str) -> bool {
+        self.any_handle(|h| h.has_active_load(sid))
     }
 
-    /// Returns whether any spawned agent process currently has live activity (an active turn,
-    /// active `session/load`, or open background tool) on `session_id`.
     #[must_use]
-    pub fn is_session_live(&self, session_id: &str) -> bool {
-        self.handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .any(|handle| handle.is_session_live(session_id))
+    pub fn is_session_live(&self, sid: &str) -> bool {
+        self.any_handle(|h| h.is_session_live(sid))
     }
-
     /// Shuts down all spawned agent processes.
     pub fn shutdown_all(&self) {
         let guard = self

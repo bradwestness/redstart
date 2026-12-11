@@ -103,12 +103,17 @@ impl AgentHandle {
     /// Spawns the supervisor task tagged with `agent_id` so per-agent `agent.<id>.env` overrides
     /// and diagnostics apply automatically on every spawn/restart.
     #[must_use]
-    pub fn spawn_with_id(
+    fn build_handle_parts(
         agent_id: Option<String>,
-        command: String,
-        args: Vec<String>,
-        cwd: Option<PathBuf>,
-    ) -> Self {
+        command_key: &str,
+        cwd: Option<&std::path::Path>,
+    ) -> (
+        Self,
+        SupState,
+        mpsc::Receiver<String>,
+        watch::Receiver<bool>,
+        watch::Receiver<u64>,
+    ) {
         let (stdin_tx, stdin_rx) = mpsc::channel::<String>(STDIN_QUEUE_CAPACITY);
         let (stdout_tx, _) = broadcast::channel::<OutboundFrame>(BROADCAST_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -117,7 +122,7 @@ impl AgentHandle {
         let running = Arc::new(AtomicBool::new(false));
         let init_cache = InitCache::default();
         let live_empty = LiveEmptySessionCache::default();
-        let canonical = CanonicalSessionTracker::new(&command, cwd.as_deref());
+        let canonical = CanonicalSessionTracker::new(command_key, cwd);
         let replay_ring = EventRingBuffer::default();
         let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
         let interactive = AgentInteractiveTracker::default();
@@ -127,9 +132,8 @@ impl AgentHandle {
         let preempt = SessionPreemptTracker::default();
         let client_prompt_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENT_PROMPTS));
         let auto_close = AutoCloseCoordinator::default();
-
         let sup_state = SupState {
-            agent_id: agent_id.clone(),
+            agent_id,
             auto_auth_done_gen: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             stdin_tx: stdin_tx.clone(),
             stdout_tx: stdout_tx.clone(),
@@ -166,7 +170,18 @@ impl AgentHandle {
             auto_close,
             last_restart: Arc::new(Mutex::new(None)),
         };
+        (handle, sup_state, stdin_rx, shutdown_rx, restart_rx)
+    }
 
+    #[must_use]
+    pub fn spawn_with_id(
+        agent_id: Option<String>,
+        command: String,
+        args: Vec<String>,
+        cwd: Option<PathBuf>,
+    ) -> Self {
+        let (handle, sup_state, stdin_rx, shutdown_rx, restart_rx) =
+            Self::build_handle_parts(agent_id.clone(), &command, cwd.as_deref());
         tokio::spawn(supervise_agent(
             SpawnTarget {
                 agent_id,
@@ -179,8 +194,38 @@ impl AgentHandle {
             restart_rx,
             sup_state,
         ));
-
         handle
+    }
+
+    /// Spawns a persistent remote-agent handle backed by an outbound multiplexed Tailscale
+    /// WebSocket tunnel to a trusted sibling Redstart host.
+    #[must_use]
+    pub fn spawn_remote_tunnel(spec: crate::remote_agent_catalog::RemoteAgentSpec) -> Self {
+        let (handle, sup_state, stdin_rx, shutdown_rx, restart_rx) = Self::build_handle_parts(
+            Some(spec.id.clone()),
+            &spec.remote_agent_id,
+            Some(&spec.default_cwd),
+        );
+        tokio::spawn(crate::remote_tunnel_client::supervise_remote_tunnel(
+            spec,
+            Arc::new(AsyncMutex::new(stdin_rx)),
+            shutdown_rx,
+            restart_rx,
+            sup_state,
+        ));
+        handle
+    }
+
+    /// Returns a cached `initialize` JSON-RPC reply matching `line`'s request ID if available.
+    #[must_use]
+    pub(crate) fn cached_initialize_reply(&self, line: &str) -> Option<String> {
+        self.init_cache.try_handle_initialize(line)
+    }
+
+    /// Returns the raw cached `initialize` result payload if available.
+    #[must_use]
+    pub(crate) fn cached_initialize_value(&self) -> Option<Value> {
+        self.init_cache.cached_result_value()
     }
 
     /// Attaches the server's sequential SQLite indexer to this agent handle.

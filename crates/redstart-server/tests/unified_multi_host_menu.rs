@@ -309,6 +309,9 @@ async fn unified_sessions_and_remote_launch_work_across_two_hosts_and_block_sand
                     name: "Claude".to_owned(),
                     running: false,
                     is_default: true,
+                    remote_host_id: None,
+                    remote_host_name: None,
+                    remote_agent_id: None,
                 }],
                 repos: vec![ManifestRepoSummary {
                     name: "redstart".to_owned(),

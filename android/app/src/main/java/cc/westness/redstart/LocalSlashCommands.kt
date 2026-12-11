@@ -16,6 +16,7 @@ internal val LOCAL_SLASH_COMMANDS: List<SlashCommandInfo> = listOf(
     SlashCommandInfo("/model", "Open model picker or switch (/model <name>)"),
     SlashCommandInfo("/pin", "Pin or unpin the current session"),
     SlashCommandInfo("/fork", "Fork the current session into a new branch"),
+    SlashCommandInfo("/handoff", "Continue this session with another local or remote agent"),
     SlashCommandInfo("/tasks", "Open scheduled tasks"),
 )
 
@@ -42,6 +43,7 @@ internal sealed interface LocalSlashAction {
     data class Model(val query: String?) : LocalSlashAction
     data object TogglePin : LocalSlashAction
     data object Fork : LocalSlashAction
+    data object Handoff : LocalSlashAction
     data object OpenTasks : LocalSlashAction
 }
 
@@ -62,6 +64,7 @@ internal fun parseLocalSlashCommand(rawInput: String): LocalSlashAction? {
         "/model" -> LocalSlashAction.Model(arg)
         "/pin" -> LocalSlashAction.TogglePin
         "/fork" -> LocalSlashAction.Fork
+        "/handoff" -> LocalSlashAction.Handoff
         "/tasks", "/schedules" -> LocalSlashAction.OpenTasks
         else -> null
     }
@@ -89,6 +92,7 @@ internal data class LocalSlashCallbacks(
     val onOpenWorkspaceTab: (Int) -> Unit,
     val onOpenConfigOption: (ConfigOptionInfo) -> Unit,
     val onOpenSchedules: () -> Unit,
+    val onOpenHandoff: () -> Unit = {},
     val onExport: () -> Unit,
 )
 
@@ -116,6 +120,7 @@ internal fun dispatchLocalSlashAction(
         is LocalSlashAction.Model -> handleAndroidModelCommand(action.query, state, vm, callbacks)
         LocalSlashAction.TogglePin -> currentSessionInfo(state)?.let(vm::togglePinSession)
         LocalSlashAction.Fork -> currentSessionInfo(state)?.let(vm::forkSession)
+        LocalSlashAction.Handoff -> callbacks.onOpenHandoff()
         LocalSlashAction.OpenTasks -> callbacks.onOpenSchedules()
     }
 }

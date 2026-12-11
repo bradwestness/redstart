@@ -10,6 +10,9 @@ export interface LaunchAgentSummary {
   name: string;
   running: boolean;
   is_default: boolean;
+  remote_host_id?: string | null;
+  remote_host_name?: string | null;
+  remote_agent_id?: string | null;
 }
 
 export interface LaunchHostInfo {
@@ -107,6 +110,9 @@ export function parseLaunchTargetsPayload(raw: unknown): LaunchTargetsPayload | 
         name: typeof a.name === 'string' ? a.name : (typeof a.id === 'string' ? a.id : ''),
         running: a.running === true,
         is_default: a.is_default === true,
+        remote_host_id: typeof a.remote_host_id === 'string' ? a.remote_host_id : null,
+        remote_host_name: typeof a.remote_host_name === 'string' ? a.remote_host_name : null,
+        remote_agent_id: typeof a.remote_agent_id === 'string' ? a.remote_agent_id : null,
       })).filter((a) => Boolean(a.id))
       : [],
   })).filter((h) => Boolean(h.host_id));
@@ -233,12 +239,17 @@ function renderSmartLauncherControls(): void {
   }
 
   const host = getSelectedHost();
-  const agents = host?.agents.length ? host.agents : state.agents.map((a) => ({
-    id: a.id,
-    name: a.label ?? a.name ?? a.id,
-    running: false,
-    is_default: a.id === state.activeAgentId,
-  }));
+  const agents: LaunchAgentSummary[] = host?.agents.length
+    ? host.agents
+    : state.agents.map((a) => ({
+      id: a.id,
+      name: a.label ?? a.name ?? a.id,
+      running: false,
+      is_default: a.id === state.activeAgentId,
+      remote_host_id: a.remote_host_id ?? null,
+      remote_host_name: a.remote_host_name ?? null,
+      remote_agent_id: a.remote_agent_id ?? null,
+    }));
   if (!selectedAgentId || (agents.length > 0 && !agents.some((a) => a.id === selectedAgentId))) {
     selectedAgentId = agents.find((a) => a.id === state.activeAgentId)?.id ??
       agents.find((a) => a.is_default)?.id ??
@@ -256,7 +267,7 @@ function renderSmartLauncherControls(): void {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'rs-chip' + (selectedAgentId === a.id ? ' active' : '');
-      b.textContent = a.name;
+      b.textContent = a.remote_host_name ? `${a.name} · via ${a.remote_host_name}` : a.name;
       b.onclick = () => {
         selectedAgentId = a.id;
         renderSmartLauncherControls();
@@ -334,6 +345,17 @@ export function prepareSmartLaunchOnOpen(): void {
       const parsed = parseLaunchTargetsPayload(raw);
       if (!parsed) return;
       cachedTargets = parsed;
+      const selfAgents = parsed.hosts.find((h) => h.is_self)?.agents ?? [];
+      if (selfAgents.length > 0) {
+        state.agents = selfAgents.map((a) => ({
+          id: a.id,
+          label: a.name,
+          name: a.name,
+          remote_host_id: a.remote_host_id ?? undefined,
+          remote_host_name: a.remote_host_name ?? undefined,
+          remote_agent_id: a.remote_agent_id ?? undefined,
+        }));
+      }
       if (!selectedHostId) selectedHostId = parsed.self_host_id;
       if (customDirDetails && !customDirUserToggled) {
         customDirDetails.open = parsed.repos.length === 0;

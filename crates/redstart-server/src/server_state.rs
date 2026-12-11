@@ -42,6 +42,7 @@ pub(crate) struct RouterState {
     pub(crate) manifest_repos: crate::host_manifest::ManifestRepoCache,
     pub(crate) handoff_drafts: crate::fleet_teleport_client::HandoffDraftStore,
     pub(crate) matrix_runs: crate::fleet_matrix::MatrixRunStore,
+    pub(crate) remote_tunnels: crate::remote_tunnel_host::RemoteTunnelHostRegistry,
     pub(crate) _mesh_refresh: std::sync::Arc<crate::mesh_registry::MeshRefreshHandle>,
 }
 
@@ -169,6 +170,7 @@ pub(crate) fn init_router_state_with_auth(
         manifest_repos: crate::host_manifest::ManifestRepoCache::default(),
         handoff_drafts: crate::fleet_teleport_client::HandoffDraftStore::default(),
         matrix_runs: crate::fleet_matrix::MatrixRunStore::default(),
+        remote_tunnels: crate::remote_tunnel_host::RemoteTunnelHostRegistry::default(),
         _mesh_refresh: Arc::new(mesh_refresh),
     }
 }

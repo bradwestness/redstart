@@ -40,10 +40,12 @@ pub(crate) fn normalize_vendor_tool_update(
     let mut modified = false;
     if is_initial {
         modified |= infer_goose_tool_kind(update);
+        modified |= infer_remote_ws_tool_kind(update);
     }
     modified |= materialize_claude_edit_diff(update);
     modified |= materialize_omp_raw_output(update);
     modified |= materialize_goose_edit_diff(update);
+    modified |= materialize_remote_ws_edit_diff(update);
     modified
 }
 
@@ -352,6 +354,66 @@ fn materialize_goose_edit_diff(update: &mut Map<String, Value>) -> bool {
         raw_in.remove("before");
         raw_in.remove("after");
     }
+    true
+}
+
+fn infer_remote_ws_tool_kind(update: &mut Map<String, Value>) -> bool {
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let inferred = if title.contains("ws_read") {
+        Some("read")
+    } else if title.contains("ws_edit") || title.contains("ws_write") {
+        Some("edit")
+    } else if title.contains("ws_grep") || title.contains("ws_glob") {
+        Some("search")
+    } else if title.contains("ws_exec") || title.contains("ws_git_") {
+        Some("execute")
+    } else {
+        None
+    };
+    let Some(kind) = inferred else { return false };
+    if update.get("kind").and_then(Value::as_str) == Some(kind) {
+        return false;
+    }
+    update.insert("kind".to_owned(), Value::String(kind.to_owned()));
+    true
+}
+
+fn materialize_remote_ws_edit_diff(update: &mut Map<String, Value>) -> bool {
+    if has_diff_content(update) {
+        return false;
+    }
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !title.contains("ws_edit") && !title.contains("ws_write") {
+        return false;
+    }
+    let diff_spec = update
+        .get("rawInput")
+        .and_then(Value::as_object)
+        .and_then(|raw_in| {
+            let path = raw_in
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let old_text = raw_in.get("old_text").and_then(Value::as_str).unwrap_or("");
+            let new_text = raw_in
+                .get("new_text")
+                .or_else(|| raw_in.get("content"))
+                .and_then(Value::as_str)?;
+            Some((path.to_owned(), old_text.to_owned(), new_text.to_owned()))
+        });
+    let Some((path, old_text, new_text)) = diff_spec else {
+        return false;
+    };
+    insert_content_item_front(update, make_bounded_diff_item(&path, &old_text, &new_text));
     true
 }
 

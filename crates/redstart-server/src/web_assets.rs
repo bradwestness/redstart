@@ -87,6 +87,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "schedules_cron",
     "server_update",
     "session_badges",
+    "session_handoff",
     "sessions",
     "smart_launch",
     "snapshot_merge",

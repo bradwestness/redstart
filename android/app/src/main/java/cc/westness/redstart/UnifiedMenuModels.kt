@@ -77,6 +77,9 @@ internal data class LaunchAgentUi(
     val name: String,
     val running: Boolean,
     val isDefault: Boolean,
+    val remoteHostId: String? = null,
+    val remoteHostName: String? = null,
+    val remoteAgentId: String? = null,
 )
 
 internal data class LaunchHostUi(

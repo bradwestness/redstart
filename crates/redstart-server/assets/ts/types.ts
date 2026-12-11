@@ -26,13 +26,15 @@ export interface SemanticHighlight {
   intraline?: number[][][];
   folds?: number[][];
 }
-
 export interface AgentDescriptor {
   id: string;
   label?: string;
   name?: string;
   binary?: string;
   available?: boolean;
+  remote_host_id?: string;
+  remote_host_name?: string;
+  remote_agent_id?: string;
 }
 
 export interface SessionRecord {

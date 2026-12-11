@@ -18,6 +18,12 @@ pub fn set_local_mcp_port(port: u16) {
 }
 
 #[must_use]
+pub(crate) fn local_mcp_port() -> Option<u16> {
+    let port = LOCAL_MCP_PORT.load(Ordering::Relaxed);
+    (port != 0).then_some(port)
+}
+
+#[must_use]
 pub(crate) fn local_mcp_url() -> Option<String> {
     let port = LOCAL_MCP_PORT.load(Ordering::Relaxed);
     (port != 0).then(|| format!("http://127.0.0.1:{port}/mcp"))
@@ -54,7 +60,7 @@ pub(crate) fn detect_mcp_transport(init_result: &Value) -> McpTransport {
     }
 }
 
-fn build_mcp_server_entry(
+pub(crate) fn build_mcp_server_entry(
     transport: McpTransport,
     name: &str,
     mcp_url: &str,

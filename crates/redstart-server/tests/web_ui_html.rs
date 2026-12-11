@@ -805,6 +805,26 @@ fn fleet_dialog_and_search_sync_htmx_requests_on_body_replace() {
     );
 }
 
+#[test]
+fn rendered_web_ui_emits_session_handoff_dialog_and_trigger() {
+    let html = redstart_server::web::render_web_ui("host", "/", "").into_string();
+    let doc = Html::parse_document(&html);
+    assert!(
+        doc.select(&sel("#rs-handoff-btn")).next().is_some(),
+        "inspector header must render #rs-handoff-btn"
+    );
+    assert!(
+        doc.select(&sel("#rs-handoff-dialog #rs-handoff-form"))
+            .next()
+            .is_some(),
+        "page must render #rs-handoff-dialog with #rs-handoff-form"
+    );
+    assert!(
+        doc.select(&sel("#rs-handoff-agents")).next().is_some(),
+        "handoff dialog must render #rs-handoff-agents chip host"
+    );
+}
+
 fn sample_fleet_attention_item(
     host_id: &str,
     host_name: &str,

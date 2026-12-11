@@ -108,6 +108,7 @@ fun WorkspaceInspectorBottomSheet(
     onPollHostStats: ((isDark: Boolean, window: String) -> HostStatsUi?)? = null,
     reviewActions: InlineDiffReviewActions? = null,
     gitActionsHost: GitActionsHost? = null,
+    onOpenHandoff: (() -> Unit)? = null,
     onOpenTeleport: (() -> Unit)? = null,
     onOpenMatrix: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -191,7 +192,7 @@ fun WorkspaceInspectorBottomSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    WorkspaceInspectorHeaderActions(cwd, onOpenTeleport, onOpenMatrix) {
+                    WorkspaceInspectorHeaderActions(cwd, onOpenTeleport, onOpenMatrix, onOpenHandoff) {
                         hostRefreshTick += 1
                         onRefresh()
                     }

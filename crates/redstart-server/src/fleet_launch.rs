@@ -129,13 +129,13 @@ pub(crate) async fn launch_targets_handler(
     let mut seen_host_ids: HashMap<String, bool> = HashMap::new();
     seen_host_ids.insert(self_host.host_id.to_ascii_lowercase(), true);
 
-    for peer in peers {
+    for peer in &peers {
         let host_id = peer.host_id.clone().unwrap_or_else(|| peer.id.clone());
         if seen_host_ids.contains_key(&host_id.to_ascii_lowercase()) {
             continue;
         }
         seen_host_ids.insert(host_id.to_ascii_lowercase(), true);
-        let mesh_match = match_mesh_for_peer(&peer, &mesh);
+        let mesh_match = match_mesh_for_peer(peer, &mesh);
         let manifest = mesh_match.and_then(|m| m.manifest.as_ref());
         let info = LaunchHostInfo {
             host_id: host_id.clone(),
@@ -160,6 +160,8 @@ pub(crate) async fn launch_targets_handler(
         }
         hosts.push(info);
     }
+
+    sync_remote_agents_from_launch_hosts(&state, &auth, &peers, &self_host, &mut hosts).await;
 
     let mut repos: Vec<UnifiedLaunchRepo> = repo_buckets
         .into_iter()
@@ -195,6 +197,53 @@ pub(crate) async fn launch_targets_handler(
         repos,
     })
     .into_response()
+}
+
+async fn sync_remote_agents_from_launch_hosts(
+    state: &RouterState,
+    auth: &crate::auth::AuthPrincipal,
+    peers: &[FleetPeerRecord],
+    self_host: &LaunchHostInfo,
+    hosts: &mut [LaunchHostInfo],
+) {
+    let default_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let mut synced = Vec::new();
+    for h in hosts.iter().filter(|h| !h.is_self && h.online) {
+        let Some(peer_rec) = peers.iter().find(|p| {
+            p.host_id
+                .as_deref()
+                .unwrap_or(&p.id)
+                .eq_ignore_ascii_case(&h.host_id)
+        }) else {
+            continue;
+        };
+        for a in &h.agents {
+            if a.remote_host_id.is_some() || a.id.trim().is_empty() {
+                continue;
+            }
+            synced.push(crate::remote_agent_catalog::RemoteAgentSpec {
+                id: crate::remote_tunnel_proto::build_remote_agent_id(
+                    &h.host_id,
+                    &h.host_name,
+                    &a.id,
+                ),
+                label: a.name.clone(),
+                peer: peer_rec.clone(),
+                remote_host_id: h.host_id.clone(),
+                remote_host_name: h.host_name.clone(),
+                remote_agent_id: a.id.clone(),
+                self_host_id: self_host.host_id.clone(),
+                self_host_name: self_host.host_name.clone(),
+                default_cwd: default_cwd.clone(),
+            });
+        }
+    }
+    if !synced.is_empty() {
+        state.app.registry.sync_remote_agents(synced);
+        if let Some(self_entry) = hosts.first_mut() {
+            self_entry.agents = build_host_manifest(state, auth).await.agents;
+        }
+    }
 }
 
 /// `POST /api/fleet/launch` — creates a session on self or a verified enabled sibling host.

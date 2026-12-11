@@ -3,6 +3,7 @@ import { apiGet } from '@rs/api';
 import { $, escapeHtml, getShellEl, lucideSvg } from '@rs/dom';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { openTeleportDialog } from '@rs/worktree_teleport';
+import { openHandoffDialog } from '@rs/session_handoff';
 import { appHooks, state } from '@rs/state';
 import * as wt from '@rs/worktrees';
 import {
@@ -97,10 +98,10 @@ export function syncTopbarHostAgent(): void {
   const el = $('rs-topbar-host-agent');
   if (!el) return;
   const hostName = (el.dataset.hostName || unifiedPayload?.self_host_name || '').trim();
-  const activeAgent = state.agents.find((a) => a.id === state.activeAgentId);
-  const agentName = (activeAgent?.label || activeAgent?.name || state.activeAgentId || '').trim();
-  const parts = [hostName, agentName].filter(Boolean);
-  el.textContent = parts.join(' · ') || 'Redstart';
+  const active = state.agents.find((a) => a.id === state.activeAgentId);
+  const base = (active?.label || active?.name || state.activeAgentId || '').trim();
+  const agent = active?.remote_host_name ? `${base} (via ${active.remote_host_name})` : base;
+  el.textContent = [hostName, agent].filter(Boolean).join(' · ') || 'Redstart';
 }
 
 function renderFilterPopoverControls(): void {
@@ -311,25 +312,22 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
         item.live_state === 'live_external' ? 'Live · CLI' : 'Live'
       }"></span>`
       : '';
-    const teleportBtn = showHost && item.cwd
-      ? `<button type="button" class="rs-mini-icon-btn" data-action="teleport" title="Continue on another host" aria-label="Continue on another host">${
-        lucideSvg('send', 13)
-      }</button>`
+    const miniBtn = (act: string, title: string, icon: string, cls = ''): string =>
+      `<button type="button" class="rs-mini-icon-btn${cls}" data-action="${act}" title="${title}" aria-label="${title}">${icon}</button>`;
+    const handoffBtn = (showAgent || showHost)
+      ? miniBtn('handoff', 'Continue with another agent', lucideSvg('sparkles', 13))
       : '';
+    const teleportBtn = showHost && item.cwd
+      ? miniBtn('teleport', 'Continue on another host', lucideSvg('send', 13))
+      : '';
+    const pinLabel = item.pinned ? 'Unpin session' : 'Pin session';
+    const archLabel = item.archived ? 'Restore session' : 'Archive session';
     const actions = item.is_self
-      ? `<div class="rs-row-actions">` +
-        `<button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button>` +
-        teleportBtn +
-        `<button type="button" class="rs-mini-icon-btn${
-          item.pinned ? ' active' : ''
-        }" data-action="pin" title="${item.pinned ? 'Unpin session' : 'Pin session'}" aria-label="${
-          item.pinned ? 'Unpin session' : 'Pin session'
-        }">${lucideSvg('pin', 14)}</button>` +
-        `<button type="button" class="rs-mini-icon-btn" data-action="archive" title="${
-          item.archived ? 'Restore session' : 'Archive session'
-        }" aria-label="${item.archived ? 'Restore session' : 'Archive session'}">${
-          lucideSvg(item.archived ? 'archiveRestore' : 'archive', 14)
-        }</button></div>`
+      ? `<div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button>` +
+        handoffBtn + teleportBtn +
+        miniBtn('pin', pinLabel, lucideSvg('pin', 14), item.pinned ? ' active' : '') +
+        miniBtn('archive', archLabel, lucideSvg(item.archived ? 'archiveRestore' : 'archive', 14)) +
+        `</div>`
       : '';
     return (
       `<div class="rs-session-row${isActive ? ' active' : ''}" tabindex="0"` +
@@ -412,6 +410,15 @@ export function handleUnifiedRowSelection(row: HTMLElement, ev: MouseEvent | Eve
   const sid = (row.dataset.sessionId || '').trim();
   if (!sid) return false;
   const targetEl = ev.target instanceof Element ? ev.target : null;
+  if (targetEl?.closest('button[data-action="handoff"]')) {
+    ev.stopPropagation();
+    void openHandoffDialog({
+      cwd: row.dataset.cwd || state.cwd,
+      sessionId: sid,
+      sourceAgentId: row.dataset.agentId || state.activeAgentId,
+    });
+    return true;
+  }
   if (targetEl?.closest('button[data-action="teleport"]')) {
     ev.stopPropagation();
     void openTeleportDialog({

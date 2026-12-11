@@ -43,7 +43,17 @@ internal fun SmartLaunchSection(
         ?: hosts.firstOrNull { it.isSelf }
         ?: hosts.firstOrNull()
     val agents: List<LaunchAgentUi> = selectedHost?.agents?.takeIf { it.isNotEmpty() }
-        ?: fallbackAgents.map { LaunchAgentUi(id = it.id, name = it.label, running = false, isDefault = false) }
+        ?: fallbackAgents.map {
+            LaunchAgentUi(
+                id = it.id,
+                name = it.label,
+                running = false,
+                isDefault = false,
+                remoteHostId = it.remoteHostId,
+                remoteHostName = it.remoteHostName,
+                remoteAgentId = it.remoteAgentId,
+            )
+        }
 
     Column(
         modifier = Modifier
@@ -96,7 +106,7 @@ internal fun SmartLaunchSection(
                         selected = selectedAgentId == agent.id,
                         enabled = enabled,
                         onClick = { onSelectAgent(agent.id) },
-                        label = { Text(agent.name) },
+                        label = { Text(formatAgentChipLabel(agent.name, agent.remoteHostName)) },
                     )
                 }
             }

@@ -480,6 +480,7 @@ fun RedstartApp(
     var showAttentionSheet by remember { mutableStateOf(false) }
     var showMcpHubSheet by remember { mutableStateOf(false) }
     var teleportTarget by remember { mutableStateOf<TeleportRequestTarget?>(null) }
+    var handoffTarget by remember { mutableStateOf<HandoffRequestTarget?>(null) }
     var showMatrixSheet by remember { mutableStateOf(false) }
     var unifiedFilters by remember { mutableStateOf(UnifiedFilterState(tab = state.unifiedMenuTab)) }
     var unifiedSnapshot by remember { mutableStateOf<FleetSessionsSnapshotUi?>(null) }
@@ -501,6 +502,7 @@ fun RedstartApp(
             showUsageSheet = false
             showAttentionSheet = false
             teleportTarget = null
+            handoffTarget = null
             showMatrixSheet = false
             showMcpHubSheet = false
             vm.fleet.dismiss()
@@ -513,6 +515,7 @@ fun RedstartApp(
         showNewSessionRepoSheet = false
         showMcpHubSheet = false
         teleportTarget = null
+        handoffTarget = null
         showMatrixSheet = false
         unifiedSnapshot = null
         unifiedFilters = UnifiedFilterState(tab = state.unifiedMenuTab)
@@ -856,9 +859,14 @@ fun RedstartApp(
                                 trimmed.substringAfterLast('/').substringAfterLast('\\')
                                     .ifBlank { trimmed }
                             }
+                        val activeAgent = state.availableAgents.firstOrNull { it.id == state.activeAgentId }
+                        val activeAgentLabel = activeAgent?.let {
+                            formatAgentChipLabel(it.label, it.remoteHostName)
+                        }
                         val subtitle = if (state.isConnected) {
                             listOfNotNull(
                                 displayCwd.takeIf { it.isNotBlank() },
+                                activeAgentLabel?.takeIf { it.isNotBlank() },
                                 state.hostName.takeIf { it.isNotBlank() },
                             ).joinToString(" · ").ifBlank { state.connectionState }
                         } else {
@@ -1483,6 +1491,7 @@ fun RedstartApp(
                         onPollHostStats = { isDark, window -> WorkspaceClient.fetchHostStats(state.url.trim(), state.token, state.cwd, isDark, window) },
                         reviewActions = vm.inlineReview.toActions(state) { vm.closeFilePreview(); showWorkspaceSheet = false },
                         gitActionsHost = if (state.url.isNotBlank() && state.cwd.isNotBlank()) GitActionsHost(state.url.trim(), state.token, state.cwd, vm::refreshWorkspace, coordinator = vm.gitActions) else null,
+                        onOpenHandoff = if (state.isConnected && !state.sessionId.isNullOrBlank()) { { showWorkspaceSheet = false; handoffTarget = HandoffRequestTarget(state.sessionId, state.activeAgentId, state.cwd) } } else null,
                         onOpenTeleport = if (state.isConnected && state.cwd.isNotBlank()) { { showWorkspaceSheet = false; teleportTarget = TeleportRequestTarget(state.cwd, state.sessionId, state.activeAgentId) } } else null,
                         onOpenMatrix = if (state.isConnected && state.cwd.isNotBlank()) { { showWorkspaceSheet = false; showMatrixSheet = true } } else null,
                         onDismiss = { showWorkspaceSheet = false },
@@ -1622,7 +1631,23 @@ fun RedstartApp(
                     sessionActionsItem = sessionActionsItem,
                     onSessionMetaMutated = { unifiedRefreshTick += 1 },
                     onRequestTeleport = { target -> teleportTarget = target },
+                    onRequestHandoff = { target -> handoffTarget = target },
                 )
+                handoffTarget?.let { target ->
+                    SessionHandoffBottomSheet(
+                        wsUrl = state.url,
+                        token = state.token,
+                        target = target,
+                        initialAgents = state.availableAgents,
+                        onHandoffSuccess = { res ->
+                            handoffTarget = null
+                            val via = res.remoteHostName?.let { " (via $it)" }.orEmpty()
+                            vm.showBannerNotice("Handed off session to ${res.agentLabel}$via")
+                            vm.selectAgentAndSession(res.agentId, res.sessionId, res.cwd)
+                        },
+                        onDismiss = { handoffTarget = null },
+                    )
+                }
                 teleportTarget?.let { target ->
                     WorktreeTeleportBottomSheet(
                         wsUrl = state.url,
@@ -1938,6 +1963,14 @@ fun RedstartApp(
                                                 vm.refreshSchedules()
                                                 showSchedulesSheet = true
                                             },
+                                            onOpenHandoff = {
+                                                val sid = state.sessionId
+                                                if (sid.isNullOrBlank()) {
+                                                    vm.showBannerNotice("Open a session first before handing it off.")
+                                                } else {
+                                                    handoffTarget = HandoffRequestTarget(sid, state.activeAgentId, state.cwd)
+                                                }
+                                            },
                                             onExport = { shareSessionTranscript(context, state) },
                                         ),
                                     )
@@ -2097,7 +2130,7 @@ fun RedstartApp(
             }
         }
     }
-    val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || showMcpHubSheet || showMatrixSheet || teleportTarget != null || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
+    val hasAnyOverlay = drawerState.isOpen || showAttachSheet || showNewSessionRepoSheet || showMcpHubSheet || showMatrixSheet || teleportTarget != null || handoffTarget != null || worktreeCleanupTarget != null || sessionActionsTarget != null || activeConfigSheet != null || showSessionAudioSheet || showWorkspaceSheet || showVoiceSettingsSheet || showSchedulesSheet || showAboutSheet || showAuthSheet || showUsageSheet || showAttentionSheet || pendingChatDownloadPath != null
     RedstartNudgeOverlayHost(state, nudgeController, nudgeAnchors, hasAnyOverlay, { ver -> vm.showTransientBanner("Updating server to v$ver…"); vm.serverSelfUpdate.triggerUpdate() }) { vm.showTransientBanner("Feature tips turned off") }
     DrivingModeHost(
         state = state,

@@ -125,6 +125,9 @@ internal object UnifiedMenuApi {
                         name = a.optString("name", aid).ifBlank { aid },
                         running = a.optBoolean("running", false),
                         isDefault = a.optBoolean("is_default", false),
+                        remoteHostId = a.optString("remote_host_id", "").ifBlank { null },
+                        remoteHostName = a.optString("remote_host_name", "").ifBlank { null },
+                        remoteAgentId = a.optString("remote_agent_id", "").ifBlank { null },
                     )
                 },
             )

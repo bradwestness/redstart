@@ -97,6 +97,9 @@ function parseAgentCatalog(
         name: optStr(i.name) ?? undefined,
         binary: optStr(i.binary) ?? undefined,
         available: typeof i.available === 'boolean' ? i.available : undefined,
+        remote_host_id: optStr(i.remote_host_id) ?? undefined,
+        remote_host_name: optStr(i.remote_host_name) ?? undefined,
+        remote_agent_id: optStr(i.remote_agent_id) ?? undefined,
       }))
     : [];
   return { agents, defaultAgent: optStr(raw.default) || null };
