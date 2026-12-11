@@ -226,6 +226,19 @@ private fun extractFlatKeyValues(trimmed: String): Map<String, String> {
     return parseKvLines(formatted)
 }
 
+private fun parseKvHeader(line: String): Pair<String, String>? {
+    val colon = line.indexOf(':')
+    if (colon !in 1..40) return null
+    val key = line.substring(0, colon)
+    if (!key.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return null
+    return key to line.substring(colon + 1).trim()
+}
+
+private fun StringBuilder.appendContinuation(text: String) {
+    if (isNotEmpty()) append('\n')
+    append(text)
+}
+
 private fun parseKvLines(text: String): Map<String, String> {
     val map = linkedMapOf<String, String>()
     var currentKey: String? = null
@@ -239,20 +252,16 @@ private fun parseKvLines(text: String): Map<String, String> {
     }
     for (line in text.lines()) {
         if (line.startsWith("  ") && currentKey != null) {
-            if (currentVal.isNotEmpty()) currentVal.append('\n')
-            currentVal.append(line.trimStart())
+            currentVal.appendContinuation(line.trimStart())
             continue
         }
-        val colon = line.indexOf(':')
-        val isKeyLine = colon in 1..40 &&
-            line.substring(0, colon).all { it.isLetterOrDigit() || it == '_' || it == '-' }
-        if (isKeyLine) {
+        val header = parseKvHeader(line)
+        if (header != null) {
             flush()
-            currentKey = line.substring(0, colon)
-            currentVal.append(line.substring(colon + 1).trim())
+            currentKey = header.first
+            currentVal.append(header.second)
         } else if (currentKey != null) {
-            if (currentVal.isNotEmpty()) currentVal.append('\n')
-            currentVal.append(line)
+            currentVal.appendContinuation(line)
         }
     }
     flush()

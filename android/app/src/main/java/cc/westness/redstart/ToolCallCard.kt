@@ -34,6 +34,35 @@ import androidx.compose.ui.unit.dp
 
 private val COMPLETED_GREEN = Color(0xFF4ADE80)
 
+private data class ToolCardMeta(
+    val detail: String?,
+    val isDiff: Boolean,
+    val diffStats: DiffSummary?,
+    val mediaTarget: ToolMediaTarget?,
+    val wellKnown: WellKnownToolView?,
+    val lineCount: Int,
+) {
+    val questionPrompt: WellKnownToolView.QuestionPrompt?
+        get() = wellKnown as? WellKnownToolView.QuestionPrompt
+    val hasExpandableBody: Boolean
+        get() = detail != null || mediaTarget != null
+}
+
+@Composable
+private fun rememberToolCardMeta(item: TimelineItem.Tool, sessionCwd: String): ToolCardMeta {
+    val detail = item.detail?.takeIf { it.isNotBlank() }
+    val isDiff = remember(item.kind, detail) { isToolDetailUnifiedDiff(item.kind, detail) }
+    val diffStats = remember(detail, isDiff) { if (isDiff && detail != null) summarizeDiff(detail) else null }
+    val mediaTarget = remember(item.title, item.kind, detail, sessionCwd) {
+        if (!isDiff) resolveToolMediaTarget(item.title, item.kind, detail, sessionCwd) else null
+    }
+    val wellKnown = remember(item.title, detail, isDiff, mediaTarget) {
+        if (!isDiff && mediaTarget == null) parseWellKnownToolDetail(item.title, detail) else null
+    }
+    val lineCount = remember(detail) { detail?.lines()?.size ?: 0 }
+    return ToolCardMeta(detail, isDiff, diffStats, mediaTarget, wellKnown, lineCount)
+}
+
 @Composable
 fun ToolCallCard(
     item: TimelineItem.Tool,
@@ -44,16 +73,8 @@ fun ToolCallCard(
     loadMediaBytes: (suspend (cwd: String, path: String) -> ByteArray?)? = null,
 ) {
     val (expanded, toggleExpanded) = rememberTimelineCardExpanded(item.id)
-    val detail = item.detail?.takeIf { it.isNotBlank() }
-    val isDiff = remember(item.kind, detail) { isToolDetailUnifiedDiff(item.kind, detail) }
-    val diffStats = remember(detail, isDiff) { if (isDiff && detail != null) summarizeDiff(detail) else null }
-    val mediaTarget = remember(item.title, item.kind, detail, sessionCwd) {
-        if (!isDiff) resolveToolMediaTarget(item.title, item.kind, detail, sessionCwd) else null
-    }
-    val wellKnown = remember(item.title, detail, isDiff, mediaTarget) {
-        if (!isDiff && mediaTarget == null) parseWellKnownToolDetail(item.title, detail) else null
-    }
-    val questionPrompt = wellKnown as? WellKnownToolView.QuestionPrompt
+    val meta = rememberToolCardMeta(item, sessionCwd)
+    val questionPrompt = meta.questionPrompt
     val questionAnswered = questionPrompt != null && (hasSubsequentUserMessage || item.status == "completed")
 
     if (questionPrompt != null && !questionAnswered && onAnswerQuestion != null) {
@@ -66,9 +87,7 @@ fun ToolCallCard(
     }
 
     val effectiveStatus = resolveToolEffectiveStatus(item.status, questionPrompt != null, questionAnswered, isAgentGenerating)
-    val lineCount = remember(detail) { detail?.lines()?.size ?: 0 }
-    val hasExpandableBody = detail != null || mediaTarget != null
-    val headerTitle = resolveToolHeaderTitle(item.title, expanded, mediaTarget, questionPrompt)
+    val headerTitle = resolveToolHeaderTitle(item.title, expanded, meta.mediaTarget, questionPrompt)
 
     Column(
         modifier = Modifier
@@ -80,31 +99,42 @@ fun ToolCallCard(
             rawStatus = item.status,
             headerTitle = headerTitle,
             expanded = expanded,
-            hasExpandableBody = hasExpandableBody,
-            diffStats = diffStats,
-            detail = detail,
-            lineCount = lineCount,
-            mediaTarget = mediaTarget,
-            wellKnown = wellKnown,
+            hasExpandableBody = meta.hasExpandableBody,
+            diffStats = meta.diffStats,
+            detail = meta.detail,
+            lineCount = meta.lineCount,
+            mediaTarget = meta.mediaTarget,
+            wellKnown = meta.wellKnown,
             questionPrompt = questionPrompt,
             questionAnswered = questionAnswered,
             onToggleExpanded = toggleExpanded,
         )
-        if (expanded && mediaTarget != null) {
-            ToolMediaPreviewCard(
-                target = mediaTarget,
-                fallbackDetail = detail.orEmpty(),
-                loadMediaBytes = loadMediaBytes,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        } else if (expanded && detail != null) {
-            ToolCallExpandedBody(
-                item = item,
-                detail = detail,
-                isDiff = isDiff,
-                wellKnown = wellKnown,
-            )
+        if (expanded) {
+            ToolCallExpandedContent(item = item, meta = meta, loadMediaBytes = loadMediaBytes)
         }
+    }
+}
+
+@Composable
+private fun ToolCallExpandedContent(
+    item: TimelineItem.Tool,
+    meta: ToolCardMeta,
+    loadMediaBytes: (suspend (cwd: String, path: String) -> ByteArray?)?,
+) {
+    if (meta.mediaTarget != null) {
+        ToolMediaPreviewCard(
+            target = meta.mediaTarget,
+            fallbackDetail = meta.detail.orEmpty(),
+            loadMediaBytes = loadMediaBytes,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    } else if (meta.detail != null) {
+        ToolCallExpandedBody(
+            item = item,
+            detail = meta.detail,
+            isDiff = meta.isDiff,
+            wellKnown = meta.wellKnown,
+        )
     }
 }
 
