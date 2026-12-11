@@ -6,28 +6,40 @@
   <title>Privacy Policy — Redstart</title>
   <meta name="description" content="Privacy Policy for the Redstart Android app and Web UI: zero developer telemetry, zero cloud relays, self-hosted over your private network." />
   <link rel="canonical" href="https://redstart.westness.cc/privacy.html" />
+  <meta name="theme-color" content="#14171d" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f8f9fb" media="(prefers-color-scheme: light)" />
   <link rel="icon" type="image/png" href="assets/icon.png" />
   <link rel="stylesheet" href="styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("theme");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
   <style>
     .policy-wrap { max-width: 780px; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
     .policy-card {
-      background: var(--surface, #111b2e); border: 1px solid var(--border, #1e293b);
+      background: var(--surface, #1d222b); border: 1px solid var(--border, rgba(255, 255, 255, 0.075));
       border-radius: 16px; padding: 2rem 2.2rem;
     }
     .policy-card h1 { margin: 0 0 0.4rem; font-size: 2rem; letter-spacing: -0.02em; }
-    .policy-meta { color: var(--muted, #94a3b8); font-size: 0.88rem; margin: 0 0 1.75rem; }
+    .policy-meta { color: var(--muted, #858f9f); font-size: 0.88rem; margin: 0 0 1.75rem; }
     .policy-card h2 { margin: 1.75rem 0 0.55rem; font-size: 1.15rem; }
-    .policy-card p, .policy-card li { color: var(--text-soft, #cbd5e1); line-height: 1.65; }
+    .policy-card p, .policy-card li { color: var(--text-soft, #c7d0df); line-height: 1.65; }
     .policy-card ul { padding-left: 1.25rem; margin: 0.4rem 0 0.85rem; }
     .policy-card li { margin: 0.35rem 0; }
     .policy-back {
       display: inline-flex; align-items: center; gap: 0.4rem; margin-bottom: 1.25rem;
-      color: var(--accent, #f05a28); text-decoration: none; font-weight: 600; font-size: 0.9rem;
+      color: var(--accent, #dd633a); text-decoration: none; font-weight: 600; font-size: 0.9rem;
     }
     .policy-back:hover { text-decoration: underline; }
     .policy-highlight {
-      border-left: 3px solid var(--accent, #f05a28);
-      background: rgba(240, 90, 40, 0.08);
+      border-left: 3px solid var(--accent, #dd633a);
+      background: color-mix(in srgb, var(--accent, #dd633a) 10%, transparent);
       padding: 0.85rem 1rem; border-radius: 0 10px 10px 0; margin: 1rem 0 1.4rem;
     }
   </style>

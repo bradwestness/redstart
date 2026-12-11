@@ -31,6 +31,9 @@ function parseArgs(argv) {
 }
 
 function findServerBinary() {
+  if (process.env.REDSTART_SERVER_BIN && fs.existsSync(process.env.REDSTART_SERVER_BIN)) {
+    return process.env.REDSTART_SERVER_BIN;
+  }
   const candidates = [
     path.join(REPO_ROOT, 'target/release/redstart-server'),
     path.join(REPO_ROOT, 'target/debug/redstart-server'),
@@ -45,6 +48,7 @@ function findServerBinary() {
 function findChromeBinary() {
   const candidates = [
     process.env.CHROME_BIN,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     path.join(process.env.HOME || '', '.local/bin/google-chrome'),
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
@@ -174,6 +178,12 @@ async function captureWebScreenshots(baseUrl, outDir) {
       if (ready) break;
       await sleep(250);
     }
+    // Switch to All filter tab so all clean demo sessions are visible alongside Live indicators.
+    await cdp.evalJs(`
+      const allTab = document.querySelector('button[data-filter="recent"]');
+      if (allTab) allTab.click();
+    `);
+    await sleep(300);
     // Scrub workstation hostname, default agent label, and display clean generic demo paths.
     await cdp.evalJs(`
       const h = document.querySelector('#rs-host-label .rs-host-label-text') || document.getElementById('rs-host-label');
@@ -238,9 +248,11 @@ async function main() {
   execFileSync('bash', [setupScript, opts.demoRoot], { stdio: 'inherit' });
 
   const demoRepo = path.join(opts.demoRoot, 'projects', 'beacon-api');
+  const demoHome = path.join(opts.demoRoot, 'home');
   const demoXdg = path.join(opts.demoRoot, 'xdg');
   const demoXdgConfig = path.join(opts.demoRoot, 'xdg-config');
   const demoBin = path.join(opts.demoRoot, 'bin');
+  fs.mkdirSync(demoHome, { recursive: true });
   fs.mkdirSync(demoXdgConfig, { recursive: true });
   fs.mkdirSync(demoBin, { recursive: true });
   const tailscaleStub = path.join(demoBin, 'tailscale');
@@ -259,6 +271,7 @@ async function main() {
     '--bind', bindAddr,
     '--host-name', 'devbox',
     '--cwd', demoRepo,
+    '--tailscale-auth', 'off',
     '--no-auto-discover',
     '--no-mdns',
     '--command', agyLauncher,
@@ -267,6 +280,7 @@ async function main() {
   ], {
     env: {
       ...process.env,
+      HOME: demoHome,
       PATH: `${demoBin}:${process.env.PATH || ''}`,
       XDG_DATA_HOME: demoXdg,
       XDG_CONFIG_HOME: demoXdgConfig,
