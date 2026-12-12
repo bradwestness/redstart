@@ -64,7 +64,9 @@ fn classify_init_reply(
             }
         }
         Ok(Ok(v)) => {
-            let detail = v.get("error").map(extract_error_detail).unwrap_or_default();
+            let detail = v
+                .get("error")
+                .map_or_else(String::new, extract_error_detail);
             warn!(
                 init_id,
                 error = %detail,
