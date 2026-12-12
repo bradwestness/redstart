@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-11
+
 ### Fixed
 - **Android Connection Error `Expect rustls-platform-verifier to be initialized` (`redstart-core`, regression from v0.6.0):**
   - The shared `reqwest` 0.13 HTTP client moved into `redstart-core` verified TLS through `rustls-platform-verifier`, which requires a JNI `CertificateVerifier` registration on Android that the app never performs, so every HTTPS call failed on connect. The client now uses the bundled Mozilla root store (`webpki-roots`, the same trust store as the WebSocket transport) via a preconfigured `rustls::ClientConfig`, with a regression test ([http_client.rs](crates/redstart-core/src/http_client.rs)).
@@ -722,7 +724,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/bradwestness/redstart/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/bradwestness/redstart/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/bradwestness/redstart/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/bradwestness/redstart/compare/v0.5.1...v0.5.2
