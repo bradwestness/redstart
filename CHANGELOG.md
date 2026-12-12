@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-12
+
 ### Fixed
 - **Android Composer Keyboard Dismissal & Drawer Search Hygiene (`redstart-server`, Web UI & Android):**
   - Dismisses the on-screen keyboard and clears composer focus automatically on Android when tapping or interacting with elements outside the composer (top bar, banners, chat timeline, or opening drawers/sheets) without consuming the underlying tap or scroll gesture, while preserving focus inside elicitation text inputs ([KeyboardDismissModifier.kt](android/app/src/main/java/cc/westness/redstart/KeyboardDismissModifier.kt), [MainActivity.kt](android/app/src/main/java/cc/westness/redstart/MainActivity.kt), [ComposerDock.kt](android/app/src/main/java/cc/westness/redstart/ComposerDock.kt)).
@@ -741,7 +743,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/bradwestness/redstart/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/bradwestness/redstart/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/bradwestness/redstart/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/bradwestness/redstart/compare/v0.6.0...v0.6.1
